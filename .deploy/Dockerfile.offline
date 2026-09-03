@@ -1,0 +1,59 @@
+# Research Assistant — 离线 Dockerfile（适配无外网的内网 Linux 服务器）
+#
+# 用法（Windows 本机构建）：
+#   docker build --provenance=false --sbom=false -f Dockerfile.offline -t research-assistant:3.7.4 .
+#
+# 离线要点：
+#   - 依赖全部来自 ./wheels/（cp311 manylinux2014），全程不访问 PyPI；
+#   - COPY wheels ./wheels/ 单独成行：若写成 "COPY requirements.txt wheels/ ./"
+#     会把 wheels 内容平铺进 /app，pip --find-links 找不到任何包；
+#   - 基础镜像 python:3.11-slim 与 wheels 的 cp311 标签严格对应。
+
+FROM python:3.11-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+# 运行期系统依赖：curl 仅用于 HEALTHCHECK（slim 默认没有）
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# --- 依赖层（独立成层，代码变更不触发重装）---
+COPY requirements.txt ./requirements.txt
+COPY wheels ./wheels/
+RUN pip install --no-cache-dir --no-index --find-links=/app/wheels \
+        -r requirements.txt
+
+# --- 应用层 ---
+# research_assistant/ 内含 web/static/（React 构建产物），无需 node
+COPY research_assistant/ ./research_assistant/
+# 技能目录：lifespan 以 research_assistant 的**父目录**为 package_dir 找 .claude，
+# 运行时增量同步到工作区（排除本地私有配置）
+COPY .claude/ ./.claude/
+
+# 项目以源码目录方式运行（不走 pip install -e，避免构建后端依赖）：
+# /app 即 sys.path 成员，uvicorn 的 --factory 入口才能解析 research_assistant 包
+ENV PYTHONPATH=/app
+
+# --- 非 root 用户 ---
+RUN useradd -r -m -u 1000 appuser \
+    && mkdir -p /app/workspace \
+    && chown -R appuser:appuser /app
+USER appuser
+
+# 工作区根 = cwd（lifespan 以 cwd 建 .ra/、writing_outputs/、outputs/）
+WORKDIR /app/workspace
+
+ENV RA_EXTRA_ORIGINS="" \
+    RA_PERMISSION_MODE=deny_dangerous
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+    CMD curl -sf http://127.0.0.1:8000/api/status >/dev/null || exit 1
+
+CMD ["python", "-m", "uvicorn", "research_assistant.web.app:create_app", \
+     "--factory", "--host", "0.0.0.0", "--port", "8000", "--log-level", "info"]

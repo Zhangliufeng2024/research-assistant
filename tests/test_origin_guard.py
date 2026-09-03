@@ -222,6 +222,47 @@ class TestSameOriginUnit:
         assert not _same_origin("http://[::1]:8000", "[::1]:9000", "http")
 
 
+class TestExtraOriginsEnv:
+    """RA_EXTRA_ORIGINS：Docker/局域网部署放行扩展主机（默认行为不变）。"""
+
+    def test_default_loopback_only(self, monkeypatch):
+        monkeypatch.delenv("RA_EXTRA_ORIGINS", raising=False)
+        assert not _same_origin("http://10.88.112.46:8000",
+                                "10.88.112.46:8000", "http")
+
+    def test_extra_host_allowed_when_port_matches(self, monkeypatch):
+        monkeypatch.setenv("RA_EXTRA_ORIGINS", "10.88.112.46,research.example.com")
+        assert _same_origin("http://10.88.112.46:8000",
+                            "10.88.112.46:8000", "http")
+        assert _same_origin("http://research.example.com",
+                            "research.example.com", "http")
+
+    def test_extra_host_port_mismatch_still_rejected(self, monkeypatch):
+        monkeypatch.setenv("RA_EXTRA_ORIGINS", "10.88.112.46")
+        assert not _same_origin("http://10.88.112.46:8000",
+                                "10.88.112.46:9000", "http")
+
+    def test_evil_host_not_in_extra_list_rejected(self, monkeypatch):
+        monkeypatch.setenv("RA_EXTRA_ORIGINS", "10.88.112.46")
+        assert not _same_origin("http://evil.example:8765",
+                                "evil.example:8765", "http")
+
+    def test_whitespace_and_case_normalized(self, monkeypatch):
+        monkeypatch.setenv("RA_EXTRA_ORIGINS", "  Research.Example.COM , ,10.0.0.1 ")
+        assert _same_origin("http://research.example.com:80",
+                            "research.example.com", "http")
+        assert _same_origin("http://10.0.0.1:8080", "10.0.0.1:8080", "http")
+
+    def test_loopback_still_allowed_with_extra_set(self, monkeypatch):
+        monkeypatch.setenv("RA_EXTRA_ORIGINS", "10.88.112.46")
+        assert _same_origin("http://127.0.0.1:8000", "127.0.0.1:8000", "http")
+
+    def test_blank_value_falls_back_to_loopback(self, monkeypatch):
+        monkeypatch.setenv("RA_EXTRA_ORIGINS", "  ")
+        assert not _same_origin("http://10.88.112.46:8000",
+                                "10.88.112.46:8000", "http")
+
+
 class TestSplitHostPortUnit:
     def test_plain_host_with_port(self):
         assert _split_host_port("127.0.0.1:8765") == ("127.0.0.1", 8765)

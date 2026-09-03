@@ -104,3 +104,6 @@ git_diag*.txt
 
 # 本地构建垃圾（safe-delete 守卫拦截时的挪移目录）
 build.trash-*/
+
+# Docker 离线部署交付物（体积大，不入库；构建脚本在 .deploy/，文档见 docs/DOCKER-DEPLOY.md）
+dist-deploy/

@@ -1,0 +1,16 @@
+# .deploy/ 构建上下文中的生成物不入库（构建与再生成方法见 docs/DOCKER-DEPLOY.md）
+
+# pip download 产物（约 45MB，cp311 manylinux2014，构建前重新生成）
+wheels/
+
+# 源码副本：构建前从仓库 research_assistant/ 同步，避免与主源码树漂移
+research_assistant/
+
+# 技能目录副本：构建前从仓库 .claude/ 复制
+.claude/
+
+# docker save 导出的镜像及打包产物
+*.tar
+*.tar.gz
+
+__pycache__/

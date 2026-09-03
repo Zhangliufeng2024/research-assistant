@@ -32,6 +32,19 @@ LOG = logging.getLogger(__name__)
 
 #: 允许的 Origin 主机白名单：桌面壳与真实浏览器 E2E 都走回环地址。
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+#: RA_EXTRA_ORIGINS：额外放行的 Origin 主机（逗号分隔），供 Docker / 局域网
+#: 部署使用。不设置（默认）→ 白名单与修复前完全一致（仅回环）；设置后
+#: 仅扩展 host 白名单，端口一致性校验不变（Origin 端口仍必须等于请求端口）。
+#: 示例：``RA_EXTRA_ORIGINS=10.88.112.46,research.example.com``。
+
+
+def _allowed_origin_hosts() -> frozenset[str]:
+    """回环白名单 + RA_EXTRA_ORIGINS 环境变量扩展（每次请求时读取，便于测试）。"""
+    extra = os.getenv("RA_EXTRA_ORIGINS", "")
+    if not extra.strip():
+        return _LOOPBACK_HOSTS
+    hosts = {h.strip().lower() for h in extra.split(",") if h.strip()}
+    return _LOOPBACK_HOSTS | hosts
 #: scheme → 默认端口（Origin 或 Host 缺省端口时按此兜底）。
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 
@@ -127,7 +140,7 @@ def _same_origin(origin: str, host_header: str, request_scheme: str) -> bool:
     if parts.scheme not in ("http", "https"):
         return False
     origin_host = parts.hostname
-    if origin_host is None or origin_host not in _LOOPBACK_HOSTS:
+    if origin_host is None or origin_host not in _allowed_origin_hosts():
         return False
     try:  # 越界端口（如 :99999）的 .port 访问会抛 ValueError：按拒绝处理
         origin_port = parts.port or _DEFAULT_PORTS[parts.scheme]
