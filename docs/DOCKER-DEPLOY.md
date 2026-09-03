@@ -106,10 +106,12 @@ tar czf dist-deploy/research-assistant-docker-3.7.4.tar.gz \
 
 1. WinSCP 上传 `dist-deploy/research-assistant-docker-3.7.4.tar.gz` 到 `~/` 后解压；
 2. （可选）`nano .env` 预填 `LLM_API_KEY`（模板默认 DeepSeek，tumu 已验证可连通）；
-3. `bash deploy-tumu.sh` —— 自动：导入镜像 → 建 `~/research-assistant/workspace` →
+3. `bash deploy-tumu.sh` —— 自动：端口预检 → 导入镜像 → 建 `~/research-assistant/workspace` →
    生成 `.env` 模板 → 清旧容器 → `docker run`（注入 `RA_EXTRA_ORIGINS=10.88.112.46`）→ 健康检查。
+   宿主端口默认 8000，被占用时换端口：`PORT=8001 bash deploy-tumu.sh`（仅映射侧变更，
+   容器内仍 8000；tumu 实测 8000 被 Hermes 网关占用，实际用 8001）。
 
-成功后访问 **http://10.88.112.46:8000**（本机需在 NetBird VPN 内）。
+成功后访问 **http://10.88.112.46:<端口>**（本机需在 NetBird VPN 内）。
 详细说明见交付包内 `README-部署说明.md`。
 
 ## 四、镜像设计要点

@@ -3,6 +3,7 @@
 # 身份：全部命令以 **user** 身份执行（user 在 docker 组，无需 sudo/root）
 # 用法：把本脚本与 research-assistant-3.7.4-image.tar 放在同一目录后执行
 #       bash deploy-tumu.sh
+#       宿主端口默认 8000，被占用时换端口：PORT=8001 bash deploy-tumu.sh
 
 set -euo pipefail
 
@@ -10,6 +11,8 @@ APP_NAME="research-assistant"
 APP_TAG="3.7.4"
 IMAGE_TAR="research-assistant-3.7.4-image.tar"
 INSTALL_DIR="$HOME/research-assistant"
+# 宿主机映射端口（默认 8000；容器内固定 8000 不变，仅映射侧可换）
+PORT="${PORT:-8000}"
 
 echo "=============================================="
 echo " Research Assistant ${APP_TAG} — tumu 部署"
@@ -18,6 +21,10 @@ echo "=============================================="
 # [user] 0. 前置检查
 command -v docker >/dev/null || { echo "ERROR: docker 命令不可用"; exit 1; }
 [ -f "$IMAGE_TAR" ] || { echo "ERROR: 找不到 $IMAGE_TAR（请与本脚本放同一目录）"; exit 1; }
+if ss -tln 2>/dev/null | grep -qE ":${PORT}[[:space:]]"; then
+    echo "ERROR: 宿主端口 ${PORT} 已被占用，请换端口重跑：PORT=8001 bash deploy-tumu.sh"
+    exit 1
+fi
 
 # [user] 1. 导入镜像
 echo ""
@@ -73,7 +80,7 @@ echo "[4/5] 启动容器..."
 docker run -d \
     --name "$APP_NAME" \
     --restart unless-stopped \
-    -p 8000:8000 \
+    -p "${PORT}:8000" \
     -v "$INSTALL_DIR/workspace:/app/workspace" \
     -v "$INSTALL_DIR/.env:/app/.env:ro" \
     -e RA_EXTRA_ORIGINS=10.88.112.46 \
@@ -84,12 +91,12 @@ echo ""
 echo "[5/5] 等待启动并验证..."
 sleep 8
 for i in 1 2 3 4 5; do
-    if curl -sf -o /dev/null --max-time 5 http://127.0.0.1:8000/api/status; then
+    if curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:${PORT}/api/status"; then
         echo ""
         echo "=============================================="
         echo " 部署成功！"
         echo "=============================================="
-        echo " Web UI:      http://10.88.112.46:8000"
+        echo " Web UI:      http://10.88.112.46:${PORT}"
         echo "              （需本机在 NetBird VPN 内）"
         echo " 工作区:      $INSTALL_DIR/workspace"
         echo " 日志:        docker logs -f $APP_NAME"

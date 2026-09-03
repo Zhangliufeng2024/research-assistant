@@ -30,11 +30,12 @@ nano .env   # 把 LLM_API_KEY 改成真实 Key（模板默认 DeepSeek，tumu �
 
 ```bash
 # [user]
-bash deploy-tumu.sh
+bash deploy-tumu.sh              # 默认宿主端口 8000
+PORT=8001 bash deploy-tumu.sh    # 端口被占用时换端口（如 tumu 的 8000 已被 Hermes 网关占用）
 ```
 
-脚本自动完成：导入镜像 → 建工作区 → 清旧容器 → 启动 → 健康检查。
-成功后访问 **http://10.88.112.46:8000**（本机需在 NetBird VPN 内）。
+脚本自动完成：端口预检 → 导入镜像 → 建工作区 → 清旧容器 → 启动 → 健康检查。
+成功后访问 **http://10.88.112.46:<端口>**（本机需在 NetBird VPN 内）。
 
 ## 部署后常用命令（全部 user 身份）
 
@@ -59,6 +60,7 @@ docker stats research-assistant            # 资源占用
 
 | 现象 | 排查 |
 |------|------|
+| 脚本报端口被占用 | `PORT=8001 bash deploy-tumu.sh` 换端口部署（访问地址同步变为 :8001） |
 | 容器起不来 | `docker logs --tail 50 research-assistant` |
 | 页面打不开 | `curl http://127.0.0.1:8000/api/status`（服务器本机测）→ 通则是网络/VPN 问题 |
 | API 401 | `.env` 里 Key 没填或填错 → 改完 `docker restart research-assistant` |
