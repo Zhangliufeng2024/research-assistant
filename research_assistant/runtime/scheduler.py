@@ -9,6 +9,7 @@ async callables receiving the queue row.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import uuid
 from collections.abc import Awaitable, Callable
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from .platform_store import PlatformStore
+
+logger = logging.getLogger("ra.runtime.scheduler")
 
 Dispatcher = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -64,6 +67,9 @@ class DurableScheduler:
 
     def register(self, workflow_id: str, dispatcher: Dispatcher) -> None:
         self.dispatchers[str(workflow_id)] = dispatcher
+
+    def unregister(self, workflow_id: str) -> None:
+        self.dispatchers.pop(str(workflow_id), None)
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -159,7 +165,8 @@ class DurableScheduler:
         return True
 
     async def _run_claimed(self, job: dict[str, Any]) -> None:
-        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        raw_payload = job.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         resource = str(job.get("resource_key") or payload.get("provider") or payload.get("model") or "default")
         lease = await asyncio.to_thread(
             self.store.acquire_resource_lease,
@@ -199,6 +206,11 @@ class DurableScheduler:
                         return
             except asyncio.CancelledError:
                 return
+            except Exception as exc:  # noqa: BLE001
+                # 续租过程中的任何临时错误（SQLite busy、磁盘抖动）都不能让
+                # 续租协程静默死亡——否则租约到期后同一作业会被双 worker 执行。
+                logger.warning("作业 %s 租约续租失败，将触发租约丢失保护: %s", job.get("id"), exc)
+                lease_lost.set()
 
         lease_renewer = asyncio.create_task(renew())
         lost_watcher = asyncio.create_task(lease_lost.wait())
@@ -208,7 +220,11 @@ class DurableScheduler:
             if dispatcher is None:
                 await asyncio.to_thread(self.store.fail_job, job["id"], error=f"未注册工作流执行器: {job.get('workflow_id')}")
                 return
-            runner = asyncio.create_task(dispatcher(job))
+
+            async def _invoke_dispatcher(current: Dispatcher = dispatcher) -> None:
+                await current(job)
+
+            runner = asyncio.create_task(_invoke_dispatcher())
             done, _pending = await asyncio.wait(
                 {runner, lost_watcher}, return_when=asyncio.FIRST_COMPLETED,
             )

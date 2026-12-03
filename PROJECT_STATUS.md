@@ -1,5 +1,38 @@
 # PROJECT_STATUS — 研究助手 (research-assistant-v3)
 
+> **当前版本 v3.7.4（2026-12-03 全面审查与修复）** — 本轮基于完整诊断报告（P0/P1/P2 三批
+> + 剩余补齐 A–E 五批）完成修复，验收基线：Python **1700+ passed / 3 skipped**，
+> 前端 Vitest **43 files / 354 passed**，`ruff` 0 错误，`tsc --noEmit` 0 错误。
+>
+> 本轮主要修复：
+> - **安全**：`run_workflow` 动态编排加 AST 白名单 + 受限 `__builtins__`（原为主进程裸 `eval`）；
+>   浏览器 SSRF 补尾点归一化与 DNS 私网拦截；`.env` 写入禁换行注入改原子写；ZIP 导出跳 symlink
+>   与敏感文件、导入先预检后落库；系统打开拦截可执行/私钥文件。
+> - **科研诚信**：引用核验取消 DOI `0.75` 地板分（假标题+真 DOI 不再蒙混）、DOI 做 URL 编码、
+>   网络故障不再写 30 天负向缓存；中文文献支持 CJK bigram 归一化与相似度。
+> - **科研闭环**：新增 `read_document`（PDF 按页 / DOCX 按段+表格，修掉审稿读 `.docx` 乱码）；
+>   Chat 接入 `search_project_sources` 与项目长期指令；`resource_usage` 回退聚合 `agent_runs`
+>   （费用不再恒 `$0.000`）；`ready_for_synthesis` 不再被历史失败永久毒化；证据记录支持
+>   `contradicts`/`source_id`；「要求 Agent 修改」真派发修订任务；`ResearchView` 补证据/关联/决策 CRUD。
+> - **配置与预算**：补齐 `RA_FAST_MODEL`/`RA_WRITING_MODEL`/`RA_CONTEXT_WINDOW` 持久化；
+>   统一分级模型键名；移除只读 `verify_citations` 的人工审批；调度器继承全局预算上限。
+> - **前端**：双主题对比度达 WCAG AA（新增 `accent-solid`/`on-accent` 等实心按钮令牌）；
+>   字号 17 档收敛为 6 档；模态补 `useEscapeStack`/`aria-modal`/`onMouseDown` 防误关；
+>   `MotionConfig reducedMotion`；中文输入法 `isComposing` 守卫；`OUTBOX_MAXSIZE` 4096 对齐
+>   4000 帧环形缓冲；删除死视图 `ProjectHomeView`、死开关 `RA_RESEARCH_OS`、空壳 `ThreadsView`。
+> - **专业度**：引用格式真正分离（IEEE / APA 作者-年份 / GB/T 7714）；新增 LaTeX 导出 + `TexGate`
+>   （**可选导出，未接入主流水线**）；`FigureGate` 支持多模态 `inspect_fn`；去掉土木领域硬编码与
+>   私有网关（`apihub.agnes-ai.com` → 标准 OpenAI 兼容端点）耦合。
+> - **仓库卫生**：`.claude/skills` 93 处坏路径修正；`dist/` 移出版本库（`.gitignore` 不再放行 exe）。
+
+> **历史：能力补全（2026-09-01）**：新增内建 `browser` 工具（Playwright/Edge，打开、检索、
+> 点击、填表、文本抽取、全页截图、URL/点击下载，输出纳入产物版本）；`taskStore` 具备
+> 指数退避自动重连与 `task_id + lastSeq` 事件补播；桌面壳新增托盘常驻及任务终态/审批
+> 系统通知。记忆升级为工作区 + 用户两级，回合结束生成待确认候选，配置
+> `RA_EMBEDDING_MODEL` 后使用 OpenAI-compatible 真实向量并批量回填旧条目。
+> `ExecProvider` 默认选择受限进程（Windows Job Object / POSIX rlimit），并提供
+> `RA_EXEC_PROVIDER=docker` 的无网络、只读根、drop capabilities 容器执行。
+
 > **聊天耐久化增量（2026-08-26，R16）**：会话回合与 WebSocket 连接彻底解耦——「断连即取消」废除。
 > **后端**（`web/chat.py`）：回合状态收敛进 `_TurnHandle`（预算/审批/steer 队列/环形缓冲/partial_text），
 > 断连仅减少观察者计数；孤儿看门狗宽限 `RA_CHAT_ORPHAN_GRACE_SECONDS`（默认 900s）到期先协作停止、

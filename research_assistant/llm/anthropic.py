@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import uuid
@@ -24,6 +25,8 @@ from .errors import (
     ServerError,
     classify_response,
 )
+
+LOG = logging.getLogger(__name__)
 
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 
@@ -213,11 +216,32 @@ def _build_anthropic_messages(messages: list[dict]) -> list[dict]:
             if content:
                 blocks.append({"type": "text", "text": content})
             for tc in msg["tool_calls"]:
+                raw_args = tc.get("arguments")
+                if isinstance(raw_args, dict):
+                    tool_input = raw_args
+                elif isinstance(raw_args, str):
+                    try:
+                        parsed = json.loads(raw_args) if raw_args else {}
+                    except json.JSONDecodeError:
+                        LOG.warning(
+                            "Anthropic replay tool_call %r has invalid JSON arguments; wrapping",
+                            tc.get("name", ""),
+                        )
+                        parsed = {"_raw": raw_args}
+                    if not isinstance(parsed, dict):
+                        LOG.warning(
+                            "Anthropic replay tool_call %r arguments decoded to %s instead of dict; wrapping",
+                            tc.get("name", ""), type(parsed).__name__,
+                        )
+                        parsed = {"_raw": parsed} if parsed is not None else {}
+                    tool_input = parsed
+                else:
+                    tool_input = {"_raw": raw_args} if raw_args is not None else {}
                 blocks.append({
                     "type": "tool_use",
                     "id": tc["id"],
                     "name": tc["name"],
-                    "input": tc["arguments"] if isinstance(tc["arguments"], dict) else json.loads(tc["arguments"]),
+                    "input": tool_input,
                 })
             result.append({"role": "assistant", "content": blocks})
             continue
@@ -283,7 +307,7 @@ class AnthropicClient(LLMClient):
     ) -> LLMResponse:
         """Anthropic Messages API 实现（流式回调语义见 :class:`LLMClient.chat`）。"""
         base = self.base_url
-        if not base.endswith("/v1"):
+        if not re.search(r"/v\d+$", base):
             base = f"{base}/v1"
         url = f"{base}/messages"
         headers = {
@@ -313,7 +337,7 @@ class AnthropicClient(LLMClient):
 
         await self._throttle()
 
-        if on_chunk is not None:
+        if on_chunk is not None or on_activity is not None:
             body["stream"] = True
             return await self._chat_streaming(url, headers, body, on_chunk, on_activity, on_thought)
 
@@ -330,7 +354,7 @@ class AnthropicClient(LLMClient):
         url: str,
         headers: dict,
         body: dict,
-        on_chunk: OnChunkCallback,
+        on_chunk: OnChunkCallback | None,
         on_activity: Any | None = None,
         on_thought: OnChunkCallback | None = None,
     ) -> LLMResponse:
@@ -406,9 +430,10 @@ class AnthropicClient(LLMClient):
                         text = delta.get("text", "")
                         if text:
                             content_text += text
-                            result = on_chunk(text)
-                            if asyncio.iscoroutine(result):
-                                await result
+                            if on_chunk is not None:
+                                result = on_chunk(text)
+                                if asyncio.iscoroutine(result):
+                                    await result
                     elif delta.get("type") == "input_json_delta":
                         current_tool_json += delta.get("partial_json", "")
                     elif delta.get("type") == "thinking_delta" and on_thought is not None:
@@ -426,6 +451,12 @@ class AnthropicClient(LLMClient):
                             args = json.loads(current_tool_json) if current_tool_json else {}
                         except json.JSONDecodeError:
                             args = {"raw": current_tool_json}
+                        if not isinstance(args, dict):
+                            LOG.warning(
+                                "Anthropic stream tool_use %r input decoded to %s instead of dict; wrapping",
+                                current_tool_name, type(args).__name__,
+                            )
+                            args = {"_raw": args} if args is not None else {}
                         tool_calls.append(ToolCall(
                             id=current_tool_id,
                             name=current_tool_name,
@@ -456,10 +487,17 @@ class AnthropicClient(LLMClient):
             if block.get("type") == "text":
                 content_text += block.get("text", "")
             elif block.get("type") == "tool_use":
+                raw_input = block.get("input", {})
+                if not isinstance(raw_input, dict):
+                    LOG.warning(
+                        "Anthropic tool_use %r input is %s instead of dict; wrapping",
+                        block.get("name", ""), type(raw_input).__name__,
+                    )
+                    raw_input = {"_raw": raw_input} if raw_input is not None else {}
                 tool_calls.append(ToolCall(
                     id=block.get("id", str(uuid.uuid4())),
                     name=block.get("name", ""),
-                    arguments=block.get("input", {}),
+                    arguments=raw_input,
                 ))
 
         raw_stop = data.get("stop_reason", "end_turn")

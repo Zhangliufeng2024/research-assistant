@@ -1,12 +1,98 @@
 """Tests for the FTS5 project source library."""
 
 import json
+import sqlite3
 
+import research_assistant.context.sources as sources_module
 from research_assistant.context import SourceStore
 
 
 def _store(tmp_path):
     return SourceStore(tmp_path / "sources.sqlite3")
+
+
+class _FakeEmbedder:
+    """4 维假 provider：命中关键词的文本落在同一维度，便于断言语义召回。"""
+
+    model = "fake-4d"
+
+    def embed(self, text: str) -> list[float]:
+        return [1.0, 0.0, 0.0, 0.0] if "solar" in text.lower() else [0.0, 1.0, 0.0, 0.0]
+
+    def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed(text) for text in texts]
+
+
+class _BrokenEmbedder:
+    """模拟网络故障：任何调用都抛异常。"""
+
+    def embed(self, text: str) -> list[float]:
+        raise RuntimeError("embedding service down")
+
+    def embed_many(self, texts: list[str]) -> list[list[float]]:
+        raise RuntimeError("embedding service down")
+
+
+def _stored_embeddings(store: SourceStore) -> list[list[float]]:
+    with sqlite3.connect(store.path) as conn:
+        rows = conn.execute("SELECT embedding_json FROM source_chunks").fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+def test_ingest_and_search_use_configured_provider(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources_module, "_get_embedder", lambda: _FakeEmbedder())
+    doc = tmp_path / "real_vectors.txt"
+    doc.write_text("solar photovoltaic efficiency data", encoding="utf-8")
+    store = _store(tmp_path)
+    store.ingest_file(doc)
+
+    vectors = _stored_embeddings(store)
+    assert vectors and all(len(vector) == 4 for vector in vectors)
+
+    hits = store.search("solar", mode="hybrid")
+    assert hits and hits[0]["anchor"]["file"] == "real_vectors.txt"
+    assert store.search("solar", mode="semantic")
+
+
+def test_ingest_without_provider_keeps_128_dim_hash_vectors(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources_module, "_get_embedder", lambda: None)
+    doc = tmp_path / "offline.txt"
+    doc.write_text("graphene thermal conductivity", encoding="utf-8")
+    store = _store(tmp_path)
+    store.ingest_file(doc)
+
+    vectors = _stored_embeddings(store)
+    assert vectors and all(len(vector) == sources_module.EMBEDDING_DIMENSIONS for vector in vectors)
+    assert store.search("graphene")
+
+
+def test_provider_failure_falls_back_without_raising(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources_module, "_get_embedder", lambda: _BrokenEmbedder())
+    doc = tmp_path / "broken.txt"
+    doc.write_text("perovskite solar cell stability", encoding="utf-8")
+    store = _store(tmp_path)
+    store.ingest_file(doc)
+
+    # 写入侧失败 → 哈希向量；查询侧失败 → 哈希查询向量，检索照常返回。
+    vectors = _stored_embeddings(store)
+    assert vectors and all(len(vector) == sources_module.EMBEDDING_DIMENSIONS for vector in vectors)
+    for mode in ("keyword", "semantic", "hybrid"):
+        hits = store.search("perovskite solar", mode=mode)
+        assert hits, f"mode={mode} 应在 provider 故障时仍有兜底召回"
+
+
+def test_dimension_mismatch_is_skipped_not_mis_scored(tmp_path, monkeypatch):
+    # 先用离线哈希向量建库（128 维），再切换到 4 维 provider 查询。
+    monkeypatch.setattr(sources_module, "_get_embedder", lambda: None)
+    doc = tmp_path / "legacy.txt"
+    doc.write_text("solar cell degradation mechanisms", encoding="utf-8")
+    store = _store(tmp_path)
+    store.ingest_file(doc)
+
+    monkeypatch.setattr(sources_module, "_get_embedder", lambda: _FakeEmbedder())
+    hits = store.search("solar", mode="hybrid")
+    # 维度不匹配的候选被跳过，但词法召回仍然命中且不抛错。
+    assert hits and hits[0]["anchor"]["file"] == "legacy.txt"
 
 
 def test_ingest_and_search_with_anchors(tmp_path):
@@ -102,3 +188,41 @@ def test_source_store_migrates_embedding_column(tmp_path):
     doc.write_text("migration vector", encoding="utf-8")
     assert store.ingest_file(doc)["chunks"] == 1
     assert store.search("vector", mode="semantic")
+
+
+def test_cjk_semantic_zero_score_filter_and_same_name_replace(tmp_path):
+    doc1 = tmp_path / "study.txt"
+    doc1.write_text("钙钛矿太阳能电池制备工艺与效率提升", encoding="utf-8")
+    store = _store(tmp_path)
+    store.ingest_file(doc1, name="study.txt")
+
+    cjk_hits = store.search("太阳能电池工艺", mode="semantic")
+    assert cjk_hits and cjk_hits[0]["score"] > 0
+    assert store.search("quantum-unrelated-zz", mode="semantic") == []
+    assert store.search("quantum-unrelated-zz", mode="hybrid") == []
+
+    doc2 = tmp_path / "study_v2.txt"
+    doc2.write_text("有机发光二极管最新进展", encoding="utf-8")
+    store.ingest_file(doc2, name="study.txt")
+    assert len(store.list_sources()) == 1
+    assert store.search("钙钛矿") == []
+    assert store.search("二极管")
+
+
+def test_extract_docx_includes_tables(tmp_path):
+    import docx
+
+    doc_path = tmp_path / "metrics.docx"
+    document = docx.Document()
+    document.add_paragraph("Experimental setup description.")
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Metric"
+    table.cell(0, 1).text = "Value"
+    table.cell(1, 0).text = "Efficiency"
+    table.cell(1, 1).text = "26.5%"
+    document.save(str(doc_path))
+
+    store = _store(tmp_path)
+    store.ingest_file(doc_path)
+    hits = store.search("26.5%", mode="hybrid")
+    assert hits and "Efficiency" in hits[0]["snippet"] and "26.5" in hits[0]["snippet"]

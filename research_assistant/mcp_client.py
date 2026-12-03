@@ -14,6 +14,8 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
+import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -22,12 +24,14 @@ from .tools.registry import ToolExtension, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
-#: 本客户端支持并协商的 MCP 协议版本（2024-11-05 基础子集）
+#: 本客户端支持并协商的 MCP 协议版本
 MCP_PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26"})
 
 _DEFAULT_STARTUP_TIMEOUT_S = 15.0
 _DEFAULT_REQUEST_TIMEOUT_S = 30.0
 _CLOSE_GRACE_TIMEOUT_S = 3.0
+_STDIO_READER_LIMIT = 10 * 1024 * 1024  # 10 MiB（打破 asyncio 默认 64 KiB 行上限）
 
 
 class McpServerError(RuntimeError):
@@ -88,6 +92,11 @@ class McpServerConnection:
         from .tools.exec_provider import sanitized_exec_env
 
         child = sanitized_exec_env()
+        # JSON-RPC stdio is UTF-8 by specification. Windows GUI/Chinese locale
+        # children otherwise inherit a legacy code page and emit GBK bytes,
+        # which the client correctly decodes as UTF-8 and therefore corrupts.
+        child.setdefault("PYTHONUTF8", "1")
+        child.setdefault("PYTHONIOENCODING", "utf-8")
         if self.env:
             child.update(self.env)
         return child
@@ -97,14 +106,22 @@ class McpServerConnection:
 
         子进程启动失败或握手失败时清理资源后抛出 ``McpServerError``。
         """
+        exec_kwargs: dict[str, Any] = {
+            "stdin": asyncio.subprocess.PIPE,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.DEVNULL,
+            "env": self._child_env(),
+            "limit": _STDIO_READER_LIMIT,
+        }
+        if sys.platform == "win32":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if creationflags:
+                exec_kwargs["creationflags"] = creationflags
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 self.command,
                 *self.args,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                env=self._child_env(),
+                **exec_kwargs,
             )
         except (OSError, ValueError) as e:
             raise McpServerError(
@@ -113,7 +130,7 @@ class McpServerConnection:
         self._reader_task = asyncio.create_task(self._read_loop())
         try:
             await self._initialize()
-        except Exception:
+        except BaseException:
             await self.close()
             raise
         return self
@@ -135,10 +152,15 @@ class McpServerConnection:
         if not isinstance(result, dict):
             raise McpProtocolError(f"MCP 服务器 {self.name!r} initialize 响应非法")
         server_version = result.get("protocolVersion")
-        if server_version != MCP_PROTOCOL_VERSION:
+        if not isinstance(server_version, str) or server_version not in SUPPORTED_MCP_PROTOCOL_VERSIONS:
             raise McpProtocolError(
                 f"MCP 服务器 {self.name!r} 协议版本不匹配: "
-                f"server={server_version!r}, client={MCP_PROTOCOL_VERSION!r}"
+                f"server={server_version!r}, supported={sorted(SUPPORTED_MCP_PROTOCOL_VERSIONS)!r}"
+            )
+        if server_version != MCP_PROTOCOL_VERSION:
+            logger.warning(
+                "MCP 服务器 %s 使用较新协议版本 %s（客户端首选 %s），继续兼容",
+                self.name, server_version, MCP_PROTOCOL_VERSION,
             )
         self.protocol_version = server_version
         self.server_info = result.get("serverInfo") or {}
@@ -195,8 +217,8 @@ class McpServerConnection:
                 self._dispatch(line.decode("utf-8", errors="replace"))
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 — 读管道异常等价于连接不可用
-            pass
+        except Exception as exc:  # noqa: BLE001 — 读管道异常等价于连接不可用
+            logger.warning("MCP 服务器 %s stdout 读取异常: %s", self.name, exc)
         finally:
             self._eof = True
             # 子进程退出：所有挂起请求立即失败，调用方感知而非挂死
@@ -216,13 +238,15 @@ class McpServerConnection:
         if "id" not in message:
             # 通知：分发给已注册的回调
             method = message.get("method")
-            for handler in self._notification_handlers.get(method, []):
-                try:
-                    handler(message)
-                except Exception:  # noqa: BLE001 — 通知回调失败不影响主循环
-                    logger.debug("MCP 通知回调失败 method=%s", method, exc_info=True)
+            if isinstance(method, str):
+                for handler in self._notification_handlers.get(method, []):
+                    try:
+                        handler(message)
+                    except Exception:  # noqa: BLE001 — 通知回调失败不影响主循环
+                        logger.debug("MCP 通知回调失败 method=%s", method, exc_info=True)
             return
-        future = self._pending.get(message.get("id"))
+        req_id = message.get("id")
+        future = self._pending.get(req_id) if isinstance(req_id, int) else None
         if future is None or future.done():
             return
         if "error" in message:
@@ -452,3 +476,22 @@ def connect_mcp_servers_sync(
 def get_env_servers() -> list[dict[str, Any]]:
     """读取 RA_MCP_SERVERS 环境变量并解析为服务器配置列表。"""
     return parse_servers_config(os.getenv("RA_MCP_SERVERS", ""))
+
+
+async def attach_configured_mcp(registry: ToolRegistry) -> list[McpServerConnection]:
+    """Connect configured RA_MCP_SERVERS onto *registry* and track for close()."""
+    servers = get_env_servers()
+    if not servers:
+        return []
+    try:
+        connections = await connect_mcp_servers(registry, servers)
+    except Exception as exc:  # noqa: BLE001 — optional external capability must not abort run
+        logger.warning("MCP 服务器接入失败，已忽略: %s", exc)
+        return []
+    if connections:
+        existing = getattr(registry, "_mcp_connections", None)
+        if isinstance(existing, list):
+            existing.extend(connections)
+        else:
+            registry._mcp_connections = list(connections)
+    return connections

@@ -14,6 +14,7 @@ import { create } from "zustand";
 import type { ApprovalInfo, ApprovalSignal, ApprovalSource } from "@/lib/types";
 import { useChatStore } from "./chatStore";
 import { useTaskStore } from "./taskStore";
+import { systemNotify } from "@/lib/desktopNotifications";
 
 interface ApprovalSignalState {
   /** 当前未决审批总数（chat + task 两通道各至多 1）。 */
@@ -42,6 +43,11 @@ function recordArrival(
     summary: next.summary,
   };
   useApprovalSignalStore.setState({ last: signal });
+  void systemNotify(
+    "研究助手 · 等待审批",
+    `${source === "task" ? "任务" : "会话"}请求执行 ${next.tool || "工具"}${next.summary ? `：${next.summary}` : ""}`,
+    "approval",
+  );
 }
 
 function track(

@@ -5,7 +5,16 @@
  * lib/artifacts 的 localStorage 键（R12 P3 的折叠记忆语义不变，仅迁入 store）。
  */
 import { create } from "zustand";
-import { loadDockCollapsed, saveDockCollapsed } from "@/lib/artifacts";
+import { DOCK_COLLAPSED_KEY, saveDockCollapsed } from "@/lib/artifacts";
+
+/** 首屏默认收起右侧产出栏，保持对话画布清爽；仅当用户显式存过 "0" 时才默认展开。 */
+function readInitialInspectorOpen(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(DOCK_COLLAPSED_KEY) === "0";
+  } catch {
+    return false;
+  }
+}
 
 interface UiStore {
   /** 命令面板（Ctrl/Cmd+K）。 */
@@ -39,7 +48,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   sessionDrawerOpen: false,
   inspectorDrawerOpen: false,
   railCollapsed: false,
-  inspectorOpen: !loadDockCollapsed(), // loadDockCollapsed 语义是「是否折叠」
+  inspectorOpen: readInitialInspectorOpen(),
   wideLayout: true,
   composerFocusTick: 0,
 

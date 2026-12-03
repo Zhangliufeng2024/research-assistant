@@ -260,3 +260,124 @@ class TestUnknownModelBudgetWarning:
         assert any("unpriced" in r.message or "unenforceable" in r.message
                    for r in caplog.records)
         assert guard.cost_cap_enforceable is False
+
+
+class TestBaseUrlVersionNormalization:
+    @pytest.mark.asyncio
+    async def test_openai_and_anthropic_do_not_append_v1_when_versioned(self, monkeypatch):
+        from research_assistant.llm.openai_compat import OpenAICompatClient
+
+        seen_urls: list[str] = []
+
+        class _FakeResp:
+            status_code = 200
+
+            def __init__(self, payload: dict):
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        async def fake_post(self_client, url, **_kw):
+            seen_urls.append(url)
+            if url.endswith("/messages"):
+                return _FakeResp({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {}})
+            return _FakeResp({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}})
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+        oa = OpenAICompatClient(api_key="k", base_url="https://api.example.com/v2", model="gpt-4o")
+        await oa.chat([{"role": "user", "content": "hi"}])
+        await oa.close()
+
+        an = AnthropicClient(api_key="k", base_url="https://api.example.com/v2", model="claude-sonnet-5")
+        await an.chat([{"role": "user", "content": "hi"}])
+        await an.close()
+
+        assert seen_urls == [
+            "https://api.example.com/v2/chat/completions",
+            "https://api.example.com/v2/messages",
+        ]
+
+
+class TestOpenAICompatCachedTokens:
+    @pytest.mark.asyncio
+    async def test_parses_cached_tokens_from_non_streaming_response(self):
+        from research_assistant.llm.openai_compat import OpenAICompatClient
+
+        def handler(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 500,
+                    "completion_tokens": 40,
+                    "prompt_tokens_details": {"cached_tokens": 320},
+                },
+            })
+
+        client = OpenAICompatClient(api_key="k", model="gpt-4o")
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            resp = await client.chat([{"role": "user", "content": "hi"}])
+            assert resp.usage.input_tokens == 500
+            assert resp.usage.output_tokens == 40
+            assert resp.usage.cache_read_input_tokens == 320
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_parses_cache_read_input_tokens_from_sse_usage(self):
+        from research_assistant.llm.openai_compat import OpenAICompatClient
+
+        sse_body = (
+            'data: {"choices": [{"delta": {"content": "hello"}}]}\n\n'
+            'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n'
+            'data: {"choices": [], "usage": {"prompt_tokens": 800, "completion_tokens": 50, '
+            '"prompt_tokens_details": {"cached_tokens": 640}}}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        def handler(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                content=sse_body.encode("utf-8"),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        client = OpenAICompatClient(api_key="k", model="gpt-4o")
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            chunks: list[str] = []
+            resp = await client.chat(
+                [{"role": "user", "content": "hi"}],
+                on_chunk=lambda t: chunks.append(t),
+            )
+            assert resp.content == "hello"
+            assert resp.usage.input_tokens == 800
+            assert resp.usage.output_tokens == 50
+            assert resp.usage.cache_read_input_tokens == 640
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_direct_cache_read_input_tokens(self):
+        from research_assistant.llm.openai_compat import OpenAICompatClient
+
+        def handler(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 300,
+                    "completion_tokens": 20,
+                    "cache_read_input_tokens": 150,
+                    "cache_creation_input_tokens": 45,
+                },
+            })
+
+        client = OpenAICompatClient(api_key="k", model="gpt-4o")
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            resp = await client.chat([{"role": "user", "content": "hi"}])
+            assert resp.usage.cache_read_input_tokens == 150
+            assert resp.usage.cache_creation_input_tokens == 45
+        finally:
+            await client.close()

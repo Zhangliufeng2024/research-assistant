@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Receive, Scope, Send
 
 from ..artifacts import ArtifactVersionStore
 from ..config import (
@@ -22,6 +23,7 @@ from ..config import (
 from ..context import SourceStore
 from ..core import ensure_output_folder, setup_claude_skills
 from ..runtime import BackgroundTaskHub, DurableScheduler, PlatformStore, build_scheduler_dispatcher
+from ..tools.academic_search import close_shared_clients as close_academic_clients
 from ..tools.citation_verify import close_shared_clients
 
 LOG = logging.getLogger(__name__)
@@ -83,12 +85,12 @@ def _token_disabled() -> bool:
     return os.getenv(_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _requires_token(scope: dict) -> bool:
+def _requires_token(scope: Scope) -> bool:
     path = scope.get("path") or ""
     return any(path.startswith(prefix) for prefix in _TOKEN_PROTECTED_PREFIXES)
 
 
-def _extract_token(scope: dict) -> str:
+def _extract_token(scope: Scope) -> str:
     """按 scope 类型取出调用方提供的 token；缺失返回空串。"""
     if scope["type"] == "websocket":
         query = scope.get("query_string") or b""
@@ -220,7 +222,7 @@ class OriginGuardMiddleware:
     def __init__(self, app: Any) -> None:
         self.app = app
 
-    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)  # lifespan 等：直通
             return
@@ -259,6 +261,8 @@ async def lifespan(app: FastAPI):
     load_project_env(cwd)
 
     package_dir = Path(__file__).parent.parent.absolute()
+    if not (package_dir / ".claude").exists():
+        package_dir = package_dir.parent
     setup_claude_skills(package_dir, cwd)
 
     # P1-3：一次性本地 API token。仅在本进程内存中，不落盘、不进 .env。
@@ -305,6 +309,7 @@ async def lifespan(app: FastAPI):
         source_store=app.state.source_store,
         default_model=app.state.model,
     )
+    app.state.scheduler_dispatch = _dispatch
     for workflow_id, dispatcher in dispatchers.items():
         app.state.scheduler.register(workflow_id, dispatcher)
     # The queue is a first-class runtime now: scheduled jobs continue even if
@@ -315,6 +320,7 @@ async def lifespan(app: FastAPI):
     finally:
         await app.state.scheduler.stop()
         await close_shared_clients()
+        await close_academic_clients()
 
 
 def create_app() -> FastAPI:
@@ -323,7 +329,8 @@ def create_app() -> FastAPI:
     # 同源守卫最先注册：包住全部路由（含下方静态挂载），见类注释。
     app.add_middleware(OriginGuardMiddleware)
 
-    from .chat import router as chat_router
+    from .chat import rest_router as chat_rest_router
+    from .chat import ws_router as chat_ws_router
     from .prompt import router as prompt_router
     from .routes import router as api_router
     from .settings import router as settings_router
@@ -334,9 +341,9 @@ def create_app() -> FastAPI:
     app.include_router(workspace_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
     app.include_router(prompt_router, prefix="/api")
-    # chat 挂两次：REST 走 /api 前缀；/ws/chat 由前端硬编码，需再裸挂一次（见 protocol.md §10）
-    app.include_router(chat_router, prefix="/api")
-    app.include_router(chat_router)
+    # chat REST 仅走 /api 前缀（受本地 API token 保护）；/ws/chat 裸挂（同源+query token 保护）
+    app.include_router(chat_rest_router, prefix="/api")
+    app.include_router(chat_ws_router)
     app.include_router(ws_router)
 
     static_dir = Path(__file__).parent / "static"
@@ -373,7 +380,7 @@ class TokenInjectingStatic:
         self._static = static
         self._index_path = index_path
 
-    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http" or scope.get("path") not in self._ENTRY_PATHS:
             await self._static(scope, receive, send)
             return

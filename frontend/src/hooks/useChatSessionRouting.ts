@@ -2,6 +2,14 @@
 import { useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export function useChatSessionRouting(
   sessionId: string | null,
   openSession: (id: string) => Promise<void>,
@@ -13,8 +21,10 @@ export function useChatSessionRouting(
   const routeSessionId = /^\/chat\/([^/]+)/.exec(pathname)?.[1];
 
   useEffect(() => {
-    if (routeSessionId && decodeURIComponent(routeSessionId) !== sessionId) {
-      void openSession(decodeURIComponent(routeSessionId))
+    if (!routeSessionId) return;
+    const decoded = safeDecode(routeSessionId);
+    if (decoded !== sessionId) {
+      void openSession(decoded)
         .then(() => refreshSessions())
         .catch(() => onError("会话不存在或已被删除"));
     }
@@ -22,7 +32,9 @@ export function useChatSessionRouting(
   }, [routeSessionId]);
 
   useEffect(() => {
-    if (!routeSessionId && sessionId) {
+    const onChatRoute =
+      pathname === "/" || pathname === "/chat" || pathname.startsWith("/chat/");
+    if (onChatRoute && !routeSessionId && sessionId) {
       navigate(`/chat/${encodeURIComponent(sessionId)}`, { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

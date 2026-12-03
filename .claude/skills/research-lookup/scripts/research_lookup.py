@@ -31,6 +31,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
+_SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+from skill_runtime import load_skill_env as _load_skill_env  # noqa: E402
+
+_load_skill_env(__file__)
+
+
 def _find_project_root():
     """Walk up from this script to find model_config.py in the project root."""
     current = Path(__file__).resolve().parent
@@ -94,27 +102,25 @@ class ResearchLookup:
         """Initialize the research lookup tool.
 
         Args:
-            force_backend: Force a specific backend ('parallel' or 'perplexity').
+            force_backend: Force a specific backend ('parallel', 'perplexity',
+                          'semantic_scholar', 'openalex', or 'tavily').
                           If None, backend is auto-selected based on query content.
         """
+        _load_skill_env(__file__)
         self.force_backend = force_backend
-        self.parallel_available = bool(os.getenv("PARALLEL_API_KEY"))
-        self.perplexity_available = bool(os.getenv("LLM_API_KEY"))
-
-        if not self.parallel_available and not self.perplexity_available:
-            raise ValueError(
-                "No API keys found. Set at least one of:\n"
-                "  PARALLEL_API_KEY (for Parallel Chat API - primary)\n"
-                "  LLM_API_KEY (for Perplexity academic search - fallback)"
-            )
+        self.parallel_available = bool(os.getenv("PARALLEL_API_KEY", "").strip())
+        openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        llm_base = os.getenv("LLM_BASE_URL", "").strip().lower()
+        llm_key = os.getenv("LLM_API_KEY", "").strip()
+        self.perplexity_available = bool(openrouter_key or (llm_key and "openrouter.ai" in llm_base))
+        self.tavily_available = bool(os.getenv("TAVILY_API_KEY", "").strip())
+        self.semantic_scholar_available = True
+        self.openalex_available = True
 
     def _select_backend(self, query: str) -> str:
         """Select the best backend for a query."""
         if self.force_backend:
-            if self.force_backend == "perplexity" and self.perplexity_available:
-                return "perplexity"
-            if self.force_backend == "parallel" and self.parallel_available:
-                return "parallel"
+            return self.force_backend
 
         query_lower = query.lower()
         is_academic = any(kw in query_lower for kw in self.ACADEMIC_KEYWORDS)
@@ -128,7 +134,10 @@ class ResearchLookup:
         if self.perplexity_available:
             return "perplexity"
 
-        raise ValueError("No backend available. Check API keys.")
+        if self.tavily_available and not is_academic:
+            return "tavily"
+
+        return "semantic_scholar"
 
     # ------------------------------------------------------------------
     # Parallel Chat API backend
@@ -154,24 +163,34 @@ class ResearchLookup:
         """Run research via the Parallel Chat API (core model)."""
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         model = "core"
+        api_key = os.getenv("PARALLEL_API_KEY") or ""
 
         try:
-            client = self._get_chat_client()
-
             print(f"[Research] Parallel Chat API (model={model})...", file=sys.stderr)
 
-            response = client.chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "system", "content": self.PARALLEL_SYSTEM_PROMPT},
-                    {"role": "user", "content": query},
-                ],
-                stream=False,
+            resp = requests.post(
+                f"{self.CHAT_BASE_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": self.PARALLEL_SYSTEM_PROMPT},
+                        {"role": "user", "content": query},
+                    ],
+                    "stream": False,
+                },
+                timeout=300,
             )
+            resp.raise_for_status()
+            response = resp.json()
 
             content = ""
-            if response.choices and len(response.choices) > 0:
-                content = response.choices[0].message.content or ""
+            choices = response.get("choices") or []
+            if choices:
+                content = (choices[0].get("message") or {}).get("content") or ""
 
             api_citations = self._extract_basis_citations(response)
             text_citations = self._extract_citations_from_text(content)
@@ -200,7 +219,7 @@ class ResearchLookup:
     def _extract_basis_citations(self, response) -> List[Dict[str, str]]:
         """Extract citation sources from the Chat API research basis."""
         citations = []
-        basis = getattr(response, "basis", None)
+        basis = response.get("basis") if isinstance(response, dict) else getattr(response, "basis", None)
         if not basis:
             return citations
 
@@ -234,7 +253,9 @@ class ResearchLookup:
         """Run academic search via Perplexity sonar-pro-search through LLM API."""
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        api_key = (model_config.get_api_key() if model_config else None) or os.getenv("LLM_API_KEY")
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip() or (
+            model_config.get_api_key() if model_config else None
+        ) or os.getenv("LLM_API_KEY")
         model = model_config.get_search_model() if model_config else "perplexity/sonar-pro-search"
 
         headers = {
@@ -437,19 +458,263 @@ Remember: Quality over quantity. Prioritize influential, highly-cited papers fro
     # Public API
     # ------------------------------------------------------------------
 
-    def lookup(self, query: str) -> Dict[str, Any]:
-        """Perform a research lookup, routing to the best backend.
+    def _semantic_scholar_lookup(self, query: str) -> Dict[str, Any]:
+        """Academic paper search via Semantic Scholar Graph API."""
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        headers = {"Accept": "application/json"}
+        s2_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY", "").strip()
+        if s2_key:
+            headers["x-api-key"] = s2_key
+        try:
+            url = "https://api.semanticscholar.org/graph/v1/paper/search"
+            req_params = {
+                "query": query,
+                "limit": 10,
+                "fields": "title,authors,year,venue,citationCount,externalIds,url,abstract",
+            }
+            resp = requests.get(url, params=req_params, headers=headers, timeout=45)
+            if resp.status_code == 429:
+                time.sleep(1.5)
+                resp = requests.get(url, params=req_params, headers=headers, timeout=45)
+            resp.raise_for_status()
+            papers = resp.json().get("data") or []
+            if not papers:
+                raise RuntimeError("Semantic Scholar returned no papers")
+            lines = [f"Found {len(papers)} papers from Semantic Scholar:\n"]
+            sources: List[Dict[str, Any]] = []
+            citations: List[Dict[str, str]] = []
+            for idx, paper in enumerate(papers, 1):
+                title = str(paper.get("title") or "Untitled")
+                year = paper.get("year") or "n/a"
+                venue = str(paper.get("venue") or "").strip()
+                cites = paper.get("citationCount")
+                ext_ids = paper.get("externalIds") or {}
+                doi = str(ext_ids.get("DOI") or "").strip()
+                url = str(paper.get("url") or (f"https://doi.org/{doi}" if doi else ""))
+                authors = ", ".join(a.get("name", "") for a in (paper.get("authors") or [])[:5] if a.get("name"))
+                abstract = str(paper.get("abstract") or "").strip()
+                meta_parts = [f"Year: {year}"]
+                if venue:
+                    meta_parts.append(f"Venue: {venue}")
+                if cites is not None:
+                    meta_parts.append(f"Citations: {cites}")
+                if doi:
+                    meta_parts.append(f"DOI: {doi}")
+                    citations.append({"type": "doi", "doi": doi, "url": f"https://doi.org/{doi}"})
+                lines.append(f"### [{idx}] {title}")
+                if authors:
+                    lines.append(f"- Authors: {authors}")
+                lines.append(f"- {' | '.join(meta_parts)}")
+                if url:
+                    lines.append(f"- URL: {url}")
+                    sources.append({"type": "source", "title": title, "url": url, "date": str(year)})
+                if abstract:
+                    lines.append(f"- Abstract: {abstract[:600]}")
+                lines.append("")
+            return {
+                "success": True,
+                "query": query,
+                "response": "\n".join(lines).strip(),
+                "citations": citations,
+                "sources": sources,
+                "timestamp": timestamp,
+                "backend": "semantic_scholar",
+                "model": "semanticscholar-graph-v1",
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "query": query,
+                "error": str(e),
+                "timestamp": timestamp,
+                "backend": "semantic_scholar",
+                "model": "semanticscholar-graph-v1",
+            }
 
-        Parallel Chat API is used by default. Perplexity sonar-pro-search
-        is used only for academic-specific queries (paper searches, DOI lookups).
-        """
-        backend = self._select_backend(query)
-        print(f"[Research] Backend: {backend} | Query: {query[:80]}...", file=sys.stderr)
+    def _openalex_lookup(self, query: str) -> Dict[str, Any]:
+        """Free academic search via OpenAlex Works API."""
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            resp = requests.get(
+                "https://api.openalex.org/works",
+                params={"search": query, "per-page": 10},
+                headers={"Accept": "application/json", "User-Agent": "ResearchAssistant/3.7"},
+                timeout=45,
+            )
+            resp.raise_for_status()
+            works = resp.json().get("results") or []
+            if not works:
+                raise RuntimeError("OpenAlex returned no works")
+            lines = [f"Found {len(works)} works from OpenAlex:\n"]
+            sources: List[Dict[str, Any]] = []
+            citations: List[Dict[str, str]] = []
+            for idx, work in enumerate(works, 1):
+                title = str(work.get("title") or "Untitled")
+                year = work.get("publication_year") or "n/a"
+                cited = work.get("cited_by_count")
+                doi_raw = str(work.get("doi") or "").strip()
+                doi = doi_raw.removeprefix("https://doi.org/").removeprefix("http://doi.org/")
+                loc = work.get("primary_location") or {}
+                venue = str(((loc.get("source") or {}).get("display_name")) or "").strip()
+                url = str(work.get("id") or doi_raw or "")
+                authors = ", ".join(
+                    (a.get("author") or {}).get("display_name", "")
+                    for a in (work.get("authorships") or [])[:5]
+                    if (a.get("author") or {}).get("display_name")
+                )
+                inv = work.get("abstract_inverted_index") or {}
+                abstract = ""
+                if isinstance(inv, dict) and inv:
+                    pairs = [(pos, token) for token, positions in inv.items() for pos in positions]
+                    pairs.sort(key=lambda item: item[0])
+                    abstract = " ".join(token for _, token in pairs[:120])
+                meta_parts = [f"Year: {year}"]
+                if venue:
+                    meta_parts.append(f"Venue: {venue}")
+                if cited is not None:
+                    meta_parts.append(f"Citations: {cited}")
+                if doi:
+                    meta_parts.append(f"DOI: {doi}")
+                    citations.append({"type": "doi", "doi": doi, "url": f"https://doi.org/{doi}"})
+                lines.append(f"### [{idx}] {title}")
+                if authors:
+                    lines.append(f"- Authors: {authors}")
+                lines.append(f"- {' | '.join(meta_parts)}")
+                if url:
+                    lines.append(f"- URL: {url}")
+                    sources.append({"type": "source", "title": title, "url": url, "date": str(year)})
+                if abstract:
+                    lines.append(f"- Abstract: {abstract[:600]}")
+                lines.append("")
+            return {
+                "success": True,
+                "query": query,
+                "response": "\n".join(lines).strip(),
+                "citations": citations,
+                "sources": sources,
+                "timestamp": timestamp,
+                "backend": "openalex",
+                "model": "openalex-works",
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "query": query,
+                "error": str(e),
+                "timestamp": timestamp,
+                "backend": "openalex",
+                "model": "openalex-works",
+            }
 
+    def _tavily_lookup(self, query: str) -> Dict[str, Any]:
+        """Web/literature search via Tavily Search API."""
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
+        if not tavily_key:
+            return {
+                "success": False,
+                "query": query,
+                "error": "TAVILY_API_KEY not set",
+                "timestamp": timestamp,
+                "backend": "tavily",
+                "model": "tavily-advanced",
+            }
+        try:
+            resp = requests.post(
+                "https://api.tavily.com/search",
+                json={
+                    "api_key": tavily_key,
+                    "query": query,
+                    "search_depth": "advanced",
+                    "include_answer": True,
+                    "max_results": 10,
+                },
+                timeout=60,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            lines: List[str] = []
+            answer = (payload.get("answer") or "").strip()
+            if answer:
+                lines.append(answer)
+            sources: List[Dict[str, Any]] = []
+            for idx, item in enumerate(payload.get("results") or [], 1):
+                url = str(item.get("url") or "")
+                title = str(item.get("title") or "Untitled")
+                snippet = str(item.get("content") or "").strip()
+                lines.append(f"### [{idx}] {title}\n- URL: {url}\n{snippet}")
+                if url:
+                    sources.append({"type": "source", "title": title, "url": url})
+            content = "\n\n".join(lines).strip()
+            if not content:
+                raise RuntimeError("Tavily returned empty results")
+            return {
+                "success": True,
+                "query": query,
+                "response": content,
+                "citations": self._extract_citations_from_text(content),
+                "sources": sources,
+                "timestamp": timestamp,
+                "backend": "tavily",
+                "model": "tavily-advanced",
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "query": query,
+                "error": str(e),
+                "timestamp": timestamp,
+                "backend": "tavily",
+                "model": "tavily-advanced",
+            }
+
+    def _run_backend(self, backend: str, query: str) -> Dict[str, Any]:
         if backend == "parallel":
             return self._parallel_lookup(query)
-        else:
+        if backend == "perplexity":
             return self._perplexity_lookup(query)
+        if backend == "semantic_scholar":
+            return self._semantic_scholar_lookup(query)
+        if backend == "openalex":
+            return self._openalex_lookup(query)
+        if backend == "tavily":
+            return self._tavily_lookup(query)
+        return {
+            "success": False,
+            "query": query,
+            "error": f"Unknown backend: {backend}",
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "backend": backend,
+            "model": backend,
+        }
+
+    def lookup(self, query: str) -> Dict[str, Any]:
+        """Perform a research lookup, routing to the best backend with automatic fallbacks."""
+        primary = self._select_backend(query)
+        print(f"[Research] Backend: {primary} | Query: {query[:80]}...", file=sys.stderr)
+        result = self._run_backend(primary, query)
+        if result.get("success") or self.force_backend:
+            return result
+
+        errors = [f"{primary}: {result.get('error', 'failed')}"]
+        prev_backend = primary
+        prev_error = result.get("error", "failed")
+        fallbacks = ["semantic_scholar", "openalex"]
+        if self.tavily_available:
+            fallbacks.append("tavily")
+        for fb in fallbacks:
+            if fb == primary:
+                continue
+            print(f"[Research] {prev_backend} failed ({prev_error}); falling back to {fb}...", file=sys.stderr)
+            fb_result = self._run_backend(fb, query)
+            if fb_result.get("success"):
+                return fb_result
+            prev_backend = fb
+            prev_error = fb_result.get("error", "failed")
+            errors.append(f"{fb}: {prev_error}")
+
+        result["error"] = "; ".join(errors)
+        return result
 
     def batch_lookup(self, queries: List[str], delay: float = 1.0) -> List[Dict[str, Any]]:
         """Perform multiple research lookups with delay between requests."""
@@ -496,18 +761,30 @@ Examples:
     parser.add_argument("query", nargs="?", help="Research query to look up")
     parser.add_argument("--batch", nargs="+", help="Run multiple queries")
     parser.add_argument(
-        "--force-backend",
-        choices=["parallel", "perplexity"],
-        help="Force a specific backend (default: auto-select)",
+        "--force-backend", "--backend",
+        dest="force_backend",
+        choices=["parallel", "perplexity", "semantic_scholar", "openalex", "tavily"],
+        help="Force a specific backend (default: auto-select with fallbacks)",
     )
     parser.add_argument("-o", "--output", help="Write output to file")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
+    parser.add_argument("--model-info", action="store_true", help="Print configured lookup backends and exit")
 
     args = parser.parse_args()
 
+    if args.model_info:
+        rl = ResearchLookup(force_backend=args.force_backend)
+        info = {
+            "parallel": rl.parallel_available,
+            "perplexity": rl.perplexity_available,
+            "semantic_scholar": rl.semantic_scholar_available,
+            "openalex": rl.openalex_available,
+            "tavily": rl.tavily_available,
+        }
+        print(json.dumps(info, indent=2, ensure_ascii=False))
+        return 0
+
     output_file = None
-    if args.output:
-        output_file = open(args.output, "w", encoding="utf-8")
 
     def write_output(text):
         if output_file:
@@ -515,20 +792,8 @@ Examples:
         else:
             print(text)
 
-    has_parallel = bool(os.getenv("PARALLEL_API_KEY"))
-    has_perplexity = bool(os.getenv("LLM_API_KEY"))
-    if not has_parallel and not has_perplexity:
-        print("Error: No API keys found. Set at least one:", file=sys.stderr)
-        print("  export PARALLEL_API_KEY='...'    (primary - Parallel Chat API)", file=sys.stderr)
-        print("  export LLM_API_KEY='...'         (fallback - Perplexity academic)", file=sys.stderr)
-        if output_file:
-            output_file.close()
-        return 1
-
     if not args.query and not args.batch:
         parser.print_help()
-        if output_file:
-            output_file.close()
         return 1
 
     try:
@@ -541,11 +806,18 @@ Examples:
             print(f"Researching: {args.query}", file=sys.stderr)
             results = [research.lookup(args.query)]
 
+        if not any(r.get("success") for r in results):
+            for i, result in enumerate(results):
+                print(f"Error in query {i+1}: {result.get('error', 'Unknown error')}", file=sys.stderr)
+            return 1
+
+        if args.output:
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            output_file = open(args.output, "w", encoding="utf-8")
+
         if args.json:
             write_output(json.dumps(results, indent=2, ensure_ascii=False, default=str))
-            if output_file:
-                output_file.close()
-            return 0
+            return 0 if all(r.get("success") for r in results) else 1
 
         for i, result in enumerate(results):
             if result["success"]:
@@ -581,17 +853,17 @@ Examples:
                 if result.get("usage"):
                     write_output(f"\nUsage: {result['usage']}")
             else:
-                write_output(f"\nError in query {i+1}: {result['error']}")
+                print(f"Error in query {i+1}: {result.get('error', 'Unknown error')}", file=sys.stderr)
 
-        if output_file:
-            output_file.close()
-        return 0
+        return 0 if all(r.get("success") for r in results) else 1
 
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    finally:
         if output_file:
             output_file.close()
-        return 1
 
 
 if __name__ == "__main__":

@@ -188,34 +188,59 @@ def get_workflow_registry() -> WorkflowRegistry:
     Definitions are immutable and cheap to construct; callers can copy or
     extend a registry in tests/plugins without mutating global state.
     """
+    _ledger_tools = (
+        "record_research_claim",
+        "record_research_evidence",
+        "record_research_item",
+        "record_research_decision",
+        "list_research_ledger",
+    )
     registry = WorkflowRegistry()
     registry.register_role(AgentRole(
         "planner", "研究规划 Agent", "你是严谨的科研规划专家。", model_tier="fast",
         max_total_tokens=20_000, max_turns=12,
-        tool_allowlist=("read_file", "glob_files", "grep_search", "write_file"),
+        tool_allowlist=("read_file", "glob_files", "grep_search", "write_file", *_ledger_tools),
     ))
     registry.register_role(AgentRole(
         "literature_researcher", "证据检索 Agent", "你是文献检索与证据核验专家。", model_tier="fast",
         max_total_tokens=35_000, max_turns=20,
-        tool_allowlist=("read_file", "glob_files", "grep_search", "verify_citations", "write_file"),
-        approval_tools=("verify_citations",),
+        tool_allowlist=(
+            "read_file", "glob_files", "grep_search", "browser",
+            "academic_search", "verify_citations", "write_file", *_ledger_tools,
+        ),
+        approval_tools=(),
     ))
     registry.register_role(AgentRole(
         "data_analyst", "数据分析 Agent", "你是可复现科研分析与图表专家。", model_tier="default",
         max_total_tokens=45_000, max_turns=25,
-        tool_allowlist=("read_file", "glob_files", "grep_search", "run_python", "write_file", "edit_file"),
+        tool_allowlist=(
+            "read_file", "glob_files", "grep_search", "run_python",
+            "write_file", "edit_file", "apply_patch", *_ledger_tools,
+        ),
         approval_tools=("run_python",),
     ))
     registry.register_role(AgentRole(
         "scientific_writer", "科研写作 Agent", "你是遵守引用和方法透明原则的科研写作者。", model_tier="strong",
         max_total_tokens=40_000, max_turns=20,
-        tool_allowlist=("read_file", "glob_files", "grep_search", "write_file", "edit_file"),
+        tool_allowlist=(
+            "read_file", "glob_files", "grep_search",
+            "write_file", "edit_file", "apply_patch", *_ledger_tools,
+        ),
     ))
     registry.register_role(AgentRole(
         "reviewer", "质量审阅 Agent", "你是严格的科研质量和同行评审专家。", model_tier="fast",
         max_total_tokens=25_000, max_turns=12,
-        tool_allowlist=("read_file", "glob_files", "grep_search", "verify_citations"),
-        approval_tools=("verify_citations",),
+        tool_allowlist=(
+            "read_file", "read_document", "glob_files", "grep_search",
+            "verify_citations", *_ledger_tools,
+        ),
+        approval_tools=(),
+    ))
+    registry.register_role(AgentRole(
+        "coordinator", "动态编排协调 Agent", "你是科研动态工作流编排专家，善于通过 run_workflow 调度多 Agent 并行与流水线执行。",
+        model_tier="default",
+        max_total_tokens=80_000, max_turns=25,
+        tool_allowlist=(),
     ))
     registry.register_workflow(WorkflowDefinition(
         id="paper",
@@ -223,6 +248,23 @@ def get_workflow_registry() -> WorkflowRegistry:
         description="规划 → 并行证据与图表 → 组装 → 质量门禁 → 定稿。",
         steps=_paper_steps(),
         specialized_executor="paper_pipeline",
+    ))
+    registry.register_workflow(WorkflowDefinition(
+        id="dynamic",
+        title="动态编排",
+        description="由协调 Agent 在运行时自主编写多 Agent 并发/流水线编排脚本完成研究任务。",
+        steps=(
+            WorkflowStep(
+                "coordinator",
+                "动态编排执行",
+                "coordinator",
+                prompt=(
+                    "分析研究任务并使用 run_workflow 工具编写 Python 动态编排脚本"
+                    "（利用 phase / agent / parallel / pipeline 原语组织并行检索、数据分析或分节撰写），"
+                    "最后汇总结果与产出文件路径。"
+                ),
+            ),
+        ),
     ))
     registry.register_workflow(WorkflowDefinition(
         id="research_sprint",
@@ -250,7 +292,16 @@ def get_workflow_registry() -> WorkflowRegistry:
 def resolve_role_model(default_model: str, model_tier: str) -> str:
     """Resolve optional fast/strong routing without breaking one-model setups."""
     tier = str(model_tier or "default").lower()
-    if tier not in {"fast", "strong"}:
-        return default_model
-    configured = os.environ.get(f"RA_MODEL_{tier.upper()}", "").strip()
-    return configured or default_model
+    if tier == "fast":
+        configured = (
+            os.environ.get("RA_FAST_MODEL", "").strip()
+            or os.environ.get("RA_MODEL_FAST", "").strip()
+        )
+        return configured or default_model
+    if tier == "strong":
+        configured = (
+            os.environ.get("RA_WRITING_MODEL", "").strip()
+            or os.environ.get("RA_MODEL_STRONG", "").strip()
+        )
+        return configured or default_model
+    return default_model

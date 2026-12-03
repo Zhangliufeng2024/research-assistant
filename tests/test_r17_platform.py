@@ -369,3 +369,131 @@ class TestPromoteApi:
         assert client.post(
             "/api/chat/sessions/20990101_000000_none_a1b2/promote", json={},
         ).status_code == 404
+
+
+class TestTaskBudgetAndStopEscalation:
+    def test_ws_merge_budget_limits_inherits_env(self, monkeypatch):
+        from research_assistant.web.ws import _merge_budget_limits
+
+        monkeypatch.setenv("RA_MAX_TOKENS", "10000000")
+        monkeypatch.setenv("RA_MAX_TURNS", "1000")
+        monkeypatch.setenv("RA_MAX_COST_USD", "500")
+        limits = _merge_budget_limits({"max_cost_usd": None, "max_wall_seconds": None})
+        assert limits.max_total_tokens == 10_000_000
+        assert limits.max_turns == 1000
+        assert limits.max_cost_usd == 500.0
+
+    @pytest.mark.asyncio
+    async def test_task_hub_stop_escalates_to_cancel_stuck_runner(self, tmp_path):
+        import asyncio
+
+        from research_assistant.runtime import BackgroundTaskHub
+
+        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+        proj = store.ensure_project(tmp_path)
+        hub = BackgroundTaskHub(store)
+
+        async def _stuck_runner(_handle):
+            yield {"type": "progress", "message": "started"}
+            await asyncio.sleep(30)
+
+        handle = hub.start(
+            project_id=proj["id"],
+            query="stuck task",
+            mode="pipeline",
+            runner_factory=_stuck_runner,
+        )
+        await asyncio.sleep(0.05)
+        assert hub.stop(handle.task_id, grace_seconds=0.15) is True
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(handle.task, timeout=3.0)
+        assert handle.status == "cancelled"
+        assert store.get_task(handle.task_id)["status"] == "cancelled"
+
+    def test_stage_prior_chat_sources_builds_index_and_grep_guidance(self, tmp_path):
+        from research_assistant.web.ws import _stage_prior_chat_sources
+
+        src_dir = tmp_path / "outputs" / "sess_a" / "sources"
+        src_dir.mkdir(parents=True)
+        (src_dir / "papers_ndt.md").write_text(
+            "# Structural Sealant NDT\nLine 2 findings\n", encoding="utf-8",
+        )
+        out_dir = tmp_path / "writing_outputs" / "run_a"
+        out_dir.mkdir(parents=True)
+
+        block = _stage_prior_chat_sources(tmp_path, str(out_dir), "sess_a")
+        index_file = out_dir / "sources" / "prior_chat" / "INDEX.md"
+        assert index_file.exists()
+        index_text = index_file.read_text(encoding="utf-8")
+        assert "papers_ndt.md" in index_text
+        assert "Structural Sealant NDT" in index_text
+        assert "INDEX.md" in block
+        assert "grep_search" in block
+
+    def test_stage_prior_chat_sources_migrated_and_legacy_fallback_and_mtime_limit(self, tmp_path):
+        import os
+
+        from research_assistant.pipeline.context_staging import stage_prior_chat_sources
+
+        # Migrated `.ra/outputs` exists for other sessions, while `sess_legacy` lives in `outputs/`.
+        (tmp_path / ".ra" / "outputs").mkdir(parents=True)
+        legacy_src = tmp_path / "outputs" / "sess_legacy" / "sources"
+        (legacy_src / "nested").mkdir(parents=True)
+        (legacy_src / "INDEX.md").write_text("# Old Index\n", encoding="utf-8")
+
+        for i in range(35):
+            target = legacy_src / ("nested" if i % 2 else "") / f"paper_{i:02d}.md"
+            target.write_text(f"# Paper {i}\n", encoding="utf-8")
+            os.utime(target, (1_700_000_000 + i, 1_700_000_000 + i))
+
+        out_dir = tmp_path / "writing_outputs" / "run_b"
+        out_dir.mkdir(parents=True)
+        block = stage_prior_chat_sources(tmp_path, out_dir, "sess_legacy")
+        assert "30 prior literature files" in block
+
+        index_text = (out_dir / "sources" / "prior_chat" / "INDEX.md").read_text(encoding="utf-8")
+        assert "paper_34.md" in index_text
+        assert "paper_05.md" in index_text
+        assert "paper_04.md" not in index_text
+        assert "Old Index" not in index_text
+
+    @pytest.mark.asyncio
+    async def test_task_hub_no_shadow_table_writes(self, tmp_path):
+        import sqlite3
+
+        from research_assistant.runtime import BackgroundTaskHub
+
+        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+        proj = store.ensure_project(tmp_path)
+        hub = BackgroundTaskHub(store)
+
+        async def _runner(_handle):
+            yield {"type": "progress", "stage": "plan", "message": "planning"}
+            yield {"type": "result", "status": "success"}
+
+        handle = hub.start(
+            project_id=proj["id"],
+            query="no shadow writes",
+            mode="pipeline",
+            runner_factory=_runner,
+            steps=[{"id": "plan", "title": "Plan"}],
+        )
+        assert handle.task is not None
+        await handle.task
+        task = store.get_task(handle.task_id)
+        assert task is not None
+        assert task["status"] == "complete"
+        assert "thread_id" not in (task.get("metadata") or {})
+        assert "turn_id" not in (task.get("metadata") or {})
+        assert "research_run_id" not in (task.get("metadata") or {})
+        assert len(store.read_events(handle.task_id)) >= 2
+
+        with sqlite3.connect(store.path) as conn:
+            for table in ("threads", "turns", "agent_items", "research_runs"):
+                count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                assert count == 0, f"expected 0 shadow rows in {table}, got {count}"
+            exec_edges = conn.execute(
+                "SELECT COUNT(*) FROM provenance_edges WHERE relation = 'executed_as'"
+            ).fetchone()[0]
+            assert exec_edges == 0
+

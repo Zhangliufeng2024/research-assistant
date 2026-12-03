@@ -91,6 +91,18 @@ class TestHookBus:
         await bus.emit(AgentEvent(EventKind.ERROR))
         assert not seen
 
+    @pytest.mark.asyncio
+    async def test_ask_does_not_short_circuit_before_deny(self):
+        """ask=True 不得跳过后续策略钩子的硬拒绝（deny 永远优先于 ask）。"""
+        bus = HookBus()
+        bus.on(EventKind.PRE_TOOL_USE, lambda e: HookVerdict(allowed=True, ask=True, reason="role ask"))
+        bus.on(EventKind.PRE_TOOL_USE, lambda e: HookVerdict(allowed=False, reason="dangerous"))
+        verdict = await bus.emit(
+            AgentEvent(EventKind.PRE_TOOL_USE, tool_name="run_python", payload={"arguments": {}})
+        )
+        assert not verdict.allowed
+        assert verdict.reason == "dangerous"
+
 
 # ---------------------------------------------------------------------------
 # BudgetGuard

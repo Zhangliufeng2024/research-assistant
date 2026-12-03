@@ -1,30 +1,107 @@
-/* 聚合组页内二级 tab 条（R15）：segmented pill 行。
- *
- * 由 GroupShell 在布局层按路由条件渲染，成员 view 文件零改动即共享本条。
- * NavLink 默认前缀语义正好覆盖成员页深链：/threads/:id 会点亮「研究线程」
- * tab；/tasks 与 /tasks/:id 同理——故无需 end 也无需手写匹配。
+/* 聚合组页内二级 tab 条（极简版）：主区只留 3~4 个核心 tab，
+ * 二线审计/专家视图收纳在右侧「更多」下拉菜单与 Ctrl+K 命令面板。
  */
-import { NavLink } from "react-router-dom";
-import type { GroupLayoutDef } from "./navModel";
+import { useEffect, useRef, useState } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useUiStore } from "@/stores/uiStore";
+import { isPathWithin, type GroupLayoutDef } from "./navModel";
 
 const itemCls = ({ isActive }: { isActive: boolean }) =>
-  `rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
+  `rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
     isActive
       ? "bg-accent-tint text-accent-hover dark:text-accent"
       : "text-ink-2 hover:bg-surface-2 hover:text-ink"
   }`;
 
 export function GroupTabs({ layout }: { layout: GroupLayoutDef }) {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(ev.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [moreOpen]);
+
+  const overflow = layout.overflowTabs ?? [];
+  const overflowActive = overflow.find((t) => isPathWithin(pathname, [t.to]));
+
   return (
     <nav
       aria-label="分组页内导航"
-      className="sticky top-12 z-10 flex shrink-0 items-center gap-1 border-b border-edge bg-canvas/95 px-4 py-2 backdrop-blur"
+      className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-1 border-b border-edge/80 bg-canvas/95 px-5 backdrop-blur"
     >
       {layout.tabs.map((tab) => (
-        <NavLink key={tab.to} to={tab.to} className={itemCls}>
+        <NavLink key={tab.to} to={tab.to} end={tab.end} className={itemCls}>
           {tab.label}
         </NavLink>
       ))}
+
+      {overflow.length > 0 && (
+        <div ref={menuRef} className="relative ml-1">
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreOpen}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+              overflowActive
+                ? "bg-accent-tint text-accent-hover dark:text-accent"
+                : "text-ink-3 hover:bg-surface-2 hover:text-ink"
+            }`}
+          >
+            <span>{overflowActive ? overflowActive.label : "更多"}</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+              strokeLinecap="round" strokeLinejoin="round" className="h-3 w-3" aria-hidden>
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          {moreOpen && (
+            <div className="absolute left-0 top-full z-30 mt-1.5 w-40 overflow-hidden rounded-xl border border-edge bg-surface p-1 shadow-card">
+              {overflow.map((tab) => {
+                const active = isPathWithin(pathname, [tab.to]);
+                return (
+                  <button
+                    key={tab.to}
+                    type="button"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      navigate(tab.to);
+                    }}
+                    className={`flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors ${
+                      active
+                        ? "bg-accent-tint font-medium text-accent-hover dark:text-accent"
+                        : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => setPaletteOpen(true)}
+        className="ml-auto hidden items-center gap-2 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] text-ink-3 transition-colors hover:border-accent/40 hover:text-ink sm:flex"
+      >
+        <span>搜索或跳转…</span>
+        <kbd className="rounded border border-edge px-1 py-px font-mono text-[11px]">Ctrl K</kbd>
+      </button>
     </nav>
   );
 }

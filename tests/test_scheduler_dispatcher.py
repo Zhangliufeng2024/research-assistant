@@ -111,7 +111,7 @@ def test_persisted_custom_workflow_gets_generic_dispatcher(tmp_path):
         store=store, hub=hub, cwd=tmp_path, project=project,
         source_store=None, default_model="test-model",
     )
-    builtin = {"single", "paper", "research_sprint", "data_analysis"}
+    builtin = {"single", *dispatcher_module.registry_ids(get_workflow_registry())}
     assert builtin.issubset(dispatchers.keys())
     assert "custom_flow" in dispatchers  # 自定义 id 可查得
     assert callable(dispatchers["custom_flow"])
@@ -130,3 +130,109 @@ def test_persisted_custom_workflow_gets_generic_dispatcher(tmp_path):
         source_store=None, default_model="test-model",
     )
     assert set(rebuilt) == builtin | {"custom_flow"}
+
+
+def test_cancelled_background_job_marks_cancelled_and_picks_fresh_instructions(tmp_path, monkeypatch):
+    captured_instructions: list[str] = []
+
+    async def fake_cancelled_paper(**kwargs):
+        captured_instructions.append(str(kwargs.get("project_instructions") or ""))
+        if kwargs.get("cancel_event") is not None:
+            kwargs["cancel_event"].set()
+        yield {"type": "progress", "stage": "cancelled", "message": "cancelled"}
+        yield {"type": "result", "status": "cancelled"}
+
+    monkeypatch.setattr(dispatcher_module, "generate_paper", fake_cancelled_paper)
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    store.update_project_instructions(project["id"], instructions="updated live instructions")
+    hub = BackgroundTaskHub(store)
+    _dispatchers, dispatch = build_scheduler_dispatcher(
+        store=store, hub=hub, cwd=tmp_path, project=project,
+        source_store=None, default_model="test-model",
+    )
+    store.enqueue_job(
+        project_id=project["id"], workflow_id="single",
+        payload={"query": "cancel test"},
+    )
+    claimed = store.claim_job(worker_id="test")
+    assert claimed
+    asyncio.run(dispatch(claimed))
+    row = store.list_jobs(project["id"])[0]
+    assert row["status"] == "cancelled"
+    assert captured_instructions == ["updated live instructions"]
+
+
+def test_scheduler_dispatcher_stages_prior_chat_sources(tmp_path, monkeypatch):
+    src_dir = tmp_path / ".ra" / "outputs" / "sess_promote" / "sources"
+    src_dir.mkdir(parents=True)
+    (src_dir / "lit_review.md").write_text("# Wind Load Synthesis\nKey finding\n", encoding="utf-8")
+
+    captured: dict[str, object] = {}
+
+    async def fake_generate_paper(**kwargs):
+        captured.update(kwargs)
+        yield {"type": "progress", "stage": "initialization", "message": "ok"}
+        yield {"type": "result", "status": "success", "output_dir": kwargs.get("output_dir")}
+
+    monkeypatch.setattr(dispatcher_module, "generate_paper", fake_generate_paper)
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    hub = BackgroundTaskHub(store)
+    _dispatchers, dispatch = build_scheduler_dispatcher(
+        store=store, hub=hub, cwd=tmp_path, project=project,
+        source_store=None, default_model="test-model",
+    )
+    job = store.enqueue_job(
+        project_id=project["id"],
+        workflow_id="paper",
+        payload={"query": "Promote idea", "source_session_id": "sess_promote"},
+    )
+    claimed = store.claim_job(worker_id="test")
+    assert claimed and claimed["id"] == job["id"]
+
+    asyncio.run(dispatch(claimed))
+    out_dir = tmp_path / str(captured["output_dir"])
+    index_file = out_dir / "sources" / "prior_chat" / "INDEX.md"
+    assert index_file.is_file()
+    assert "lit_review.md" in index_file.read_text(encoding="utf-8")
+    assert "sources/prior_chat/INDEX.md" in str(captured.get("retrieval_block") or "")
+
+
+def test_scheduler_dispatcher_inherits_env_budget_and_allows_payload_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("RA_MAX_COST_USD", "12.5")
+    monkeypatch.setenv("RA_MAX_TOKENS", "50000")
+    monkeypatch.setenv("RA_MAX_TURNS", "30")
+    monkeypatch.setenv("RA_MAX_WALL_SECONDS", "600")
+
+    captured: dict[str, object] = {}
+
+    async def fake_generate_paper(**kwargs):
+        captured.update(kwargs)
+        yield {"type": "progress", "stage": "initialization", "message": "ok"}
+        yield {"type": "result", "status": "success", "output_dir": kwargs.get("output_dir")}
+
+    monkeypatch.setattr(dispatcher_module, "generate_paper", fake_generate_paper)
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    hub = BackgroundTaskHub(store)
+    _dispatchers, dispatch = build_scheduler_dispatcher(
+        store=store, hub=hub, cwd=tmp_path, project=project,
+        source_store=None, default_model="test-model",
+    )
+    job = store.enqueue_job(
+        project_id=project["id"],
+        workflow_id="single",
+        payload={"query": "budget baseline", "max_cost_usd": 3.5},
+    )
+    claimed = store.claim_job(worker_id="test")
+    assert claimed and claimed["id"] == job["id"]
+
+    asyncio.run(dispatch(claimed))
+    limits = captured["budget_limits"]
+    assert limits.max_cost_usd == 3.5
+    assert limits.max_total_tokens == 50000
+    assert limits.max_turns == 30
+    assert limits.max_wall_seconds == 600.0
+
+

@@ -67,6 +67,41 @@ describe("parseCommand.plan/help", () => {
   });
 });
 
+describe("parseCommand.rerun", () => {
+  it("解析阶段、子项与反馈且无 error", () => {
+    const r = parseCommand("/rerun research_figures:fig02 加粗线条");
+    expect(r.kind).toBe("rerun");
+    expect(r.name).toBe("rerun");
+    expect(r.error).toBeUndefined();
+    expect(r.args).toEqual({
+      stage: "research_figures:fig02",
+      feedback: "加粗线条",
+    });
+  });
+
+  it("支持多词反馈与仅阶段参数", () => {
+    const multi = parseCommand("/rerun draft 精简引言 并补充对比表格");
+    expect(multi.kind).toBe("rerun");
+    expect(multi.error).toBeUndefined();
+    expect(multi.args).toEqual({
+      stage: "draft",
+      feedback: "精简引言 并补充对比表格",
+    });
+
+    const stageOnly = parseCommand("/rerun gates");
+    expect(stageOnly.kind).toBe("rerun");
+    expect(stageOnly.error).toBeUndefined();
+    expect(stageOnly.args).toEqual({ stage: "gates" });
+  });
+
+  it("未带参数时返回空 args 且放行给下游提示", () => {
+    const empty = parseCommand("/rerun");
+    expect(empty.kind).toBe("rerun");
+    expect(empty.error).toBeUndefined();
+    expect(empty.args).toEqual({});
+  });
+});
+
 describe("parseCommand.unknown", () => {
   it("未知命令带 error 且透传 name", () => {
     const r = parseCommand("/xyz foo=1");

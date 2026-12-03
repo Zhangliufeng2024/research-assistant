@@ -9,10 +9,13 @@ import time
 from pathlib import Path
 
 if sys.platform == "win32":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    for _stream in (sys.stdout, sys.stderr):
+        _reconfigure = getattr(_stream, "reconfigure", None)
+        if callable(_reconfigure):
+            _reconfigure(encoding="utf-8", errors="replace")
 
 from .agent import RunConfig, run_agent
+from .api import generate_paper
 from .config import (
     build_llm_client,
     generate_session_dir_name,
@@ -31,7 +34,6 @@ from .core import (
 from .display import format_status_line, format_tool_result_tag, format_tool_start
 from .mcp_client import McpServerConnection, connect_mcp_servers, parse_servers_config
 from .models import TokenUsage
-from .orchestrator import run_orchestrated_generation
 from .retry import (
     ContextLimitError,
     HeartbeatTimeoutError,
@@ -75,6 +77,8 @@ async def main(track_token_usage: bool = False) -> TokenUsage | None:
         sys.exit(1)
 
     package_dir = Path(__file__).parent.absolute()
+    if not (package_dir / ".claude").exists():
+        package_dir = package_dir.parent
     setup_claude_skills(package_dir, cwd)
     output_folder = ensure_output_folder(cwd)
 
@@ -244,6 +248,7 @@ MID-EXECUTION STEERING:
             await llm_client.close()
             for conn in mcp_connections:
                 await conn.close()
+            await tool_registry.close()
 
     async def _run_multi_agent_query(prompt: str) -> None:
         nonlocal current_paper_path
@@ -254,11 +259,15 @@ MID-EXECUTION STEERING:
         else:
             paper_output_dir = Path(current_paper_path)
 
-        async for update in run_orchestrated_generation(
+        use_pipeline = os.environ.get("RA_PIPELINE", "true").lower() in ("true", "1", "yes")
+        async for update in generate_paper(
             query=prompt,
+            output_dir=str(paper_output_dir),
             model=model,
-            work_dir=cwd,
-            output_dir=paper_output_dir,
+            cwd=str(cwd),
+            auto_continue=auto_continue,
+            multi_agent=True,
+            use_pipeline=use_pipeline,
         ):
             if isinstance(update, dict):
                 if update.get("type") == "text":

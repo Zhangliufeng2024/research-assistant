@@ -3,11 +3,18 @@
  * 旧前端 protocol.js 的忠实移植；与 docs/protocol.md「生成协议 (/ws/generate)」
  * 及 web/ws.py 对齐。时间轴阶段与 pipeline 状态机一一映射。
  */
+import { reduceDynamicWorkflow } from "./dynamicWorkflow";
 import type {
   ActivityEntry,
   ActivityKind,
   ApprovalInfo,
+  PaperDetail,
+  PipelineStageKey,
+  RunEventRecord,
   ServerFrame,
+  StageNodeInfo,
+  StageStatus,
+  StageSubTarget,
   TaskState,
   TimelineStatus,
 } from "./types";
@@ -29,9 +36,14 @@ export const TL_STAGES = [
 /** progress.stage → 时间轴下标；undefined = 不改变。 */
 const PROGRESS_IDX: Record<string, number> = {
   planning: 0,
+  plan: 0,
   research: 1,
+  research_figures: 1,
   writing: 3,
+  assemble: 3,
+  gates: 4,
   compilation: 6,
+  finalize: 6,
 };
 
 export function emptyTask(): TaskState {
@@ -51,6 +63,7 @@ export function emptyTask(): TaskState {
     result: null,
     error: null,
     lastStage: "",
+    dynamicWorkflow: null,
   };
 }
 
@@ -104,7 +117,21 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
   switch (msg.type) {
     case "connected": {
       const t = clone(prev);
-      t.phase = "running";
+      const status = typeof msg.status === "string" ? msg.status : "";
+      if (msg.observing && status) {
+        if (status === "complete") {
+          t.phase = "done";
+          t.timeline = completeTimeline(t.timeline);
+        } else if (status === "failed" || status === "interrupted") {
+          t.phase = "failed";
+        } else if (status === "cancelled") {
+          t.phase = "cancelled";
+        } else {
+          t.phase = "running";
+        }
+      } else {
+        t.phase = "running";
+      }
       t.taskId = msg.task_id || t.taskId;
       t.startedAt = t.startedAt || Date.now();
       return t;
@@ -162,6 +189,20 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       return t;
     }
 
+    case "workflow_event": {
+      const ev = msg.event;
+      if (!ev || typeof ev !== "object") return prev;
+      const t = clone(prev);
+      t.dynamicWorkflow = reduceDynamicWorkflow(t.dynamicWorkflow, ev);
+      if (ev.type === "phase" && typeof ev.phase === "string" && ev.phase) {
+        const statusLabel = ev.status === "done" ? "完成阶段" : ev.status === "failed" ? "阶段失败" : "进入阶段";
+        t.activity = addActivity(t, ev.status === "failed" ? "err" : "info", `${statusLabel}：${ev.phase}`);
+      } else if (ev.type === "agent_status" && ev.status === "failed") {
+        t.activity = addActivity(t, "err", `子 Agent ${ev.agent_id || ""} 失败：${ev.error || ""}`);
+      }
+      return t;
+    }
+
     case "usage":
       if (!msg.budget) return prev;
       {
@@ -197,7 +238,10 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       t.result = msg;
       if (msg.status === "failed") {
         t.phase = "failed";
-        const errText = (msg.errors || []).join("\n") || "文档生成失败";
+        const errText =
+          (msg.errors || []).join("\n") ||
+          (typeof msg.error === "string" ? msg.error : "") ||
+          "文档生成失败";
         t.error = errText;
         t.activity = addActivity(t, "err", errText);
       } else {
@@ -264,3 +308,245 @@ export const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
 export const ACTIONABLE_STATUSES: ReadonlySet<string> = new Set([
   "awaiting_approval",
 ]);
+
+/* ---------- 5 阶段交互流水线模型（Phase 5） ---------- */
+
+export const PIPELINE_STAGES: readonly {
+  key: PipelineStageKey;
+  label: string;
+  description: string;
+}[] = [
+  { key: "plan", label: "规划", description: "拆分论文结构、实验与图表计划" },
+  { key: "research_figures", label: "调研与制图", description: "并行章节调研与科学图表生成" },
+  { key: "assemble", label: "组装", description: "整合成稿并编排公式与交叉引用" },
+  { key: "gates", label: "门控", description: "引文核验、质量检查与自动修订" },
+  { key: "finalize", label: "定稿", description: "输出最终论文文档与可下载归档" },
+] as const;
+
+export const STAGE_LABEL: Record<PipelineStageKey, string> = {
+  plan: "规划",
+  research_figures: "调研与制图",
+  assemble: "组装",
+  gates: "门控",
+  finalize: "定稿",
+};
+
+function normalizeStageStatus(raw: string | undefined | null): StageStatus {
+  const s = String(raw || "").toLowerCase();
+  if (s === "done" || s === "complete") return "done";
+  if (s === "running" || s === "active") return "running";
+  if (s === "failed" || s === "error") return "failed";
+  if (s === "skipped") return "skipped";
+  if (s === "partial") return "partial";
+  if (s === "cancelled") return "cancelled";
+  return "pending";
+}
+
+function tlStatusPair(a: TimelineStatus | undefined, b: TimelineStatus | undefined): StageStatus {
+  if (a === "active" || b === "active") return "running";
+  if (a === "done" && b === "done") return "done";
+  if (a === "done" || b === "done") return "partial";
+  return "pending";
+}
+
+function tlStatusOne(a: TimelineStatus | undefined): StageStatus {
+  if (a === "active") return "running";
+  if (a === "done") return "done";
+  return "pending";
+}
+
+/** 计算从某阶段重跑时「保留上游 / 重跑下游」分区。 */
+export function getRerunStagePartition(
+  startFromStage: PipelineStageKey,
+  rerunTargets?: string[] | null,
+): {
+  preserved: PipelineStageKey[];
+  rerun: PipelineStageKey[];
+  targetedPartial: boolean;
+} {
+  const idx = PIPELINE_STAGES.findIndex((s) => s.key === startFromStage);
+  const split = idx >= 0 ? idx : 0;
+  return {
+    preserved: PIPELINE_STAGES.slice(0, split).map((s) => s.key),
+    rerun: PIPELINE_STAGES.slice(split).map((s) => s.key),
+    targetedPartial: startFromStage === "research_figures" && Boolean(rerunTargets && rerunTargets.length > 0),
+  };
+}
+
+export interface DeriveStagesInput {
+  liveTask?: TaskState | null;
+  runStages?: Record<string, string> | null;
+  runStatus?: string | null;
+  events?: RunEventRecord[] | null;
+  paperDetail?: PaperDetail | null;
+  planSections?: string[] | null;
+  planFigures?: Array<{ name: string; filename?: string }> | null;
+}
+
+/** 融合实时 TaskState、run.json stages、events.jsonl 与 paper 产出，生成 5 阶段展示数据。 */
+export function derivePipelineStages(input: DeriveStagesInput): StageNodeInfo[] {
+  const { liveTask, runStages, runStatus, events, paperDetail, planSections, planFigures } = input;
+  const metrics = new Map<PipelineStageKey, { elapsed: number; tokens: number }>();
+  const subMap = new Map<string, StageSubTarget>();
+
+  for (const st of PIPELINE_STAGES) {
+    metrics.set(st.key, { elapsed: 0, tokens: 0 });
+  }
+
+  // 1) 从 plan.json 提取期望的章节与图表子目标
+  for (const sec of planSections ?? []) {
+    const clean = sec.trim();
+    if (!clean) continue;
+    const target = clean.startsWith("research_") ? clean : `research_${clean}`;
+    subMap.set(target, {
+      target,
+      kind: "section",
+      label: clean.replace(/^research_/, ""),
+      status: "pending",
+    });
+  }
+  for (const fg of planFigures ?? []) {
+    const rawName = (fg.filename || fg.name || "").trim();
+    if (!rawName) continue;
+    const target = rawName.startsWith("figure_") ? rawName : `figure_${rawName}`;
+    subMap.set(target, {
+      target,
+      kind: "figure",
+      label: fg.name || rawName,
+      status: "pending",
+    });
+  }
+
+  // 2) 从 events.jsonl 累加阶段耗时/tokens 及子目标完成状态
+  for (const ev of events ?? []) {
+    const kind = String(ev.kind || "");
+    const data = ev.data || {};
+    const dur = typeof data.duration_seconds === "number" ? data.duration_seconds : 0;
+    const tok = typeof data.tokens === "number" ? data.tokens : 0;
+
+    if (kind === "stage_plan") {
+      const m = metrics.get("plan")!;
+      m.elapsed += dur;
+      m.tokens += tok;
+    } else if (kind.startsWith("stage_research_")) {
+      const m = metrics.get("research_figures")!;
+      m.elapsed += dur;
+      m.tokens += tok;
+      const name = kind.slice("stage_research_".length);
+      const target = `research_${name}`;
+      const existing = subMap.get(target);
+      subMap.set(target, {
+        target,
+        kind: "section",
+        label: existing?.label || name,
+        status: data.stop_reason === "error" ? "failed" : "done",
+        elapsedSeconds: (existing?.elapsedSeconds ?? 0) + dur,
+        tokens: (existing?.tokens ?? 0) + tok,
+      });
+    } else if (kind.startsWith("stage_figure_")) {
+      const m = metrics.get("research_figures")!;
+      m.elapsed += dur;
+      m.tokens += tok;
+      const name = kind.slice("stage_figure_".length);
+      const existingKey = Array.from(subMap.keys()).find(
+        (k) => k === `figure_${name}` || subMap.get(k)?.label === name,
+      );
+      const key = existingKey || `figure_${name}`;
+      const existing = subMap.get(key);
+      subMap.set(key, {
+        target: key,
+        kind: "figure",
+        label: existing?.label || name,
+        status: data.stop_reason === "error" ? "failed" : "done",
+        elapsedSeconds: (existing?.elapsedSeconds ?? 0) + dur,
+        tokens: (existing?.tokens ?? 0) + tok,
+      });
+    } else if (kind === "stage_assemble") {
+      const m = metrics.get("assemble")!;
+      m.elapsed += dur;
+      m.tokens += tok;
+    } else if (kind === "stage_review" || kind.startsWith("stage_revision_")) {
+      const m = metrics.get("gates")!;
+      m.elapsed += dur;
+      m.tokens += tok;
+    } else if (kind === "stage_finalize") {
+      const m = metrics.get("finalize")!;
+      m.elapsed += dur;
+      m.tokens += tok;
+    }
+  }
+
+  // 3) 若 paperDetail.files.figures 存在而 plan/events 中尚未登记，补充图表 chip
+  for (const figPath of paperDetail?.files?.figures ?? []) {
+    const fileName = figPath.split(/[\\/]/).pop() || figPath;
+    const stem = fileName.replace(/\.[^.]+$/, "");
+    const hit = Array.from(subMap.values()).find(
+      (s) =>
+        s.kind === "figure" &&
+        (s.target === `figure_${fileName}` || s.target === `figure_${stem}` || s.label === stem),
+    );
+    if (hit) {
+      if (hit.status === "pending") hit.status = "done";
+    } else {
+      subMap.set(`figure_${fileName}`, {
+        target: `figure_${fileName}`,
+        kind: "figure",
+        label: fileName,
+        status: "done",
+      });
+    }
+  }
+
+  // 4) 各阶段状态：优先结合 liveTask（若处于运行/刚完成），再回退 runStages / paperDetail
+  const liveTl = liveTask && liveTask.phase !== "idle" ? liveTask.timeline : null;
+  const fromRun = (key: PipelineStageKey): StageStatus => {
+    if (runStages && key in runStages) return normalizeStageStatus(runStages[key]);
+    if (key === "research_figures" && runStages) {
+      const r = runStages.research ? normalizeStageStatus(runStages.research) : null;
+      const f = runStages.figures ? normalizeStageStatus(runStages.figures) : null;
+      if (r === "running" || f === "running") return "running";
+      if (r === "done" && f === "done") return "done";
+      if (r || f) return r || f || "pending";
+    }
+    if (runStatus === "complete") return "done";
+    if (paperDetail?.status === "success") return "done";
+    return "pending";
+  };
+
+  const statusFor = (key: PipelineStageKey): StageStatus => {
+    const rs = fromRun(key);
+    if (!liveTl) return rs;
+    const tlSt: StageStatus =
+      key === "plan"
+        ? tlStatusOne(liveTl[0])
+        : key === "research_figures"
+          ? tlStatusPair(liveTl[1], liveTl[2])
+          : key === "assemble"
+            ? tlStatusOne(liveTl[3])
+            : key === "gates"
+              ? tlStatusPair(liveTl[4], liveTl[5])
+              : tlStatusOne(liveTl[6]);
+    if (liveTask?.phase === "failed" || liveTask?.phase === "error") {
+      if (tlSt === "running") return "failed";
+    }
+    if (liveTask?.phase === "cancelled" && tlSt === "running") {
+      return "cancelled";
+    }
+    // 实时 running / done 优先；若仅从历史 runStages 已知 skipped/failed/partial 则保留
+    if (tlSt !== "pending") return tlSt;
+    return rs;
+  };
+
+  return PIPELINE_STAGES.map((stage) => {
+    const m = metrics.get(stage.key)!;
+    return {
+      key: stage.key,
+      label: stage.label,
+      description: stage.description,
+      status: statusFor(stage.key),
+      elapsedSeconds: m.elapsed > 0 ? m.elapsed : undefined,
+      tokens: m.tokens > 0 ? m.tokens : undefined,
+      subTargets: stage.key === "research_figures" ? Array.from(subMap.values()) : undefined,
+    };
+  });
+}

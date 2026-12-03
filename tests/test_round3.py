@@ -267,6 +267,87 @@ class TestRepeatGuard:
         for i in range(10):
             assert await call(i) is None       # never identical twice
 
+    @pytest.mark.asyncio
+    async def test_alternating_read_file_same_target_triggers_guard(self):
+        guard = RepeatToolCallGuard(limit=3)
+        read_args = {"file_path": "batch1.md", "offset": 0, "limit": 2000}
+
+        verdicts = []
+        for i in range(4):
+            # Interleave a different tool call so consecutive-identical count resets.
+            v_bash = await guard(AgentEvent(
+                EventKind.PRE_TOOL_USE, tool_name="bash",
+                payload={"arguments": {"command": f"echo slice_{i}"}},
+            ))
+            assert v_bash is None
+            v_read = await guard(AgentEvent(
+                EventKind.PRE_TOOL_USE, tool_name="read_file",
+                payload={"arguments": dict(read_args)},
+            ))
+            verdicts.append(v_read)
+
+        assert all(v is None for v in verdicts[:3])
+        assert verdicts[3] is not None and not verdicts[3].allowed
+        assert "read_file" in verdicts[3].reason
+
+        # Advancing offset resets the loop detector for the new slice.
+        v_next = await guard(AgentEvent(
+            EventKind.PRE_TOOL_USE, tool_name="read_file",
+            payload={"arguments": {"file_path": "batch1.md", "offset": 100, "limit": 200}},
+        ))
+        assert v_next is None
+
+    @pytest.mark.asyncio
+    async def test_output_renamed_bash_repeat_triggers_guard(self):
+        guard = RepeatToolCallGuard(limit=3)
+
+        async def run_bash(cmd: str):
+            return await guard(AgentEvent(
+                EventKind.PRE_TOOL_USE, tool_name="bash",
+                payload={"arguments": {"command": cmd}},
+            ))
+
+        # 3 distinct queries with changing -o targets are allowed.
+        for idx in range(1, 4):
+            assert await run_bash(f'python parallel_web.py search "query {idx}" -o sources\\r{idx}.md') is None
+
+        # Repeating the exact same query in an interleaved 3-step cycle with incrementing -o is blocked on repeat #3.
+        v_first = await run_bash('python parallel_web.py search "curtain wall inspection review" -o sources\\s1.md')
+        assert v_first is None
+        assert await run_bash('python parallel_web.py search "other query" -o sources\\other1.md') is None
+
+        v_second = await run_bash('python parallel_web.py search "curtain wall inspection review" -o sources\\s2.md')
+        assert v_second is None
+        assert await guard(AgentEvent(
+            EventKind.PRE_TOOL_USE, tool_name="run_python",
+            payload={"arguments": {"code": "print('read s2')"}},
+        )) is None
+
+        v_third = await run_bash('python parallel_web.py search "curtain wall inspection review" -o sources\\s3.md')
+        assert v_third is not None and not v_third.allowed
+        assert "only the output path changed" in v_third.reason
+
+    @pytest.mark.asyncio
+    async def test_search_call_budget_blocks_excessive_searches(self):
+        guard = RepeatToolCallGuard(limit=3, max_search_calls=3)
+
+        async def run_bash(cmd: str):
+            return await guard(AgentEvent(
+                EventKind.PRE_TOOL_USE, tool_name="bash",
+                payload={"arguments": {"command": cmd}},
+            ))
+
+        # --help and --model-info do not count toward search quota.
+        assert await run_bash("python research_lookup.py --help") is None
+        assert await run_bash("python research_lookup.py --model-info") is None
+
+        for i in range(1, 4):
+            assert await run_bash(f'python research_lookup.py "topic {i}" -o p{i}.md') is None
+
+        v_over = await run_bash('python research_lookup.py "topic 4" -o p4.md')
+        assert v_over is not None and not v_over.allowed
+        assert "search limit reached" in v_over.reason
+
 
 @pytest.mark.asyncio
 async def test_guard_blocks_inside_agent_loop(tmp_path):

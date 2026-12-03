@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -12,10 +13,13 @@ from ..api import generate_paper
 from ..config import resolve_model
 from ..core import safe_resolve
 from ..kernel.budget import BudgetLimits
+from ..pipeline.context_staging import stage_prior_chat_sources
 from ..runtime.approval_push import push_platform_approval
 from ..runtime.output_alloc import allocate_output_dir as _allocate_output_dir
+from ..runtime.stage_rerun import parse_rerun_options, validate_task_output_dir
 from ..workflows import get_workflow_registry
 from ..workflows.runner import run_registered_workflow
+from .chat_state import _valid_session_id
 
 router = APIRouter()
 MAX_QUERY_LENGTH = 10_000
@@ -52,24 +56,82 @@ def _read_resume_query(run_dir: Path) -> str:
     return str(state.get("query") or "").strip() if isinstance(state, dict) else ""
 
 
+def _merge_budget_limits(msg: dict[str, Any]) -> BudgetLimits:
+    """Merge per-request budget overrides onto RA_MAX_* / settings defaults."""
+    env_limits = BudgetLimits.from_env()
+    return BudgetLimits(
+        max_cost_usd=msg.get("max_cost_usd") or env_limits.max_cost_usd,
+        max_total_tokens=msg.get("max_total_tokens") or env_limits.max_total_tokens,
+        max_turns=msg.get("max_turns") or env_limits.max_turns,
+        max_wall_seconds=msg.get("max_wall_seconds") or env_limits.max_wall_seconds,
+    )
+
+
+def _stage_prior_chat_sources(
+    cwd: Path,
+    output_dir: str,
+    source_session_id: str | None,
+) -> str:
+    """Delegate prior chat literature staging to the shared pipeline helper."""
+    return stage_prior_chat_sources(cwd, output_dir, source_session_id)
+
+
 def _validate_task_output_dir(cwd: Path, value: object) -> Path | None:
     """Validate a persisted artifact root before resuming a durable task."""
-    if not value:
-        return None
-    path = Path(str(value)).resolve()
-    try:
-        safe_resolve(path, cwd)
-    except ValueError as exc:
-        raise ValueError("任务产物目录不在当前工作区内，无法续跑") from exc
-    if not path.is_dir():
-        raise ValueError("任务产物目录不存在，无法续跑")
-    return path
+    return validate_task_output_dir(cwd, value)
+
+
+def _resolve_task_for_resume(
+    websocket: WebSocket,
+    task_id: str,
+    *,
+    allow_complete: bool,
+) -> tuple[str, Path | None, bool, str]:
+    """Load and validate an existing platform task for resume or stage rerun."""
+    task_record = websocket.app.state.platform_store.get_task(task_id)
+    if (
+        task_record is None
+        or task_record.get("project_id") != websocket.app.state.project["id"]
+    ):
+        raise ValueError("任务不存在")
+    allowed_statuses = (
+        {"complete", "interrupted", "failed", "cancelled"}
+        if allow_complete
+        else {"interrupted", "failed", "cancelled"}
+    )
+    if task_record.get("status") not in allowed_statuses:
+        raise ValueError(
+            "任务仍在运行或状态不支持续跑/重跑"
+            if allow_complete
+            else "只有中断、失败或取消的任务可以续跑"
+        )
+    cwd = Path(getattr(websocket.app.state, "cwd", Path.cwd()))
+    output_path = _validate_task_output_dir(cwd, task_record.get("output_dir"))
+    query = str(task_record.get("query") or "").strip()
+    if not query and output_path is not None:
+        query = _read_resume_query(output_path)
+    if not query:
+        raise ValueError("任务缺少 query，无法续跑")
+    multi_agent = task_record.get("mode") != "single"
+    metadata = task_record.get("metadata") or {}
+    workflow_id = str(
+        metadata.get("workflow_id")
+        or ("paper" if task_record.get("mode") == "pipeline" else "single")
+    )
+    return query, output_path, multi_agent, workflow_id
 
 
 def _parse_start(websocket: WebSocket, msg: dict) -> dict:
     resume_name = str(msg.get("resume_run") or "").strip()
+    resume_task_id = str(msg.get("resume_task_id") or "").strip()
+    start_from_stage, rerun_targets, stage_instructions = parse_rerun_options(msg)
+    if resume_name and resume_task_id:
+        raise ValueError("resume_run 和 resume_task_id 不能同时指定")
+
     output_dir: str | None = None
+    resumed_from: str | None = None
     multi_agent = bool(msg.get("multi_agent", False))
+    workflow_id: str | None = None
     if resume_name:
         run_dir, error = _validate_resume_dir(
             getattr(websocket.app.state, "output_folder", None), resume_name,
@@ -81,15 +143,44 @@ def _parse_start(websocket: WebSocket, msg: dict) -> dict:
             raise ValueError(f"无法续跑: {resume_name} 的 run.json 缺少 query")
         output_dir = str(run_dir)
         multi_agent = True
+    elif resume_task_id:
+        task_query, output_path, task_multi, task_wf = _resolve_task_for_resume(
+            websocket,
+            resume_task_id,
+            allow_complete=bool(start_from_stage),
+        )
+        override_query = str(msg.get("query") or "").strip()
+        if override_query and len(override_query) > MAX_QUERY_LENGTH:
+            raise ValueError(f"query 过长（最大 {MAX_QUERY_LENGTH} 字符）")
+        query = override_query or task_query
+        output_dir = str(output_path) if output_path is not None else None
+        resume_name = output_path.name if output_path is not None else ""
+        resumed_from = resume_task_id
+        multi_agent = True if start_from_stage else task_multi
+        workflow_id = "paper" if start_from_stage else task_wf
     else:
         query = str(msg.get("query") or "").strip()
         if not query:
             raise ValueError("query 不能为空")
         if len(query) > MAX_QUERY_LENGTH:
             raise ValueError(f"query 过长（最大 {MAX_QUERY_LENGTH} 字符）")
+        if start_from_stage:
+            multi_agent = True
+
+    if workflow_id is None:
+        workflow_id = str(msg.get("workflow_id") or ("paper" if multi_agent else "single"))
+    if workflow_id not in {"", "single"}:
+        multi_agent = True
     return {
-        "query": query, "resume_name": resume_name,
-        "output_dir": output_dir, "multi_agent": multi_agent,
+        "query": query,
+        "resume_name": resume_name,
+        "resumed_from": resumed_from,
+        "output_dir": output_dir,
+        "multi_agent": multi_agent,
+        "workflow_id": workflow_id,
+        "start_from_stage": start_from_stage,
+        "rerun_targets": rerun_targets,
+        "stage_instructions": stage_instructions,
     }
 
 
@@ -124,6 +215,19 @@ async def ws_generate(websocket: WebSocket):
             ):
                 raise ValueError("任务不存在")
             event_queue = hub.subscribe(task_id, after=int(msg.get("after") or 0))
+            if (
+                event_queue is not None
+                and task_record.get("status") in {"complete", "failed", "cancelled", "interrupted"}
+                and hub.live_task(task_id) is None
+            ):
+                queued = list(getattr(event_queue, "_queue", ()))
+                if not any(isinstance(ev, dict) and ev.get("type") == "done" for ev in queued):
+                    if not event_queue.full():
+                        event_queue.put_nowait({
+                            "type": "done",
+                            "status": task_record.get("status"),
+                            "task_id": task_id,
+                        })
             await websocket.send_json({
                 "type": "connected", "task_id": task_id, "observing": True,
                 "background": True, "status": task_record.get("status"),
@@ -133,72 +237,105 @@ async def ws_generate(websocket: WebSocket):
             registry = get_workflow_registry()
             if action == "resume_task":
                 resumed_from = str(msg.get("task_id") or "").strip()
-                task_record = websocket.app.state.platform_store.get_task(resumed_from)
-                if (
-                    task_record is None
-                    or task_record.get("project_id") != websocket.app.state.project["id"]
-                ):
-                    raise ValueError("任务不存在")
-                if task_record.get("status") not in {
-                    "interrupted", "failed", "cancelled"
-                }:
-                    raise ValueError("只有中断、失败或取消的任务可以续跑")
-                query = str(task_record.get("query") or "").strip()
-                if not query:
-                    raise ValueError("任务缺少 query，无法续跑")
-                output_path = _validate_task_output_dir(
-                    Path(websocket.app.state.cwd), task_record.get("output_dir")
+                start_from_stage, rerun_targets, stage_instructions = parse_rerun_options(msg)
+                query, output_path, multi_agent, workflow_id = _resolve_task_for_resume(
+                    websocket,
+                    resumed_from,
+                    allow_complete=bool(start_from_stage),
                 )
+                if start_from_stage:
+                    multi_agent = True
+                    workflow_id = "paper"
                 output_dir = str(output_path) if output_path is not None else None
                 resume_name = output_path.name if output_path is not None else ""
-                multi_agent = task_record.get("mode") != "single"
-                metadata = task_record.get("metadata") or {}
-                workflow_id = str(
-                    metadata.get("workflow_id")
-                    or ("paper" if task_record.get("mode") == "pipeline" else "single")
-                )
             else:
                 parsed = _parse_start(websocket, msg)
                 query = parsed["query"]
                 resume_name = parsed["resume_name"]
+                resumed_from = parsed["resumed_from"]
                 output_dir = parsed["output_dir"]
                 multi_agent = parsed["multi_agent"]
-                workflow_id = str(msg.get("workflow_id") or ("paper" if multi_agent else "single"))
+                workflow_id = parsed["workflow_id"]
+                start_from_stage = parsed["start_from_stage"]
+                rerun_targets = parsed["rerun_targets"]
+                stage_instructions = parsed["stage_instructions"]
             if multi_agent:
                 try:
                     workflow = registry.get_workflow(workflow_id)
                 except KeyError as exc:
-                    raise ValueError(str(exc)) from exc
+                    from ..runtime.scheduler_dispatcher import _persisted_workflow
+
+                    persisted_workflow = _persisted_workflow(
+                        websocket.app.state.platform_store,
+                        websocket.app.state.project["id"],
+                        workflow_id,
+                    )
+                    if persisted_workflow is None:
+                        raise ValueError(str(exc)) from exc
+                    workflow = persisted_workflow
             else:
                 workflow = None
                 workflow_id = "single"
             cwd = Path(websocket.app.state.cwd)
+            raw_source_sid = str(msg.get("source_session_id") or "").strip()
+            source_session_id: str | None = None
+            if raw_source_sid:
+                if not _valid_session_id(raw_source_sid):
+                    raise ValueError("source_session_id 不合法")
+                source_session_id = raw_source_sid
+            task_title = str(msg.get("title") or "").strip()[:120] or None
+            raw_data_files = msg.get("data_files")
+            safe_data_files: list[str] | None = None
+            if isinstance(raw_data_files, list) and raw_data_files:
+                checked_files: list[str] = []
+                for item in raw_data_files[:20]:
+                    raw_path = str(item or "").strip()
+                    if not raw_path:
+                        continue
+                    candidate = Path(raw_path)
+                    if not candidate.is_absolute():
+                        candidate = cwd / candidate
+                    try:
+                        resolved = safe_resolve(candidate, cwd)
+                    except ValueError:
+                        continue
+                    if resolved.is_file():
+                        checked_files.append(str(resolved))
+                if checked_files:
+                    safe_data_files = checked_files
             if output_dir is None:
-                output_dir = str(_allocate_output_dir(cwd, query))
-            budget_limits = BudgetLimits(
-                max_cost_usd=msg.get("max_cost_usd") or None,
-                max_wall_seconds=msg.get("max_wall_seconds") or None,
-            )
+                output_dir = str(_allocate_output_dir(cwd, task_title or query))
+            budget_limits = _merge_budget_limits(msg)
 
             async def _runner(handle):
                 from ..kernel.approval import QueueApprover
 
                 def _push_approval(request) -> None:
-                    task_record = websocket.app.state.platform_store.get_task(handle.task_id) or {}
+                    task_record = hub.store.get_task(handle.task_id) or {}
                     push_platform_approval(
-                        store=websocket.app.state.platform_store, hub=hub,
+                        store=hub.store, hub=hub,
                         handle=handle, project_id=handle.project_id,
                         task_metadata=task_record.get("metadata"), request=request,
                     )
 
                 approver = QueueApprover(
                     handle.approvals, timeout=120.0, on_request=_push_approval,
+                    waiters=handle.pending_approvals,
                 )
                 source_store = getattr(websocket.app.state, "source_store", None)
                 retrieval_block = (
                     await asyncio.to_thread(source_store.export_context_block, query.split()[:6])
                     if source_store is not None else ""
                 )
+                prior_block = await asyncio.to_thread(
+                    _stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
+                )
+                if prior_block:
+                    retrieval_block = (
+                        f"{retrieval_block}\n\n{prior_block}".strip()
+                        if retrieval_block
+                        else prior_block
+                    )
                 project_instructions = str(
                     websocket.app.state.project.get("instructions") or ""
                 )
@@ -206,18 +343,21 @@ async def ws_generate(websocket: WebSocket):
                     generation = generate_paper(
                         query=query, cwd=str(cwd), model=msg.get("model"),
                         provider=msg.get("provider"), multi_agent=True,
-                        data_files=msg.get("data_files"), cancel_event=handle.cancel_event,
+                        data_files=safe_data_files, cancel_event=handle.cancel_event,
                         budget_limits=budget_limits, approver=approver,
                         track_token_usage=True, steer_queue=handle.steers,
                         output_dir=output_dir,
                         project_instructions=project_instructions,
                         retrieval_block=retrieval_block,
+                        start_from_stage=start_from_stage,
+                        rerun_targets=rerun_targets,
+                        stage_instructions=stage_instructions,
                     )
                 elif workflow_id == "single":
                     generation = generate_paper(
                         query=query, cwd=str(cwd), model=msg.get("model"),
                         provider=msg.get("provider"), multi_agent=False,
-                        data_files=msg.get("data_files"), cancel_event=handle.cancel_event,
+                        data_files=safe_data_files, cancel_event=handle.cancel_event,
                         budget_limits=budget_limits, approver=approver,
                         track_token_usage=True, steer_queue=handle.steers,
                         output_dir=output_dir,
@@ -232,6 +372,7 @@ async def ws_generate(websocket: WebSocket):
                         work_dir=cwd,
                         output_dir=Path(output_dir),
                         provider=msg.get("provider"),
+                        data_files=safe_data_files,
                         cancel_event=handle.cancel_event,
                         budget_limits=budget_limits,
                         approver=approver,
@@ -246,20 +387,30 @@ async def ws_generate(websocket: WebSocket):
                     await generation.aclose()
                     websocket.app.state.active_tasks.pop(handle.task_id, None)
 
+            start_meta: dict[str, Any] = {
+                "resume_run": resume_name or None,
+                "resumed_from": resumed_from,
+                "workflow_id": workflow_id,
+            }
+            if start_from_stage:
+                start_meta["start_from_stage"] = start_from_stage
+            if rerun_targets:
+                start_meta["rerun_targets"] = rerun_targets
+            if stage_instructions:
+                start_meta["stage_instructions"] = stage_instructions
+            if task_title:
+                start_meta["title"] = task_title
             handle = hub.start(
                 project_id=websocket.app.state.project["id"], query=query,
                 mode=("pipeline" if workflow_id == "paper" else f"workflow:{workflow_id}")
                 if multi_agent else "single",
                 runner_factory=_runner, output_dir=output_dir,
-                metadata={
-                    "resume_run": resume_name or None,
-                    "resumed_from": resumed_from,
-                    "workflow_id": workflow_id,
-                },
+                metadata=start_meta,
                 steps=(
                     [step.to_task_step() for step in workflow.steps]
                     if workflow is not None else []
                 ),
+                source_session_id=source_session_id,
             )
             task_id = handle.task_id
             websocket.app.state.active_tasks[task_id] = {

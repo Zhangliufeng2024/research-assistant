@@ -7,18 +7,18 @@ import type { MessageOpResult } from "@/lib/messageOps";
 import type { ChatItem, ChatState } from "@/lib/types";
 
 const SUGGESTIONS = [
-  "读一下 data/ 目录里的数据，做描述性统计并画图",
-  "帮我梳理「研究主题」的文献综述大纲",
-  "检查 references.bib 里缺失 DOI 的条目",
+  "我想探索一个新研究方向，先帮我头脑风暴问题与创新点",
+  "看看工作区里的数据或资料，聊聊适合做什么分析与图表",
+  "帮我梳理「研究主题」的文献脉络与可行的论文框架",
 ];
 
 function EmptyHero({ onPick }: { onPick: (text: string) => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center px-6 py-12 text-center">
-      <LogoMark className="mb-5 h-14 w-14 rounded-2xl shadow-card" />
-      <h2 className="text-[19px] font-semibold tracking-tight">今天研究什么？</h2>
-      <p className="mt-2 max-w-md text-[13.5px] leading-6 text-ink-2">
-        与助手自由讨论，或让它直接读写工作区里的文件、跑分析、画图。
+      <LogoMark className="mb-5 h-12 w-12 rounded-2xl shadow-card" />
+      <h2 className="text-[20px] font-semibold tracking-tight">今天想探索什么 Idea？</h2>
+      <p className="mt-2 max-w-md text-[14px] leading-6 text-ink-2">
+        先自由聊聊想法、拖入数据或文献；思路成熟后，点右上角「一键落地」自动执行交付。
       </p>
       <div className="mt-7 flex w-full max-w-lg flex-col gap-2">
         {SUGGESTIONS.map((s) => (
@@ -72,6 +72,38 @@ export function segmentItems(items: ChatItem[]): Segment[] {
     segments.push(current);
   }
   return segments;
+}
+
+/** 合并同一段内的正文中转短句：tool 之间补空行、同轮 thought 穿插直接拼接。 */
+export function mergeSegmentTexts(
+  entries: Segment["texts"],
+  items: ChatItem[],
+): { text: string; idx: number; partial: boolean } | null {
+  if (entries.length === 0) return null;
+  let merged = entries[0]!.item.text;
+  for (let i = 1; i < entries.length; i++) {
+    const prev = entries[i - 1]!;
+    const curr = entries[i]!;
+    const hasToolBetween = items
+      .slice(prev.idx + 1, curr.idx)
+      .some((it) => it.kind === "tool");
+    if (
+      hasToolBetween &&
+      merged.length > 0 &&
+      curr.item.text.length > 0 &&
+      !merged.endsWith("\n") &&
+      !curr.item.text.startsWith("\n")
+    ) {
+      merged += "\n\n";
+    }
+    merged += curr.item.text;
+  }
+  const last = entries[entries.length - 1]!;
+  return {
+    text: merged,
+    idx: last.idx,
+    partial: entries.some((e) => Boolean(e.item.partial)),
+  };
 }
 
 /** 段内过程渲染器：工具卡 + 思考/规划块（与内联渲染同一套组件）。 */
@@ -162,6 +194,7 @@ export function MessageList({
   onCopyMessage,
   onRegenerate,
   onEditSubmit,
+  onLaunchIdea,
 }: {
   chat: ChatState;
   containerRef: RefObject<HTMLDivElement>;
@@ -172,6 +205,7 @@ export function MessageList({
   onCopyMessage: (text: string) => void;
   onRegenerate: (idx: number) => void;
   onEditSubmit: (idx: number, newText: string) => Promise<MessageOpResult>;
+  onLaunchIdea?: (text: string) => void;
 }) {
   const verbosity = usePrefsStore((s) => s.verbosity);
   const streaming = chat.phase === "running" && !chat.approval;
@@ -206,18 +240,23 @@ export function MessageList({
                     onEditSubmit={onEditSubmit}
                   />
                 )}
-                {seg.texts.map(({ item, idx }) => (
-                  <AssistantBubble
-                    key={`t-${idx}`}
-                    text={item.text}
-                    showCursor={streaming && idx === lastIdx}
-                    partial={item.partial}
-                    idx={idx}
-                    opsEnabled={opsEnabled}
-                    onCopyMessage={onCopyMessage}
-                    onRegenerate={onRegenerate}
-                  />
-                ))}
+                {(() => {
+                  const merged = mergeSegmentTexts(seg.texts, chat.items);
+                  if (!merged) return null;
+                  return (
+                    <AssistantBubble
+                      key={`t-${merged.idx}`}
+                      text={merged.text}
+                      showCursor={streaming && merged.idx === lastIdx}
+                      partial={merged.partial}
+                      idx={merged.idx}
+                      opsEnabled={opsEnabled}
+                      onCopyMessage={onCopyMessage}
+                      onRegenerate={onRegenerate}
+                      onLaunchIdea={onLaunchIdea}
+                    />
+                  );
+                })()}
                 {seg.process.length > 0 && (
                   <ProcessGroup
                     count={seg.process.length}
@@ -296,6 +335,7 @@ export function MessageList({
                 opsEnabled={opsEnabled}
                 onCopyMessage={onCopyMessage}
                 onRegenerate={onRegenerate}
+                onLaunchIdea={onLaunchIdea}
               />
             );
           })}

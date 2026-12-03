@@ -15,7 +15,7 @@ def find_existing_papers(output_folder: Path) -> list[dict[str, Any]]:
     Returns:
         List of dicts with path, name, and timestamp info.
     """
-    papers = []
+    papers: list[dict[str, Any]] = []
     if not output_folder.exists():
         return papers
 
@@ -28,7 +28,7 @@ def find_existing_papers(output_folder: Path) -> list[dict[str, Any]]:
             })
 
     # Sort by modification time (most recent first)
-    papers.sort(key=lambda x: x['mtime'], reverse=True)
+    papers.sort(key=lambda x: float(x['mtime']), reverse=True)
     return papers
 
 
@@ -124,7 +124,7 @@ def scan_paper_directory(paper_dir: Path) -> dict[str, Any]:
     Returns:
         Dictionary with comprehensive file information.
     """
-    result = {
+    result: dict[str, Any] = {
         'pdf_final': None,
         'tex_final': None,
         'pdf_drafts': [],

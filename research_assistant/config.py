@@ -26,7 +26,7 @@ def generate_session_dir_name(query: str) -> str:
     """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     slug = re.sub(
-        r"[^a-zA-Z0-9一-鿿]", "_", query.strip()[:40].lower(),
+        r"[^a-zA-Z0-9一-鿿]", "_", query.strip()[:16].lower(),
     ).strip("_")
     rand6 = f"{secrets.randbelow(16**6):06x}"
     if slug:
@@ -187,6 +187,30 @@ def resolve_model(model: str | None = None) -> str:
     return os.getenv("LLM_MODEL") or DEFAULT_ANTHROPIC_MODEL
 
 
+def get_fast_model(default: str = "") -> str:
+    """Return the fast-tier model from ``RA_FAST_MODEL`` (fallback ``RA_MODEL_FAST``), then *default* or ``LLM_MODEL``."""
+    return (
+        (os.getenv("RA_FAST_MODEL") or "").strip()
+        or (os.getenv("RA_MODEL_FAST") or "").strip()
+        or (default or "").strip()
+        or (os.getenv("LLM_MODEL") or "").strip()
+    )
+
+
+def get_writing_model(default: str = "") -> str:
+    """Return the writing-tier model from ``RA_WRITING_MODEL`` (fallback ``RA_MODEL_STRONG``), then *default* or ``LLM_MODEL``."""
+    return (
+        (os.getenv("RA_WRITING_MODEL") or "").strip()
+        or (os.getenv("RA_MODEL_STRONG") or "").strip()
+        or (default or "").strip()
+        or (os.getenv("LLM_MODEL") or "").strip()
+    )
+
+
+resolve_fast_model = get_fast_model
+resolve_writing_model = get_writing_model
+
+
 def feature_flag(name: str, default: bool = False) -> bool:
     """统一 feature flag 读取（R17 重构灰度用）。
 
@@ -198,17 +222,6 @@ def feature_flag(name: str, default: bool = False) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def research_os_enabled() -> bool:
-    """Feature flag for the unified research workspace.
-
-    Enabled by default for new builds; setting ``RA_RESEARCH_OS=0`` keeps the
-    legacy navigation available while a project is being migrated.
-    """
-    return (os.getenv("RA_RESEARCH_OS") or "1").strip().lower() not in {
-        "0", "false", "no", "off",
-    }
 
 
 def build_llm_client(

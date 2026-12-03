@@ -26,7 +26,7 @@ export function NotificationsButton() {
       {pending > 0 && (
         <span
           aria-hidden
-          className="absolute right-1 top-1 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-danger px-0.5 text-[9.5px] font-semibold leading-none text-white"
+          className="absolute right-1 top-1 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-danger-solid px-0.5 text-[11px] font-semibold leading-none text-on-accent"
         >
           {pending}
         </span>
@@ -47,7 +47,7 @@ export function WorkspaceSearch() {
       >
         <span className="text-sm">⌕</span>
         <span>搜索命令、会话与项目对象…</span>
-        <kbd className="ml-auto rounded border border-edge px-1.5 py-0.5 font-mono text-[10px]">Ctrl K</kbd>
+        <kbd className="ml-auto rounded border border-edge px-1.5 py-0.5 font-mono text-[11px]">Ctrl K</kbd>
       </button>
       <div className="ml-4 flex shrink-0 items-center gap-2">
         <NotificationsButton />

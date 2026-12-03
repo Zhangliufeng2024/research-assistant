@@ -56,12 +56,12 @@ export function ApprovalCard({
             {approval.tool}
           </div>
           {(approval.agentId || approval.role) && (
-            <div className="mt-1 text-[10px] text-ink-3">
+            <div className="mt-1 text-[11px] text-ink-3">
               Agent {approval.agentId || "—"} · {approval.role || "未指定角色"}
             </div>
           )}
           {approval.summary && (
-            <div className="mt-1 break-all font-mono text-[11.5px] leading-5 text-ink-2">
+            <div className="mt-1 break-all font-mono text-[12px] leading-5 text-ink-2">
               {approval.summary}
             </div>
           )}
@@ -83,7 +83,7 @@ export function ApprovalCard({
           onClick={() => onRespond(true)}
           disabled={expired}
           title={expired ? "已超时，服务端已默认拒绝" : undefined}
-          className="flex-1 rounded-xl bg-accent px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-accent"
+          className="flex-1 rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-accent-solid"
         >
           批准
         </button>

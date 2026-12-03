@@ -17,6 +17,7 @@ export type CommandKind =
   | "role"
   | "skill"
   | "plan"
+  | "rerun"
   | "help"
   | "unknown";
 
@@ -74,6 +75,12 @@ export const COMMAND_CATALOG: CommandDef[] = [
     kind: "plan",
     description: "要求助手先输出计划方案并等待确认再执行（对应方案 1 Plan 门）",
     usage: "/plan",
+  },
+  {
+    name: "rerun",
+    kind: "rerun",
+    description: "重跑派生论文指定阶段（可指定子项与修改意见）",
+    usage: "/rerun <stage> [feedback]",
   },
   {
     name: "help",
@@ -169,6 +176,18 @@ export function parseCommand(text: string): ParsedCommand {
       }
       // 允许 key=value 形式兜底
       return { raw, name, kind: cat.kind, args };
+    }
+    case "rerun": {
+      if (!rest) {
+        return { raw, name, kind: "rerun", args: {} };
+      }
+      const m = rest.match(/^(\S+)(?:\s+([\s\S]+))?$/);
+      const stage = m?.[1] ?? "";
+      const feedback = m?.[2]?.trim() ?? "";
+      const args: Record<string, string> = {};
+      if (stage) args.stage = stage;
+      if (feedback) args.feedback = feedback;
+      return { raw, name, kind: "rerun", args };
     }
     case "plan":
     case "help":

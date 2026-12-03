@@ -59,6 +59,50 @@ export function isIgnoredTreeName(name: string): boolean {
   return IGNORED_TREE_PREFIXES.some((p) => name.startsWith(p));
 }
 
+const NOISE_EXACT_NAMES = new Set([
+  ".ra",
+  ".scratch",
+  "_api",
+  "_doi",
+  "__pycache__",
+  "-p",
+  "doi_test.txt",
+  "crsearch.py",
+  "oasearch.py",
+  "search.py",
+  "verify_dois.py",
+  "run.json",
+  "events.jsonl",
+  "manifest.json",
+]);
+
+const NOISE_PREFIX_RE = /^(?:_ra_exec|batch|cr|oa|s2|dot|es|test)/i;
+const NOISE_EXT_RE = /\.(?:pkl|bat|tmp|log)$/i;
+
+/** 默认「只看交付物」模式下隐藏的临时脚本、API 缓存与内部日志条目。 */
+export function isNoiseArtifactName(name: string): boolean {
+  if (isIgnoredTreeName(name)) return true;
+  if (NOISE_EXACT_NAMES.has(name)) return true;
+  if (NOISE_EXT_RE.test(name)) return true;
+  if (name.endsWith(".json") && NOISE_PREFIX_RE.test(name)) return true;
+  if (name.endsWith(".py") && NOISE_PREFIX_RE.test(name)) return true;
+  return false;
+}
+
+/** 从任务的 output_dir（Windows/POSIX 绝对路径或相对路径）解析 dock 根目录。 */
+export function resolveTaskDockRoot(
+  outputDir: string | null | undefined,
+  selectedRun: string | null,
+): string | null {
+  if (outputDir && outputDir.trim()) {
+    const norm = outputDir.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const m = /(?:^|\/)((?:writing_outputs|outputs)\/[^/]+)$/i.exec(norm);
+    if (m?.[1]) return m[1];
+    if (/^(?:writing_outputs|outputs)\//i.test(norm)) return norm;
+  }
+  return selectedRun ? `writing_outputs/${selectedRun}` : null;
+}
+
 /* ---- dock 折叠偏好（localStorage 记忆，跨视图共享） ---- */
 
 export const DOCK_COLLAPSED_KEY = "ra.artifacts.dock.collapsed";

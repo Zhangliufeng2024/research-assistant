@@ -99,15 +99,37 @@ class QueueApprover:
         timeout: float = 120.0,
         on_request: Callable[[ToolApprovalRequest], None] | None = None,
         printer: Callable[[str], None] | None = None,
+        waiters: dict[str, asyncio.Future[bool]] | None = None,
+        on_settle: Callable[[str], None] | None = None,
     ) -> None:
         self.queue = queue
         self.timeout = timeout
         self._on_request = on_request
         self._printer = printer
+        self._waiters = waiters
+        #: 问询结束（批准/拒绝/超时）回调——宿主据此清理「当前待决 id」，
+        #: 否则超时后旧 id 仍占位，下一次问询会与迟到回执错配。
+        self._on_settle = on_settle
 
     async def __call__(self, request: ToolApprovalRequest) -> ApprovalDecision:
         if self._printer is not None:
             self._printer(f"审批请求: {request.summary()}")
+
+        if self._waiters is not None and request.request_id:
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[bool] = loop.create_future()
+            self._waiters[request.request_id] = fut
+            try:
+                if self._on_request is not None:
+                    self._on_request(request)
+                approved = bool(await asyncio.wait_for(fut, timeout=self.timeout))
+            except asyncio.TimeoutError:
+                return ApprovalDecision(False, f"no answer within {self.timeout:.0f}s")
+            finally:
+                self._waiters.pop(request.request_id, None)
+                self._settle(request.request_id)
+            return ApprovalDecision(approved, "approved" if approved else "rejected")
+
         if self._on_request is not None:
             self._on_request(request)
 
@@ -115,8 +137,18 @@ class QueueApprover:
             line = await asyncio.wait_for(self.queue.get(), timeout=self.timeout)
         except asyncio.TimeoutError:
             return ApprovalDecision(False, f"no answer within {self.timeout:.0f}s")
+        finally:
+            self._settle(request.request_id)
 
         answer = str(line).strip().lower()
         if answer in self._YES:
             return ApprovalDecision(True)
         return ApprovalDecision(False, f'rejected by answer "{line}"')
+
+    def _settle(self, request_id: str) -> None:
+        if self._on_settle is None:
+            return
+        try:
+            self._on_settle(request_id)
+        except Exception:  # noqa: BLE001 - 清理回调不得影响裁决结果
+            pass

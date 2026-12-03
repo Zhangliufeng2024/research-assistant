@@ -61,8 +61,11 @@ async def truncate_history(session_id: str, request: Request):
         body = await request.json()
     except Exception:
         body = None
+    raw_keep = body.get("keep") if isinstance(body, dict) else None
+    if raw_keep is None:
+        raise HTTPException(status_code=422, detail="keep 必须是整数")
     try:
-        keep = int((body or {}).get("keep"))
+        keep = int(raw_keep)
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="keep 必须是整数") from None
     if keep < 0:

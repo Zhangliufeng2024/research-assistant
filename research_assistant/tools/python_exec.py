@@ -9,12 +9,50 @@ from ..constants import truncate_tool_output
 from .bash import _run_process, decode_process_output
 from .exec_provider import sanitized_exec_env
 
+# Non-frozen child bootstrap: injects ``WS`` and ``run_script`` (matching
+# frozen_exec._make_script_runner) while preserving tracebacks and top-level exit codes.
+_NON_FROZEN_BOOTSTRAP = (
+    "import runpy, sys\n"
+    "from pathlib import Path\n"
+    "_target, _ws = sys.argv[1], sys.argv[2]\n"
+    "sys.argv = [_target]\n"
+    "def run_script(path, argv=None):\n"
+    "    p = Path(str(path)).expanduser()\n"
+    "    if not p.is_file() and not p.is_absolute():\n"
+    "        cand = Path(_ws) / p\n"
+    "        if cand.is_file():\n"
+    "            p = cand\n"
+    "    if not p.is_file():\n"
+    "        return (\n"
+    "            f'Error: script not found: {path}\\n'\n"
+    "            '请用绝对路径定位脚本（工作区根见全局常量 WS；不要用 bash/subprocess 调 python）。'\n"
+    "        )\n"
+    "    resolved = p.resolve()\n"
+    "    old_argv, old_path = list(sys.argv), list(sys.path)\n"
+    "    try:\n"
+    "        sys.argv = [str(resolved), *(str(a) for a in (argv or []))]\n"
+    "        sys.path.insert(0, str(resolved.parent))\n"
+    "        try:\n"
+    "            runpy.run_path(str(resolved), init_globals={'WS': _ws, 'run_script': run_script}, run_name='__main__')\n"
+    "        except SystemExit as e:\n"
+    "            print(f'(exit: {e.code})')\n"
+    "    finally:\n"
+    "        sys.argv[:] = old_argv\n"
+    "        sys.path[:] = old_path\n"
+    "    return ''\n"
+    "_resolved_target = Path(_target).resolve()\n"
+    "_src = _resolved_target.read_text(encoding='utf-8')\n"
+    "_globs = {'__name__': '__main__', '__file__': str(_resolved_target), '__package__': None, 'WS': _ws, 'run_script': run_script}\n"
+    "exec(compile(_src, str(_resolved_target), 'exec'), _globs)\n"
+)
+
 
 async def run_python(
     code: str,
     timeout: int = 120,
     cwd: str = ".",
     workspace_root: str | None = None,
+    restricted: bool = False,
 ) -> str:
     """Execute Python code and return stdout + stderr.
 
@@ -54,10 +92,16 @@ async def run_python(
         # A+ 阶段 5 / G-4：剔除疑似密钥后再交给模型代码（原为完整 os.environ，
         # 模型一行 os.environ["LLM_API_KEY"] 即可读走全部密钥）。
         child_env = {**sanitized_exec_env(), "PYTHONUTF8": "1"}
-        returncode, stdout, stderr = await _run_process(
-            [sys.executable, str(temp_path)], cwd=cwd, timeout=timeout,
-            env=child_env,
-        )
+        ws_str = str(Path(workspace_root or cwd).resolve())
+        argv = [sys.executable, "-c", _NON_FROZEN_BOOTSTRAP, str(temp_path), ws_str]
+        if restricted:
+            returncode, stdout, stderr = await _run_process(
+                argv, cwd=cwd, timeout=timeout, env=child_env, restricted=True,
+            )
+        else:
+            returncode, stdout, stderr = await _run_process(
+                argv, cwd=cwd, timeout=timeout, env=child_env,
+            )
     except asyncio.TimeoutError:
         return f"Error: Python code timed out after {timeout} seconds"
     except FileNotFoundError:

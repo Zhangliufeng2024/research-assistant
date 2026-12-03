@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { DynamicWorkflowPanel } from "@/components/tasks/DynamicWorkflowPanel";
 import { diffLines, diffStats, type DiffRow } from "@/lib/diff";
 import type { ToolCard as ToolCardData } from "@/lib/types";
 import { selectDebug, usePrefsStore } from "@/stores/prefsStore";
@@ -10,6 +11,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: "读取文件",
   bash: "终端命令",
   run_python: "运行 Python",
+  run_workflow: "动态工作流",
 };
 
 /** 方案 2b：从工具卡参数中提取「旧文 → 新文」的 diff 输入。
@@ -51,8 +53,8 @@ function DiffBlock({ path, rows }: { path: string; rows: DiffRow[] }) {
         <span className="min-w-0 truncate font-mono text-[11px] font-medium text-accent-hover dark:text-accent">
           {path || "(未命名)"}
         </span>
-        <span className="shrink-0 font-mono text-[10.5px] text-ok">+{added}</span>
-        <span className="shrink-0 font-mono text-[10.5px] text-danger">-{removed}</span>
+        <span className="shrink-0 font-mono text-[11px] text-ok">+{added}</span>
+        <span className="shrink-0 font-mono text-[11px] text-danger">-{removed}</span>
       </div>
       <pre className="max-h-56 overflow-auto rounded-lg bg-surface-2 p-0 font-mono text-[11px] leading-5">
         {rows.map((r, i) => (
@@ -175,13 +177,15 @@ export function ToolCardView({
           {TOOL_LABELS[card.tool] || card.tool}
         </span>
         {summary && (
-          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-3">
+          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-3">
             {summary}
           </span>
         )}
         {!summary && <span className="flex-1" />}
         <StatusBadge status={card.status} />
       </button>
+
+      {card.workflow && <DynamicWorkflowPanel workflow={card.workflow} compact />}
 
       {open && (
         <div className="space-y-2 border-t border-edge px-3.5 py-3">
@@ -191,7 +195,7 @@ export function ToolCardView({
           {debug && Object.keys(card.args).length > 0 && (
             <div>
               <div className="mb-1 text-[11px] font-medium text-ink-3">参数</div>
-              <pre className="overflow-x-auto rounded-lg bg-surface-2 p-2.5 font-mono text-[11.5px] leading-5">
+              <pre className="overflow-x-auto rounded-lg bg-surface-2 p-2.5 font-mono text-[12px] leading-5">
                 {JSON.stringify(card.args, null, 2)}
               </pre>
             </div>
@@ -199,7 +203,7 @@ export function ToolCardView({
           {card.preview && (
             <div>
               <div className="mb-1 text-[11px] font-medium text-ink-3">结果</div>
-              <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2 p-2.5 font-mono text-[11.5px] leading-5">
+              <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2 p-2.5 font-mono text-[12px] leading-5">
                 {card.preview}
               </pre>
             </div>

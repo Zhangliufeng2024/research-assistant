@@ -45,7 +45,7 @@ export function ThinkingBlock({
           setOpen((v) => !v);
         }}
         aria-expanded={open}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-ink-3 transition-colors hover:text-ink-2"
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-ink-3 transition-colors hover:text-ink-2"
       >
         {running ? (
           <span
@@ -78,7 +78,7 @@ export function ThinkingBlock({
         </svg>
       </button>
       {open && (
-        <div className="max-h-64 overflow-y-auto whitespace-pre-wrap border-t border-edge/50 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink-2">
+        <div className="max-h-64 overflow-y-auto whitespace-pre-wrap border-t border-edge/50 px-3 py-2 font-mono text-[12px] leading-relaxed text-ink-2">
           {text}
           {running && <span className="animate-pulse">▍</span>}
         </div>

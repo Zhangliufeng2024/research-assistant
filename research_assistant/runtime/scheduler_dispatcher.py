@@ -16,6 +16,7 @@ from ..config import resolve_model
 from ..core import safe_resolve
 from ..kernel.approval import QueueApprover
 from ..kernel.budget import BudgetLimits
+from ..pipeline.context_staging import stage_prior_chat_sources
 from ..workflows import get_workflow_registry
 from ..workflows.runner import run_registered_workflow
 from .approval_push import push_platform_approval
@@ -96,7 +97,8 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
     """Return built-in workflow dispatchers and the shared dispatch function."""
 
     async def dispatch(job: dict[str, Any]) -> None:
-        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        raw_payload = job.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         workflow_id = str(job.get("workflow_id") or payload.get("workflow_id") or "").strip()
         registry = get_workflow_registry()
         if workflow_id == "single":
@@ -120,11 +122,31 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
             if workflow is None or workflow_id in {"single", "paper"}:
                 raise ValueError("当前工作流不支持节点级重跑")
             _clear_rerun_checkpoints(output_dir, workflow, rerun_step)
-        model = resolve_model(payload.get("model") or default_model)
+        model = resolve_model(payload.get("model") or None)
         provider = payload.get("provider")
+        source_session_id = str(payload.get("source_session_id") or "").strip() or None
+        env_limits = BudgetLimits.from_env()
         budget_limits = BudgetLimits(
-            max_cost_usd=payload.get("max_cost_usd") or None,
-            max_wall_seconds=payload.get("max_wall_seconds") or None,
+            max_cost_usd=(
+                float(payload["max_cost_usd"])
+                if payload.get("max_cost_usd") not in (None, "")
+                else env_limits.max_cost_usd
+            ),
+            max_total_tokens=(
+                int(payload["max_total_tokens"])
+                if payload.get("max_total_tokens") not in (None, "")
+                else env_limits.max_total_tokens
+            ),
+            max_turns=(
+                int(payload["max_turns"])
+                if payload.get("max_turns") not in (None, "")
+                else env_limits.max_turns
+            ),
+            max_wall_seconds=(
+                float(payload["max_wall_seconds"])
+                if payload.get("max_wall_seconds") not in (None, "")
+                else env_limits.max_wall_seconds
+            ),
         )
 
         async def runner(handle):
@@ -136,28 +158,46 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                     task_metadata=task_record.get("metadata"), request=request,
                 )
 
-            approver = QueueApprover(handle.approvals, timeout=120.0, on_request=_push_approval)
+            approver = QueueApprover(
+                handle.approvals, timeout=120.0, on_request=_push_approval,
+                waiters=handle.pending_approvals,
+            )
             retrieval_block = ""
             if source_store is not None:
                 retrieval_block = await asyncio.to_thread(
                     source_store.export_context_block, query.split()[:6],
                 )
-            instructions = str(project.get("instructions") or "")
+            prior_block = await asyncio.to_thread(
+                stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
+            )
+            if prior_block:
+                retrieval_block = (
+                    f"{retrieval_block}\n\n{prior_block}".strip()
+                    if retrieval_block
+                    else prior_block
+                )
+            live_project = await asyncio.to_thread(store.ensure_project, cwd)
+            instructions = str((live_project or project).get("instructions") or "")
+            raw_data_files = payload.get("data_files")
+            data_files = raw_data_files if isinstance(raw_data_files, list) else None
             if workflow_id == "paper":
                 generation = generate_paper(
                     query=query, cwd=str(cwd), model=payload.get("model"),
                     provider=provider, multi_agent=True,
-                    data_files=payload.get("data_files") if isinstance(payload.get("data_files"), list) else None,
+                    data_files=data_files,
                     cancel_event=handle.cancel_event, budget_limits=budget_limits,
                     approver=approver, track_token_usage=True, steer_queue=handle.steers,
                     output_dir=str(output_dir), project_instructions=instructions,
                     retrieval_block=retrieval_block,
+                    start_from_stage=payload.get("start_from_stage"),
+                    rerun_targets=payload.get("rerun_targets"),
+                    stage_instructions=payload.get("stage_instructions"),
                 )
             elif workflow_id == "single":
                 generation = generate_paper(
                     query=query, cwd=str(cwd), model=payload.get("model"),
                     provider=provider, multi_agent=False,
-                    data_files=payload.get("data_files") if isinstance(payload.get("data_files"), list) else None,
+                    data_files=data_files,
                     cancel_event=handle.cancel_event, budget_limits=budget_limits,
                     approver=approver, track_token_usage=True, steer_queue=handle.steers,
                     output_dir=str(output_dir), project_instructions=instructions,
@@ -167,6 +207,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                 generation = run_registered_workflow(
                     workflow=workflow, query=query, model=model, work_dir=cwd,
                     output_dir=output_dir, provider=provider,
+                    data_files=data_files,
                     cancel_event=handle.cancel_event, budget_limits=budget_limits,
                     approver=approver, steer_queue=handle.steers,
                     project_instructions=instructions, retrieval_block=retrieval_block,
@@ -177,17 +218,32 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
             finally:
                 await generation.aclose()
 
+        task_title = str(payload.get("title") or "").strip()[:120]
+        task_meta: dict[str, Any] = {
+            "workflow_id": workflow_id,
+            "scheduler_job_id": job.get("id"),
+            "background": True,
+        }
+        if task_title:
+            task_meta["title"] = task_title
         handle = hub.start(
             project_id=project["id"], query=query,
             mode="pipeline" if workflow_id == "paper" else ("single" if workflow_id == "single" else f"workflow:{workflow_id}"),
             runner_factory=runner, output_dir=str(output_dir),
-            metadata={"workflow_id": workflow_id, "scheduler_job_id": job.get("id"), "background": True},
+            metadata=task_meta,
             steps=[step.to_task_step() for step in workflow.steps] if workflow is not None else [],
-            source_session_id=str(payload.get("source_session_id") or "") or None,
+            source_session_id=source_session_id,
         )
         await asyncio.to_thread(store.attach_job_task, str(job["id"]), handle.task_id)
         if handle.task is not None:
             await handle.task
+        if handle.status == "cancelled":
+            await asyncio.to_thread(
+                store.cancel_job,
+                str(job["id"]),
+                reason=f"后台工作流 {workflow_id} 已取消",
+            )
+            return
         if handle.status != "complete":
             raise RuntimeError(f"后台工作流 {workflow_id} {handle.status}: {store.get_task(handle.task_id) or {}}")
 

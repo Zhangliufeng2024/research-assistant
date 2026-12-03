@@ -60,6 +60,7 @@ def run_dir(tmp_path):
 class TestComputeMetrics:
     def test_all_metrics_present(self, run_dir):
         m = compute_metrics(run_dir)
+        assert m["status"] == "complete"
         assert m["gates_passed"] is True
         assert m["has_final_docx"] is True
         assert m["figures_count"] == 2
@@ -136,3 +137,35 @@ class TestLoadTask:
             task = load_task(f)
             assert task.get("query", "").strip()
             assert task.get("budget_usd"), f"{f.name} should cap budget_usd"
+
+
+def test_eval_run_task_handles_empty_paper_directory_and_expect_sections(tmp_path, monkeypatch):
+    import asyncio
+
+    from research_assistant import api as api_mod
+    from research_assistant.eval import runner as eval_runner
+
+    async def fake_empty_gen(**_kw):
+        yield {"type": "result", "paper_directory": ""}
+
+    monkeypatch.setattr(api_mod, "generate_paper", fake_empty_gen)
+    res_empty = asyncio.run(eval_runner.run_task({"id": "t1", "query": "q"}, "m", tmp_path))
+    assert res_empty["passed"] is False
+    assert "no output directory" in res_empty["threshold_failures"][0]
+
+    run_dir = _build_run_dir(tmp_path)
+    (run_dir / "gates_report.json").write_text(json.dumps({
+        "passed": False,
+        "results": [{"name": "document", "passed": False, "failures": ["missing sections: Discussion"]}],
+    }), encoding="utf-8")
+
+    async def fake_ok_gen(**_kw):
+        yield {"type": "result", "paper_directory": str(run_dir)}
+
+    monkeypatch.setattr(api_mod, "generate_paper", fake_ok_gen)
+    res_sections = asyncio.run(
+        eval_runner.run_task({"id": "t2", "query": "q", "expect_sections": ["Discussion"]}, "m", tmp_path)
+    )
+    assert res_sections["passed"] is False
+    assert "_gates_raw" not in res_sections
+    assert any("missing sections" in f for f in res_sections["threshold_failures"])

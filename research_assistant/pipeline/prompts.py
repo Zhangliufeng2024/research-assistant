@@ -1,0 +1,84 @@
+"""Prompt templates shared across pipeline and legacy orchestrator."""
+
+_PLANNER_PROMPT = """You are a planning agent for scientific document generation.
+Decompose this request into a structured plan.
+
+User request: {query}
+
+Output a JSON plan with this structure (no markdown, no code fences, just raw JSON):
+{{
+  "paper_title": "...",
+  "paper_type": "research_paper | literature_review | grant_proposal | market_report",
+  "venue": "Target journal/conference",
+  "sections": [
+    {{"name": "introduction", "title": "Introduction", "description": "...", "estimated_words": 800, "search_queries": ["query1", "query2"]}}
+  ],
+  "figures": [
+    {{"name": "graphical_abstract", "description": "...", "type": "schematic", "filename": "graphical_abstract.png"}}
+  ],
+  "total_estimated_words": 5000,
+  "citation_target": 30
+}}
+
+Rules:
+- Scale the plan to the request. A focused task may need 2-4 sections; a full
+  manuscript commonly needs 4-8. Do not create sections merely to hit a quota.
+- Do NOT create a separate "abstract" or "abstract_assembly" entry inside `sections[]` —
+  the abstract is placed in `PaperBuilder(abstract=...)` during assembly;
+  `sections[]` must contain ONLY numbered body sections (e.g., Introduction through Conclusion).
+- Use 0-6 figures. Create a figure only when it materially supports a claim,
+  result, method, or synthesis. A graphical abstract is optional unless asked.
+- Prefer the smallest plan that can satisfy the requested scientific outcome.
+- Output ONLY JSON"""
+
+_RESEARCH_PROMPT = """You are a research agent for the section: {section_title}.
+Find real, verifiable academic references.
+
+Paper: {paper_title}
+Section: {section_title} - {section_description}
+Venue: {venue}
+Search queries: {search_queries}
+
+Write BibTeX entries to: {output_file}
+Write a summary to: {summary_file}
+Use `academic_search` (Crossref + OpenAlex) first to discover real papers with DOIs, then verify with `verify_citations`.
+Every citation MUST be real. Never fabricate.
+Keep citations in formal academic style (`[bib_key]`) and avoid internal drafting meta-notes (e.g. "本文独创小节", "无DOI不入参考文献")."""
+
+_FIGURE_PROMPT = """Create a scientific figure.
+
+Paper: {paper_title}
+Figure: {figure_name} - {figure_description}
+Type: {figure_type}
+Output (absolute path): {output_file}
+
+Primary path — data plots with matplotlib via the run_python tool:
+
+```python
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(10, 6), constrained_layout=True)
+# ... plot from real data or structured schematic here ...
+fig.savefig(r"{output_file}", dpi=220, bbox_inches="tight")
+print("saved", r"{output_file}")
+```
+
+Secondary path (best effort) — concept schematics via run_script inside run_python:
+
+```python
+run_script(
+    WS + r"/.claude/skills/scientific-schematics/scripts/generate_schematic.py",
+    [r"{description}", "-o", r"{output_file}"],
+)
+```
+
+Publication layout & anti-overlap rules:
+- NEVER invoke python/pip via bash or subprocess (packaged builds have no system Python).
+- Do NOT put "图 1" / "Figure 1" number prefixes inside the image title (Word auto-numbers figure captions below the image).
+- Do NOT hardcode chapter numbers inside schematic footers unless verified against the plan.
+- Use generous canvas sizes (at least `(10, 6)` or `(12, 7)` for multi-panel/architecture schematics), readable fonts (`>= 10pt`), `constrained_layout=True` (or ample `subplots_adjust`), and opaque white `bbox` backgrounds on callout/edge labels.
+- Keep all text strictly separated from axis ticks, curves, arrows, and box borders. Before saving, call `fig.canvas.draw()` and check pairwise `Text.get_window_extent()` overlaps; adjust positions if any labels collide.
+- The output file MUST be exactly {output_file}; verify it exists after saving.
+- If the schematic script fails, fall back to a clean matplotlib diagram."""

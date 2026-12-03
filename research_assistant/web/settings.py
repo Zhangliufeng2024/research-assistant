@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -51,6 +52,12 @@ MANAGED_KEYS = (
 #   RA_APPROVAL_MODE   cli.py 只认 "interactive"（其余一律视为关闭）
 #   RA_PERMISSION_MODE tools/permissions.py 只认 "off" / "deny_dangerous"
 EXTENDED_KEYS: dict[str, dict] = {
+    "RA_FAST_MODEL": {"type": "str"},
+    "RA_WRITING_MODEL": {"type": "str"},
+    "RA_CONTEXT_WINDOW": {
+        "type": "number", "min": 1000, "int": True,
+        "error": "上下文窗口必须是不小于 1000 的整数",
+    },
     "IMAGE_BASE_URL": {"type": "str"},
     "IMAGE_MODEL": {"type": "str"},
     "RA_MAX_COST_USD": {
@@ -105,6 +112,9 @@ class SettingsPayload(BaseModel):
     # 值」，与 LLM_API_KEY 的既有契约一致（GET 不回明文，无法回填空值语义）。
     parallel_api_key: str | None = None
     image_api_key: str | None = None
+    ra_fast_model: str | None = None
+    ra_writing_model: str | None = None
+    ra_context_window: float | str | None = None
     image_base_url: str | None = None
     image_model: str | None = None
     # 数值字段声明为 float | str：JSON 数字与字符串都收（宽松对接各类客户端）
@@ -151,10 +161,18 @@ def _mask(key: str) -> str:
     return f"{key[:4]}***{key[-4:]}"
 
 
+def _validate_env_value(key: str, raw: object) -> str:
+    """校验待写入 .env 的单行值：禁止换行符与 NUL 字符（防止 .env 注入）。"""
+    text = "" if raw is None else str(raw)
+    if "\r" in text or "\n" in text or "\x00" in text:
+        raise ValueError(f"{key} 不能包含换行符或空字符")
+    return text.strip()
+
+
 def _normalize_extended(key: str, raw) -> str:
     """校验扩展键新值并归一化为 .env 存储串；非法值抛 ValueError（中文）。"""
     spec = EXTENDED_KEYS[key]
-    text = "" if raw is None else str(raw).strip()
+    text = _validate_env_value(key, raw)
     if not text:  # 显式空串 = 清除该键（在 choice/number 校验之前短路）
         return ""
     if spec["type"] == "choice":
@@ -182,6 +200,10 @@ def _normalize_extended(key: str, raw) -> str:
 
 def _rewrite_env(path: Path, values: dict[str, str]) -> None:
     """行式改写：托管键原地更新（重复键只留第一处），其余行原样保留。"""
+    for key, val in values.items():
+        if "\r" in val or "\n" in val or "\x00" in val:
+            raise ValueError(f"{key} 不能包含换行符或空字符")
+
     lines: list[str] = []
     if path.exists():
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -214,7 +236,26 @@ def _rewrite_env(path: Path, values: dict[str, str]) -> None:
             out.append(f"{key}={values[key]}")
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    content = "\n".join(out) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(content)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _apply_environ(values: dict[str, str]) -> None:
@@ -265,9 +306,22 @@ async def save_settings(payload: SettingsPayload, request: Request):
 
     def _secret_or_keep(new: str | None, env_key: str) -> str:
         # 空 Key = 沿用已配置值（出于安全 GET 只回掩码，不逼用户重输）
-        return (new or "").strip() or current[env_key]
+        cleaned = _validate_env_value(env_key, new) if new is not None else ""
+        return cleaned or current[env_key]
 
-    api_key = _secret_or_keep(payload.llm_api_key, "LLM_API_KEY")
+    try:
+        api_key = _secret_or_keep(payload.llm_api_key, "LLM_API_KEY")
+        managed_updates = {
+            "LLM_API_KEY": api_key,
+            "LLM_BASE_URL": _validate_env_value("LLM_BASE_URL", payload.llm_base_url),
+            "LLM_MODEL": _validate_env_value("LLM_MODEL", payload.llm_model),
+            "LLM_PROVIDER": _validate_env_value("LLM_PROVIDER", payload.llm_provider),
+            "PARALLEL_API_KEY": _secret_or_keep(payload.parallel_api_key, "PARALLEL_API_KEY"),
+            "IMAGE_API_KEY": _secret_or_keep(payload.image_api_key, "IMAGE_API_KEY"),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
     if not api_key:
         raise HTTPException(status_code=422, detail="API Key 不能为空")
 
@@ -284,17 +338,13 @@ async def save_settings(payload: SettingsPayload, request: Request):
             raise HTTPException(status_code=400, detail=str(exc)) from None
 
     values = {k: current[k] for k in ALL_KEYS}
-    values.update({
-        "LLM_API_KEY": api_key,
-        "LLM_BASE_URL": payload.llm_base_url.strip(),
-        "LLM_MODEL": payload.llm_model.strip(),
-        "LLM_PROVIDER": payload.llm_provider.strip(),
-        "PARALLEL_API_KEY": _secret_or_keep(payload.parallel_api_key, "PARALLEL_API_KEY"),
-        "IMAGE_API_KEY": _secret_or_keep(payload.image_api_key, "IMAGE_API_KEY"),
-    })
+    values.update(managed_updates)
     values.update(updates)
 
-    _rewrite_env(path, values)
+    try:
+        _rewrite_env(path, values)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     _apply_environ(values)
     # 刷新 lifespan 快照，保证任何仍读 app.state.model 的消费方同步（R7 反馈 #2）
     request.app.state.model = resolve_model(None)

@@ -8,7 +8,8 @@
  * - 其余 view 保持 React.lazy 代码分割与全量路由表（深链不受影响）。
  */
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
-import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MotionConfig } from "framer-motion";
+import { HashRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { PageSkeleton } from "@/components/common/PageSkeleton";
 import { Toaster } from "@/components/common/Toaster";
@@ -18,18 +19,16 @@ import { FirstRunWizard } from "@/components/layout/FirstRunWizard";
 import { GroupShell } from "@/components/layout/GroupShell";
 import { NavRail } from "@/components/layout/NavRail";
 import { SessionDrawer } from "@/components/layout/SessionDrawer";
-import { WorkspaceSearch } from "@/components/layout/WorkspaceSearch";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useUiStore } from "@/stores/uiStore";
 
 /* ---- 路由代码分割（R15）：各 view 独立 chunk，首屏只拉壳层 ---- */
-const ProjectHomeView = lazy(() =>
-  import("@/views/ProjectHomeView").then((m) => ({ default: m.ProjectHomeView })),
-);
-/* 会话区虽常驻，仍走懒加载：首屏加载一次后即驻留，不再随导航卸载 */
 const ChatView = lazy(() => import("@/views/ChatView").then((m) => ({ default: m.ChatView })));
 const TasksView = lazy(() => import("@/views/TasksView").then((m) => ({ default: m.TasksView })));
+const LibraryView = lazy(() =>
+  import("@/views/LibraryView").then((m) => ({ default: m.LibraryView })),
+);
 const TaskBoardView = lazy(() =>
   import("@/views/TaskBoardView").then((m) => ({ default: m.TaskBoardView })),
 );
@@ -39,26 +38,8 @@ const TaskHistoryView = lazy(() =>
 const SchedulerView = lazy(() =>
   import("@/views/SchedulerView").then((m) => ({ default: m.SchedulerView })),
 );
-const PapersView = lazy(() =>
-  import("@/views/PapersView").then((m) => ({ default: m.PapersView })),
-);
-const SourcesView = lazy(() =>
-  import("@/views/SourcesView").then((m) => ({ default: m.SourcesView })),
-);
-const ResearchView = lazy(() =>
-  import("@/views/ResearchView").then((m) => ({ default: m.ResearchView })),
-);
 const AnalysisRunsView = lazy(() =>
   import("@/views/AnalysisRunsView").then((m) => ({ default: m.AnalysisRunsView })),
-);
-const ThreadsView = lazy(() =>
-  import("@/views/ThreadsView").then((m) => ({ default: m.ThreadsView })),
-);
-const ChangesView = lazy(() =>
-  import("@/views/ChangesView").then((m) => ({ default: m.ChangesView })),
-);
-const ArtifactReviewView = lazy(() =>
-  import("@/views/ArtifactReviewView").then((m) => ({ default: m.ArtifactReviewView })),
 );
 const NotificationsView = lazy(() =>
   import("@/views/NotificationsView").then((m) => ({ default: m.NotificationsView })),
@@ -67,9 +48,9 @@ const SettingsView = lazy(() =>
   import("@/views/SettingsView").then((m) => ({ default: m.SettingsView })),
 );
 
-/** 是否处于会话区路由（/chat 或 /chat/:sessionId）。 */
+/** 是否处于会话区路由（/、/chat 或 /chat/:sessionId）——默认首页即对话工作台。 */
 function isChatPath(pathname: string): boolean {
-  return pathname === "/chat" || pathname.startsWith("/chat/");
+  return pathname === "/" || pathname === "/chat" || pathname.startsWith("/chat/");
 }
 
 /** 常驻会话区（U-4）：active=false 时仅隐藏不卸载，草稿/滚动/连接状态全保留。 */
@@ -95,7 +76,6 @@ function MainContent({ hidden }: { hidden: boolean }) {
 
   return (
     <main className={hidden ? "hidden" : "min-w-0 flex-1 overflow-y-auto"}>
-      <WorkspaceSearch />
       <GroupShell>
         {/* 边界放在 Suspense **外侧**：既接住 view 的渲染异常，也接住
             lazy chunk 加载失败（发版后旧页面请求已删除的 hash chunk）。
@@ -104,21 +84,34 @@ function MainContent({ hidden }: { hidden: boolean }) {
         <ErrorBoundary label="页面" resetKey={pathname}>
           <Suspense fallback={<PageSkeleton />}>
             <Routes>
-              <Route path="/" element={<ProjectHomeView />} />
-              {/* 会话路由（/chat、/chat/:sessionId）由常驻会话区承载，
-                  不在此渲染：ChatView 深链逻辑自行解析 pathname。 */}
+              {/* 首页 / 与 /chat* 由常驻会话区承载，声明空路由避免 router 报未匹配警告 */}
+              <Route path="/" element={null} />
+              <Route path="/chat" element={null} />
+              <Route path="/chat/*" element={null} />
+              <Route path="/runs" element={<TasksView />} />
               <Route path="/tasks" element={<TasksView />} />
               <Route path="/tasks/board" element={<TaskBoardView />} />
               <Route path="/tasks/history" element={<TaskHistoryView />} />
               <Route path="/scheduler" element={<SchedulerView />} />
-              <Route path="/papers" element={<PapersView />} />
-              <Route path="/sources" element={<SourcesView />} />
-              <Route path="/research" element={<ResearchView />} />
               <Route path="/analysis" element={<AnalysisRunsView />} />
-              <Route path="/threads" element={<ThreadsView />} />
-              <Route path="/threads/:threadId" element={<ThreadsView />} />
-              <Route path="/changes" element={<ChangesView />} />
-              <Route path="/artifacts" element={<ArtifactReviewView />} />
+              <Route path="/library" element={<LibraryView />} />
+              <Route path="/overview" element={<LibraryView defaultTab="overview" />} />
+              <Route path="/sources" element={<LibraryView defaultTab="sources" />} />
+              <Route
+                path="/papers"
+                element={<LibraryView defaultTab="papers" />}
+              />
+              <Route
+                path="/artifacts"
+                element={<LibraryView defaultTab="reviews" />}
+              />
+              <Route
+                path="/changes"
+                element={<LibraryView defaultTab="changes" />}
+              />
+              <Route path="/research" element={<LibraryView defaultTab="evidence" />} />
+              {/* /threads 已下线（后端从不创建 thread，该视图是空壳）：保留兼容重定向 */}
+              <Route path="/threads/*" element={<Navigate to="/runs" replace />} />
               <Route path="/notifications" element={<NotificationsView />} />
               <Route path="/settings" element={<SettingsView />} />
             </Routes>
@@ -171,15 +164,19 @@ function ShellBoundary({ children }: { children: ReactNode }) {
 
 export default function App() {
   return (
-    <HashRouter>
-      <ShellBoundary>
-        <AppShell />
+    /* reducedMotion="user"（UI-19）：全站 motion 组件尊重系统「减少动效」偏好，
+       用户的 prefers-reduced-motion 设置生效；显式动画不因此被删改。 */
+    <MotionConfig reducedMotion="user">
+      <HashRouter>
+        <ShellBoundary>
+          <AppShell />
 
-        {/* 壳层单例：审批他页提醒 / 首次运行向导 / 全局轻提示 */}
-        <ApprovalToastWatcher />
-        <FirstRunWizard />
-        <Toaster />
-      </ShellBoundary>
-    </HashRouter>
+          {/* 壳层单例：审批他页提醒 / 首次运行向导 / 全局轻提示 */}
+          <ApprovalToastWatcher />
+          <FirstRunWizard />
+          <Toaster />
+        </ShellBoundary>
+      </HashRouter>
+    </MotionConfig>
   );
 }

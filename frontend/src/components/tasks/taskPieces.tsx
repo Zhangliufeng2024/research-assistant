@@ -19,7 +19,7 @@ export function SourceSessionLink({ sessionId }: { sessionId?: string | null }) 
     <Link
       to={`/chat/${encodeURIComponent(sessionId)}`}
       title="打开派生本任务的来源对话"
-      className="inline-flex items-center gap-0.5 rounded-md bg-accent-tint px-1.5 py-0.5 text-[10.5px] font-medium text-accent-hover transition-colors hover:bg-accent-tint/70 dark:text-accent"
+      className="inline-flex items-center gap-0.5 rounded-md bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent-hover transition-colors hover:bg-accent-tint/70 dark:text-accent"
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
@@ -114,17 +114,17 @@ export function RunSearchPanel({
       </select>
       <div className="space-y-1.5">
         {busy && !result && (
-          <div className="px-1 py-2 text-[11.5px] text-ink-3">检索中…</div>
+          <div className="px-1 py-2 text-[12px] text-ink-3">检索中…</div>
         )}
         {result && result.items.length === 0 && (
-          <div className="px-1 py-2 text-[11.5px] text-ink-3">无匹配任务</div>
+          <div className="px-1 py-2 text-[12px] text-ink-3">无匹配任务</div>
         )}
         {result?.items.map((t) => (
           <div key={t.id} className="rounded-lg border border-edge/70 px-2.5 py-1.5">
             <div className="truncate text-[12px] font-medium" title={t.query}>
               {t.query}
             </div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-ink-3">
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-3">
               <span className="rounded bg-surface-2 px-1 py-px">
                 {RUN_STATUS_LABEL[t.status] || t.status}
               </span>
@@ -134,7 +134,7 @@ export function RunSearchPanel({
                 <button
                   type="button"
                   onClick={() => onObserve(t.id)}
-                  className="ml-auto rounded border border-edge px-1.5 py-px text-[10.5px] transition-colors hover:border-accent/50 hover:text-accent"
+                  className="ml-auto rounded border border-edge px-1.5 py-px text-[11px] transition-colors hover:border-accent/50 hover:text-accent"
                 >
                   观察
                 </button>
@@ -220,7 +220,7 @@ export function StatusStrip({ task }: { task: TaskState }) {
               <span className={`h-px w-3 ${reached ? "bg-ok/60" : "bg-edge"}`} />
             )}
             <span
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${tone} ${
+              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${tone} ${
                 node.key === "awaiting_approval" && isCurrent ? "animate-pulse" : ""
               }`}
             >
@@ -246,13 +246,15 @@ export function KanbanBoard({
   tasks,
   onObserve,
   perColumn = 8,
+  compact = false,
 }: {
   tasks: DurableTask[];
   onObserve?: (taskId: string) => void;
   perColumn?: number;
+  compact?: boolean;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
+    <div className={compact ? "grid grid-cols-1 gap-2" : "grid grid-cols-2 gap-2 xl:grid-cols-4"}>
       {BOARD_COLUMNS.map((col) => {
         const items = tasks.filter((t) => col.statuses.includes(t.status));
         return (
@@ -263,14 +265,14 @@ export function KanbanBoard({
             </div>
             <div className="space-y-1.5">
               {items.length === 0 && (
-                <div className="px-1 py-3 text-center text-[10.5px] text-ink-3">空</div>
+                <div className="px-1 py-3 text-center text-[11px] text-ink-3">空</div>
               )}
               {items.slice(0, perColumn).map((t) => (
                 <div key={t.id} className="rounded-lg border border-edge/70 bg-surface px-2 py-1.5 shadow-sm">
-                  <div className="truncate text-[11.5px] font-medium" title={t.query}>
+                  <div className="truncate text-[12px] font-medium" title={t.query}>
                     {t.query}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1 text-[10px] text-ink-3">
+                  <div className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-3">
                     <span>{formatRelative(t.updated_at)}</span>
                     <SourceSessionLink sessionId={t.source_session_id} />
                     {onObserve && (t.status === "running" || t.status === "queued") && (
@@ -286,7 +288,7 @@ export function KanbanBoard({
                 </div>
               ))}
               {items.length > perColumn && (
-                <div className="px-1 text-[10px] text-ink-3">
+                <div className="px-1 text-[11px] text-ink-3">
                   另 {items.length - perColumn} 条——用检索定位
                 </div>
               )}

@@ -102,12 +102,15 @@ export function SessionList({
       const MARK = "ra.flags-migrated.v1";
       if (localStorage.getItem(MARK)) return;
       const legacyIds = loadArchivedIds();
-      localStorage.setItem(MARK, "1");
-      if (legacyIds.length === 0) return;
+      if (legacyIds.length === 0) {
+        localStorage.setItem(MARK, "1");
+        return;
+      }
       const known = new Set(sessions.map((s) => s.id));
       const pending = legacyIds.filter((id) => known.has(id));
       if (pending.length === 0) {
         localStorage.removeItem(ARCHIVED_SESSIONS_KEY);
+        localStorage.setItem(MARK, "1");
         return;
       }
       void Promise.allSettled(
@@ -116,8 +119,16 @@ export function SessionList({
             archived: true,
           }),
         ),
-      ).then(() => {
-        localStorage.removeItem(ARCHIVED_SESSIONS_KEY);
+      ).then((results) => {
+        const remaining = pending.filter(
+          (_id, idx) => results[idx]?.status === "rejected",
+        );
+        if (remaining.length === 0) {
+          localStorage.removeItem(ARCHIVED_SESSIONS_KEY);
+          localStorage.setItem(MARK, "1");
+        } else {
+          localStorage.setItem(ARCHIVED_SESSIONS_KEY, JSON.stringify(remaining));
+        }
         useChatStore.getState().refreshSessions().catch(() => {});
       });
     } catch {
@@ -269,20 +280,22 @@ export function SessionList({
     }
   };
 
-  const handleArchive = (s: SessionSummary) => {
+  const handleArchive = async (s: SessionSummary) => {
     if (busySessionId === s.id) {
       toast.info("生成中的会话不能归档——请等回合结束后再试");
       return;
     }
-    void postFlags(s.id, { archived: true });
+    const ok = await postFlags(s.id, { archived: true });
+    if (!ok) return;
     if (renaming?.id === s.id) setRenaming(null);
     setPendingArchive({ id: s.id, title: sessionDisplayTitle(s) });
     if (undoTimer.current) clearTimeout(undoTimer.current);
     undoTimer.current = setTimeout(() => setPendingArchive(null), UNDO_BAR_MS);
   };
 
-  const handleUnarchive = (id: string) => {
-    void postFlags(id, { archived: false });
+  const handleUnarchive = async (id: string) => {
+    const ok = await postFlags(id, { archived: false });
+    if (!ok) return;
     if (pendingArchive?.id === id) {
       if (undoTimer.current) clearTimeout(undoTimer.current);
       setPendingArchive(null);
@@ -339,7 +352,7 @@ export function SessionList({
             onKeyDown={handleSearchKeyDown}
             placeholder="搜索会话…"
             aria-label="搜索会话"
-            className="w-full rounded-xl border border-edge bg-surface py-1.5 pl-8 pr-7 text-[12.5px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-accent/50"
+            className="w-full rounded-xl border border-edge bg-surface py-1.5 pl-8 pr-7 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-accent/50"
           />
           {query !== "" && (
             <button
@@ -373,7 +386,7 @@ export function SessionList({
           >
             <div className="truncate text-[13px] font-medium text-accent-hover dark:text-accent">
               新会话
-              <span className="ml-1.5 rounded-md bg-surface px-1 py-px align-middle text-[10px] font-normal text-warn">
+              <span className="ml-1.5 rounded-md bg-surface px-1 py-px align-middle text-[11px] font-normal text-warn">
                 未发送
               </span>
             </div>
@@ -409,7 +422,7 @@ export function SessionList({
 
         {groups.map((g) => (
           <div key={g.key}>
-            <div className="px-3 pb-0.5 pt-2 text-[10.5px] font-medium uppercase tracking-wide text-ink-3">
+            <div className="px-3 pb-0.5 pt-2 text-[11px] font-medium tracking-wide text-ink-3">
               {g.label}
             </div>
             {g.items.map((s) => (
@@ -442,13 +455,13 @@ export function SessionList({
         {/* 归档撤销条（C）：toast 不支持携带按钮，用列表内临时条实现「已归档 + 撤销」 */}
         {pendingArchive && (
           <div className="mb-1 mt-1 flex items-center justify-between gap-2 rounded-xl border border-edge bg-surface px-2.5 py-1.5 shadow-sm">
-            <span className="truncate text-[11.5px] text-ink-2">
+            <span className="truncate text-[12px] text-ink-2">
               已归档「{pendingArchive.title}」
             </span>
             <button
               type="button"
               onClick={() => handleUnarchive(pendingArchive.id)}
-              className="shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-accent-hover transition-colors hover:bg-accent-tint dark:text-accent"
+              className="shrink-0 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-accent-hover transition-colors hover:bg-accent-tint dark:text-accent"
             >
               撤销
             </button>
@@ -462,7 +475,7 @@ export function SessionList({
               type="button"
               onClick={() => setShowArchived((v) => !v)}
               aria-expanded={showArchived}
-              className="mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+              className="mt-1 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
                 strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"
@@ -548,6 +561,31 @@ function IconButton({
   );
 }
 
+/** 统一图钉图标：标题旁的「已置顶」标记与操作区图钉按钮共用同一套描边形状，
+ * pinned 时以实心填充 + accent 色表示已置顶（UI-13：避免两套不同 SVG）。 */
+function PinIcon({
+  pinned,
+  className,
+  ...rest
+}: { pinned: boolean; className?: string } & React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill={pinned ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      {...rest}
+    >
+      <path d="M12 17v5" />
+      <path d="M9 10.7a2 2 0 0 1-1-1.7V5h8v4a2 2 0 0 1-1 1.7L12 13Z" />
+      <path d="M7 3h10" />
+    </svg>
+  );
+}
+
 /** 单条会话行：编辑态时标题区变为就地 input（Enter 提交 / Esc 取消 / 失焦提交）。 */
 function SessionItem({
   session,
@@ -615,7 +653,7 @@ function SessionItem({
             onBlur={onSubmitRename}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 onSubmitRename();
               } else if (e.key === "Escape") {
@@ -634,7 +672,7 @@ function SessionItem({
         <button
           type="button"
           onClick={() => onOpen(session.id)}
-          className="block w-full px-3 py-2.5 pr-8 text-left"
+          className="block w-full px-3 py-2.5 pr-24 text-left"
         >
           <div
             className={`truncate text-[13px] font-medium ${
@@ -648,11 +686,12 @@ function SessionItem({
           >
             {title}
             {session.pinned && (
-              <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"
+              <PinIcon
+                pinned
                 className="ml-1.5 inline-block h-3 w-3 align-middle text-accent"
-                aria-label="已置顶" role="img">
-                <path d="M16 3a1 1 0 0 1 .8.4l3 4A1 1 0 0 1 19 9h-2v6l2 5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1l2-5V9H5a1 1 0 0 1-.8-1.6l3-4A1 1 0 0 1 8 3Z" transform="rotate(45 12 12)" />
-              </svg>
+                role="img"
+                aria-label="已置顶"
+              />
             )}
             {running && (
               <span
@@ -669,7 +708,7 @@ function SessionItem({
               <>
                 <span>·</span>
                 <span
-                  className="inline-flex items-center gap-0.5 rounded-md bg-accent-tint px-1 py-px text-[10px] font-medium text-accent-hover dark:text-accent"
+                  className="inline-flex items-center gap-0.5 rounded-md bg-accent-tint px-1 py-px text-[11px] font-medium text-accent-hover dark:text-accent"
                   title={`本会话派生了 ${session.derived_run_count} 个后台任务（见任务中心）`}
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -686,9 +725,13 @@ function SessionItem({
         </button>
       )}
 
-      {/* hover 操作簇：编辑态隐藏，避免误触 */}
+      {/* hover 操作簇：编辑态隐藏，避免误触；二次删除确认态强制常驻可见 */}
       {editingValue === null && (
-        <div className="absolute right-1.5 top-1.5 z-10 hidden items-center gap-0.5 rounded-lg border border-edge bg-surface p-0.5 shadow-sm group-hover:flex">
+        <div
+          className={`absolute right-1.5 top-1.5 z-10 items-center gap-0.5 rounded-lg border border-edge bg-surface p-0.5 shadow-sm group-hover:flex group-focus-within:flex ${
+            confirmingDelete ? "flex" : "hidden"
+          }`}
+        >
           {confirmingDelete ? (
             <button
               type="button"
@@ -707,16 +750,11 @@ function SessionItem({
                 title={session.pinned ? "取消置顶" : "置顶"}
                 onClick={() => onTogglePin(session)}
               >
-                <svg viewBox="0 0 24 24"
-                  fill={session.pinned ? "currentColor" : "none"}
-                  stroke="currentColor"
-                  strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"
+                <PinIcon
+                  pinned={Boolean(session.pinned)}
                   className={`h-3.5 w-3.5 ${session.pinned ? "text-accent" : ""}`}
-                  aria-hidden>
-                  <path d="M12 17v5" />
-                  <path d="M9 10.7a2 2 0 0 1-1-1.7V5h8v4a2 2 0 0 1-1 1.7L12 13Z" />
-                  <path d="M7 3h10" />
-                </svg>
+                  aria-hidden
+                />
               </IconButton>
               <IconButton
                 title="重命名"

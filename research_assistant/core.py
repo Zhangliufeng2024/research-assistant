@@ -36,7 +36,15 @@ def safe_resolve(path: Path, sandbox: Path) -> Path:
     """
     resolved = path.resolve()
     sandbox_resolved = sandbox.resolve()
-    if not (resolved == sandbox_resolved or str(resolved).startswith(str(sandbox_resolved) + os.sep)):
+    # ``is_relative_to`` 语义比字符串前缀比较更严格（不会把 ``/a/bc`` 当成 ``/a/b``
+    # 的子路径），且根目录沙箱（``D:\``、``/``）不再因为拼接分隔符而误拒。
+    # Windows 上对尚未落盘（大小写未归一）的路径，用 normcase 兜底比较。
+    inside = resolved == sandbox_resolved or resolved.is_relative_to(sandbox_resolved)
+    if not inside and os.name == "nt":
+        inside = os.path.normcase(str(resolved)).startswith(
+            os.path.normcase(str(sandbox_resolved)) + os.sep
+        )
+    if not inside:
         raise ValueError(
             f"Path escapes sandbox: {resolved} is not inside {sandbox_resolved}"
         )
@@ -277,6 +285,11 @@ IMPORTANT - EXECUTION ENVIRONMENT (PACKAGED BUILD):
 
 _DEV_CONTRACT = "\n\n[开发态：系统 Python 可用；打包版会替换为冻结执行契约。]"
 
+_WINDOWS_SHELL_NOTE = (
+    "\n- Windows bash uses cmd.exe: NEVER run ls/head/find; "
+    "use glob_files, grep_search, read_file, or run_python."
+)
+
 
 def execution_contract_addendum() -> str:
     """Return the execution-environment contract appended to every system prompt.
@@ -286,9 +299,10 @@ def execution_contract_addendum() -> str:
     开发版只留一行占位。注入点：build_system_instructions、pipeline 各阶段、
     chat 会话指令——三处共用同一份文本。
     """
+    win_note = _WINDOWS_SHELL_NOTE if sys.platform == "win32" else ""
     if getattr(sys, "frozen", False):
-        return _FROZEN_CONTRACT
-    return _DEV_CONTRACT
+        return _FROZEN_CONTRACT + win_note
+    return _DEV_CONTRACT + win_note
 
 
 def get_image_extensions() -> frozenset[str]:
@@ -435,7 +449,7 @@ def process_data_files(
     get_source_extensions()
     data_extensions = get_data_extensions()
 
-    processed_info = {
+    processed_info: dict[str, list[dict[str, Any]]] = {
         'data_files': [],
         'image_files': [],
         'manuscript_files': [],

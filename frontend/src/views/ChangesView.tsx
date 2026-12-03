@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { toast } from "@/stores/toastStore";
 
 interface ChangeRecord {
   id: string;
@@ -11,6 +12,8 @@ interface ChangeRecord {
   size_after: number;
   binary?: boolean;
   diff?: string;
+  before_evicted?: boolean;
+  before_available?: boolean;
 }
 
 export function ChangesView() {
@@ -26,21 +29,33 @@ export function ChangesView() {
   }, []);
 
   async function open(change: ChangeRecord) {
-    const detail = await api.get<ChangeRecord>(
-      `/api/workspace/changes/${encodeURIComponent(change.id)}`,
-    );
-    setSelected(detail);
+    try {
+      const detail = await api.get<ChangeRecord>(
+        `/api/workspace/changes/${encodeURIComponent(change.id)}`,
+      );
+      setSelected(detail);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "加载变更详情失败");
+    }
   }
 
+  const restoreDisabled =
+    busy ||
+    Boolean(selected?.before_evicted) ||
+    selected?.before_available === false;
+
   async function restore() {
-    if (!selected) return;
+    if (!selected || restoreDisabled) return;
     setBusy(true);
     try {
       await api.post(`/api/workspace/changes/${encodeURIComponent(selected.id)}/restore`, {
         side: "before",
       });
+      toast.success("已恢复到变更前版本");
       setSelected(null);
       await refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "恢复失败");
     } finally {
       setBusy(false);
     }
@@ -66,8 +81,8 @@ export function ChangesView() {
                 selected?.id === change.id ? "border-accent/60 bg-accent-tint" : "border-edge bg-surface hover:border-accent/30"
               }`}
             >
-              <div className="truncate text-[12.5px] font-medium">{change.path}</div>
-              <div className="mt-1 flex gap-2 text-[10.5px] text-ink-3">
+              <div className="truncate text-[13px] font-medium">{change.path}</div>
+              <div className="mt-1 flex gap-2 text-[11px] text-ink-3">
                 <span>{change.tool}</span>
                 <span>{new Date(change.created_at * 1000).toLocaleString()}</span>
               </div>
@@ -90,11 +105,20 @@ export function ChangesView() {
               </div>
               <button
                 type="button"
-                disabled={busy}
+                disabled={restoreDisabled}
+                title={
+                  selected.before_evicted || selected.before_available === false
+                    ? "该快照已被磁盘清理策略淘汰，无法恢复"
+                    : undefined
+                }
                 onClick={() => void restore()}
                 className="rounded-lg border border-edge px-3 py-1.5 text-[12px] font-medium text-danger hover:bg-surface-2 disabled:opacity-50"
               >
-                {busy ? "恢复中…" : "撤销此变更"}
+                {busy
+                  ? "恢复中…"
+                  : selected.before_evicted || selected.before_available === false
+                    ? "快照已清理"
+                    : "撤销此变更"}
               </button>
             </div>
             {selected.binary ? (

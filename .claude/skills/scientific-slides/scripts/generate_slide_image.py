@@ -94,15 +94,20 @@ Environment Variables:
     
     args = parser.parse_args()
     
-    # Check for API key
-    api_key = args.api_key or os.getenv("LLM_API_KEY")
+    # Load workspace & global .env before checking IMAGE_API_KEY
+    shared_dir = Path(__file__).resolve().parents[2] / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    from skill_runtime import load_skill_env, run_script_inprocess
+
+    load_skill_env(__file__)
+
+    # Check for API key (IMAGE_API_KEY only — decoupled from writing LLM_API_KEY)
+    api_key = args.api_key or os.getenv("IMAGE_API_KEY")
     if not api_key:
-        print("Error: LLM_API_KEY environment variable not set")
+        print("Error: IMAGE_API_KEY environment variable not set")
         print("\nFor AI generation, you need an API key.")
-        print("Get one at: https://openrouter.ai/keys")
-        print("\nSet it with:")
-        print("  export LLM_API_KEY='your_api_key'")
-        print("\nOr use --api-key flag")
+        print("Set IMAGE_API_KEY in your .env file or GUI Settings.")
         sys.exit(1)
     
     # Find AI generation script
@@ -113,32 +118,31 @@ Environment Variables:
         print(f"Error: AI generation script not found: {ai_script}")
         sys.exit(1)
     
-    # Build command
-    cmd = [sys.executable, str(ai_script), args.prompt, "-o", args.output]
+    # Build argv for in-process execution
+    argv = [args.prompt, "-o", args.output]
     
     # Add attachments
     if args.attachments:
         for att in args.attachments:
-            cmd.extend(["--attach", att])
+            argv.extend(["--attach", att])
     
     if args.visual_only:
-        cmd.append("--visual-only")
+        argv.append("--visual-only")
     
     # Enforce max 2 iterations
     iterations = min(args.iterations, 2)
     if iterations != 2:
-        cmd.extend(["--iterations", str(iterations)])
+        argv.extend(["--iterations", str(iterations)])
     
     if api_key:
-        cmd.extend(["--api-key", api_key])
+        argv.extend(["--api-key", api_key])
     
     if args.verbose:
-        cmd.append("-v")
+        argv.append("-v")
     
-    # Execute
+    # Execute in-process
     try:
-        result = subprocess.run(cmd, check=False)
-        sys.exit(result.returncode)
+        sys.exit(run_script_inprocess(ai_script, argv))
     except Exception as e:
         print(f"Error executing AI generation: {e}")
         sys.exit(1)

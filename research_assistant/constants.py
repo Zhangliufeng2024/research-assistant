@@ -11,7 +11,7 @@ HTTP_TIMEOUT_SECONDS: float = 300.0
 # 连接建立 15s 足够：被墙/填错端点应快失败（R9 前是 30s，叠加重试退避用户要
 # 干等两分多钟才见到错误帧——表现为永久「思考中」）。
 HTTP_CONNECT_TIMEOUT_SECONDS: float = 15.0
-DEFAULT_LLM_REQUEST_INTERVAL: float = 2.0
+DEFAULT_LLM_REQUEST_INTERVAL: float = 0.1
 # Claude 5 代系的有效别名（claude-sonnet-4-6 并非有效模型 ID，新装用户
 # 只填 key 不填模型名会首报错）。
 DEFAULT_ANTHROPIC_MODEL: str = "claude-sonnet-5"

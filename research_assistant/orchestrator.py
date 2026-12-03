@@ -11,10 +11,8 @@ Each agent is an independent agent loop session. Coordination through filesystem
 
 import asyncio
 import json
-import re
 import time
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -23,46 +21,34 @@ from .constants import OUTPUT_SUBDIRS
 from .core import execution_contract_addendum
 from .llm.factory import create_llm_client
 from .models import ProgressUpdate, TextUpdate, TokenUsage
+from .pipeline.plan import (
+    FigurePlan as FigurePlan,
+)
+from .pipeline.plan import (
+    OrchestrationPlan as OrchestrationPlan,
+)
+from .pipeline.plan import (
+    SectionPlan as SectionPlan,
+)
+from .pipeline.plan import (
+    _extract_json_object as _extract_json_object,
+)
+from .pipeline.plan import (
+    _parse_plan as _parse_plan,
+)
+from .pipeline.plan import (
+    _sanitize_filename as _sanitize_filename,
+)
+from .pipeline.prompts import (
+    _FIGURE_PROMPT as _FIGURE_PROMPT,
+)
+from .pipeline.prompts import (
+    _PLANNER_PROMPT as _PLANNER_PROMPT,
+)
+from .pipeline.prompts import (
+    _RESEARCH_PROMPT as _RESEARCH_PROMPT,
+)
 from .tools.registry import ToolRegistry
-
-
-def _sanitize_filename(name: str, default: str = "unnamed") -> str:
-    """Sanitize an LLM-generated filename to prevent path traversal.
-
-    Strips directory separators and ``..`` segments, keeping only the
-    basename. Falls back to *default* if nothing remains.
-    """
-    basename = Path(name).name
-    basename = re.sub(r'[^\w.\-]', '_', basename)
-    return basename or default
-
-
-@dataclass
-class SectionPlan:
-    name: str
-    title: str
-    description: str
-    estimated_words: int = 500
-    search_queries: list[str] = field(default_factory=list)
-
-
-@dataclass
-class FigurePlan:
-    name: str
-    description: str
-    type: str = "schematic"
-    filename: str = ""
-
-
-@dataclass
-class OrchestrationPlan:
-    paper_title: str = ""
-    paper_type: str = "research_paper"
-    venue: str = ""
-    sections: list[SectionPlan] = field(default_factory=list)
-    figures: list[FigurePlan] = field(default_factory=list)
-    total_estimated_words: int = 0
-    citation_target: int = 30
 
 
 async def _run_sub_agent(  # noqa: PLR0913
@@ -112,152 +98,8 @@ async def _run_sub_agent(  # noqa: PLR0913
         )
     finally:
         await llm_client.close()
+        await tool_registry.close()
 
-
-# Plan parsing
-
-def _extract_json_object(text: str) -> str:
-    start = text.find('{')
-    if start == -1:
-        return ""
-    depth = 0
-    in_string = False
-    escape = False
-    for i in range(start, len(text)):
-        ch = text[i]
-        if escape:
-            escape = False
-            continue
-        if ch == '\\' and in_string:
-            escape = True
-            continue
-        if ch == '"' and not escape:
-            in_string = not in_string
-            continue
-        if in_string:
-            continue
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            depth -= 1
-            if depth == 0:
-                return text[start:i + 1]
-    return text[start:]
-
-
-def _parse_plan(text: str) -> OrchestrationPlan:
-    json_str = _extract_json_object(text)
-    if not json_str:
-        raise ValueError(f"Could not find JSON in planner output:\n{text[:500]}")
-
-    try:
-        data = json.loads(json_str)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON from planner: {e}\nRaw: {json_str[:500]}") from e
-
-    plan = OrchestrationPlan(
-        paper_title=data.get("paper_title", ""),
-        paper_type=data.get("paper_type", "research_paper"),
-        venue=data.get("venue", ""),
-        total_estimated_words=data.get("total_estimated_words", 5000),
-        citation_target=data.get("citation_target", 30),
-    )
-
-    for s in data.get("sections", []):
-        plan.sections.append(SectionPlan(
-            name=s.get("name", "unknown"),
-            title=s.get("title", ""),
-            description=s.get("description", ""),
-            estimated_words=s.get("estimated_words", 500),
-            search_queries=s.get("search_queries", []),
-        ))
-
-    for f in data.get("figures", []):
-        plan.figures.append(FigurePlan(
-            name=f.get("name", ""),
-            description=f.get("description", ""),
-            type=f.get("type", "schematic"),
-            filename=f.get("filename", ""),
-        ))
-
-    return plan
-
-
-# Prompt templates
-
-_PLANNER_PROMPT = """You are a planning agent for scientific document generation.
-Decompose this request into a structured plan.
-
-User request: {query}
-
-Output a JSON plan with this structure (no markdown, no code fences, just raw JSON):
-{{
-  "paper_title": "...",
-  "paper_type": "research_paper | literature_review | grant_proposal | market_report",
-  "venue": "Target journal/conference",
-  "sections": [
-    {{"name": "introduction", "title": "Introduction", "description": "...", "estimated_words": 800, "search_queries": ["query1", "query2"]}}
-  ],
-  "figures": [
-    {{"name": "graphical_abstract", "description": "...", "type": "schematic", "filename": "graphical_abstract.png"}}
-  ],
-  "total_estimated_words": 5000,
-  "citation_target": 30
-}}
-
-Rules:
-- Scale the plan to the request. A focused task may need 2-4 sections; a full
-  manuscript commonly needs 4-8. Do not create sections merely to hit a quota.
-- Use 0-6 figures. Create a figure only when it materially supports a claim,
-  result, method, or synthesis. A graphical abstract is optional unless asked.
-- Prefer the smallest plan that can satisfy the requested scientific outcome.
-- Output ONLY JSON"""
-
-_RESEARCH_PROMPT = """You are a research agent for the section: {section_title}.
-Find real, verifiable academic references.
-
-Paper: {paper_title}
-Section: {section_title} - {section_description}
-Venue: {venue}
-Search queries: {search_queries}
-
-Write BibTeX entries to: {output_file}
-Write a summary to: {summary_file}
-Every citation MUST be real. Never fabricate."""
-
-_FIGURE_PROMPT = """Create a scientific figure.
-
-Paper: {paper_title}
-Figure: {figure_name} - {figure_description}
-Type: {figure_type}
-Output (absolute path): {output_file}
-
-Primary path — data plots with matplotlib via the run_python tool:
-
-```python
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-
-fig, ax = plt.subplots(figsize=(7, 4))
-# ... plot from real data here ...
-fig.savefig(r"{output_file}", dpi=200, bbox_inches="tight")
-print("saved", r"{output_file}")
-```
-
-Secondary path (best effort) — concept schematics via run_script inside run_python:
-
-```python
-run_script(
-    WS + r"/.claude/skills/scientific-schematics/scripts/generate_schematic.py",
-    [r"{description}", "-o", r"{output_file}"],
-)
-```
-
-Rules:
-- NEVER invoke python/pip via bash or subprocess (packaged builds have no system Python).
-- The output file MUST be exactly {output_file}; verify it exists after saving.
-- If the schematic script fails, fall back to a clean matplotlib diagram."""
 
 _ASSEMBLY_PROMPT = """Write the complete paper using python-docx via the run_python tool.
 
@@ -430,7 +272,7 @@ async def run_orchestrated_generation(
     figure_results: list[AgentResult] = []
 
     for i, result in enumerate(all_results):
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             agent_result = AgentResult(agent_id=all_labels[i], agent_role=all_labels[i], success=False, error=str(result))
         else:
             agent_result = result

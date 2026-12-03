@@ -379,3 +379,52 @@ class TestAudit:
     def test_no_action_no_audit(self, tmp_path):
         run_janitor(tmp_path, None, _cfg())
         assert _audit_records(tmp_path) == []
+
+
+class TestVersioningReconcileAndRecordTreeFixes:
+    def test_reconcile_does_not_evict_newly_created_file_before_side(self, tmp_path):
+        from research_assistant.artifacts import ArtifactVersionStore
+
+        store = ArtifactVersionStore(tmp_path)
+        new_file = tmp_path / "brand_new.md"
+        rec = store.record(new_file, None, b"hello", tool="write_file")
+        assert rec is not None
+        new_file.write_bytes(b"hello")
+
+        assert store.reconcile_snapshots() == 0
+        assert store.get(rec["id"]).get("before_evicted") is not True
+        store.restore(rec["id"], "before")
+        assert not new_file.exists()
+
+    def test_restore_rejects_missing_bin_when_side_existed_even_before_reconcile(self, tmp_path):
+        from research_assistant.artifacts import ArtifactVersionStore
+        from research_assistant.artifacts.versioning import SnapshotMissingError
+
+        store = ArtifactVersionStore(tmp_path)
+        target = tmp_path / "keep.md"
+        target.write_bytes(b"v2")
+        rec = store.record(target, b"v1", b"v2", tool="write_file")
+        assert rec is not None
+        (store.root / rec["id"] / "before.bin").unlink()
+
+        try:
+            store.restore(rec["id"], "before")
+        except SnapshotMissingError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError("快照缺失时未拒绝恢复")
+        assert target.read_bytes() == b"v2"
+
+    def test_record_tree_tracks_revert_to_v1(self, tmp_path):
+        from research_assistant.artifacts import ArtifactVersionStore
+
+        store = ArtifactVersionStore(tmp_path)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        target = out_dir / "data.txt"
+        target.write_bytes(b"v1")
+        assert store.record_tree(out_dir, tool="analysis:1")["recorded"] == 1
+        target.write_bytes(b"v2")
+        assert store.record_tree(out_dir, tool="analysis:2")["recorded"] == 1
+        target.write_bytes(b"v1")
+        assert store.record_tree(out_dir, tool="analysis:3")["recorded"] == 1

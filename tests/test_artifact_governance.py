@@ -489,3 +489,118 @@ class TestRecordTree:
         # record_tree 内部同样应抛出，而不是静默登记
         with _pytest.raises(ValueError):
             ArtifactVersionStore(tmp_path).record_tree(outside, tool="analysis:r1")
+
+
+# ---------------------------------------------------------------------------
+# RA-PROD-9：request-changes 必须真的派发修订任务（而不是只写状态）
+# ---------------------------------------------------------------------------
+
+
+def _review_app(tmp_path, store, project, *, hub=None):
+    """装配最小 app：真实 PlatformStore + 可选的真实 BackgroundTaskHub。"""
+    from fastapi import FastAPI
+
+    from research_assistant.web.routes import router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    app.state.platform_store = store
+    app.state.project = project
+    app.state.cwd = tmp_path
+    app.state.output_folder = tmp_path / "writing_outputs"
+    app.state.task_hub = hub
+    return app
+
+
+def _pending_review(tmp_path, store, project, thread_id: str | None = None):
+    artifact = tmp_path / "writing_outputs" / "draft.md"
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text("# draft\n", encoding="utf-8")
+    review = store.review_artifact(
+        project_id=project["id"], artifact_path="writing_outputs/draft.md",
+        status="pending", thread_id=thread_id,
+    )
+    return artifact, review
+
+
+class TestRequestChangesDispatch:
+    """假闭环修复：状态 + 通知之后，必须尝试把修订任务真正交给 task_hub。"""
+
+    def _assert_dispatch_succeeded(self, hub, body: dict, project: dict) -> None:
+        assert body["dispatched"] is True
+        task_id = body["task_id"]
+        assert task_id, "派发成功必须返回 task_id"
+
+        # TaskHandle 本身不持有 metadata，权威记录在持久化 task 行里。
+        task = hub.store.get_task(task_id)
+        assert task is not None
+        metadata = task["metadata"]
+        assert metadata["kind"] == "artifact_revision"
+        assert metadata["artifact_path"] == "writing_outputs/draft.md"
+        assert metadata["review_id"]
+        assert task["mode"] == "single"
+
+        handle = hub.handles.get(task_id)
+        if handle is not None:  # 任务可能已跑完并释放 handle
+            assert handle.project_id == project["id"]
+            assert handle.output_dir == str(
+                (Path(project["root"]) / "writing_outputs").resolve()
+            )
+
+    def _cancel_task(self, hub, task_id: str | None) -> None:
+        if not task_id:
+            return
+        handle = hub.handles.get(task_id)
+        if handle is not None and handle.task is not None and not handle.task.done():
+            handle.task.cancel()
+
+    def test_dispatches_real_revision_task(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        from research_assistant.runtime import PlatformStore
+        from research_assistant.runtime.task_hub import BackgroundTaskHub
+
+        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+        project = store.ensure_project(tmp_path)
+        _artifact, review = _pending_review(tmp_path, store, project)
+        hub = BackgroundTaskHub(store)
+        app = _review_app(tmp_path, store, project, hub=hub)
+        with TestClient(app) as client:
+            resp = client.post(
+                f"/api/artifacts/reviews/{review['id']}/request-changes",
+                json={"comment": "补充局限性讨论"},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            try:
+                self._assert_dispatch_succeeded(hub, body, project)
+                # 既有行为必须保持：状态翻转仍落库。
+                assert body["review"]["status"] == "needs_changes"
+                assert body["notification"]["kind"] == "artifact_changes_requested"
+            finally:
+                # 任务会被真实调度；teardown 前取消，避免事件循环关闭后悬挂。
+                self._cancel_task(hub, body.get("task_id"))
+
+    def test_degrades_gracefully_without_task_hub(self, tmp_path):
+        """测试/极简装配没有 task_hub：不能 500，只能如实说没派发。"""
+        from fastapi.testclient import TestClient
+
+        from research_assistant.runtime import PlatformStore
+
+        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+        project = store.ensure_project(tmp_path)
+        _artifact, review = _pending_review(tmp_path, store, project)
+        app = _review_app(tmp_path, store, project, hub=None)
+
+        with TestClient(app) as client:
+            resp = client.post(
+                f"/api/artifacts/reviews/{review['id']}/request-changes",
+                json={"comment": "补充局限性讨论"},
+            )
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["dispatched"] is False
+        assert body["task_id"] is None
+        assert body["reason"], "未派发时必须给出可读原因"
+        assert body["review"]["status"] == "needs_changes"

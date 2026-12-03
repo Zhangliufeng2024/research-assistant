@@ -213,3 +213,55 @@ class TestRunAgentIntegration:
         )
         await stopper
         assert result.stop_reason == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_streams_heartbeats_with_on_activity_and_no_on_chunk():
+    """on_chunk=None 但传了 on_activity 时仍走 SSE 流式以刷新首字节/思考心跳。"""
+    import json
+    from contextlib import asynccontextmanager
+
+    from research_assistant.llm.openai_compat import OpenAICompatClient
+
+    captured: dict = {}
+
+    class _FakeResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        async def aiter_lines(self):
+            chunks = [
+                {"choices": [{"delta": {"reasoning_content": "thinking"}, "finish_reason": None}]},
+                {"choices": [{"delta": {"content": "hello"}, "finish_reason": None}]},
+                {"choices": [{"delta": {"content": " world"}, "finish_reason": "stop"}]},
+            ]
+            for c in chunks:
+                yield f"data: {json.dumps(c)}"
+            yield "data: [DONE]"
+
+    @asynccontextmanager
+    async def _fake_stream(method, url, *, headers=None, json=None):
+        captured["method"] = method
+        captured["body"] = json
+        yield _FakeResp()
+
+    client = OpenAICompatClient(api_key="test-key", base_url="https://example.com", model="gpt-4o")
+    client._client.stream = _fake_stream  # type: ignore[method-assign]
+    beats = 0
+
+    def _beat():
+        nonlocal beats
+        beats += 1
+
+    try:
+        resp = await client.chat(
+            [{"role": "user", "content": "hi"}],
+            on_chunk=None,
+            on_activity=_beat,
+        )
+    finally:
+        await client.close()
+
+    assert captured["body"]["stream"] is True
+    assert beats >= 3
+    assert resp.content == "hello world"

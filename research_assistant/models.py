@@ -4,6 +4,18 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+ProgressStage = Literal[
+    "initialization",
+    "planning",
+    "research",
+    "writing",
+    "gates",
+    "revision",
+    "compilation",
+    "finalization",
+    "complete",
+]
+
 
 def _utc_iso_now() -> str:
     """Return the current UTC time as an ISO 8601 string."""
@@ -24,7 +36,7 @@ class ProgressUpdate:
     type: str = "progress"
     timestamp: str = field(default_factory=lambda: _utc_iso_now())
     message: str = ""
-    stage: Literal["initialization", "planning", "research", "writing", "compilation", "complete"] = "initialization"
+    stage: ProgressStage = "initialization"
     details: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -143,4 +155,45 @@ class PaperResult:
         elif self.token_usage is None:
             del result['token_usage']
         return result
+
+
+@dataclass
+class IdeaSpec:
+    """Structured specification for promoting and executing a research idea."""
+
+    title: str
+    goal: str
+    outline_sections: list[str] = field(default_factory=list)
+    approved_plan: str = ""
+    target_venue: str = ""
+    workflow_id: str = "paper"
+    data_files: list[str] = field(default_factory=list)
+    source_session_id: str | None = None
+    prior_sources_index: str = ""
+
+    def to_prompt_block(self) -> str:
+        """Render non-empty fields as a structured prompt context block."""
+        sections: list[str] = []
+        if self.title.strip():
+            sections.append(f"Title: {self.title.strip()}")
+        if self.goal.strip():
+            sections.append(f"Goal: {self.goal.strip()}")
+        if self.target_venue.strip():
+            sections.append(f"Target Venue: {self.target_venue.strip()}")
+        if self.workflow_id.strip():
+            sections.append(f"Workflow: {self.workflow_id.strip()}")
+        outline = [str(item).strip() for item in self.outline_sections if str(item).strip()]
+        if outline:
+            sections.append("Outline Sections:\n" + "\n".join(f"- {item}" for item in outline))
+        if self.approved_plan.strip():
+            sections.append(f"Approved Plan:\n{self.approved_plan.strip()}")
+        files = [str(item).strip() for item in self.data_files if str(item).strip()]
+        if files:
+            sections.append("Data Files:\n" + "\n".join(f"- {item}" for item in files))
+        if self.prior_sources_index.strip():
+            sections.append(f"Prior Sources Index:\n{self.prior_sources_index.strip()}")
+        if not sections:
+            return ""
+        return "## Idea Specification\n" + "\n\n".join(sections)
+
 

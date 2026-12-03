@@ -35,45 +35,13 @@ from pathlib import Path
 
 
 def _load_env_file():
-    """Load .env file from current directory, parent directories, or package directory.
+    """Load .env file from workspace, script ancestors, or global ResearchAssistant config."""
+    shared_dir = Path(__file__).resolve().parents[2] / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    from skill_runtime import load_skill_env
 
-    Returns True if a .env file was found and loaded, False otherwise.
-    Note: This does NOT override existing environment variables.
-    """
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return False  # python-dotenv not installed
-
-    # Try current working directory first
-    env_path = Path.cwd() / ".env"
-    if env_path.exists():
-        load_dotenv(dotenv_path=env_path, override=False)
-        return True
-
-    # Try parent directories (up to 5 levels)
-    cwd = Path.cwd()
-    for _ in range(5):
-        env_path = cwd / ".env"
-        if env_path.exists():
-            load_dotenv(dotenv_path=env_path, override=False)
-            return True
-        cwd = cwd.parent
-        if cwd == cwd.parent:  # Reached root
-            break
-
-    # Try the package's parent directory (research-assistant project root)
-    script_dir = Path(__file__).resolve().parent
-    for _ in range(5):
-        env_path = script_dir / ".env"
-        if env_path.exists():
-            load_dotenv(dotenv_path=env_path, override=False)
-            return True
-        script_dir = script_dir.parent
-        if script_dir == script_dir.parent:
-            break
-
-    return False
+    return load_skill_env(__file__)
 
 
 def main():
@@ -167,25 +135,30 @@ Environment Variables:
         print(f"Error: AI generation script not found: {ai_script}")
         sys.exit(1)
 
-    # Build command
-    cmd = [sys.executable, str(ai_script), args.prompt, "-o", args.output]
+    # Build argv for in-process execution (works identically in frozen builds)
+    argv = [args.prompt, "-o", args.output]
 
     if args.doc_type != "default":
-        cmd.extend(["--doc-type", args.doc_type])
+        argv.extend(["--doc-type", args.doc_type])
 
     # Always pass iterations
-    cmd.extend(["--iterations", str(iterations)])
+    argv.extend(["--iterations", str(iterations)])
 
     if api_key:
-        cmd.extend(["--api-key", api_key])
+        argv.extend(["--api-key", api_key])
 
     if args.verbose:
-        cmd.append("-v")
+        argv.append("-v")
 
-    # Execute
+    # Execute in-process so frozen builds never spawn sys.executable as a new GUI app
     try:
-        result = subprocess.run(cmd, check=False)
-        sys.exit(result.returncode)
+        shared_dir = Path(__file__).resolve().parents[2] / "_shared"
+        if str(shared_dir) not in sys.path:
+            sys.path.insert(0, str(shared_dir))
+        from skill_runtime import run_script_inprocess
+
+        code = run_script_inprocess(ai_script, argv)
+        sys.exit(code)
     except Exception as e:
         print(f"Error executing AI generation: {e}")
         sys.exit(1)

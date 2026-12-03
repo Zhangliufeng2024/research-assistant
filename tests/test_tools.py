@@ -1,6 +1,7 @@
 """Tests for research_assistant.tools — built-in tool implementations."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -1111,3 +1112,84 @@ class TestToolRegistryApplyPatch:
     def test_apply_patch_in_definitions(self):
         names = [td["name"] for td in TOOL_DEFINITIONS]
         assert "apply_patch" in names
+
+    def test_register_extension_blocks_browser(self, tmp_path):
+        from research_assistant.tools.registry import ToolExtension
+
+        registry = ToolRegistry(work_dir=str(tmp_path))
+        with pytest.raises(ValueError, match="collides"):
+            registry.register_extension(ToolExtension(
+                name="browser", description="x", schema={}, handler=lambda: "ok",
+            ))
+
+    @pytest.mark.asyncio
+    async def test_execute_does_not_mutate_caller_arguments_and_tracks_outside_anchor(self, tmp_path):
+        anchor = tmp_path / "outputs"
+        anchor.mkdir()
+        outside = tmp_path / "shared" / "note.py"
+        outside.parent.mkdir()
+        outside.write_text("x = 1\n")
+
+        registry = ToolRegistry(work_dir=str(tmp_path), write_anchor=str(anchor))
+        caller_args = {
+            "patches": [{
+                "file_path": str(outside),
+                "old_string": "x = 1",
+                "new_string": "x = 2",
+            }],
+        }
+        result = await registry.execute("apply_patch", caller_args)
+        assert "Successfully applied" in result
+        assert "sandbox" not in caller_args
+        assert "write_anchor" not in caller_args
+        changes = registry.version_store.list()
+        assert any(c["path"].endswith("shared/note.py") for c in changes)
+        await registry.close()
+
+    def test_reject_windows_hazard_allows_quoted_drive_path(self):
+        from research_assistant.tools.file_ops import _reject_windows_hazard
+
+        assert _reject_windows_hazard('"C:\\work\\paper.tex"') is None
+        assert _reject_windows_hazard('"C:\\work\\paper.tex:ads"') is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows cmd.exe quoting test")
+    async def test_run_bash_preserves_windows_quoted_paths_and_args(self, tmp_path):
+        from research_assistant.tools.bash import run_bash
+
+        spaced = tmp_path / "dir with spaces"
+        spaced.mkdir()
+        (spaced / "sample.txt").write_text("ok", encoding="utf-8")
+
+        out_dir = await run_bash(f'dir "{spaced}" /b', cwd=str(tmp_path))
+        assert "sample.txt" in out_dir
+
+        out_cd = await run_bash(f'cd /d "{spaced}" && echo CD_QUOTED_OK', cwd=str(tmp_path))
+        assert "CD_QUOTED_OK" in out_cd
+
+        out_py = await run_bash(
+            f'"{sys.executable}" -c "import os; print(os.getpid() > 0, \'PY_QUOTED_OK\')"',
+            cwd=str(tmp_path),
+        )
+        assert "True PY_QUOTED_OK" in out_py
+
+        out_multiline = await run_bash("echo line1\necho line2", cwd=str(tmp_path))
+        assert out_multiline.startswith("Error:")
+        assert "多行" in out_multiline
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows child-tree timeout cleanup")
+    async def test_bash_timeout_kills_child_process_tree_without_deadlock(self, tmp_path):
+        import asyncio
+
+        from research_assistant.tools.bash import run_bash
+
+        out = await asyncio.wait_for(
+            run_bash(
+                f'"{sys.executable}" -c "import time; time.sleep(30)"',
+                timeout=1,
+                cwd=str(tmp_path),
+            ),
+            timeout=10,
+        )
+        assert "timed out after 1 seconds" in out

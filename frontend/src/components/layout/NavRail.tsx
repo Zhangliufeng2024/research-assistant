@@ -1,35 +1,24 @@
-/* 应用导航栏（阶段 4，设计文档 §1）：64px 图标窄栏。
- *
- * 取代原 240px 宽侧栏（Sidebar）：图标 + 短标签，聚合组入口与激活态判定
- * 完全复用 navModel（NAV_ITEMS / isNavActive），仅展示形态收敛。
- * 会话项是导航栏的「二级抽屉」入口：点击进入会话区并滑出会话列表抽屉
- * （SessionDrawer），不占常驻栏位。
+/* 应用导航栏（极简窄栏 64px · Phase 5 3-Surface）：
+ * 主区 3 个一级入口（对话 / 任务 / 资料）+ 底部工具簇（搜索 / 通知浮层 / 主题 / 设置）。
  */
+import { useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { IconMoon, IconSun, LogoMark } from "@/components/icons";
+import { IconBell, IconMoon, IconSettings, IconSun, LogoMark } from "@/components/icons";
+import { go } from "@/hooks/useHotkeys";
 import { useTheme } from "@/hooks/useTheme";
 import { APP_VERSION } from "@/lib/version";
 import { usePendingApprovalCount } from "@/stores/approvalSignal";
 import { useUiStore } from "@/stores/uiStore";
-import { go } from "@/hooks/useHotkeys";
-import { isNavActive, NAV_ITEMS, type NavItemDef } from "./navModel";
+import { NotificationsPopover } from "./NotificationsPopover";
+import { isChatEntry, isNavActive, NAV_ITEMS } from "./navModel";
 
-/** 窄栏短标签：全称放 title/aria，栏内用 2 字短词（w-16 放不下长词）。 */
-const SHORT_LABELS: Record<string, string> = {
-  任务中心: "任务",
-  研究工作台: "研究",
-  资料库: "文库",
-};
-
-const shortLabel = (item: NavItemDef): string => SHORT_LABELS[item.label] ?? item.label;
-
-/** 审批待办红点（会话项）：无待办时不渲染。 */
+/** 审批待办红点（UI-16：全栏只在底部通知铃铛渲染一处，作为全局审批中心入口）。 */
 function ApprovalDot({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
     <span
       aria-hidden
-      className="absolute right-2 top-1.5 flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-danger px-0.5 text-[9px] font-semibold leading-none text-white"
+      className="absolute right-2 top-1.5 flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-danger-solid px-0.5 text-[11px] font-semibold leading-none text-on-accent"
     >
       {count}
     </span>
@@ -40,11 +29,14 @@ export function NavRail() {
   const { theme, toggle } = useTheme();
   const { pathname } = useLocation();
   const pendingApprovals = usePendingApprovalCount();
+  const sessionDrawerOpen = useUiStore((s) => s.sessionDrawerOpen);
   const setSessionDrawerOpen = useUiStore((s) => s.setSessionDrawerOpen);
   const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const bellRef = useRef<HTMLButtonElement>(null);
 
   const itemCls = (active: boolean) =>
-    `relative flex w-full flex-col items-center gap-1 rounded-xl py-2.5 text-[10px] font-medium transition-colors ${
+    `relative flex w-full flex-col items-center gap-1 rounded-xl py-2.5 text-[11px] font-medium transition-colors ${
       active
         ? "bg-accent-tint text-accent-hover dark:text-accent"
         : "text-ink-2 hover:bg-surface-2 hover:text-ink"
@@ -53,7 +45,7 @@ export function NavRail() {
   return (
     <aside
       aria-label="主导航"
-      className="flex w-16 shrink-0 flex-col items-center border-r border-edge bg-rail py-3"
+      className="relative flex w-16 shrink-0 flex-col items-center border-r border-edge bg-rail py-3"
     >
       {/* 品牌区 + 命令面板入口 */}
       <button
@@ -61,32 +53,38 @@ export function NavRail() {
         onClick={() => setPaletteOpen(true)}
         title="命令面板（Ctrl+K）"
         aria-label="打开命令面板"
-        className="mb-3 rounded-[9px] transition-opacity hover:opacity-80"
+        className="mb-4 rounded-[9px] transition-opacity hover:opacity-80"
       >
         <LogoMark className="h-8 w-8 rounded-[9px] shadow-sm" />
       </button>
 
-      <nav className="flex w-full flex-1 flex-col gap-0.5 px-1.5">
+      <nav className="flex w-full flex-1 flex-col gap-1 px-1.5">
         {NAV_ITEMS.map((item) => {
           const active = isNavActive(pathname, item);
           const Icon = item.icon;
-          if (item.to === "/chat") {
-            // 会话：点击进入会话区并滑出二级抽屉（会话列表）
+          if (isChatEntry(item)) {
             return (
               <button
                 key={item.to}
                 type="button"
                 onClick={() => {
-                  go("/chat");
-                  setSessionDrawerOpen(true);
+                  if (!active) {
+                    go("/");
+                  } else {
+                    setSessionDrawerOpen(!sessionDrawerOpen);
+                  }
                 }}
                 aria-current={active ? "page" : undefined}
-                title={`${item.label}（点击展开会话列表）`}
+                title={active ? "对话（点击切换会话列表）" : "进入对话工作台"}
+                aria-label={
+                  pendingApprovals > 0
+                    ? `${item.label}（${pendingApprovals} 项操作待审批，见通知中心）`
+                    : undefined
+                }
                 className={itemCls(active)}
               >
                 <Icon className="h-5 w-5" />
-                {shortLabel(item)}
-                <ApprovalDot count={pendingApprovals} />
+                {item.label}
               </button>
             );
           }
@@ -99,22 +97,76 @@ export function NavRail() {
               className={itemCls(active)}
             >
               <Icon className="h-5 w-5" />
-              {shortLabel(item)}
+              {item.label}
             </Link>
           );
         })}
       </nav>
 
-      {/* 底栏：主题切换（版本号入 title，窄栏放不下页脚） */}
-      <button
-        type="button"
-        onClick={toggle}
-        title={`${theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} · v${APP_VERSION}`}
-        aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-        className="rounded-xl p-2.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-      >
-        {theme === "dark" ? <IconSun className="h-5 w-5" /> : <IconMoon className="h-5 w-5" />}
-      </button>
+      {/* 底栏工具簇：搜索(Ctrl+K) / 通知浮层 / 主题 / 设置 */}
+      <div className="flex w-full flex-col items-center gap-1 px-1.5">
+        <button
+          type="button"
+          onClick={() => setPaletteOpen(true)}
+          title="全局搜索与命令（Ctrl+K）"
+          aria-label="全局搜索"
+          className="rounded-xl p-2.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+            strokeLinecap="round" className="h-[18px] w-[18px]" aria-hidden>
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+        </button>
+
+        <button
+          ref={bellRef}
+          type="button"
+          onClick={() => setNotifOpen((v) => !v)}
+          aria-expanded={notifOpen}
+          title="通知中心"
+          aria-label={`通知中心${pendingApprovals > 0 ? `（${pendingApprovals} 项操作待审批）` : ""}`}
+          className={`relative rounded-xl p-2.5 transition-colors ${
+            notifOpen || pathname === "/notifications"
+              ? "bg-accent-tint text-accent-hover dark:text-accent"
+              : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+          }`}
+        >
+          <IconBell className="h-[18px] w-[18px]" />
+          <ApprovalDot count={pendingApprovals} />
+        </button>
+
+        <button
+          type="button"
+          onClick={toggle}
+          title={`${theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} · v${APP_VERSION}`}
+          aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+          className="rounded-xl p-2.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+        >
+          {theme === "dark" ? <IconSun className="h-[18px] w-[18px]" /> : <IconMoon className="h-[18px] w-[18px]" />}
+        </button>
+
+        <Link
+          to="/settings"
+          title="设置（Ctrl+,）"
+          aria-label="设置"
+          aria-current={pathname === "/settings" ? "page" : undefined}
+          className={`rounded-xl p-2.5 transition-colors ${
+            pathname === "/settings"
+              ? "bg-accent-tint text-accent-hover dark:text-accent"
+              : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+          }`}
+        >
+          <IconSettings className="h-[18px] w-[18px]" />
+        </Link>
+      </div>
+
+      <NotificationsPopover
+        open={notifOpen}
+        pendingApprovals={pendingApprovals}
+        anchorRef={bellRef}
+        onClose={() => setNotifOpen(false)}
+      />
     </aside>
   );
 }

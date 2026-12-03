@@ -16,19 +16,20 @@ import inspect
 import json
 import logging
 import random
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .constants import DEFAULT_MAX_CONTINUATIONS, STEER_PREFIX, TASK_COMPLETE_MARKER
 from .kernel.approval import ToolApprovalRequest, resolve_approval
 from .kernel.budget import BudgetExceededError, BudgetGuard
 from .kernel.context import externalize_tool_result, maybe_compact
 from .kernel.events import AgentEvent, EventKind, HookBus
-from .kernel.guards import repeat_guard_from_env
+from .kernel.guards import is_search_bash_command, repeat_guard_from_env
 from .llm.base import LLMClient, LLMResponse, OnChunkCallback
 from .llm.errors import HeartbeatTimeoutError, LLMError
 from .models import TokenUsage
@@ -44,7 +45,6 @@ from .retry import (
     get_max_retries,
     get_retry_base_delay,
 )
-from .tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -59,13 +59,14 @@ class AgentResult:
     duration_seconds: float = 0.0
     token_usage: TokenUsage = field(default_factory=TokenUsage)
     turns: int = 0
-    #: "completed" | "cancelled" | "budget_exceeded" | "max_turns" | "max_continuations"
+    #: "completed" | "cancelled" | "budget_exceeded" | "max_turns" | "max_continuations" | "loop_detected"
     stop_reason: str = "completed"
     budget_snapshot: dict[str, Any] = field(default_factory=dict)
     #: 子代理身份（P1 统一：orchestrator 曾自建一份字段不同的 AgentResult，
     #: 现收敛到内核这一份；单代理/CLI 不使用这两个字段，保持默认空串）。
     agent_id: str = ""
     agent_role: str = ""
+    structured_output: Any = None
 
 
 OnTextCallback = Callable[[str], Awaitable[None] | None]
@@ -73,6 +74,13 @@ OnToolCallback = Callable[[str, dict[str, Any], str], Awaitable[None] | None]
 OnToolStartCallback = Callable[[str, dict[str, Any]], Awaitable[None] | None]
 OnTurnStartCallback = Callable[[int, float, "TokenUsage"], Awaitable[None] | None]
 OnSteerCallback = Callable[[str], Awaitable[None] | None]
+
+
+class ToolExecutor(Protocol):
+    """Minimal tool surface accepted by run_agent (registry or read-only stub)."""
+
+    def get_schemas(self) -> list[dict]: ...
+    async def execute(self, name: str, arguments: dict) -> str: ...
 
 
 def _conservative_request_token_estimate(
@@ -130,6 +138,131 @@ class RunConfig:
     initial_messages: list[dict] = field(default_factory=list)
     agent_id: str = ""
     agent_role: str = ""
+    #: Turn number (1-indexed) at which to nudge the agent to write deliverables if none written yet.
+    write_reminder_turn: int | None = None
+    #: Optional JSON Schema dict to validate final text output against.
+    output_schema: dict[str, Any] | None = None
+
+
+_JSON_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "null": lambda v: v is None,
+}
+
+
+def _extract_balanced_json(text: str) -> str:
+    """Return the first balanced JSON object or array slice in *text*, if any."""
+    start = -1
+    open_ch = ""
+    close_ch = ""
+    for idx, ch in enumerate(text):
+        if ch == "{":
+            start, open_ch, close_ch = idx, "{", "}"
+            break
+        if ch == "[":
+            start, open_ch, close_ch = idx, "[", "]"
+            break
+    if start == -1:
+        return ""
+    depth = 0
+    in_string = False
+    escape = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_string:
+            escape = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start : idx + 1]
+    return ""
+
+
+def _extract_json_candidates(text: str) -> list[str]:
+    """Collect candidate JSON strings from raw text, fenced blocks, or balanced slices."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        s = raw.strip()
+        if s and s not in seen:
+            seen.add(s)
+            candidates.append(s)
+
+    _add(text)
+    for match in re.findall(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE):
+        _add(match)
+    _add(_extract_balanced_json(text))
+    return candidates
+
+
+def _validate_json_schema(value: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
+    """Validate *value* against a lightweight JSON Schema subset (type, required, properties, items, enum)."""
+    errors: list[str] = []
+    expected_type = schema.get("type")
+    if expected_type is None and ("required" in schema or "properties" in schema):
+        expected_type = "object"
+    if expected_type is not None:
+        type_names = [expected_type] if isinstance(expected_type, str) else list(expected_type)
+        if not any(_JSON_TYPE_CHECKS.get(t, lambda _v: True)(value) for t in type_names):
+            errors.append(f"{path}: expected type {expected_type!r}, got {type(value).__name__}")
+            return errors
+
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{path}: value {value!r} not in enum {schema['enum']!r}")
+
+    if isinstance(value, dict):
+        for req in schema.get("required", ()):
+            if req not in value:
+                errors.append(f"{path}: missing required field {req!r}")
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            for key, subschema in props.items():
+                if key in value and isinstance(subschema, dict):
+                    errors.extend(_validate_json_schema(value[key], subschema, f"{path}.{key}"))
+
+    if isinstance(value, list):
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for idx, item in enumerate(value):
+                errors.extend(_validate_json_schema(item, item_schema, f"{path}[{idx}]"))
+
+    return errors
+
+
+def _parse_and_validate_output(text: str, schema: dict[str, Any]) -> tuple[Any, list[str]]:
+    """Parse JSON from *text* and validate against *schema*."""
+    candidates = _extract_json_candidates(text)
+    if not candidates:
+        return None, ["Empty text output; expected JSON"]
+
+    last_decode_error: Exception | None = None
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError as exc:
+            last_decode_error = exc
+            continue
+        errors = _validate_json_schema(parsed, schema)
+        return (parsed if not errors else None), errors
+
+    return None, [f"Invalid JSON: {last_decode_error}"]
 
 
 def _is_completion_loop(recent_texts: list[str]) -> bool:
@@ -253,7 +386,7 @@ class _TurnCancelled(Exception):
     """用户停止 / 连接断开打断在途 LLM 调用（run_agent 转为 cancelled 停止）。"""
 
 
-async def _cancelable(coro: Any, cancel_event: asyncio.Event | None) -> LLMResponse:
+async def _cancelable(coro: Any, cancel_event: asyncio.Event | None) -> Any:
     """让一次完整 LLM 调用（含重试退避）可被 cancel_event 立即打断。
 
     旧实现里 cancel_event 只在轮次/工具边界检查——若进程阻塞在流读取或重试
@@ -286,7 +419,7 @@ async def run_agent(
     prompt: str,
     system_prompt: str,
     llm_client: LLMClient,
-    tools: ToolRegistry,
+    tools: ToolExecutor,
     *,
     config: RunConfig | None = None,
     max_turns: int = 200,
@@ -428,15 +561,89 @@ async def run_agent(
             break
 
         if response.content:
+            if (
+                state.collected_text
+                and state.prev_stop_reason != "max_tokens"
+                and not state.collected_text.endswith("\n")
+                and not response.content.startswith("\n")
+            ):
+                state.collected_text += "\n\n"
             state.collected_text += response.content
             if not env.streaming:
                 await _maybe_await(env.on_text, response.content)
+        state.prev_stop_reason = response.stop_reason
 
         if response.tool_calls:
             if await _execute_tool_batch(env, state, turn, response):
                 # cancel hit mid-tool-batch
                 break
             state.recent_text_responses.clear()
+            if state.consecutive_denied_turns >= 4:
+                state.stop_reason = "loop_detected"
+                break
+            if cfg.max_turns >= 6 and turn == cfg.max_turns - 2:
+                if cfg.write_reminder_turn is not None:
+                    notice = (
+                        "[System Notice] You have only 2 turns left before the turn limit. "
+                        "Do NOT inspect more files or run exploration scripts. Immediately invoke "
+                        "write_file or run_python (keeping each call concise to avoid output "
+                        "truncation) to save your required output deliverable file NOW."
+                    )
+                else:
+                    notice = (
+                        "[System Notice] You are approaching the per-turn tool limit. "
+                        "Stop calling tools now and immediately present your complete "
+                        "structured synthesis and plan based on the gathered results."
+                    )
+                state.messages.append({"role": "user", "content": notice})
+                mirror.log_append(state.messages[-1])
+            elif state.consecutive_denied_turns == 2:
+                state.messages.append({
+                    "role": "user",
+                    "content": (
+                        "[System Notice] Your last 2 turns were blocked by the repetition/budget guard. "
+                        "Do NOT retry the blocked tool call. Immediately synthesize the files and "
+                        "results you already gathered and output your final response (or write your "
+                        "final deliverable file)."
+                    ),
+                })
+                mirror.log_append(state.messages[-1])
+            else:
+                reminded_this_turn = False
+                for milestone in (12, 20):
+                    if state.search_calls >= milestone and milestone not in state.search_notice_milestones:
+                        state.search_notice_milestones.add(milestone)
+                        state.messages.append({
+                            "role": "user",
+                            "content": (
+                                f"[System Notice] You have completed {state.search_calls} literature/web "
+                                "searches in this turn. You already have ample source material saved. "
+                                "Stop launching broad searches and now synthesize the gathered papers, "
+                                "compare existing reviews, save any structured report/plan files, and "
+                                "deliver your final response."
+                            ),
+                        })
+                        mirror.log_append(state.messages[-1])
+                        reminded_this_turn = True
+                        break
+                if (
+                    not reminded_this_turn
+                    and cfg.write_reminder_turn is not None
+                    and (turn + 1) >= cfg.write_reminder_turn
+                    and not state.files_written
+                    and not state.write_reminder_sent
+                ):
+                    state.write_reminder_sent = True
+                    state.messages.append({
+                        "role": "user",
+                        "content": (
+                            f"[System Notice] You have used {turn + 1} turns and have not written "
+                            "any output file yet. STOP reading additional source files or running "
+                            "broad searches immediately. Synthesize the evidence you already have "
+                            "and write your required output files NOW."
+                        ),
+                    })
+                    mirror.log_append(state.messages[-1])
             continue
 
         if response.stop_reason == "max_tokens":
@@ -448,6 +655,45 @@ async def run_agent(
                 state.stop_reason = "max_continuations"
                 break
             continue
+
+        if cfg.output_schema is not None and response.stop_reason != "max_tokens":
+            primary_text = (
+                (response.content or "")
+                if state.schema_fix_attempts > 0 and (response.content or "").strip()
+                else state.collected_text
+            )
+            if primary_text.strip():
+                parsed, schema_errors = _parse_and_validate_output(primary_text, cfg.output_schema)
+                if (
+                    schema_errors
+                    and primary_text != (response.content or "")
+                    and (response.content or "").strip()
+                ):
+                    parsed_alt, errors_alt = _parse_and_validate_output(
+                        response.content, cfg.output_schema,
+                    )
+                    if not errors_alt:
+                        parsed, schema_errors = parsed_alt, errors_alt
+                if not schema_errors:
+                    state.structured_output = parsed
+                    state.schema_error = None
+                    break
+                if state.schema_fix_attempts < 1 and (turn + 1) < cfg.max_turns:
+                    state.schema_fix_attempts += 1
+                    state.messages.append({"role": "assistant", "content": response.content or ""})
+                    mirror.log_append(state.messages[-1])
+                    fix_notice = (
+                        "[System Notice] Your output did not match the required JSON schema.\n"
+                        f"Validation errors: {'; '.join(schema_errors)}\n"
+                        f"Expected JSON schema: {json.dumps(cfg.output_schema, ensure_ascii=False)}\n"
+                        "Respond with ONLY valid JSON matching the schema."
+                    )
+                    state.messages.append({"role": "user", "content": fix_notice})
+                    mirror.log_append(state.messages[-1])
+                    continue
+                state.structured_output = None
+                state.schema_error = f"Output schema validation failed: {'; '.join(schema_errors)}"
+                break
 
         if response.stop_reason == "end_turn":
             if TASK_COMPLETE_MARKER in (response.content or ""):
@@ -479,14 +725,33 @@ async def run_agent(
     mirror.slog("run_end", stop_reason=state.stop_reason, turns=state.n_llm_calls)
 
     duration = time.time() - start_time
+    if (
+        cfg.output_schema is not None
+        and state.structured_output is None
+        and state.schema_error is None
+        and state.stop_reason not in ("cancelled", "budget_exceeded")
+        and state.collected_text.strip()
+    ):
+        parsed, schema_errors = _parse_and_validate_output(
+            state.collected_text, cfg.output_schema,
+        )
+        if not schema_errors:
+            state.structured_output = parsed
+        else:
+            state.schema_error = f"Output schema validation failed: {'; '.join(schema_errors)}"
+
     return AgentResult(
-        success=True,
+        success=state.schema_error is None,
         text_output=state.collected_text,
         files_written=state.files_written,
+        error=state.schema_error,
         duration_seconds=duration,
         token_usage=state.total_usage,
         turns=state.n_llm_calls,
         stop_reason=state.stop_reason,
+        agent_id=cfg.agent_id,
+        agent_role=cfg.agent_role,
+        structured_output=state.structured_output,
     )
 
 
@@ -542,6 +807,14 @@ class _RunState:
     continuation_count: int = 0
     recent_text_responses: list[str] = field(default_factory=list)
     stop_reason: str = "completed"
+    prev_stop_reason: str = ""
+    search_calls: int = 0
+    search_notice_milestones: set[int] = field(default_factory=set)
+    consecutive_denied_turns: int = 0
+    write_reminder_sent: bool = False
+    structured_output: Any = None
+    schema_fix_attempts: int = 0
+    schema_error: str | None = None
 
 
 @dataclass
@@ -550,7 +823,7 @@ class _RunEnv:
 
     cfg: RunConfig
     hooks: HookBus
-    tools: ToolRegistry
+    tools: ToolExecutor
     llm_client: LLMClient
     budget: BudgetGuard | None
     heartbeat_timeout: float
@@ -581,7 +854,7 @@ def _prepare_run(
     prompt: str,
     system_prompt: str,
     llm_client: LLMClient,
-    tools: ToolRegistry,
+    tools: ToolExecutor,
     config: RunConfig | None,
     max_turns: int,
     auto_continue: bool,
@@ -793,15 +1066,15 @@ async def _call_llm_turn(
         # _cancelable：停止/断连可立即打断在途调用（含尝试间退避期）
         response = await _cancelable(_do_call(), env.cfg.cancel_event)
     except _TurnCancelled:
-        if reservation is not None:
+        if reservation is not None and env.budget is not None:
             env.budget.release(reservation)
         raise
     except BudgetExceededError:
-        if reservation is not None:
+        if reservation is not None and env.budget is not None:
             env.budget.release(reservation)
         raise
     except Exception as exc:
-        if reservation is not None:
+        if reservation is not None and env.budget is not None:
             env.budget.release(reservation)
         await env.emit(EventKind.ERROR, payload={"error": str(exc)})
         # RUN_END must fire even when the run dies mid-loop.
@@ -814,7 +1087,7 @@ async def _call_llm_turn(
         # supervisor.wait_for 超时、断连兜底 task.cancel() 后预算预留永久
         # 滞留 BudgetGuard、RUN_END 缺失。这里先归还预留（同步方法），再
         # 尽力补发 RUN_END(cancelled) 让前端收尾，最后原样上抛取消。
-        if reservation is not None:
+        if reservation is not None and env.budget is not None:
             env.budget.release(reservation)
         try:
             await env.emit(EventKind.RUN_END, payload={
@@ -853,6 +1126,8 @@ async def _call_llm_turn(
         ),
         input_tokens=response.usage.input_tokens,
         output_tokens=response.usage.output_tokens,
+        cache_read_tokens=response.usage.cache_read_input_tokens,
+        cache_creation_tokens=response.usage.cache_creation_input_tokens,
     )
     return response
 
@@ -895,10 +1170,160 @@ async def _compact_if_needed(
         return False
 
 
+_READ_ONLY_BATCH_TOOLS: frozenset[str] = frozenset({"read_file", "grep_search", "glob_files"})
+
+
+async def _emit_tool_start(
+    env: _RunEnv, state: _RunState, turn: int, tc: Any,
+) -> None:
+    """Fire pre-execution start callbacks, event hook, and timing log for *tc*."""
+    if tc.name == "bash" and is_search_bash_command(str(tc.arguments.get("command") or "")):
+        state.search_calls += 1
+    await _maybe_await(env.on_tool_start, tc.name, tc.arguments)
+    await env.emit(
+        EventKind.TOOL_START, turn=turn + 1,
+        tool_name=tc.name, payload={"arguments": tc.arguments},
+    )
+    state.mirror.slog("tool_call", tool=tc.name, arguments=tc.arguments)
+
+
+async def _finalize_tool_result(
+    env: _RunEnv, state: _RunState, turn: int, tc: Any,
+    raw_result_text: str, tool_elapsed: float,
+) -> str:
+    """Apply rewrite hook, externalization, TOOL_END event, and timing log."""
+    result_text = raw_result_text
+    rewrite = await env.hooks.first_response(AgentEvent(
+        EventKind.TOOL_RESULT_REWRITE, turn=turn + 1,
+        tool_name=tc.name,
+        payload={"arguments": tc.arguments, "result": raw_result_text},
+    ))
+    if isinstance(rewrite, str) and rewrite != raw_result_text:
+        state.mirror.slog(
+            "tool_result_rewrite",
+            chars_before=len(raw_result_text),
+            chars_after=len(rewrite),
+        )
+        result_text = rewrite
+    if env.artifacts_dir is not None:
+        result_text = externalize_tool_result(
+            result_text, tc.name, turn + 1, env.artifacts_dir,
+            threshold=32_000 if tc.name == "read_file" else 12_000,
+        )
+    await env.emit(
+        EventKind.TOOL_END, turn=turn + 1,
+        tool_name=tc.name,
+        payload={"result_chars": len(result_text), "elapsed_seconds": tool_elapsed},
+    )
+    state.mirror.slog(
+        "tool_timing", tool=tc.name, turn=turn + 1,
+        elapsed_seconds=tool_elapsed,
+        result_chars=len(result_text),
+    )
+    return result_text
+
+
+async def _append_tool_outcome(
+    env: _RunEnv, state: _RunState, tc: Any, result_text: str,
+) -> None:
+    """Invoke on_tool_use, track written files, and append tool result message."""
+    await _maybe_await(env.on_tool_use, tc.name, tc.arguments, result_text)
+    if tc.name in ("write_file",) and (
+        not result_text.startswith(("Error", "[DENIED"))
+    ):
+        fp = tc.arguments.get("file_path", "")
+        if fp:
+            state.files_written.append(fp)
+
+    state.messages.append({
+        "role": "tool",
+        "tool_call_id": tc.id,
+        "content": result_text,
+        "is_error": result_text.startswith(
+            ("Error", "[DENIED by policy]", "[DENIED by approval]")),
+    })
+    state.mirror.log_append(state.messages[-1])
+
+
+async def _run_tool_with_verdict(
+    env: _RunEnv, state: _RunState, turn: int, tc: Any, verdict: Any,
+) -> tuple[bool, bool, bool]:
+    """Execute or deny a single tool call given its PRE_TOOL_USE *verdict*.
+
+    Returns ``(cancelled, executed, policy_denied)``.
+    """
+    approved_via_ask = False
+    policy_denied = False
+    result_text = ""
+
+    if verdict.ask and verdict.allowed:
+        request = ToolApprovalRequest(
+            tool_name=tc.name, arguments=tc.arguments,
+            turn=turn + 1, reason=verdict.reason,
+            agent_id=env.cfg.agent_id, agent_role=env.cfg.agent_role,
+            request_id=uuid.uuid4().hex,
+        )
+        await env.emit(
+            EventKind.APPROVAL_REQUESTED, turn=turn + 1,
+            tool_name=tc.name,
+            payload={
+                "summary": request.summary(),
+                "agent_id": env.cfg.agent_id,
+                "role": env.cfg.agent_role,
+            },
+        )
+        approved, note = await resolve_approval(
+            env.cfg.approver, request, env.cfg.approval_timeout,
+        )
+        await env.emit(
+            EventKind.APPROVAL_RESOLVED, turn=turn + 1,
+            tool_name=tc.name,
+            payload={
+                "approved": approved, "note": note,
+                "agent_id": env.cfg.agent_id,
+                "role": env.cfg.agent_role,
+            },
+        )
+        state.mirror.slog("approval", tool=tc.name, approved=approved, note=note)
+        if approved:
+            approved_via_ask = True
+        else:
+            result_text = f"[DENIED by approval] {note or verdict.reason}"
+    elif not verdict.allowed:
+        policy_denied = True
+        result_text = f"[DENIED by policy] {verdict.reason}"
+
+    executed = False
+    if verdict.allowed and (not verdict.ask or approved_via_ask):
+        executed = True
+        await _emit_tool_start(env, state, turn, tc)
+        tool_started = time.monotonic()
+        try:
+            raw_result_text = await _cancelable(
+                env.tools.execute(tc.name, tc.arguments),
+                env.cfg.cancel_event,
+            )
+        except _TurnCancelled:
+            state.stop_reason = "cancelled"
+            return True, executed, policy_denied
+        tool_elapsed = round(time.monotonic() - tool_started, 3)
+        result_text = await _finalize_tool_result(
+            env, state, turn, tc, raw_result_text, tool_elapsed,
+        )
+
+    await _append_tool_outcome(env, state, tc, result_text)
+    return False, executed, policy_denied
+
+
 async def _execute_tool_batch(
     env: _RunEnv, state: _RunState, turn: int, response: LLMResponse,
 ) -> bool:
     """执行本回合的整批工具调用（原 tool batch 段，最大的单一分块）。
+
+    Contiguous runs of 2+ read-only tools (``read_file``, ``grep_search``,
+    ``glob_files``) that are all allowed by ``PRE_TOOL_USE`` without approval
+    prompts run concurrently via ``asyncio.gather`` while preserving exact
+    ``tool_call_id`` message ordering and ``cancel_event`` semantics.
 
     Returns:
         True = 批中途命中取消（调用方应终止运行）；
@@ -914,10 +1339,81 @@ async def _execute_tool_batch(
     state.messages.append(assistant_msg)
     mirror.log_append(assistant_msg)
 
-    for tc in response.tool_calls:
+    executed_count = 0
+    policy_denied_count = 0
+    tool_calls = response.tool_calls
+    idx = 0
+
+    while idx < len(tool_calls):
         if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
             state.stop_reason = "cancelled"
             return True
+
+        tc = tool_calls[idx]
+        if tc.name in _READ_ONLY_BATCH_TOOLS:
+            run_end = idx + 1
+            while run_end < len(tool_calls) and tool_calls[run_end].name in _READ_ONLY_BATCH_TOOLS:
+                run_end += 1
+            if run_end - idx >= 2:
+                pre_pairs: list[tuple[Any, Any]] = []
+                for item in tool_calls[idx:run_end]:
+                    if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
+                        state.stop_reason = "cancelled"
+                        return True
+                    verdict = await env.emit(
+                        EventKind.PRE_TOOL_USE,
+                        turn=turn + 1,
+                        tool_name=item.name,
+                        payload={"arguments": item.arguments},
+                    )
+                    pre_pairs.append((item, verdict))
+
+                if all(v.allowed and not v.ask for _, v in pre_pairs):
+                    executed_count += len(pre_pairs)
+                    for item, _ in pre_pairs:
+                        await _emit_tool_start(env, state, turn, item)
+
+                    async def _run_readonly(tc_item: Any) -> tuple[str, float]:
+                        t0 = time.monotonic()
+                        res = await env.tools.execute(tc_item.name, tc_item.arguments)
+                        return res, round(time.monotonic() - t0, 3)
+
+                    async def _gather_readonly(items: list[tuple[Any, Any]]) -> list[tuple[str, float]]:
+                        return list(await asyncio.gather(*(_run_readonly(item) for item, _ in items)))
+
+                    try:
+                        outcomes = await _cancelable(
+                            _gather_readonly(pre_pairs),
+                            env.cfg.cancel_event,
+                        )
+                    except _TurnCancelled:
+                        state.stop_reason = "cancelled"
+                        return True
+
+                    for (item, _), (raw_text, elapsed) in zip(pre_pairs, outcomes, strict=True):
+                        final_text = await _finalize_tool_result(
+                            env, state, turn, item, raw_text, elapsed,
+                        )
+                        await _append_tool_outcome(env, state, item, final_text)
+                    idx = run_end
+                    continue
+
+                # Mixed verdicts in contiguous slice: fall back sequentially reusing pre_pairs.
+                for item, verdict in pre_pairs:
+                    if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
+                        state.stop_reason = "cancelled"
+                        return True
+                    cancelled, executed, denied = await _run_tool_with_verdict(
+                        env, state, turn, item, verdict,
+                    )
+                    if cancelled:
+                        return True
+                    if executed:
+                        executed_count += 1
+                    if denied:
+                        policy_denied_count += 1
+                idx = run_end
+                continue
 
         verdict = await env.emit(
             EventKind.PRE_TOOL_USE,
@@ -925,96 +1421,21 @@ async def _execute_tool_batch(
             tool_name=tc.name,
             payload={"arguments": tc.arguments},
         )
-        approved_via_ask = False
-        if verdict.ask and verdict.allowed:
-            request = ToolApprovalRequest(
-                tool_name=tc.name, arguments=tc.arguments,
-                turn=turn + 1, reason=verdict.reason,
-                agent_id=env.cfg.agent_id, agent_role=env.cfg.agent_role,
-                request_id=uuid.uuid4().hex,
-            )
-            await env.emit(EventKind.APPROVAL_REQUESTED, turn=turn + 1,
-                           tool_name=tc.name,
-                           payload={"summary": request.summary(),
-                                    "agent_id": env.cfg.agent_id,
-                                    "role": env.cfg.agent_role})
-            approved, note = await resolve_approval(
-                env.cfg.approver, request, env.cfg.approval_timeout,
-            )
-            await env.emit(EventKind.APPROVAL_RESOLVED, turn=turn + 1,
-                           tool_name=tc.name,
-                           payload={"approved": approved, "note": note,
-                                    "agent_id": env.cfg.agent_id,
-                                    "role": env.cfg.agent_role})
-            mirror.slog("approval", tool=tc.name, approved=approved, note=note)
-            if approved:
-                approved_via_ask = True
-            else:
-                result_text = f"[DENIED by approval] {note or verdict.reason}"
-        elif not verdict.allowed:
-            result_text = f"[DENIED by policy] {verdict.reason}"
+        cancelled, executed, denied = await _run_tool_with_verdict(
+            env, state, turn, tc, verdict,
+        )
+        if cancelled:
+            return True
+        if executed:
+            executed_count += 1
+        if denied:
+            policy_denied_count += 1
+        idx += 1
 
-        if not verdict.allowed or (verdict.ask and not approved_via_ask):
-            pass  # result_text already carries the denial text
-        else:
-            await _maybe_await(env.on_tool_start, tc.name, tc.arguments)
-            await env.emit(EventKind.TOOL_START, turn=turn + 1,
-                           tool_name=tc.name,
-                           payload={"arguments": tc.arguments})
-            mirror.slog("tool_call", tool=tc.name, arguments=tc.arguments)
-            tool_started = time.monotonic()
-            result_text = await env.tools.execute(tc.name, tc.arguments)
-            tool_elapsed = round(time.monotonic() - tool_started, 3)
-            raw_result_text = result_text
-            rewrite = await env.hooks.first_response(AgentEvent(
-                EventKind.TOOL_RESULT_REWRITE, turn=turn + 1,
-                tool_name=tc.name,
-                payload={"arguments": tc.arguments, "result": raw_result_text},
-            ))
-            if isinstance(rewrite, str) and rewrite != raw_result_text:
-                mirror.slog("tool_result_rewrite",
-                            chars_before=len(raw_result_text),
-                            chars_after=len(rewrite))
-                result_text = rewrite
-            if env.artifacts_dir is not None:
-                result_text = externalize_tool_result(
-                    result_text, tc.name, turn + 1, env.artifacts_dir,
-                )
-            await env.emit(EventKind.TOOL_END, turn=turn + 1,
-                           tool_name=tc.name,
-                           payload={
-                               "result_chars": len(result_text),
-                               "elapsed_seconds": tool_elapsed,
-                           })
-            mirror.slog(
-                "tool_timing", tool=tc.name, turn=turn + 1,
-                elapsed_seconds=tool_elapsed,
-                result_chars=len(result_text),
-            )
-        await _maybe_await(env.on_tool_use, tc.name, tc.arguments, result_text)
-
-        if tc.name in ("write_file",) and (
-            not result_text.startswith("[DENIED")
-        ):
-            fp = tc.arguments.get("file_path", "")
-            if fp:
-                state.files_written.append(fp)
-
-        state.messages.append({
-            "role": "tool",
-            "tool_call_id": tc.id,
-            "content": result_text,
-            # Providers surface this to the model (Anthropic sets
-            # is_error on the tool_result block).
-            # 修复（工程债）：工具层实际返回的前缀是 "Error executing …" /
-            # "Error reading …" / "Error writing …" 等，旧判定只认 "Error:"
-            # 导致 Anthropic 侧工具失败不标 is_error、模型把报错当正常结果
-            # 继续推理。统一按 "Error" 前缀 + DENIED 标记判定（工具契约：
-            # 一切错误回执都以 Error 开头，见 tools/registry.py、file_ops.py）。
-            "is_error": result_text.startswith(
-                ("Error", "[DENIED by policy]", "[DENIED by approval]")),
-        })
-        mirror.log_append(state.messages[-1])
+    if policy_denied_count > 0 and executed_count == 0:
+        state.consecutive_denied_turns += 1
+    elif executed_count > 0:
+        state.consecutive_denied_turns = 0
     return False
 
 
@@ -1051,11 +1472,14 @@ async def _llm_call_with_retry(
         # 记录本次尝试是否已经向调用方发布过流式 chunk（外部可见、不可回滚）。
         published = [False]
 
-        def _tracked_chunk(text: str, _flag=published) -> Any:
-            _flag[0] = True
-            return on_chunk(text)
+        attempt_callback: OnChunkCallback | None = None
+        if on_chunk is not None:
 
-        attempt_callback = _tracked_chunk if on_chunk is not None else None
+            def _tracked_chunk(text: str, _flag: list[bool] = published, _cb: OnChunkCallback = on_chunk) -> Awaitable[None] | None:
+                _flag[0] = True
+                return _cb(text)
+
+            attempt_callback = _tracked_chunk
 
         def _one_attempt(attempt_callback=attempt_callback) -> Any:
             return client.chat(
@@ -1096,8 +1520,9 @@ async def _llm_call_with_retry(
                 await _maybe_await(on_chunk, "\n\n[生成中断，正在自动重试…]\n\n")
 
             delay = base_delay * (2 ** attempt)
-            if getattr(exc, "retry_after", None):
-                delay = max(delay, float(exc.retry_after))
+            retry_after = getattr(exc, "retry_after", None)
+            if retry_after:
+                delay = max(delay, float(retry_after))
             # Add ±25 % jitter to prevent concurrent agents thundering-herd on retry.
             delay *= 0.75 + random.random() * 0.5
             await asyncio.sleep(delay)

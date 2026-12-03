@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 import time
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core import atomic_write_text, safe_resolve
-from ..session.store import SessionStore
+from ..session.store import SessionStore as _BaseSessionStore
 from ..session.store import load_run_state as _load_run_state
 
 LOG = logging.getLogger("ra.web.chat")
@@ -32,7 +33,57 @@ ZERO_TURN_TTL_S = 3600.0
 DELETE_SETTLE_TIMEOUT_S = 8.0
 FRAME_RING_CAP = 4000
 
-_TOMBSTONES: set[str] = set()
+class _TombstoneSet(set):
+    """按工作区隔离的墓碑集合（BUG-WEB-6）。
+
+    规范条目为 ``(normcase(resolved_cwd), session_id)``，确保删除工作区 A 的
+    同名会话不会误伤工作区 B；同时兼容历史测试中直接写入/查询裸 ``session_id``
+    字符串的断言。
+    """
+
+    def has_scoped(self, ws_key: str, session_id: str) -> bool:
+        return super().__contains__((ws_key, session_id)) or super().__contains__(session_id)
+
+    def __contains__(self, item: object) -> bool:
+        if super().__contains__(item):
+            return True
+        if isinstance(item, str):
+            return any(
+                isinstance(entry, tuple) and len(entry) == 2 and entry[1] == item
+                for entry in self
+            )
+        return False
+
+
+def _workspace_key(cwd: Path | str) -> str:
+    return os.path.normcase(str(Path(cwd).resolve()))
+
+
+def _workspace_key_from_run_dir(run_dir: Path) -> str:
+    resolved = Path(run_dir).resolve()
+    if resolved.parent.name == "sessions" and resolved.parent.parent.name == ".ra":
+        return os.path.normcase(str(resolved.parent.parent.parent))
+    return os.path.normcase(str(resolved.parent))
+
+
+def _tombstone_key(cwd: Path | str, session_id: str) -> tuple[str, str]:
+    return (_workspace_key(cwd), session_id)
+
+
+def _add_tombstone(cwd: Path | str, session_id: str) -> None:
+    _TOMBSTONES.add(_tombstone_key(cwd, session_id))
+
+
+def _discard_tombstone(cwd: Path | str, session_id: str) -> None:
+    _TOMBSTONES.discard(_tombstone_key(cwd, session_id))
+    _TOMBSTONES.discard(session_id)
+
+
+def _is_tombstoned(cwd: Path | str, session_id: str) -> bool:
+    return _TOMBSTONES.has_scoped(_workspace_key(cwd), session_id)
+
+
+_TOMBSTONES: _TombstoneSet = _TombstoneSet()
 _LIVE: dict[str, Any] = {}
 _SINKS: dict[str, Any] = {}
 _SESSIONS: dict[str, dict] = {}
@@ -66,6 +117,7 @@ class _TurnHandle:
     plans: asyncio.Queue = field(default_factory=asyncio.Queue)
     steers: asyncio.Queue = field(default_factory=asyncio.Queue)
     approver: Any = None              # QueueApprover（per-turn 装配）
+    approval_waiters: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
     ask_state: dict = field(default_factory=lambda: {"current": "", "plan": ""})
     frames: deque = field(default_factory=deque)  # 已发射帧（含 seq），回放源
     #: 帧序号游标——**会话内单调**，新建句柄时从上一回合句柄续接（见
@@ -74,6 +126,9 @@ class _TurnHandle:
     #: 永久滤掉（真实浏览器 E2E 抓出的缺陷，单回合协议测试覆盖不到）。
     seq: int = 0
     partial_text: str = ""            # on_text 增量累积——异常/硬取消时的兜底文本
+    #: /plan 阶段的流式草稿**独立**累积：规划被取消/抛异常时，它绝不能
+    #: 混进 partial_text 被当成普通 assistant 正文落盘（EXTRA-2）。
+    plan_text: str = ""
     status: str = "running"           # running | complete | failed | cancelled
     observers: int = 0                # 观察者连接数（孤儿看门狗的触发依据）
     orphan_task: Any = None           # 看门狗任务（有人观察时为 None）
@@ -127,10 +182,12 @@ def _new_session_dir(root: Path, title: str) -> Path:
         n += 1
         run_dir = root / f"{base}_{n}"
     run_dir.mkdir(parents=True)
-    if run_dir.name in _TOMBSTONES:
+    ws_key = _workspace_key_from_run_dir(run_dir)
+    if _TOMBSTONES.has_scoped(ws_key, run_dir.name):
         # 同秒同 slug 的名字再生（删除后 <1s 内新建同名会话）：新化身接管
         # 该名字，旧墓碑随之失效——否则新会话的一切落盘会被误拦甚至被自删。
         # 迟到写回不经过本函数，幽灵拦截不受影响。
+        _TOMBSTONES.discard((ws_key, run_dir.name))
         _TOMBSTONES.discard(run_dir.name)
     return run_dir
 
@@ -163,7 +220,8 @@ def _blocked_by_tombstone(run_dir: Path) -> bool:
     自删（ignore_errors）是对「目录已被其他写回路径重建」的兜底清理：
     多数情况下目录早已被 delete_session 移除，此时 rmtree 是无害空操作。
     """
-    if run_dir.name not in _TOMBSTONES:
+    ws_key = _workspace_key_from_run_dir(run_dir)
+    if not _TOMBSTONES.has_scoped(ws_key, run_dir.name):
         return False
     shutil.rmtree(run_dir, ignore_errors=True)
     return True
@@ -287,11 +345,16 @@ def _sweep_zero_turn_sessions(root: Path, outputs_root: Path | None = None) -> N
     if outputs_root is None:
         outputs_root = root.parent.parent / OUTPUTS_SUBDIR
     now = time.time()
+    ws_key = (
+        os.path.normcase(str(root.resolve().parent.parent))
+        if root.name == "sessions" and root.parent.name == ".ra"
+        else os.path.normcase(str(root.resolve()))
+    )
     for child in root.iterdir():
         try:
             if not child.is_dir() or child.name.startswith("."):
                 continue
-            if child.name in _TOMBSTONES:
+            if _TOMBSTONES.has_scoped(ws_key, child.name):
                 # 墓碑会话归删除端点负责（可能仍在等回合退出）：清退不得
                 # 介入，避免与 delete_session 的 rmtree 竞争同一目录。
                 continue
@@ -309,7 +372,7 @@ def _sweep_zero_turn_sessions(root: Path, outputs_root: Path | None = None) -> N
             continue
 
 
-class _GuardedSessionStore(SessionStore):
+class _GuardedSessionStore(_BaseSessionStore):
     """墓碑感知的 SessionStore：已删除会话的 run_state / events 写回一律放弃。
 
     会话模式的全部 run.json / events.jsonl 落盘都经 save() / finish() /

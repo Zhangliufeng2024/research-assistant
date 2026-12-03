@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api } from "@/lib/api";
 import type { WorkspaceInfo } from "@/lib/types";
 
@@ -26,6 +27,11 @@ export function WorkspaceModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [nativeOk, setNativeOk] = useState(false);
+  const titleId = useId();
+
+  // Esc 关闭走层级栈（R14-E）：叠在其它浮层之上时只有本层响应；
+  // 切换进行中冻结关闭路径，避免请求落地后状态错位（同 ConfirmDialog）。
+  useEscapeStack(!busy, onClose);
 
   useEffect(() => {
     // pywebview 对象是窗口加载后异步注入的：立即探测一次，
@@ -70,22 +76,29 @@ export function WorkspaceModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+      role="presentation"
+      onMouseDown={(e) => {
+        // 仅「按在遮罩上」才算关闭：弹窗内开始拖选、松手落到遮罩上时
+        // e.target 是弹窗子节点，不会误关（UI-3）。
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className="w-full max-w-lg overflow-hidden rounded-2xl border border-edge bg-surface shadow-card"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="border-b border-edge px-5 py-3.5">
-          <h2 className="text-[14.5px] font-semibold">更换工作目录</h2>
+          <h2 id={titleId} className="text-[15px] font-semibold">更换工作目录</h2>
           <p className="mt-0.5 text-[12px] text-ink-3">
             会话产物与文件操作都发生在这里；不更换也能正常对话。
           </p>
         </div>
 
         <div className="space-y-4 px-5 py-4">
-          <div className="rounded-xl bg-surface-2 px-3.5 py-2.5 text-[12.5px]">
+          <div className="rounded-xl bg-surface-2 px-3.5 py-2.5 text-[13px]">
             <div className="text-ink-3">当前</div>
             <div className="mt-0.5 truncate font-mono" title={info.root}>
               {info.root}
@@ -111,7 +124,8 @@ export function WorkspaceModal({
               value={path}
               onChange={(e) => setPath(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void doSwitch(path);
+                // 中文输入法回车用于上屏，不应当直接触发切换
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) void doSwitch(path);
               }}
               placeholder="D:\\papers\\我的研究"
               className={inputCls}
@@ -119,7 +133,7 @@ export function WorkspaceModal({
           </div>
 
           {error && (
-            <div className="rounded-xl bg-danger/10 px-3.5 py-2.5 text-[12.5px] text-danger">
+            <div className="rounded-xl bg-danger/10 px-3.5 py-2.5 text-[13px] text-danger">
               ✗ {error}
             </div>
           )}
@@ -138,7 +152,7 @@ export function WorkspaceModal({
             type="button"
             onClick={() => void doSwitch(path)}
             disabled={busy || !path.trim()}
-            className="rounded-xl bg-accent px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
+            className="rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
           >
             {busy ? "切换中…" : "切换"}
           </button>

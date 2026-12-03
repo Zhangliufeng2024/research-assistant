@@ -336,3 +336,28 @@ async def test_close_is_idempotent_and_reaps_process():
     await conn.close()  # 幂等：二次关闭不报错
     assert conn._proc is None  # noqa: SLF001
     assert proc.returncode is not None  # 子进程已被回收，无僵尸
+
+
+async def test_protocol_version_2025_03_26_supported_and_attach_closed(monkeypatch):
+    import os
+
+    from research_assistant.mcp_client import attach_configured_mcp
+
+    monkeypatch.setenv(
+        "RA_MCP_SERVERS",
+        json.dumps([{
+            "name": "echo",
+            "command": sys.executable,
+            "args": [ECHO_SERVER],
+            "env": dict(os.environ, MCP_FORCE_PROTOCOL_VERSION="2025-03-26"),
+        }]),
+    )
+    registry = make_registry()
+    conns = await attach_configured_mcp(registry)
+    assert len(conns) == 1
+    assert conns[0].protocol_version == "2025-03-26"
+    assert "mcp_echo_echo" in registry.extensions
+    proc = conns[0]._proc  # noqa: SLF001
+    await registry.close()
+    assert conns[0]._proc is None  # noqa: SLF001
+    assert proc.returncode is not None

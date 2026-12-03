@@ -7,10 +7,10 @@
 import type { ApprovalSource } from "@/lib/types";
 import { isPathWithin } from "./navModel";
 
-/** 各审批来源对应的页面归属：chat → 会话；task → 任务中心聚合组三页。 */
+/** 各审批来源对应的页面归属：chat → 会话；task → 任务中心聚合组页面。 */
 const SOURCE_PAGE_PREFIXES: Record<ApprovalSource, readonly string[]> = {
-  chat: ["/chat"],
-  task: ["/tasks", "/scheduler", "/analysis"],
+  chat: ["/", "/chat"],
+  task: ["/runs", "/tasks", "/scheduler", "/analysis"],
 };
 
 export function isOnSourcePage(pathname: string, source: ApprovalSource): boolean {

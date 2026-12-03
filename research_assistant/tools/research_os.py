@@ -145,15 +145,24 @@ async def record_research_evidence(
     source_url: str = "",
     note: str = "",
     *,
+    relation: str = "supports",
+    source_id: str = "",
     workspace: str | None = None,
 ) -> str:
-    """为目标主张挂一条证据并自动建立 supports 链接。"""
+    """为目标主张挂一条证据并建立 supports/contradicts/inconclusive 链接。"""
     cid = str(claim_id or "").strip()
     title = " ".join(str(source_title or "").split())
     if not cid:
         return "Error: claim_id 不能为空——先用 list_research_ledger 查询要挂证据的主张 id。"
     if not title:
         return "Error: source_title 不能为空——请给出证据出处名称（论文标题、报告名等）。"
+    rel = str(relation or "supports").strip().lower()
+    if rel not in {"supports", "contradicts", "inconclusive"}:
+        return (
+            "Error: relation 只能是 supports / contradicts / inconclusive"
+            "（记录反驳证据用 contradicts）。"
+        )
+    linked_source = str(source_id or "").strip()
 
     def _op(store: PlatformStore, project_id: str) -> tuple[str, str]:
         # 先只读校验 claim 归属，避免坏 id 时先落一条孤儿证据再链接失败留下脏数据
@@ -164,6 +173,7 @@ async def record_research_evidence(
         # 说明放 excerpt；URL 进 metadata 以便审计追溯
         evidence = store.create_evidence(
             project_id=project_id,
+            source_id=linked_source or None,
             source_anchor=title,
             excerpt=_preview(note, 500),
             kind="source",
@@ -171,9 +181,15 @@ async def record_research_evidence(
                 "source_url": str(source_url or "").strip(),
                 "source_title": title,
                 "origin": "agent",
+                "relation": rel,
             },
         )
-        store.link_evidence(project_id=project_id, claim_id=cid, evidence_id=str(evidence["id"]))
+        store.link_evidence(
+            project_id=project_id,
+            claim_id=cid,
+            evidence_id=str(evidence["id"]),
+            relation=rel,
+        )
         return str(evidence["id"]), cid
 
     result = await _ledger_op("挂证据", workspace, _op)
@@ -181,7 +197,7 @@ async def record_research_evidence(
         return result
     evidence_id, target = result
     return (
-        f"已为主张 {target} 挂上证据 evidence_id={evidence_id}（relation=supports）。"
+        f"已为主张 {target} 挂上证据 evidence_id={evidence_id}（relation={rel}）。"
         "该记录已进入 Project Home 证据矩阵。"
     )
 

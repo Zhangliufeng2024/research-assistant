@@ -357,19 +357,15 @@ def generate_visual(
         print(f"  [ERROR] Script not found: {script_path}")
         return False
     
-    # Build command
+    # Build argv for in-process execution (safe under frozen builds)
     if tool == "scientific-schematics":
-        cmd = [
-            sys.executable,
-            str(script_path),
+        argv = [
             formatted_prompt,
             "-o", str(output_path),
             "--doc-type", "report"
         ]
     else:  # generate-image
-        cmd = [
-            sys.executable,
-            str(script_path),
+        argv = [
             formatted_prompt,
             "--output", str(output_path)
         ]
@@ -380,26 +376,19 @@ def generate_visual(
         print(f"        Prompt: {formatted_prompt[:80]}...")
     
     try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=120  # 2 minute timeout per image
-        )
-        
-        if result.returncode == 0:
+        shared_dir = Path(__file__).resolve().parents[2] / "_shared"
+        if str(shared_dir) not in sys.path:
+            sys.path.insert(0, str(shared_dir))
+        from skill_runtime import run_script_inprocess
+
+        returncode = run_script_inprocess(script_path, argv)
+        if returncode == 0:
             if verbose:
                 print(f"  [OK] {filename} generated successfully")
             return True
-        else:
-            print(f"  [ERROR] {filename} failed:")
-            if result.stderr:
-                print(f"         {result.stderr[:200]}")
-            return False
-            
-    except subprocess.TimeoutExpired:
-        print(f"  [TIMEOUT] {filename} generation timed out")
+        print(f"  [ERROR] {filename} failed (exit={returncode})")
         return False
+            
     except Exception as e:
         print(f"  [ERROR] {filename}: {str(e)}")
         return False

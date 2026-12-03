@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from .platform_schema import PROJECT_OS_VERSION, SCHEMA_VERSION
+from .store_base import StoreMixinBase
 
 
-class ResearchMixin:
+class ResearchMixin(StoreMixinBase):
     def resource_usage(self, project_id: str) -> dict[str, Any]:
         """Aggregate durable usage without exposing provider credentials."""
         with self._lock, self._connect() as conn:
@@ -62,6 +63,16 @@ class ResearchMixin:
             bucket["total_tokens"] += int(usage.get("total_tokens") or 0)
             if row["started_at"] is not None:
                 bucket["seconds"] += max(0.0, float(row["finished_at"] or time.time()) - float(row["started_at"]))
+        if total["runs"] == 0 and agent_rows:
+            # 主执行链路目前不写 research_runs，导致项目总览费用恒为 $0.000；
+            # 无 research_runs 记录时回退聚合 agent_runs（真实消耗来源）。
+            role_cost = sum(float(b["cost_usd"]) for b in by_role.values())
+            role_tokens = sum(int(b["total_tokens"]) for b in by_role.values())
+            role_seconds = sum(float(b["seconds"]) for b in by_role.values())
+            total["cost_usd"] = role_cost
+            total["total_tokens"] = role_tokens
+            total["seconds"] = role_seconds
+            total["runs"] = sum(int(b["runs"]) for b in by_role.values())
         total["cost_usd"] = round(total["cost_usd"], 4)
         total["seconds"] = round(total["seconds"], 3)
         for bucket in by_workflow.values():
@@ -228,7 +239,8 @@ class ResearchMixin:
                            object_type: str | None = None, object_id: str | None = None,
                            limit: int = 200) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 1000))
-        query, args = "SELECT * FROM quality_items WHERE project_id = ?", [project_id]
+        query = "SELECT * FROM quality_items WHERE project_id = ?"
+        args: list[Any] = [project_id]
         if status:
             query += " AND status = ?"
             args.append(status)
@@ -276,7 +288,8 @@ class ResearchMixin:
 
     def list_artifact_reviews(self, project_id: str, *, status: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 1000))
-        query, args = "SELECT * FROM artifact_reviews WHERE project_id = ?", [project_id]
+        query = "SELECT * FROM artifact_reviews WHERE project_id = ?"
+        args: list[Any] = [project_id]
         if status:
             query += " AND status = ?"
             args.append(status)
@@ -321,7 +334,7 @@ class ResearchMixin:
                 columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
                 if "project_id" in columns:
                     rows = conn.execute(f"SELECT * FROM {table} WHERE project_id = ?", (project_id,)).fetchall()
-                elif table in {"turns", "agent_items", "agent_runs", "task_steps"}:
+                elif table in {"turns", "agent_items", "agent_runs", "evidence_links", "task_steps"}:
                     # These tables are reached through project-owned parents.
                     if table == "turns":
                         rows = conn.execute("SELECT t.* FROM turns t JOIN threads p ON p.id=t.thread_id WHERE p.project_id=?", (project_id,)).fetchall()
@@ -329,6 +342,8 @@ class ResearchMixin:
                         rows = conn.execute("SELECT a.* FROM agent_items a JOIN threads p ON p.id=a.thread_id WHERE p.project_id=?", (project_id,)).fetchall()
                     elif table == "agent_runs":
                         rows = conn.execute("SELECT a.* FROM agent_runs a WHERE a.project_id=?", (project_id,)).fetchall()
+                    elif table == "evidence_links":
+                        rows = conn.execute("SELECT l.* FROM evidence_links l JOIN claims c ON c.id=l.claim_id WHERE c.project_id=?", (project_id,)).fetchall()
                     else:
                         rows = conn.execute("SELECT s.* FROM task_steps s JOIN tasks t ON t.id=s.task_id WHERE t.project_id=?", (project_id,)).fetchall()
                 else:
@@ -356,22 +371,51 @@ class ResearchMixin:
         if not isinstance(manifest, dict):
             return {}
         order = (
-            "threads", "tasks", "task_steps", "turns", "agent_items", "agent_runs", "research_items",
+            "tasks", "threads", "task_steps", "turns", "agent_items", "agent_runs", "research_items",
             "claims", "evidence", "evidence_links", "decisions", "research_runs",
             "analysis_runs", "provenance_edges", "quality_items", "artifact_reviews",
             "job_queue", "workflow_definitions", "workflow_triggers", "notifications", "agent_approvals",
         )
         inserted: dict[str, int] = {}
         with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA defer_foreign_keys = ON")
             for table in order:
                 rows = manifest.get(table)
                 if not isinstance(rows, list) or not rows:
                     continue
+                if table == "threads":
+                    # Topologically sort forked threads so parent rows precede children.
+                    pending_rows = [r for r in rows if isinstance(r, dict)]
+                    ordered_rows: list[dict[str, Any]] = []
+                    seen_ids: set[str] = set()
+                    while pending_rows:
+                        progressed = False
+                        next_pending: list[dict[str, Any]] = []
+                        for row in pending_rows:
+                            parent = row.get("parent_thread_id")
+                            if not parent or str(parent) in seen_ids:
+                                ordered_rows.append(row)
+                                if row.get("id"):
+                                    seen_ids.add(str(row["id"]))
+                                progressed = True
+                            else:
+                                next_pending.append(row)
+                        if not progressed:
+                            ordered_rows.extend(next_pending)
+                            break
+                        pending_rows = next_pending
+                    rows = ordered_rows
                 columns = [str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")]
                 for source in rows:
                     if not isinstance(source, dict):
                         continue
                     item = dict(source)
+                    if table == "job_queue":
+                        # 导入包内的排队/运行中作业不得在本地自动继续执行。
+                        if str(item.get("status") or "") in {"queued", "running", "stopping"}:
+                            item["status"] = "cancelled"
+                    elif table == "workflow_triggers":
+                        item["enabled"] = 0
                     for column in columns:
                         if not column.endswith("_json"):
                             continue
@@ -381,10 +425,13 @@ class ResearchMixin:
                             item[column] = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
                     if "project_id" in columns:
                         item["project_id"] = project_id
-                    values = [item.get(column) for column in columns]
-                    placeholders = ",".join("?" for _ in columns)
+                    # 只插入 payload 中真实存在的列，避免用 None 覆写 NOT NULL
+                    # 列的 DEFAULT 而抛 IntegrityError（半导入 500）。
+                    row_columns = [c for c in columns if c in item or c == "project_id"]
+                    values = [item.get(column) for column in row_columns]
+                    placeholders = ",".join("?" for _ in row_columns)
                     cursor = conn.execute(
-                        f"INSERT OR IGNORE INTO {table} ({','.join(columns)}) VALUES ({placeholders})",
+                        f"INSERT OR IGNORE INTO {table} ({','.join(row_columns)}) VALUES ({placeholders})",
                         values,
                     )
                     inserted[table] = inserted.get(table, 0) + int(cursor.rowcount > 0)
@@ -503,7 +550,7 @@ class ResearchMixin:
                 except ValueError:
                     cursor_ts = None
         threshold = cursor_ts if cursor_ts is not None else float(after)
-        sql_operator = ">=" if cursor_ts is not None else ">"
+        sql_operator = "<=" if cursor_ts is not None else ">"
         fetch_limit = min(500, limit * 2)
         items: list[dict[str, Any]] = []
         with self._lock, self._connect() as conn:
@@ -600,7 +647,8 @@ class ResearchMixin:
 
     def list_research_items(self, project_id: str, *, kind: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 1000))
-        query, args = "SELECT * FROM research_items WHERE project_id = ?", [project_id]
+        query = "SELECT * FROM research_items WHERE project_id = ?"
+        args: list[Any] = [project_id]
         if kind:
             query += " AND kind = ?"
             args.append(kind)
@@ -612,7 +660,8 @@ class ResearchMixin:
 
     def update_research_item(self, item_id: str, *, title: str | None = None, body: str | None = None,
                              status: str | None = None, metadata: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        fields, values = ["updated_at = ?", "version = version + 1"], [time.time()]
+        fields = ["updated_at = ?", "version = version + 1"]
+        values: list[Any] = [time.time()]
         for field, value in (("title", title), ("body", body), ("status", status)):
             if value is not None:
                 fields.append(f"{field} = ?")
@@ -654,7 +703,7 @@ class ResearchMixin:
         result = []
         for row in rows:
             item = self._decode_research_row(row) or {}
-            item["evidence_links"] = grouped.get(item.get("id"), [])
+            item["evidence_links"] = grouped.get(str(item.get("id") or ""), [])
             result.append(item)
         return result
 
@@ -805,7 +854,8 @@ class ResearchMixin:
 
     def list_provenance(self, project_id: str, *, object_type: str | None = None, object_id: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 2000))
-        query, args = "SELECT * FROM provenance_edges WHERE project_id = ?", [project_id]
+        query = "SELECT * FROM provenance_edges WHERE project_id = ?"
+        args: list[Any] = [project_id]
         if object_type and object_id:
             query += " AND ((from_type = ? AND from_id = ?) OR (to_type = ? AND to_id = ?))"
             args.extend([object_type, object_id, object_type, object_id])
@@ -838,7 +888,24 @@ class ResearchMixin:
                 "AND SUM(CASE WHEN l.relation='contradicts' THEN 1 ELSE 0 END)>0)", (project_id,),
             ).fetchone()[0])
             orphan_evidence = int(conn.execute("SELECT COUNT(*) FROM evidence e WHERE e.project_id = ? AND NOT EXISTS (SELECT 1 FROM evidence_links l WHERE l.evidence_id = e.id)", (project_id,)).fetchone()[0])
-            failed_runs = int(conn.execute("SELECT COUNT(*) FROM research_runs WHERE project_id = ? AND status IN ('failed', 'interrupted')", (project_id,)).fetchone()[0])
+            # 只统计「最近一次成功运行之后」的失败：历史任意一次网络抖动/用户取消
+            # 不应让综合写作门禁永久为 False（RA-CORE-14 毒化缺陷）。
+            last_ok = conn.execute(
+                "SELECT MAX(started_at) FROM research_runs WHERE project_id = ? AND status = 'complete'",
+                (project_id,),
+            ).fetchone()[0]
+            if last_ok is None:
+                failed_runs = int(conn.execute(
+                    "SELECT COUNT(*) FROM research_runs WHERE project_id = ? "
+                    "AND status IN ('failed', 'interrupted')",
+                    (project_id,),
+                ).fetchone()[0])
+            else:
+                failed_runs = int(conn.execute(
+                    "SELECT COUNT(*) FROM research_runs WHERE project_id = ? "
+                    "AND status IN ('failed', 'interrupted') AND started_at > ?",
+                    (project_id, float(last_ok)),
+                ).fetchone()[0])
             stale_evidence = int(conn.execute(
                 "SELECT COUNT(*) FROM evidence e WHERE e.project_id=? AND (json_extract(e.metadata_json, '$.stale') = 1 "
                 "OR EXISTS (SELECT 1 FROM quality_items q WHERE q.project_id=? AND q.object_type='claim' "
@@ -859,9 +926,9 @@ class ResearchMixin:
         claims = self.list_claims(project_id, limit=limit)
         evidence = self.list_evidence(project_id, limit=limit)
         evidence_by_id = {item["id"]: item for item in evidence}
-        rows = []
+        rows: list[dict[str, Any]] = []
         for claim in claims:
-            cells = []
+            cells: list[dict[str, Any]] = []
             for link in claim.get("evidence_links", []):
                 source = evidence_by_id.get(link["evidence_id"])
                 if source is not None:
@@ -875,7 +942,8 @@ class ResearchMixin:
 
     def update_claim(self, claim_id: str, *, project_id: str, status: str | None = None,
                      confidence: float | None = None, text: str | None = None) -> dict[str, Any] | None:
-        fields, values = ["updated_at = ?"], [time.time()]
+        fields = ["updated_at = ?"]
+        values: list[Any] = [time.time()]
         if status is not None:
             fields.append("status = ?")
             values.append(status)

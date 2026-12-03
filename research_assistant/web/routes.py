@@ -14,17 +14,24 @@ import sys
 import time
 import uuid
 import zipfile
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from ..runtime.platform_store import PlatformStore
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
-from ..config import research_os_enabled, resolve_model
+from ..api import generate_paper
+from ..config import resolve_model
 from ..core import get_api_key, safe_resolve
 from ..llm.factory import detect_provider
 from ..runtime.analysis import runtime_environment, schema_changes, snapshot_input_files
+from ..runtime.stage_rerun import parse_rerun_options, start_paper_stage_rerun
+from ..runtime.task_hub import BackgroundTaskHub
 from ..session.store import load_run_state as _load_run_state
 from ..utils import (
     count_citations_in_bib,
@@ -46,11 +53,66 @@ DEFAULT_TAIL_EVENTS = 500
 MAX_TAIL_EVENTS = 2000
 
 #: B6: internal directories excluded from the export zip.
-_EXPORT_SKIP_DIRS = {"__pycache__", ".ra"}
+_EXPORT_SKIP_DIRS = {"__pycache__", ".ra", ".git", "node_modules"}
+
+_EXPORT_SENSITIVE_PREFIXES = (
+    ".env",
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+)
+_EXPORT_SENSITIVE_SUFFIXES = frozenset({".pem", ".key"})
+
+
+def _content_disposition(disposition: str, filename: str) -> str:
+    """Build RFC 5987 Content-Disposition header safe for Unicode filenames and header injection."""
+    clean = filename.replace("\r", "").replace("\n", "").replace("\x00", "").strip() or "download"
+    ascii_chars = [
+        ch if (32 <= ord(ch) < 127 and ch not in {'"', "\\", ";", "/"}) else "_"
+        for ch in clean
+    ]
+    ascii_fallback = "".join(ascii_chars).strip()
+    if not ascii_fallback or not ascii_fallback.strip("_."):
+        suffix = Path(clean).suffix
+        safe_suffix = (
+            suffix
+            if suffix and all(32 <= ord(c) < 127 and c not in {'"', "\\", ";", "/"} for c in suffix)
+            else ""
+        )
+        ascii_fallback = f"download{safe_suffix}"
+    if ascii_fallback == clean:
+        # 纯 ASCII 文件名无需 RFC 5987 扩展，保持与旧契约（及既有单测）一致。
+        return f'{disposition}; filename="{ascii_fallback}"'
+    encoded = quote(clean, safe="")
+    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+
+
+def _is_sensitive_export_path(rel: Path) -> bool:
+    """Return True if *rel* is a hidden, dotenv, private key, or credential path."""
+    for part in rel.parts:
+        low = part.lower()
+        if part.startswith(".") or low.startswith(_EXPORT_SENSITIVE_PREFIXES):
+            return True
+    name_low = rel.name.lower()
+    if name_low == ".env" or name_low.startswith(".env."):
+        return True
+    if rel.suffix.lower() in _EXPORT_SENSITIVE_SUFFIXES:
+        return True
+    return False
 
 _SCHEDULER_PAYLOAD_KEYS = {
     "query", "model", "provider", "output_dir", "data_files",
     "max_cost_usd", "max_wall_seconds", "rerun_step",
+    "start_from_stage", "rerun_targets", "stage_instructions",
 }
 
 _ARTIFACT_TEXT_EXTENSIONS = {
@@ -197,8 +259,16 @@ async def get_status(request: Request):
         "model": resolve_model(None),
         "model_profiles": {
             "default": resolve_model(None),
-            "fast": os.environ.get("RA_MODEL_FAST") or resolve_model(None),
-            "strong": os.environ.get("RA_MODEL_STRONG") or resolve_model(None),
+            "fast": (
+                os.environ.get("RA_FAST_MODEL", "").strip()
+                or os.environ.get("RA_MODEL_FAST", "").strip()
+                or resolve_model(None)
+            ),
+            "strong": (
+                os.environ.get("RA_WRITING_MODEL", "").strip()
+                or os.environ.get("RA_MODEL_STRONG", "").strip()
+                or resolve_model(None)
+            ),
         },
         "output_folder": str(request.app.state.output_folder),
         "active_tasks": live_count,
@@ -212,7 +282,6 @@ async def get_status(request: Request):
         "auto_continue": _bool_env("RA_AUTO_CONTINUE", True),
         "version": _package_version(),
         "python": platform.python_version(),
-        "research_os": research_os_enabled(),
     }
 
 
@@ -270,23 +339,29 @@ async def resolve_project_approval(approval_id: str, request: Request):
 def _build_project_export_bytes(root: Path, manifest: dict, sources: list) -> bytes:
     """内存打包工作区导出包（同步重 IO，由端点经线程池调用）。
 
-    Internal databases, caches, VCS metadata and dotenv files are excluded;
-    their decoded project records are represented in ``research_manifest.json``.
+    Internal databases, caches, VCS metadata, symlinks, private keys and dotenv
+    files are excluded; their decoded project records are represented in
+    ``research_manifest.json``.
     """
+    base = root.resolve()
     buf = io.BytesIO()
     excluded = {".ra", ".git", "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache", "build", "dist"}
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("research_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         zf.writestr("sources.json", json.dumps(sources, ensure_ascii=False, indent=2))
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
+        for path in sorted(base.rglob("*")):
+            if path.is_symlink():
                 continue
-            rel = path.relative_to(root)
-            if any(part in excluded or part.startswith(".") for part in rel.parts):
+            try:
+                resolved = safe_resolve(path, base)
+            except (ValueError, OSError):
                 continue
-            if path.name.lower() in {".env", ".env.local", ".env.production", ".env.development"} or path.name.startswith(".env."):
+            if not resolved.is_file():
                 continue
-            zf.write(path, arcname=f"workspace/{rel.as_posix()}")
+            rel = path.relative_to(base)
+            if any(part in excluded for part in rel.parts) or _is_sensitive_export_path(rel):
+                continue
+            zf.write(resolved, arcname=f"workspace/{rel.as_posix()}")
     return buf.getvalue()
 
 
@@ -304,18 +379,72 @@ async def export_project(request: Request):
     # rglob + zip 压缩是同步重 IO，放线程池避免卡死事件循环
     payload = await asyncio.to_thread(_build_project_export_bytes, root, manifest, sources)
     name = str((manifest.get("project") or {}).get("name") or root.name).replace("/", "_").replace("\\", "_")
-    return Response(content=payload, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}.research.zip"'})
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={"Content-Disposition": _content_disposition("attachment", f"{name}.research.zip")},
+    )
 
 
-#: 研究包导入的解压上限（P0-6：zip bomb 防护）。
-#:
-#: 此前只校验**压缩包原始体积** ≤1GB，随后逐条解压写盘却从不检查解压后
-#: 体积——一个 1MB 的 zip bomb 足以打满磁盘。两道闸：
-#:   1. 解压前按 ZipInfo.file_size 预检（主闸，此时尚未落盘，不会留残骸）；
-#:   2. 写盘前按实际读出的字节数复核（兜底，防 file_size 字段撒谎）。
-#: 不做中途回滚：冲突策略可能是 overwrite，回滚删除会误伤用户既有文件。
-MAX_IMPORT_UNCOMPRESSED_BYTES = 2 * 1024**3  # 解压后总量 2GB
-MAX_IMPORT_SINGLE_FILE_BYTES = 1024**3       # 单文件 1GB
+#: 研究包导入的解压上限（P0-6 / BUG-WEB-9：请求体流式限流 + zip bomb 防护）。
+MAX_IMPORT_ARCHIVE_BYTES = 1024 * 1024 * 1024  # 压缩包请求体上限 1GB
+MAX_IMPORT_UNCOMPRESSED_BYTES = 2 * 1024**3    # 解压后总量 2GB
+MAX_IMPORT_SINGLE_FILE_BYTES = 1024**3         # 单文件 1GB
+_IMPORT_CHUNK_BYTES = 64 * 1024                # 流式分块读写尺寸 64KB
+
+
+def _validate_import_rel_path(name: str, root: Path, excluded: set[str]) -> tuple[Path, Path]:
+    """Validate a workspace ZIP entry path and resolve it inside *root*."""
+    rel_str = name.removeprefix("workspace/")
+    if (
+        not rel_str
+        or rel_str.startswith("/")
+        or ":" in rel_str
+        or "\x00" in rel_str
+    ):
+        raise HTTPException(status_code=422, detail="研究包包含不安全路径")
+    rel = Path(rel_str)
+    if (
+        rel.is_absolute()
+        or rel.drive
+        or not rel.parts
+        or ".." in rel.parts
+        or any(part in excluded or part.startswith(".") or ":" in part for part in rel.parts)
+    ):
+        raise HTTPException(status_code=422, detail="研究包包含不安全路径")
+    try:
+        resolved = safe_resolve(root / rel, root)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="研究包包含不安全路径") from exc
+    return rel, resolved
+
+
+def _verify_zip_entry_stream(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    rel: Path,
+    *,
+    verified_total: int,
+) -> int:
+    """Stream-decompress one ZIP entry to verify true size before any DB/disk mutation."""
+    entry_size = 0
+    with archive.open(info, "r") as zsrc:
+        while True:
+            chunk = zsrc.read(_IMPORT_CHUNK_BYTES)
+            if not chunk:
+                break
+            entry_size += len(chunk)
+            if entry_size > MAX_IMPORT_SINGLE_FILE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"单个文件解压后超过上限（实际 {entry_size} 字节）：{rel.as_posix()}",
+                )
+            if verified_total + entry_size > MAX_IMPORT_UNCOMPRESSED_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="研究包解压后总量超过上限（疑似压缩包炸弹），已拒绝导入且未写入任何文件",
+                )
+    return verified_total + entry_size
 
 
 @router.post("/project/import")
@@ -325,9 +454,22 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
         conflict = "overwrite" if overwrite else "skip"
     if conflict not in {"skip", "overwrite", "rename"}:
         raise HTTPException(status_code=422, detail="conflict 必须是 skip、overwrite 或 rename")
-    raw = await request.body()
-    if len(raw) > 1024 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="研究包过大")
+    content_length_raw = request.headers.get("content-length")
+    if content_length_raw is not None:
+        try:
+            content_length = int(content_length_raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="无效的 Content-Length 头") from exc
+        if content_length < 0 or content_length > MAX_IMPORT_ARCHIVE_BYTES:
+            raise HTTPException(status_code=413, detail="研究包过大")
+    body_buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(body_buf) + len(chunk) > MAX_IMPORT_ARCHIVE_BYTES:
+            raise HTTPException(status_code=413, detail="研究包过大")
+        body_buf.extend(chunk)
+    raw = bytes(body_buf)
     root = _project_root(request)
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
@@ -337,16 +479,15 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
     conflicts: list[str] = []
     excluded = {".ra", ".git", "__pycache__", "node_modules", "build", "dist"}
     try:
-        safe_entries: list[tuple[zipfile.ZipInfo, Path]] = []
+        safe_entries: list[tuple[zipfile.ZipInfo, Path, Path]] = []
         total_uncompressed = 0
+        verified_uncompressed = 0
+        # 阶段 1：在落库 import_project_manifest 与写盘前完成全部路径与真实解压体积预检
         for info in archive.infolist():
             name = info.filename.replace("\\", "/")
             if not name.startswith("workspace/") or name.endswith("/"):
                 continue
-            rel = Path(name.removeprefix("workspace/"))
-            if rel.is_absolute() or ".." in rel.parts or any(part in excluded or part.startswith(".") for part in rel.parts):
-                raise HTTPException(status_code=422, detail="研究包包含不安全路径")
-            # 解压前预检：此刻一个字节都还没落盘，超限即整包拒绝
+            rel, target = _validate_import_rel_path(name, root, excluded)
             if info.file_size > MAX_IMPORT_SINGLE_FILE_BYTES:
                 raise HTTPException(
                     status_code=413,
@@ -361,7 +502,12 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
                         "（疑似压缩包炸弹），已拒绝导入且未写入任何文件"
                     ),
                 )
-            safe_entries.append((info, rel))
+            verified_uncompressed = _verify_zip_entry_stream(
+                archive, info, rel, verified_total=verified_uncompressed,
+            )
+            safe_entries.append((info, rel, target))
+
+        # 阶段 2：所有条目预检通过后再落库 manifest 与流式写入文件，消除半导入脏数据
         manifest: dict = {}
         try:
             decoded = json.loads(archive.read("research_manifest.json").decode("utf-8"))
@@ -374,8 +520,7 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
             request.app.state.project["id"], manifest,
         ) if manifest else {}
         written_uncompressed = 0
-        for info, rel in safe_entries:
-            target = safe_resolve(root / rel, root)
+        for info, rel, target in safe_entries:
             if target.exists():
                 conflicts.append(rel.as_posix())
                 if conflict == "skip":
@@ -387,24 +532,59 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
                         target = target.with_name(f"{stem}.import-{index}{suffix}")
                         index += 1
             target.parent.mkdir(parents=True, exist_ok=True)
-            # 写盘前按实际字节数复核：file_size 来自 zip 元数据，可以被伪造
-            data = archive.read(info)
-            if len(data) > MAX_IMPORT_SINGLE_FILE_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"单个文件解压后超过上限（实际 {len(data)} 字节）：{rel.as_posix()}",
-                )
-            written_uncompressed += len(data)
-            if written_uncompressed > MAX_IMPORT_UNCOMPRESSED_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail="研究包解压后总量超过上限（疑似压缩包炸弹），导入已中止",
-                )
-            target.write_bytes(data)
+            entry_written = 0
+            with archive.open(info, "r") as zsrc, open(target, "wb") as dst:
+                while True:
+                    chunk = zsrc.read(_IMPORT_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    entry_written += len(chunk)
+                    if entry_written > MAX_IMPORT_SINGLE_FILE_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"单个文件解压后超过上限（实际 {entry_written} 字节）：{rel.as_posix()}",
+                        )
+                    written_uncompressed += len(chunk)
+                    if written_uncompressed > MAX_IMPORT_UNCOMPRESSED_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="研究包解压后总量超过上限（疑似压缩包炸弹），导入已中止",
+                        )
+                    dst.write(chunk)
             imported.append(rel.as_posix())
+        sources_imported = 0
+        source_store = getattr(request.app.state, "source_store", None)
+        if source_store is not None:
+            try:
+                raw_sources = json.loads(archive.read("sources.json").decode("utf-8"))
+            except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
+                raw_sources = []
+            if isinstance(raw_sources, list) and raw_sources:
+                existing_names = {
+                    str(item.get("name"))
+                    for item in await asyncio.to_thread(source_store.list_sources, limit=1000)
+                }
+                for src in raw_sources:
+                    if not isinstance(src, dict):
+                        continue
+                    src_name = str(src.get("name") or "").strip()
+                    if not src_name or src_name in existing_names:
+                        continue
+                    match_path = next(
+                        (
+                            safe_resolve(root / rel_str, root)
+                            for rel_str in imported
+                            if Path(rel_str).name == src_name
+                        ),
+                        None,
+                    )
+                    if match_path is not None and match_path.is_file():
+                        await asyncio.to_thread(source_store.ingest_file, match_path, src_name)
+                        existing_names.add(src_name)
+                        sources_imported += 1
     finally:
         archive.close()
-    return {"ok": True, "imported": imported, "conflicts": conflicts, "conflict_strategy": conflict, "imported_rows": imported_rows, "skipped_existing": conflict == "skip"}
+    return {"ok": True, "imported": imported, "conflicts": conflicts, "conflict_strategy": conflict, "imported_rows": imported_rows, "sources_imported": sources_imported, "skipped_existing": conflict == "skip"}
 
 
 @router.get("/threads")
@@ -465,7 +645,7 @@ def _project_root(request: Request) -> Path:
     return Path(str(project.get("root") or request.app.state.cwd)).resolve()
 
 
-async def _artifact_review_or_404(review_id: str, request: Request) -> tuple[object, dict, Path]:
+async def _artifact_review_or_404(review_id: str, request: Request) -> tuple["PlatformStore", dict[str, Any], Path]:
     store, project_id = _research_store(request)
     review = await asyncio.to_thread(store.get_artifact_review, review_id, project_id)
     if review is None:
@@ -501,38 +681,234 @@ async def get_artifact_review_provenance(review_id: str, request: Request):
 @router.get("/artifacts/reviews/{review_id}/preview")
 async def preview_artifact_review(review_id: str, request: Request):
     _, review, target = await _artifact_review_or_404(review_id, request)
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="产物文件不存在")
-    size = target.stat().st_size
-    suffix = target.suffix.lower()
-    if suffix in _ARTIFACT_TEXT_EXTENSIONS or suffix == "":
-        data = target.read_bytes()[:256 * 1024]
+
+    def _read_preview() -> dict:
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="产物文件不存在")
+        size = target.stat().st_size
+        suffix = target.suffix.lower()
+        if suffix in _ARTIFACT_TEXT_EXTENSIONS or suffix == "":
+            with target.open("rb") as fh:
+                data = fh.read(256 * 1024)
+            return {
+                "kind": "text", "path": review["artifact_path"],
+                "content": data.decode("utf-8", errors="replace"),
+                "truncated": size > len(data), "size": size,
+            }
+        mime, _ = mimetypes.guess_type(str(target))
+        inline_preview = mime is not None and (
+            (mime.startswith("image/") and mime != "image/svg+xml")
+            or mime == "application/pdf"
+        )
+        encoded_path = quote(str(review["artifact_path"]), safe="")
+        url = (
+            f"/api/workspace/file?path={encoded_path}"
+            if inline_preview
+            else f"/api/workspace/file?path={encoded_path}&download=1"
+        )
         return {
-            "kind": "text", "path": review["artifact_path"],
-            "content": data.decode("utf-8", errors="replace"),
-            "truncated": size > len(data), "size": size,
+            "kind": "binary", "path": review["artifact_path"], "size": size,
+            "mime": mime or "application/octet-stream",
+            "url": url,
         }
-    mime, _ = mimetypes.guess_type(str(target))
-    return {
-        "kind": "binary", "path": review["artifact_path"], "size": size,
-        "mime": mime or "application/octet-stream",
-        "url": f"/api/workspace/file?path={quote(str(review['artifact_path']), safe='')}",
-    }
+
+    return await asyncio.to_thread(_read_preview)
 
 
 @router.get("/artifacts/reviews/{review_id}/diff")
 async def diff_artifact_review(review_id: str, request: Request):
     _, review, _ = await _artifact_review_or_404(review_id, request)
-    from ..artifacts import ArtifactVersionStore
-    versions = ArtifactVersionStore(_project_root(request)).list(limit=1000)
-    changes = [item for item in versions if item.get("path") == review.get("artifact_path")]
-    result = []
-    for item in changes[:20]:
+    root = _project_root(request)
+    artifact_path = review.get("artifact_path")
+
+    def _load_diffs() -> list[dict]:
+        from ..artifacts import ArtifactVersionStore
+        vstore = ArtifactVersionStore(root)
+        versions = vstore.list(limit=1000)
+        changes = [item for item in versions if item.get("path") == artifact_path]
+        result = []
+        for item in changes[:20]:
+            try:
+                result.append(vstore.diff(str(item["id"])))
+            except (KeyError, OSError):
+                continue
+        return result
+
+    result = await asyncio.to_thread(_load_diffs)
+    return {"artifact_path": artifact_path, "version": review.get("version"), "changes": result}
+
+
+#: RA-PROD-9：产物修订任务的步骤 id / 单次修订的最大回合数。
+_ARTIFACT_REVISION_STEP_ID = "revise"
+_ARTIFACT_REVISION_MAX_TURNS = 40
+
+_ARTIFACT_REVISION_SYSTEM_PROMPT = """你是科研产物修订 Agent。
+
+任务边界（必须遵守）：
+1. 只允许修改 {artifact_path} 这一个文件，不得新建、删除或改写其他任何文件。
+2. 先用 read_file 通读该文件，再依据审阅意见逐条修改；需要局部替换时优先用 edit_file。
+3. 保留原文结构、引用编号与既有有效内容，不要整篇重写。
+4. 审阅意见存在歧义时，按「最小必要改动」处理，并在最终回复中说明你的取舍。
+5. 完成后用一两句话总结改了哪些地方。"""
+
+
+def _artifact_revision_runner(
+    *,
+    artifact_path: str,
+    target: Path,
+    root: Path,
+    comment: str,
+    store: Any,
+    session_id: str,
+    model: str | None,
+    provider: str | None,
+) -> Callable[[Any], AsyncIterator[dict[str, Any]]]:
+    """RA-PROD-9：把「要求修改」落成真实的单代理修订任务。
+
+    返回 ``hub.start`` 需要的 runner_factory：它是一个轻量 async generator，
+    直接驱动 :func:`research_assistant.agent.run_agent`，写锚点固定在产物
+    所在目录，系统提示里写死「只改这个文件」。
+    """
+    system_prompt = _ARTIFACT_REVISION_SYSTEM_PROMPT.format(artifact_path=artifact_path)
+
+    async def _runner(handle) -> AsyncIterator[dict[str, Any]]:
+        from ..agent import RunConfig, run_agent
+        from ..config import build_llm_client
+        from ..tools.registry import ToolRegistry
+
+        yield {
+            "type": "status", "stage": _ARTIFACT_REVISION_STEP_ID,
+            "details": {"step_id": _ARTIFACT_REVISION_STEP_ID},
+            "message": f"开始按审阅意见修订 {artifact_path}",
+        }
+
+        tools = ToolRegistry(
+            work_dir=str(root),
+            write_anchor=str(target.parent),
+            exec_cwd=str(target.parent),
+            artifact_store=store,
+            artifact_session=session_id,
+        )
+        chunks: list[str] = []
+        tool_names: list[str] = []
+        llm_client = None
         try:
-            result.append(ArtifactVersionStore(_project_root(request)).diff(str(item["id"])))
-        except (KeyError, OSError):
-            continue
-    return {"artifact_path": review.get("artifact_path"), "version": review.get("version"), "changes": result}
+            llm_client = build_llm_client(model=model, provider=provider)
+            result = await run_agent(
+                prompt=comment,
+                system_prompt=system_prompt,
+                llm_client=llm_client,
+                tools=tools,
+                config=RunConfig(
+                    max_turns=_ARTIFACT_REVISION_MAX_TURNS,
+                    auto_continue=False,
+                    cancel_event=handle.cancel_event,
+                ),
+                on_text=chunks.append,
+                on_tool_use=lambda name, args, out: tool_names.append(name),
+            )
+        except Exception as exc:  # noqa: BLE001 - 修订失败必须降级成失败帧而非崩掉 hub
+            LOG.warning("产物修订任务执行失败 review_path=%s: %s", artifact_path, exc)
+            yield {
+                "type": "result", "status": "failed",
+                "details": {"step_id": _ARTIFACT_REVISION_STEP_ID, "status": "failed"},
+                "error": f"修订执行失败：{exc}",
+            }
+            return
+        finally:
+            if llm_client is not None:
+                try:
+                    await llm_client.close()
+                except Exception:  # noqa: BLE001 - 收尾失败不掩盖真实结果
+                    pass
+            try:
+                await tools.close()
+            except Exception:  # noqa: BLE001 - 同上
+                pass
+
+        text = "".join(chunks).strip()
+        if text:
+            yield {"type": "text", "content": text, "agent_id": handle.task_id}
+        if result.success:
+            yield {
+                "type": "result", "status": "success",
+                "details": {"step_id": _ARTIFACT_REVISION_STEP_ID, "status": "done"},
+                "text": text,
+                "files_written": list(result.files_written),
+                "tool_calls": tool_names,
+            }
+        else:
+            yield {
+                "type": "result", "status": "failed",
+                "details": {"step_id": _ARTIFACT_REVISION_STEP_ID, "status": "failed"},
+                "error": result.error or result.stop_reason or "修订任务未成功",
+            }
+
+    return _runner
+
+
+def _dispatch_artifact_revision(
+    request: Request,
+    *,
+    store: Any,
+    review: dict[str, Any],
+    review_id: str,
+    comment: str,
+) -> tuple[bool, str | None, str | None]:
+    """尝试把修订派发到 task_hub；任何失败都只降级为 ``dispatched=False``。"""
+    hub = getattr(request.app.state, "task_hub", None)
+    if hub is None:
+        return False, None, "后台任务中心未装配（task_hub 不可用），未派发修订任务"
+
+    artifact_path = str(review.get("artifact_path") or "")
+    try:
+        project = getattr(request.app.state, "project", {}) or {}
+        project_id = str(project.get("id") or "")
+        if not project_id:
+            return False, None, "当前项目未就绪（缺少 project id），未派发修订任务"
+        root = _project_root(request)
+        target = safe_resolve(root / artifact_path, root)
+        metadata: dict[str, Any] = {
+            "kind": "artifact_revision",
+            "artifact_path": artifact_path,
+            "comment": comment,
+            "review_id": review_id,
+        }
+        if review.get("thread_id"):
+            metadata["thread_id"] = str(review["thread_id"])
+        if review.get("turn_id"):
+            metadata["turn_id"] = str(review["turn_id"])
+        runner_factory = _artifact_revision_runner(
+            artifact_path=artifact_path,
+            target=target,
+            root=root,
+            comment=comment,
+            store=store,
+            session_id=f"artifact-revision:{review_id}",
+            model=getattr(request.app.state, "model", None) or resolve_model(None),
+            provider=getattr(request.app.state, "provider", None),
+        )
+        handle = hub.start(
+            project_id=project_id,
+            query=comment,
+            mode="single",
+            runner_factory=runner_factory,
+            output_dir=str(target.parent),
+            metadata=metadata,
+            steps=[{
+                "id": _ARTIFACT_REVISION_STEP_ID,
+                "title": f"修订产物 {artifact_path}",
+                "role": "scientific_writer",
+                "depends_on": [],
+            }],
+        )
+        return True, handle.task_id, None
+    except Exception as exc:  # noqa: BLE001 - 派发失败不得让请求 500
+        LOG.warning(
+            "产物修订任务派发失败 review=%s path=%s: %s",
+            review_id, artifact_path, exc, exc_info=True,
+        )
+        return False, None, f"修订任务派发失败：{exc}"
 
 
 @router.post("/artifacts/reviews/{review_id}/request-changes")
@@ -562,7 +938,18 @@ async def request_artifact_changes(review_id: str, request: Request):
             content={"review_id": review_id, "artifact_path": review["artifact_path"], "comment": comment},
             status="pending",
         )
-    return {"review": updated, "notification": note, "agent_item": item}
+    # RA-PROD-9：状态与通知已落库，修订任务只是尽力派发——失败也只降级不报 500。
+    dispatched, task_id, reason = _dispatch_artifact_revision(
+        request, store=store, review=review, review_id=review_id, comment=comment,
+    )
+    return {
+        "review": updated,
+        "notification": note,
+        "agent_item": item,
+        "dispatched": dispatched,
+        "task_id": task_id,
+        "reason": reason,
+    }
 
 
 @router.post("/artifacts/reviews")
@@ -619,6 +1006,75 @@ async def get_task_plan(task_id: str, request: Request):
     if task is None or task["project_id"] != request.app.state.project["id"]:
         raise HTTPException(status_code=404, detail="任务不存在")
     return {"task_id": task_id, "steps": await asyncio.to_thread(store.list_steps, task_id)}
+
+
+@router.post("/tasks/{task_id}/rerun")
+async def rerun_task_stage(task_id: str, request: Request):
+    """Start a new durable paper-pipeline task rerunning from *start_from_stage*."""
+    store = request.app.state.platform_store
+    project = request.app.state.project
+    project_id = project["id"]
+    task = await asyncio.to_thread(store.get_task, task_id)
+    if task is None or task.get("project_id") != project_id:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if task.get("status") in {"queued", "running", "stopping"}:
+        raise HTTPException(status_code=409, detail="任务仍在运行，不能重跑阶段")
+
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="请求体必须是合法 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象")
+
+    try:
+        start_from_stage, rerun_targets, stage_instructions = parse_rerun_options(
+            body, require_stage=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    assert start_from_stage is not None
+
+    hub = getattr(request.app.state, "task_hub", None)
+    if hub is None:
+        hub = BackgroundTaskHub(store)
+        request.app.state.task_hub = hub
+
+    cwd = _project_root(request)
+    source_store = getattr(request.app.state, "source_store", None)
+    model = body.get("model") or getattr(request.app.state, "model", None)
+    provider = body.get("provider")
+    try:
+        handle = start_paper_stage_rerun(
+            hub=hub,
+            store=store,
+            project=project,
+            cwd=cwd,
+            task_record=task,
+            start_from_stage=start_from_stage,
+            rerun_targets=rerun_targets,
+            stage_instructions=stage_instructions,
+            model=str(model).strip() if model else None,
+            provider=str(provider).strip() if provider else None,
+            source_store=source_store,
+            generate_fn=generate_paper,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        msg = str(exc)
+        status_code = 403 if "不在当前工作区内" in msg else 409
+        raise HTTPException(status_code=status_code, detail=msg) from exc
+
+    new_task = await asyncio.to_thread(store.get_task, handle.task_id)
+    return {
+        "ok": True,
+        "task_id": handle.task_id,
+        "task": new_task,
+        "rerun_from": task_id,
+        "start_from_stage": start_from_stage,
+        "rerun_targets": rerun_targets or [],
+    }
 
 
 @router.post("/tasks/{task_id}/steps/{step_id}/rerun")
@@ -756,17 +1212,20 @@ async def upload_source(request: Request):
     platform_store = getattr(request.app.state, "platform_store", None)
     project_id = getattr(request.app.state, "project", {}).get("id") if platform_store is not None else None
 
+    allowed = {".pdf", ".docx", ".md", ".txt", ".bib"}
+
     async def ingest_with_change_tracking(path: Path, *, name: str | None = None) -> dict:
-        if name and platform_store is not None and project_id:
+        if name:
             existing = await asyncio.to_thread(store.list_sources, limit=500)
             for source_row in existing:
                 if str(source_row.get("name") or "") == name:
-                    await asyncio.to_thread(platform_store.mark_source_stale, project_id=project_id, source_id=str(source_row["id"]), reason="资料已重新导入，原证据需要复审")
+                    if platform_store is not None and project_id:
+                        await asyncio.to_thread(platform_store.mark_source_stale, project_id=project_id, source_id=str(source_row["id"]), reason="资料已重新导入，原证据需要复审")
+                    await asyncio.to_thread(store.delete_source, str(source_row["id"]))
                     replaced_source_ids.append(str(source_row["id"]))
         return await asyncio.to_thread(store.ingest_file, path, name=name)
     if "multipart/form-data" in content_type:
         form = await request.form()
-        allowed = {".pdf", ".docx", ".md", ".txt", ".bib"}
         # Starlette returns ``starlette.datastructures.UploadFile`` instances;
         # checking the upload protocol keeps this compatible with FastAPI's
         # subclass and with lightweight test clients.
@@ -796,6 +1255,12 @@ async def upload_source(request: Request):
         resolved = safe_resolve(root / path if not Path(path).is_absolute() else Path(path), root)
         if not resolved.is_file():
             raise HTTPException(status_code=404, detail="文件不存在")
+        suffix = resolved.suffix.lower()
+        if suffix not in allowed:
+            raise HTTPException(
+                status_code=415,
+                detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib）",
+            )
         saved.append(await ingest_with_change_tracking(resolved, name=resolved.name))
     return {"ok": True, "sources": saved, "replaced_source_ids": replaced_source_ids}
 
@@ -1143,8 +1608,18 @@ async def create_analysis_run(request: Request):
         inputs["__input_files__"] = snapshot["files"]
         inputs["__schemas__"] = snapshot["schemas"]
     environment = dict(body.get("environment") if isinstance(body.get("environment"), dict) else {})
-    environment.setdefault("__runtime__", runtime_environment(_project_root(request)))
-    return await asyncio.to_thread(store.create_analysis_run, project_id=project_id, script_path=body.get("script_path"), inputs=inputs, parameters=body.get("parameters") if isinstance(body.get("parameters"), dict) else {}, environment=environment, research_run_id=body.get("research_run_id"), task_id=body.get("task_id"))
+    if "__runtime__" not in environment:
+        environment["__runtime__"] = await asyncio.to_thread(runtime_environment, _project_root(request))
+    raw_script = body.get("script_path")
+    script_path_val: str | None = None
+    if isinstance(raw_script, str) and raw_script.strip():
+        root = _project_root(request)
+        cand = Path(raw_script.strip())
+        try:
+            script_path_val = str(safe_resolve(cand if cand.is_absolute() else (root / cand), root))
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="脚本路径越界") from exc
+    return await asyncio.to_thread(store.create_analysis_run, project_id=project_id, script_path=script_path_val, inputs=inputs, parameters=body.get("parameters") if isinstance(body.get("parameters"), dict) else {}, environment=environment, research_run_id=body.get("research_run_id"), task_id=body.get("task_id"))
 
 
 @router.patch("/analysis/runs/{run_id}")
@@ -1262,7 +1737,8 @@ async def _run_reproduce_script(*, script: Path, cwd: Path,
         return await _run_reproduce_script_frozen(script=script, cwd=cwd, env=env, timeout=timeout)
     completed = await asyncio.to_thread(
         subprocess.run, [sys.executable, str(script)], cwd=str(cwd), env=env,
-        capture_output=True, text=True, timeout=timeout, check=False,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, check=False,
         # CREATE_NO_WINDOW：Windows 下防子进程弹终端窗口（其它平台为 0）
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -1272,9 +1748,11 @@ async def _run_reproduce_script(*, script: Path, cwd: Path,
 async def _reproduce_analysis(*, store, run_id: str, project_id: str, script: Path, root: Path,
                               inputs: dict, parameters: dict, environment: dict) -> None:
     """Run a recorded script off the request path using a stable env contract."""
+    from ..tools.exec_provider import sanitized_exec_env
+
     output_dir = root / "writing_outputs" / "analysis-runs" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
+    env = sanitized_exec_env()
     env.update({
         "RA_ANALYSIS_RUN_ID": run_id,
         "RA_ANALYSIS_OUTPUT_DIR": str(output_dir),
@@ -1283,18 +1761,24 @@ async def _reproduce_analysis(*, store, run_id: str, project_id: str, script: Pa
     })
     try:
         completed = await _run_reproduce_script(script=script, cwd=root, env=env, timeout=3600)
-        input_files = inputs.get("__input_files__") if isinstance(inputs.get("__input_files__"), list) else []
+        raw_input_files = inputs.get("__input_files__")
+        input_files: list[Any] = raw_input_files if isinstance(raw_input_files, list) else []
         current_snapshot = await asyncio.to_thread(snapshot_input_files, root, [str(item.get("path")) for item in input_files if isinstance(item, dict)])
-        previous_schemas = inputs.get("__schemas__") if isinstance(inputs.get("__schemas__"), dict) else {}
-        current_schemas = current_snapshot.get("schemas") if isinstance(current_snapshot.get("schemas"), dict) else {}
+        raw_prev_schemas = inputs.get("__schemas__")
+        previous_schemas: dict[str, Any] = raw_prev_schemas if isinstance(raw_prev_schemas, dict) else {}
+        raw_curr_schemas = current_snapshot.get("schemas")
+        current_schemas: dict[str, Any] = raw_curr_schemas if isinstance(raw_curr_schemas, dict) else {}
         changes = schema_changes(previous_schemas, current_schemas)
         previous_files = {str(item.get("path")): item.get("sha256") for item in input_files if isinstance(item, dict)}
-        current_files = {str(item.get("path")): item.get("sha256") for item in current_snapshot.get("files", []) if isinstance(item, dict)}
+        raw_curr_files = current_snapshot.get("files")
+        curr_file_list: list[Any] = raw_curr_files if isinstance(raw_curr_files, list) else []
+        current_files = {str(item.get("path")): item.get("sha256") for item in curr_file_list if isinstance(item, dict)}
         file_changes = [{"path": path, "before": previous_files.get(path), "after": current_files.get(path)} for path in sorted(set(previous_files) | set(current_files)) if previous_files.get(path) != current_files.get(path)]
-        recorded_runtime = environment.get("__runtime__") if isinstance(environment.get("__runtime__"), dict) else {}
+        raw_recorded_rt = environment.get("__runtime__")
+        recorded_runtime: dict[str, Any] = raw_recorded_rt if isinstance(raw_recorded_rt, dict) else {}
         current_runtime = runtime_environment(root)
         environment_changes = schema_changes(recorded_runtime, current_runtime)
-        outputs = {"artifact_dir": str(output_dir.relative_to(root)).replace("\\", "/"), "input_schema_changes": changes, "input_file_changes": file_changes, "environment_changes": environment_changes}
+        outputs: dict[str, Any] = {"artifact_dir": str(output_dir.relative_to(root)).replace("\\", "/"), "input_schema_changes": changes, "input_file_changes": file_changes, "environment_changes": environment_changes}
 
         # A+ 阶段 2 / F-3：把复现产物纳入版本历史。
         #
@@ -1342,7 +1826,7 @@ async def _reproduce_analysis(*, store, run_id: str, project_id: str, script: Pa
             message=f"运行 {run_id[:8]} · exit={completed.returncode}",
             object_type="analysis_run", object_id=run_id,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except Exception as exc:
         await asyncio.to_thread(
             store.finish_analysis_run, run_id, status="failed", outputs={},
             stderr=str(exc), exit_code=-1,
@@ -1365,7 +1849,8 @@ async def rerun_analysis_run(run_id: str, request: Request):
         raise HTTPException(status_code=422, detail="该运行没有可复现脚本")
     root = _project_root(request)
     try:
-        script = safe_resolve(Path(script_raw), root)
+        candidate = Path(script_raw)
+        script = safe_resolve(candidate if candidate.is_absolute() else (root / candidate), root)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="脚本路径越界，拒绝执行") from exc
     if not script.is_file() or script.suffix.lower() != ".py":
@@ -1441,7 +1926,16 @@ async def save_scheduler_workflow(request: Request):
     if not workflow_id or not isinstance(definition, dict):
         raise HTTPException(status_code=422, detail="工作流 id/definition 不完整")
     store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.save_workflow_definition, project_id=project_id, workflow_id=workflow_id, definition=definition, enabled=bool(body.get("enabled", True)), version=body.get("version"))
+    enabled = bool(body.get("enabled", True))
+    saved = await asyncio.to_thread(store.save_workflow_definition, project_id=project_id, workflow_id=workflow_id, definition=definition, enabled=enabled, version=body.get("version"))
+    scheduler = getattr(request.app.state, "scheduler", None)
+    scheduler_dispatch = getattr(request.app.state, "scheduler_dispatch", None)
+    if scheduler is not None and scheduler_dispatch is not None and workflow_id not in {"single", "paper", "research_sprint", "data_analysis"}:
+        if enabled:
+            scheduler.register(workflow_id, scheduler_dispatch)
+        else:
+            scheduler.unregister(workflow_id)
+    return saved
 
 
 @router.get("/scheduler/triggers")
@@ -1554,8 +2048,11 @@ async def unified_search(request: Request, q: str = "", scope: str = "all", limi
     cwd = getattr(request.app.state, "cwd", None) or Path.cwd()
     if scope in {"all", "sessions"}:
         sessions_root = cwd / ".ra" / "sessions"
-        hits: list[dict[str, Any]] = []
-        if sessions_root.is_dir():
+
+        def _search_sessions() -> list[dict[str, Any]]:
+            hits: list[dict[str, Any]] = []
+            if not sessions_root.is_dir():
+                return hits
             needle = q.lower()
             for child in sorted(sessions_root.iterdir()):
                 if not child.is_dir() or child.name.startswith("."):
@@ -1573,7 +2070,9 @@ async def unified_search(request: Request, q: str = "", scope: str = "all", limi
                     })
                 if len(hits) >= limit:
                     break
-        result["sessions"] = hits
+            return hits
+
+        result["sessions"] = await asyncio.to_thread(_search_sessions)
     if scope in {"all", "tasks"}:
         store = getattr(request.app.state, "platform_store", None)
         project_id = (getattr(request.app.state, "project", None) or {}).get("id")
@@ -1724,18 +2223,22 @@ async def list_runs(request: Request):
     resolved path would escape it (e.g. symlinks) are skipped.
     """
     output_folder = Path(request.app.state.output_folder)
-    runs: list[dict] = []
-    if not output_folder.is_dir():
+
+    def _scan_runs() -> list[dict]:
+        runs: list[dict] = []
+        if not output_folder.is_dir():
+            return runs
+        for child in sorted(output_folder.iterdir(), key=lambda p: p.name, reverse=True):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            try:
+                safe_resolve(child, output_folder)
+            except ValueError:
+                continue  # 越界条目（符号链接等）直接跳过
+            runs.append(_run_summary(child))
         return runs
-    for child in sorted(output_folder.iterdir(), key=lambda p: p.name, reverse=True):
-        if not child.is_dir() or child.name.startswith("."):
-            continue
-        try:
-            safe_resolve(child, output_folder)
-        except ValueError:
-            continue  # 越界条目（符号链接等）直接跳过
-        runs.append(_run_summary(child))
-    return runs
+
+    return await asyncio.to_thread(_scan_runs)
 
 
 def _parse_events_file(events_file: Path) -> list[dict]:
@@ -1883,23 +2386,32 @@ async def serve_file(paper_name: str, file_path: str, request: Request):
     return FileResponse(
         path=str(full_path),
         media_type=mime,
-        headers={"Content-Disposition": f'{disposition}; filename="{full_path.name}"'},
+        headers={"Content-Disposition": _content_disposition(disposition, full_path.name)},
     )
 
 
 def _build_paper_export_bytes(paper_dir: Path) -> bytes:
     """内存打包整个论文目录（同步重 IO，由端点经线程池调用）。
 
-    Internal ``.ra`` state and ``__pycache__`` directories are excluded.
+    Internal ``.ra`` state, ``__pycache__``, symlinks, hidden sensitive
+    directories, dotenv files, and private keys are excluded.
     """
+    base = paper_dir.resolve()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(paper_dir.rglob("*")):
-            rel = path.relative_to(paper_dir)
-            if any(part in _EXPORT_SKIP_DIRS for part in rel.parts):
+        for path in sorted(base.rglob("*")):
+            if path.is_symlink():
                 continue
-            if path.is_file():
-                zf.write(path, arcname=rel.as_posix())
+            try:
+                resolved = safe_resolve(path, base)
+            except (ValueError, OSError):
+                continue
+            if not resolved.is_file():
+                continue
+            rel = path.relative_to(base)
+            if any(part in _EXPORT_SKIP_DIRS for part in rel.parts) or _is_sensitive_export_path(rel):
+                continue
+            zf.write(resolved, arcname=rel.as_posix())
     return buf.getvalue()
 
 
@@ -1922,7 +2434,7 @@ async def export_paper(paper_name: str, request: Request):
     return Response(
         content=payload,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+        headers={"Content-Disposition": _content_disposition("attachment", zip_name)},
     )
 
 

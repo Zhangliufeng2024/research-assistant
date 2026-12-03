@@ -50,7 +50,7 @@ If your document does not already contain schematics or diagrams:
 
 **How to generate schematics:**
 ```bash
-python research_assistant/.claude/skills/scientific-schematics/scripts/generate_schematic.py "your diagram description" -o figures/output.png
+python .claude/skills/scientific-schematics/scripts/generate_schematic.py "your diagram description" -o figures/output.png
 ```
 
 The AI will automatically:
@@ -336,7 +336,7 @@ Use helper scripts or manual customization:
 
 **Option 1: Helper Script (Recommended)**:
 ```bash
-python research_assistant/.claude/skills/venue-templates/scripts/customize_template.py \
+python .claude/skills/venue-templates/scripts/customize_template.py \
   --template assets/journals/nature_article.tex \
   --title "Your Paper Title" \
   --authors "First Author, Second Author" \
@@ -355,7 +355,7 @@ python research_assistant/.claude/skills/venue-templates/scripts/customize_templ
 Check compliance with venue requirements:
 
 ```bash
-python research_assistant/.claude/skills/venue-templates/scripts/validate_format.py \
+python .claude/skills/venue-templates/scripts/validate_format.py \
   --file my_paper.pdf \
   --venue "Nature" \
   --check-all
@@ -453,16 +453,16 @@ Search and retrieve templates by venue name, type, or keywords:
 
 ```bash
 # Find templates for a specific journal
-python research_assistant/.claude/skills/venue-templates/scripts/query_template.py --venue "Nature" --type "article"
+python .claude/skills/venue-templates/scripts/query_template.py --venue "Nature" --type "article"
 
 # Search by keyword
-python research_assistant/.claude/skills/venue-templates/scripts/query_template.py --keyword "machine learning"
+python .claude/skills/venue-templates/scripts/query_template.py --keyword "machine learning"
 
 # List all available templates
-python research_assistant/.claude/skills/venue-templates/scripts/query_template.py --list-all
+python .claude/skills/venue-templates/scripts/query_template.py --list-all
 
 # Get requirements for a venue
-python research_assistant/.claude/skills/venue-templates/scripts/query_template.py --venue "NeurIPS" --requirements
+python .claude/skills/venue-templates/scripts/query_template.py --venue "NeurIPS" --requirements
 ```
 
 ### customize_template.py
@@ -471,12 +471,12 @@ Customize templates with author and project information:
 
 ```bash
 # Basic customization
-python research_assistant/.claude/skills/venue-templates/scripts/customize_template.py \
+python .claude/skills/venue-templates/scripts/customize_template.py \
   --template assets/journals/nature_article.tex \
   --output my_paper.tex
 
 # With author information
-python research_assistant/.claude/skills/venue-templates/scripts/customize_template.py \
+python .claude/skills/venue-templates/scripts/customize_template.py \
   --template assets/journals/nature_article.tex \
   --title "Novel Approach to Protein Folding" \
   --authors "Jane Doe, John Smith, Alice Johnson" \
@@ -485,7 +485,7 @@ python research_assistant/.claude/skills/venue-templates/scripts/customize_templ
   --output my_paper.tex
 
 # Interactive mode
-python research_assistant/.claude/skills/venue-templates/scripts/customize_template.py --interactive
+python .claude/skills/venue-templates/scripts/customize_template.py --interactive
 ```
 
 ### validate_format.py
@@ -494,19 +494,19 @@ Check document compliance with venue requirements:
 
 ```bash
 # Validate a compiled PDF
-python research_assistant/.claude/skills/venue-templates/scripts/validate_format.py \
+python .claude/skills/venue-templates/scripts/validate_format.py \
   --file my_paper.pdf \
   --venue "Nature" \
   --check-all
 
 # Check specific aspects
-python research_assistant/.claude/skills/venue-templates/scripts/validate_format.py \
+python .claude/skills/venue-templates/scripts/validate_format.py \
   --file my_paper.pdf \
   --venue "NeurIPS" \
   --check page-count,margins,fonts
 
 # Generate validation report
-python research_assistant/.claude/skills/venue-templates/scripts/validate_format.py \
+python .claude/skills/venue-templates/scripts/validate_format.py \
   --file my_paper.pdf \
   --venue "Science" \
   --report validation_report.txt

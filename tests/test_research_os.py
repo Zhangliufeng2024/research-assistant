@@ -1,7 +1,9 @@
 """统一科研工作空间的迁移、线程、质量和产物审阅契约。"""
 
+import asyncio
 import sqlite3
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -406,6 +408,7 @@ def test_project_activity_stream_and_quality_conflict_report(tmp_path):
     project = store.ensure_project(tmp_path)
     task = store.create_task(task_id="activity-task", project_id=project["id"], query="activity", mode="test")
     store.append_event(task["id"], {"type": "status", "message": "started"})
+    store.append_event(task["id"], {"type": "status", "message": "finished"})
     claim = store.create_claim(project_id=project["id"], text="有冲突的结论")
     support = store.create_evidence(project_id=project["id"], excerpt="support")
     contradiction = store.create_evidence(project_id=project["id"], excerpt="contradiction")
@@ -419,6 +422,7 @@ def test_project_activity_stream_and_quality_conflict_report(tmp_path):
     first = store.project_activity(project["id"], limit=1)
     assert first["items"] and "|" in first["next_cursor"]
     second = store.project_activity(project["id"], cursor=first["next_cursor"], limit=10)
+    assert second["items"], "分页第 2 页必须返回更早的活动条目"
     assert not ({item["id"] for item in first["items"]} & {item["id"] for item in second["items"]})
 
 
@@ -482,3 +486,110 @@ def test_analysis_compare_rerun_and_project_package_roundtrip(tmp_path):
         assert b"research_manifest.json" in package.content
         imported = client.post("/api/project/import", content=package.content, headers={"content-type": "application/zip"})
         assert imported.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_approval_center_resolve_persists_task_id_and_wakes_approver(tmp_path):
+    """push_platform_approval 必须记录 handle.task_id，Approval Center 才能唤醒挂起的审批。"""
+    from research_assistant.kernel.approval import QueueApprover, ToolApprovalRequest
+    from research_assistant.runtime.approval_push import push_platform_approval
+    from research_assistant.runtime.task_hub import BackgroundTaskHub
+
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    hub = BackgroundTaskHub(store)
+    task = store.create_task(task_id="t-appr-1", project_id=project["id"], query="test", mode="workflow:data_analysis")
+    from research_assistant.runtime.task_hub import TaskHandle
+
+    handle = TaskHandle(task_id=task["id"], query="test", project_id=project["id"])
+    hub.handles[handle.task_id] = handle
+    handle.status = "running"
+
+    def _on_req(req: ToolApprovalRequest) -> None:
+        push_platform_approval(
+            store=store, hub=hub, handle=handle,
+            project_id=project["id"], task_metadata={}, request=req,
+        )
+
+    approver = QueueApprover(
+        handle.approvals, timeout=5.0, on_request=_on_req, waiters=handle.pending_approvals,
+    )
+    req = ToolApprovalRequest(tool_name="run_python", arguments={"code": "print(1)"}, request_id="apr-req-1")
+    waiter = asyncio.create_task(approver(req))
+    await asyncio.sleep(0.05)
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    app.state.platform_store = store
+    app.state.project = project
+    app.state.task_hub = hub
+    app.state.cwd = tmp_path
+
+    pending = store.list_agent_approvals(project["id"], status="pending")
+    assert len(pending) == 1
+    assert pending[0]["task_id"] == handle.task_id
+
+    with TestClient(app) as client:
+        resp = client.post("/api/approvals/apr-req-1/resolve", json={"approved": True, "note": "ok"})
+        assert resp.status_code == 200
+    decision = await waiter
+    assert decision.approved is True
+
+
+def test_export_import_roundtrip_with_tasks_threads_and_evidence_links(tmp_path):
+    """含任务线程、分叉线程与 evidence_links 的项目导出再导入不得因 FK 崩溃且保留 links。"""
+    src_dir = tmp_path / "src"
+    dst_dir = tmp_path / "dst"
+    src_dir.mkdir()
+    dst_dir.mkdir()
+
+    src_store = PlatformStore(src_dir / ".ra" / "platform.sqlite3")
+    src_proj = src_store.ensure_project(src_dir)
+    task = src_store.create_task(task_id="task-exp-1", project_id=src_proj["id"], query="exp", mode="single")
+    root_thread = src_store.create_thread(
+        project_id=src_proj["id"], title="任务线程", kind="task", source_task_id=task["id"],
+    )
+    fork_thread = src_store.create_thread(
+        project_id=src_proj["id"], title="分叉线程", kind="agent", parent_thread_id=root_thread["id"],
+    )
+    claim = src_store.create_claim(project_id=src_proj["id"], text="核心结论")
+    ev = src_store.create_evidence(project_id=src_proj["id"], excerpt="实验支撑")
+    src_store.link_evidence(project_id=src_proj["id"], claim_id=claim["id"], evidence_id=ev["id"], relation="supports")
+
+    manifest = src_store.export_project_manifest(src_proj["id"])
+    assert len(manifest.get("evidence_links") or []) == 1
+
+    dst_store = PlatformStore(dst_dir / ".ra" / "platform.sqlite3")
+    dst_proj = dst_store.ensure_project(dst_dir)
+    inserted = dst_store.import_project_manifest(dst_proj["id"], manifest)
+    assert inserted.get("tasks") == 1
+    assert inserted.get("threads") == 2
+    assert inserted.get("evidence_links") == 1
+    assert dst_store.get_thread(fork_thread["id"], dst_proj["id"]) is not None
+
+
+def test_ws_observe_completed_task_terminates_cleanly(tmp_path):
+    from research_assistant.runtime import BackgroundTaskHub
+    from research_assistant.web.ws import router as ws_router
+
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    proj = store.ensure_project(tmp_path)
+    task = store.create_task(task_id="t-done-1", project_id=proj["id"], query="done", mode="single")
+    store.update_task(task["id"], status="complete")
+    hub = BackgroundTaskHub(store)
+
+    app = FastAPI()
+    app.include_router(ws_router)
+    app.state.platform_store = store
+    app.state.project = proj
+    app.state.task_hub = hub
+    app.state.cwd = tmp_path
+
+    with TestClient(app) as client, client.websocket_connect("/ws/generate") as ws:
+        ws.send_json({"action": "observe", "task_id": task["id"], "after": 0})
+        conn_frame = ws.receive_json()
+        assert conn_frame["type"] == "connected"
+        assert conn_frame["status"] == "complete"
+        done_frame = ws.receive_json()
+        assert done_frame["type"] == "done"
+        assert done_frame["status"] == "complete"

@@ -1,7 +1,7 @@
 """A+ 阶段 5 / G-1：跨会话记忆（MemoryStore + 工具三件套 + 系统提示注入）。
 
 设计要点（均有对应测试锁定）：
-- 显式工具化（save/recall/forget），不做自动抽取；
+- 显式工具化（save/recall/forget）+ 用户确认的自动候选；
 - 存储 = <workspace>/.ra/memory.json，原子写，损坏起步为空（不致命）；
 - 幂等：完全相同的文本不重复写，改为 hits+1；
 - 淘汰：超上限时 hits 最低者优先、平局取最旧；
@@ -19,6 +19,7 @@ from research_assistant.kernel.memory import (
     DEFAULT_MAX_ENTRIES,
     MemoryStore,
     build_memory_store,
+    extract_memory_candidates,
 )
 from research_assistant.tools.memory_tools import (
     build_memory_extensions,
@@ -115,6 +116,37 @@ class TestMemoryStore:
         raw = json.loads((ws / ".ra" / "memory.json").read_text(encoding="utf-8"))
         assert any(e["text"] == "落盘位置固定" for e in raw)
 
+    def test_user_scope_is_shared_but_kept_outside_workspace(self, ws, tmp_path):
+        user_path = tmp_path / "global" / "memory.json"
+        first = MemoryStore(ws / "a", include_user=True, user_path=user_path)
+        saved = first.add("用户始终偏好中文", tag="preference", scope="user")
+        second = MemoryStore(ws / "b", include_user=True, user_path=user_path)
+        assert saved["scope"] == "user"
+        assert second.recall("中文")[0]["text"] == "用户始终偏好中文"
+        assert not (ws / "a" / ".ra" / "memory.json").exists()
+
+    def test_real_vectors_enable_semantic_match_and_backfill(self, ws, tmp_path):
+        class FakeEmbedder:
+            model = "fake-semantic"
+
+            def embed(self, text):
+                return [1.0, 0.0] if text in {"cat", "猫科动物"} else [0.0, 1.0]
+
+            def embed_many(self, texts):
+                return [self.embed(text) for text in texts]
+
+        store = MemoryStore(ws, embedder=FakeEmbedder(), user_path=tmp_path / "user.json")
+        store.add("猫科动物")
+        hits = store.recall("cat")
+        assert hits and hits[0]["score"] >= 1.9
+        raw = json.loads((ws / ".ra" / "memory.json").read_text(encoding="utf-8"))
+        assert raw[0]["embedding_model"] == "fake-semantic"
+
+    def test_extract_memory_candidates_is_conservative(self):
+        candidates = extract_memory_candidates("以后请始终使用中文回复。我决定采用方案 B。")
+        assert {item["tag"] for item in candidates} == {"preference", "decision"}
+        assert extract_memory_candidates("帮我总结这篇文章") == []
+
 
 class TestPromptInjection:
     def test_render_prompt_empty_store_returns_empty(self, ws):
@@ -182,3 +214,21 @@ class TestMemoryTools:
     def test_build_memory_store_creates_ra_dir(self, ws):
         build_memory_store(ws / "deep" / "nested")
         assert (ws / "deep" / "nested" / ".ra").is_dir()
+
+    def test_embedding_provider_base_url_normalization(self):
+        from research_assistant.kernel.embeddings import OpenAIEmbeddingProvider
+
+        p1 = OpenAIEmbeddingProvider(base_url="http://localhost:8000", api_key="k", model="m")
+        p2 = OpenAIEmbeddingProvider(base_url="http://localhost:8000/v1/", api_key="k", model="m")
+        p3 = OpenAIEmbeddingProvider(base_url="https://api.example.com/v2", api_key="k", model="m")
+        assert p1.base_url == "http://localhost:8000/v1"
+        assert p2.base_url == "http://localhost:8000/v1"
+        assert p3.base_url == "https://api.example.com/v2"
+
+    def test_concurrent_instances_reload_and_distinct_ids(self, ws):
+        s1 = MemoryStore(ws)
+        s2 = MemoryStore(ws)
+        e1 = s1.add("第一条跨进程记忆")
+        e2 = s2.add("第二条跨进程记忆")
+        assert e1["id"] != e2["id"]
+        assert len(MemoryStore(ws).all_entries()) == 2

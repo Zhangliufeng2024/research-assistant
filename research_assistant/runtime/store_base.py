@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .platform_schema import initialize_schema
 
@@ -204,3 +204,25 @@ class StoreBase:
         except OSError:
             return None
         return digest.hexdigest()
+
+
+if TYPE_CHECKING:
+    class StoreMixinBase(StoreBase):
+        """Typing-only host view of PlatformStore shared by store mixins."""
+
+        def add_provenance_edge(
+            self, *, project_id: str, from_type: str, from_id: str,
+            to_type: str, to_id: str, relation: str,
+            metadata: dict[str, Any] | None = None,
+        ) -> dict[str, Any]: ...
+
+        def list_tasks(
+            self, project_id: str | None = None, limit: int = 100,
+        ) -> list[dict[str, Any]]: ...
+
+        def list_notifications(
+            self, project_id: str, *, unread_only: bool = False, limit: int = 100,
+        ) -> list[dict[str, Any]]: ...
+else:
+    class StoreMixinBase:
+        """Runtime no-op base so PlatformStore MRO stays anchored on StoreBase."""

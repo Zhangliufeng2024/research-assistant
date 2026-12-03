@@ -299,6 +299,8 @@ class TestStatusEnhanced:
             assert key in data, f"missing status field: {key}"
         assert data["python"] == platform.python_version()
         assert isinstance(data["repeat_limit"], int)
+        # RA-PROD-21: dead ``research_os`` flag removed from the status payload.
+        assert "research_os" not in data
 
     def test_env_values_reported_and_url_sanitized(self, tmp_path, monkeypatch):
         monkeypatch.setenv("RA_APPROVAL_MODE", "interactive")
@@ -719,3 +721,152 @@ class TestSingleAgentWriteAnchor:
         tools = captured["tools"]
         assert tools.write_anchor == str(out_dir)
         assert tools.work_dir == str(tmp_path)  # sandbox 围栏仍是工作区根
+
+
+class TestTaskStageRerun:
+    def _make_task_app(self, tmp_path: Path):
+        from research_assistant.runtime import BackgroundTaskHub
+
+        out = tmp_path / "writing_outputs"
+        out.mkdir(parents=True, exist_ok=True)
+        app = FastAPI()
+        app.include_router(api_router, prefix="/api")
+        app.include_router(ws_router)
+        app.state.cwd = tmp_path
+        app.state.model = "test-model"
+        app.state.output_folder = out
+        app.state.active_tasks = {}
+        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+        project = store.ensure_project(tmp_path)
+        app.state.platform_store = store
+        app.state.project = project
+        app.state.task_hub = BackgroundTaskHub(store)
+        return app, out, store, project
+
+    def test_post_task_rerun_starts_new_task_reusing_output_dir(self, tmp_path, monkeypatch):
+        app, out, store, project = self._make_task_app(tmp_path)
+        run_dir = _make_run(out, "20260101_run", state=RUN_STATE)
+        store.create_task(
+            task_id="old-paper-task",
+            project_id=project["id"],
+            query="原论文主题",
+            mode="pipeline",
+            output_dir=str(run_dir),
+            metadata={"workflow_id": "paper", "title": "原论文"},
+        )
+        store.update_task("old-paper-task", status="complete")
+
+        captured: dict = {}
+
+        async def fake_generate(**kwargs):
+            captured.update(kwargs)
+            yield {"type": "progress", "stage": "writing", "message": "rerunning"}
+            yield {"type": "result", "status": "success", "output_dir": kwargs.get("output_dir")}
+
+        monkeypatch.setattr("research_assistant.web.routes.generate_paper", fake_generate)
+
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/tasks/old-paper-task/rerun",
+                json={
+                    "start_from_stage": "research_figures",
+                    "rerun_targets": ["figure_fig02"],
+                    "instructions": "Fix legend font size",
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            data = resp.json()
+            assert data["ok"] is True
+            new_id = data["task_id"]
+            assert new_id != "old-paper-task"
+            assert data["task"]["id"] == new_id
+            assert data["start_from_stage"] == "research_figures"
+            assert data["rerun_targets"] == ["figure_fig02"]
+
+            handle = app.state.task_hub.live_task(new_id)
+            import time
+            deadline = time.monotonic() + 5.0
+            while handle is not None and handle.status in {"queued", "running"} and time.monotonic() < deadline:
+                time.sleep(0.02)
+
+        assert captured["output_dir"] == str(run_dir)
+        assert captured["multi_agent"] is True
+        assert captured["start_from_stage"] == "research_figures"
+        assert captured["rerun_targets"] == ["figure_fig02"]
+        assert captured["stage_instructions"] == "Fix legend font size"
+        assert store.get_task(new_id)["output_dir"] == str(run_dir)
+
+    def test_post_task_rerun_validation_and_guards(self, tmp_path):
+        app, out, store, project = self._make_task_app(tmp_path)
+        run_dir = _make_run(out, "run_ok", state=RUN_STATE)
+        store.create_task(
+            task_id="running-task", project_id=project["id"], query="q",
+            mode="pipeline", output_dir=str(run_dir),
+        )
+        store.update_task("running-task", status="running")
+        store.create_task(
+            task_id="done-task", project_id=project["id"], query="q",
+            mode="pipeline", output_dir=str(run_dir),
+        )
+        store.update_task("done-task", status="complete")
+
+        with TestClient(app) as client:
+            assert client.post("/api/tasks/missing/rerun", json={"start_from_stage": "assemble"}).status_code == 404
+            assert client.post("/api/tasks/running-task/rerun", json={"start_from_stage": "assemble"}).status_code == 409
+            assert client.post("/api/tasks/done-task/rerun", json={}).status_code == 422
+            assert client.post("/api/tasks/done-task/rerun", json={"start_from_stage": "bad_stage"}).status_code == 422
+
+    def test_ws_start_with_resume_task_id_and_resume_task_stage_rerun(self, tmp_path, monkeypatch):
+        app, out, store, project = self._make_task_app(tmp_path)
+        run_dir = _make_run(out, "ws_rerun_dir", state=RUN_STATE)
+        store.create_task(
+            task_id="done-ws-task", project_id=project["id"], query="WS 论文",
+            mode="pipeline", output_dir=str(run_dir),
+            metadata={"workflow_id": "paper"},
+        )
+        store.update_task("done-ws-task", status="complete")
+
+        captured: dict = {}
+
+        async def fake_generate(**kwargs):
+            captured.update(kwargs)
+            yield {"type": "progress", "stage": "writing", "message": "ok"}
+
+        monkeypatch.setattr("research_assistant.web.ws.generate_paper", fake_generate)
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/generate") as ws:
+                ws.send_json({
+                    "action": "start",
+                    "resume_task_id": "done-ws-task",
+                    "start_from_stage": "assemble",
+                    "rerun_targets": ["fig02"],
+                    "instructions": "Tighten abstract",
+                })
+                hello = ws.receive_json()
+                assert hello["type"] == "connected"
+                assert hello["resumed_from"] == "done-ws-task"
+                while ws.receive_json()["type"] != "done":
+                    pass
+
+            assert captured["output_dir"] == str(run_dir)
+            assert captured["start_from_stage"] == "assemble"
+            assert captured["rerun_targets"] == ["fig02"]
+            assert captured["stage_instructions"] == "Tighten abstract"
+
+            captured.clear()
+            with client.websocket_connect("/ws/generate") as ws:
+                ws.send_json({
+                    "action": "resume_task",
+                    "task_id": "done-ws-task",
+                    "start_from_stage": "gates",
+                    "instructions": "Re-verify citations",
+                })
+                hello = ws.receive_json()
+                assert hello["type"] == "connected"
+                assert hello["resumed_from"] == "done-ws-task"
+                while ws.receive_json()["type"] != "done":
+                    pass
+
+            assert captured["start_from_stage"] == "gates"
+            assert captured["stage_instructions"] == "Re-verify citations"

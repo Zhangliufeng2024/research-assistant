@@ -45,45 +45,13 @@ except ImportError:
 
 # Try to load .env file from multiple potential locations
 def _load_env_file():
-    """Load .env file from current directory, parent directories, or package directory.
-    
-    Returns True if a .env file was found and loaded, False otherwise.
-    Note: This does NOT override existing environment variables.
-    """
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return False  # python-dotenv not installed
-    
-    # Try current working directory first
-    env_path = Path.cwd() / ".env"
-    if env_path.exists():
-        load_dotenv(dotenv_path=env_path, override=False)
-        return True
-        
-    # Try parent directories (up to 5 levels)
-    cwd = Path.cwd()
-    for _ in range(5):
-        env_path = cwd / ".env"
-        if env_path.exists():
-            load_dotenv(dotenv_path=env_path, override=False)
-            return True
-        cwd = cwd.parent
-        if cwd == cwd.parent:  # Reached root
-            break
-    
-    # Try the package's parent directory (research-assistant project root)
-    script_dir = Path(__file__).resolve().parent
-    for _ in range(5):
-        env_path = script_dir / ".env"
-        if env_path.exists():
-            load_dotenv(dotenv_path=env_path, override=False)
-            return True
-        script_dir = script_dir.parent
-        if script_dir == script_dir.parent:
-            break
-            
-    return False
+    """Load .env file from workspace, script ancestors, or global ResearchAssistant config."""
+    shared_dir = Path(__file__).resolve().parents[2] / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    from skill_runtime import load_skill_env
+
+    return load_skill_env(__file__)
 
 
 class ScientificSchematicGenerator:
@@ -211,9 +179,9 @@ IMPORTANT - NO FIGURE NUMBERS:
 
         self.verbose = verbose
         self._last_error = None  # Track last error for better reporting
-        self.base_url = os.environ.get("IMAGE_BASE_URL", "https://apihub.agnes-ai.com/v1")
-        self.image_model = os.getenv("IMAGE_MODEL", "agnes-image-2.0-flash")
-        self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "agnes-2.0-flash")
+        self.base_url = os.environ.get("IMAGE_BASE_URL", "https://api.openai.com/v1")
+        self.image_model = os.getenv("IMAGE_MODEL", "gpt-image-1")
+        self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "gpt-4o-mini")
         
     def _log(self, message: str):
         """Log message if verbose mode is enabled."""
@@ -323,7 +291,7 @@ IMPORTANT - NO FIGURE NUMBERS:
                                  max_retries: int = 3) -> bytes:
         """Generate image via /images/generations endpoint (DALL-E-style API).
 
-        Used for agnes-image models that expose an images/generations endpoint
+        Used for image models that expose an images/generations endpoint
         instead of chat/completions.
 
         Returns:
@@ -338,7 +306,7 @@ IMPORTANT - NO FIGURE NUMBERS:
             "model": model,
             "prompt": prompt,
             "size": size,
-            # Agnes images API contract: return_base64=true → data[0].b64_json
+            # Images API contract: return_base64=true → data[0].b64_json
             # (the endpoint ignores the legacy OpenAI response_format field).
             "return_base64": True,
         }
@@ -522,7 +490,7 @@ IMPORTANT - NO FIGURE NUMBERS:
     
     def generate_image(self, prompt: str) -> Optional[bytes]:
         """
-        Generate an image. Routes to /images/generations for agnes-image models,
+        Generate an image. Routes to /images/generations for gpt-image/dall-e models,
         or to /chat/completions for other models.
 
         Args:
@@ -534,14 +502,14 @@ IMPORTANT - NO FIGURE NUMBERS:
         self._last_error = None
 
         try:
-            if self.image_model.startswith("agnes-image"):
+            if self.image_model.startswith(("gpt-image", "dall-e")):
                 self._log(f"Using images/generations API with {self.image_model}")
                 return self._make_images_api_request(
                     model=self.image_model,
                     prompt=prompt,
                 )
 
-            # Chat/completions path for non-Agnes models
+            # Chat/completions path for chat-style models
             messages = [{"role": "user", "content": prompt}]
             response = self._make_request(
                 model=self.image_model,
@@ -972,8 +940,8 @@ Note: Multiple iterations only occur if quality is BELOW the threshold.
 Environment:
   IMAGE_API_KEY         API key (required)
   IMAGE_BASE_URL        API base URL (optional)
-  IMAGE_MODEL           Image generation model (default: agnes-2.0-flash)
-  IMAGE_REVIEW_MODEL    Quality review model (default: agnes-2.0-flash)
+  IMAGE_MODEL           Image generation model (default: gpt-image-1)
+  IMAGE_REVIEW_MODEL    Quality review model (default: gpt-4o-mini)
         """
     )
     

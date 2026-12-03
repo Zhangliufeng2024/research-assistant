@@ -111,14 +111,14 @@ export function PeerSessionPanel({
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       {/* 头部：会话选择器 + 刷新 + 关闭 */}
       <div className="flex shrink-0 items-center gap-2 border-b border-edge px-3 py-2">
-        <span className="shrink-0 text-[10px] uppercase tracking-widest text-accent">
+        <span className="shrink-0 text-[11px] tracking-widest text-accent">
           对照
         </span>
         <select
           value={sessionId ?? ""}
           onChange={(e) => onPick(e.target.value)}
           aria-label="选择对照会话"
-          className="min-w-0 flex-1 truncate rounded-lg border border-edge bg-surface px-2 py-1 text-[11.5px] text-ink-2 outline-none focus:border-accent/60"
+          className="min-w-0 flex-1 truncate rounded-lg border border-edge bg-surface px-2 py-1 text-[12px] text-ink-2 outline-none focus:border-accent/60"
         >
           <option value="">选择会话…</option>
           {candidates.map((s) => (
@@ -177,7 +177,7 @@ export function PeerSessionPanel({
           {messages.map((m, i) => (
             <div key={i}>
               <div
-                className={`mb-0.5 text-[10px] font-medium ${
+                className={`mb-0.5 text-[11px] font-medium ${
                   m.role === "user" ? "text-accent-hover dark:text-accent" : "text-ink-3"
                 }`}
               >
@@ -201,7 +201,7 @@ export function PeerSessionPanel({
       </div>
 
       {/* 底部状态条 */}
-      <div className="shrink-0 border-t border-edge px-3 py-1.5 text-[10px] text-ink-3">
+      <div className="shrink-0 border-t border-edge px-3 py-1.5 text-[11px] text-ink-3">
         {summary ? (
           <>
             {formatRelative(summary.updated_at)} · {summary.turns} 轮 · 只读快照

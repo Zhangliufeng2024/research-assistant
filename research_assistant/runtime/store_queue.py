@@ -9,8 +9,10 @@ import time
 import uuid
 from typing import Any
 
+from .store_base import StoreMixinBase
 
-class QueueMixin:
+
+class QueueMixin(StoreMixinBase):
     def enqueue_job(self, *, project_id: str, workflow_id: str, payload: dict[str, Any] | None = None,
                     task_id: str | None = None, max_attempts: int = 3, run_after: float | None = None,
                     job_id: str | None = None, priority: int = 0,
@@ -31,7 +33,8 @@ class QueueMixin:
 
     def list_jobs(self, project_id: str, *, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 500))
-        query, args = "SELECT * FROM job_queue WHERE project_id = ?", [project_id]
+        query = "SELECT * FROM job_queue WHERE project_id = ?"
+        args: list[Any] = [project_id]
         if status:
             query += " AND status = ?"
             args.append(status)
@@ -148,6 +151,21 @@ class QueueMixin:
             )
             result = conn.execute("SELECT * FROM job_queue WHERE id = ?", (job_id,)).fetchone()
         item = dict(result) if result else None
+        if item is not None:
+            item["payload"] = self._json_value(item.pop("payload_json"))
+        return item
+
+    def cancel_job(self, job_id: str, *, reason: str = "cancelled") -> dict[str, Any] | None:
+        """Mark a running job as cancelled without scheduling retries."""
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE job_queue SET status='cancelled', lease_until=NULL, last_error=?, updated_at=? WHERE id=? AND status='running'",
+                (str(reason)[:4000], now, str(job_id)),
+            )
+            row = conn.execute("SELECT * FROM job_queue WHERE id = ?", (str(job_id),)).fetchone()
+        item = dict(row) if row else None
         if item is not None:
             item["payload"] = self._json_value(item.pop("payload_json"))
         return item
@@ -289,7 +307,8 @@ class QueueMixin:
 
     def list_workflow_definitions(self, project_id: str, *, workflow_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 1000))
-        query, args = "SELECT * FROM workflow_definitions WHERE project_id = ?", [project_id]
+        query = "SELECT * FROM workflow_definitions WHERE project_id = ?"
+        args: list[Any] = [project_id]
         if workflow_id:
             query += " AND id = ?"
             args.append(workflow_id)

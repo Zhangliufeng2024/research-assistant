@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import uuid
 from typing import Any
 
@@ -11,11 +12,28 @@ import httpx
 from ..constants import DEFAULT_OPENAI_MODEL, HTTP_CONNECT_TIMEOUT_SECONDS, HTTP_TIMEOUT_SECONDS
 from ..models import TokenUsage
 from .base import LLMClient, LLMResponse, OnChunkCallback, ToolCall
-from .errors import LLMError, classify_response
+from .errors import (
+    BadRequestError,
+    LLMError,
+    OverloadedError,
+    RateLimitError,
+    ServerError,
+    classify_response,
+)
 
 LOG = logging.getLogger(__name__)
 
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com"
+
+_STREAM_ERROR_TYPES: dict[str, type[LLMError]] = {
+    "overloaded_error": OverloadedError,
+    "rate_limit_error": RateLimitError,
+    "rate_limit_exceeded": RateLimitError,
+    "server_error": ServerError,
+    "timeout_error": ServerError,
+    "api_error": ServerError,
+    "internal_error": ServerError,
+}
 
 #: OpenAI finish_reason → 统一 stop_reason（此前在流式/非流式两处各抄一份）。
 OPENAI_FINISH_REASON_MAP = {
@@ -33,6 +51,24 @@ def uses_completion_tokens(model: str) -> bool:
     """推理系模型（o1/o3/o4/gpt-5 等）需用 max_completion_tokens 且不接受自定义温度。"""
     low = (model or "").lower()
     return any(low.startswith(p) for p in _REASONING_MODEL_PREFIXES)
+
+
+def _parse_openai_usage(usage_data: dict[str, Any] | None) -> TokenUsage:
+    """Parse OpenAI-compatible usage payload, including cached prompt tokens."""
+    if not isinstance(usage_data, dict):
+        return TokenUsage()
+    details = usage_data.get("prompt_tokens_details")
+    cached_tokens = 0
+    if isinstance(details, dict) and details.get("cached_tokens") is not None:
+        cached_tokens = int(details["cached_tokens"] or 0)
+    if not cached_tokens and usage_data.get("cache_read_input_tokens") is not None:
+        cached_tokens = int(usage_data["cache_read_input_tokens"] or 0)
+    return TokenUsage(
+        input_tokens=int(usage_data.get("prompt_tokens") or 0),
+        output_tokens=int(usage_data.get("completion_tokens") or 0),
+        cache_read_input_tokens=cached_tokens,
+        cache_creation_input_tokens=int(usage_data.get("cache_creation_input_tokens") or 0),
+    )
 
 
 def _convert_tools_to_openai(tools: list[dict] | None) -> list[dict]:
@@ -173,7 +209,7 @@ class OpenAICompatClient(LLMClient):
     ) -> LLMResponse:
         """OpenAI Chat Completions 实现（流式回调语义见 :class:`LLMClient.chat`）。"""
         base = self.base_url
-        if not base.endswith("/v1"):
+        if not re.search(r"/v\d+$", base):
             base = f"{base}/v1"
         url = f"{base}/chat/completions"
         headers = {
@@ -198,7 +234,7 @@ class OpenAICompatClient(LLMClient):
 
         await self._throttle()
 
-        if on_chunk is not None:
+        if on_chunk is not None or on_activity is not None:
             body["stream"] = True
             # 缺陷 D：流式默认拿不到 usage——显式要求端点回传计量 chunk
             #（OpenAI 规范字段；不认识的兼容端点由降级逻辑兜底，见下）。
@@ -218,7 +254,7 @@ class OpenAICompatClient(LLMClient):
         url: str,
         headers: dict,
         body: dict,
-        on_chunk: OnChunkCallback,
+        on_chunk: OnChunkCallback | None,
         on_activity: Any | None = None,
         on_thought: OnChunkCallback | None = None,
     ) -> LLMResponse:
@@ -234,16 +270,21 @@ class OpenAICompatClient(LLMClient):
         published: list[bool] = [False]
 
         async def tracked_chunk(delta: str) -> None:
-            if delta:
+            if delta and on_chunk is not None:
                 published[0] = True
-            result = on_chunk(delta)
-            if result is not None:
-                await result
+                result = on_chunk(delta)
+                if result is not None:
+                    await result
 
         for _ in range(2):  # 首发最多 + 一次去 stream_options 的降级重发
             try:
                 return await self._chat_stream_once(
-                    url, headers, current_body, tracked_chunk, on_activity, on_thought,
+                    url,
+                    headers,
+                    current_body,
+                    tracked_chunk if on_chunk is not None else None,
+                    on_activity,
+                    on_thought,
                 )
             except LLMError as exc:
                 already_degraded = current_body is not body
@@ -275,7 +316,7 @@ class OpenAICompatClient(LLMClient):
         url: str,
         headers: dict,
         body: dict,
-        on_chunk: OnChunkCallback,
+        on_chunk: OnChunkCallback | None,
         on_activity: Any | None = None,
         on_thought: OnChunkCallback | None = None,
     ) -> LLMResponse:
@@ -302,11 +343,34 @@ class OpenAICompatClient(LLMClient):
                     chunk = json.loads(data_str)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(chunk, dict):
+                    continue
+
+                if isinstance(chunk.get("error"), (dict, str)):
+                    err = chunk["error"]
+                    if isinstance(err, dict):
+                        error_type = str(err.get("type") or "")
+                        error_code = str(err.get("code") or "")
+                        message = str(err.get("message") or "") or json.dumps(
+                            err, ensure_ascii=False,
+                        )
+                    else:
+                        error_type = ""
+                        error_code = ""
+                        message = str(err)
+                    exc_cls = (
+                        _STREAM_ERROR_TYPES.get(error_type)
+                        or _STREAM_ERROR_TYPES.get(error_code)
+                        or BadRequestError
+                    )
+                    raise exc_cls(
+                        f"OpenAI stream error ({error_type or error_code or 'error'}): {message[:300]}",
+                        provider_type=error_type,
+                        provider_code=error_code,
+                    )
 
                 if chunk.get("usage"):
-                    u = chunk["usage"]
-                    usage.input_tokens = u.get("prompt_tokens", 0)
-                    usage.output_tokens = u.get("completion_tokens", 0)
+                    usage = _parse_openai_usage(chunk["usage"])
 
                 choices = chunk.get("choices", [])
                 if not choices:
@@ -318,9 +382,10 @@ class OpenAICompatClient(LLMClient):
                 text = delta.get("content")
                 if text:
                     content_text += text
-                    result = on_chunk(text)
-                    if asyncio.iscoroutine(result):
-                        await result
+                    if on_chunk is not None:
+                        result = on_chunk(text)
+                        if asyncio.iscoroutine(result):
+                            await result
 
                 # R17 思考链（阶段4）：reasoning 模型的思考增量此前未读取。
                 # 兼容两类字段名（deepseek 系 reasoning_content / 部分端点
@@ -361,6 +426,12 @@ class OpenAICompatClient(LLMClient):
                 args = json.loads(tc["arguments"]) if tc["arguments"] else {}
             except json.JSONDecodeError:
                 args = {"raw": tc["arguments"]}
+            if not isinstance(args, dict):
+                LOG.warning(
+                    "OpenAI stream tool_call %r arguments decoded to %s instead of dict; wrapping",
+                    tc["name"], type(args).__name__,
+                )
+                args = {"_raw": args} if args is not None else {}
             tool_calls.append(ToolCall(id=tc["id"], name=tc["name"], arguments=args))
 
         return LLMResponse(
@@ -388,6 +459,12 @@ class OpenAICompatClient(LLMClient):
                 args = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
             except json.JSONDecodeError:
                 args = {"raw": args_raw}
+            if not isinstance(args, dict):
+                LOG.warning(
+                    "OpenAI tool_call %r arguments decoded to %s instead of dict; wrapping",
+                    func.get("name", ""), type(args).__name__,
+                )
+                args = {"_raw": args} if args is not None else {}
             tool_calls.append(ToolCall(
                 id=tc.get("id", str(uuid.uuid4())),
                 name=func.get("name", ""),
@@ -397,11 +474,7 @@ class OpenAICompatClient(LLMClient):
         finish_reason = choice.get("finish_reason", "stop")
         stop_reason = OPENAI_FINISH_REASON_MAP.get(finish_reason, finish_reason)
 
-        usage_data = data.get("usage", {})
-        usage = TokenUsage(
-            input_tokens=usage_data.get("prompt_tokens", 0),
-            output_tokens=usage_data.get("completion_tokens", 0),
-        )
+        usage = _parse_openai_usage(data.get("usage"))
 
         return LLMResponse(
             content=content,

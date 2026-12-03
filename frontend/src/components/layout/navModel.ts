@@ -1,27 +1,23 @@
-/* 侧栏导航模型（R15 导航收敛 13→6）。
+/* 侧栏导航模型（Phase 5 · 3 工作面信息架构）：
  *
- * 六项侧栏入口中三项是聚合组：入口指向组内主路由，但激活态按「成员路由
- * 前缀数组」计算（react-router NavLink 的 end/前缀语义覆盖不了跨路径分组，
- * 故手写匹配）。深链（如 /threads/:id）不受影响——路由表保持全量，只收敛
- * 侧栏入口；聚合组成员页由 GroupShell 挂共享二级 tab 条。
+ * 左侧主导航收敛为 3 个核心工作面：
+ * - 对话（/）：Idea 讨论、实时协作与一键落地；
+ * - 任务（/runs）：Master-Detail 运行工作台（兼容 /tasks、/scheduler 等旧深链）；
+ * - 资料（/library）：统一资料与项目库（兼容 /papers、/sources、/overview、/changes、/artifacts、/research 等旧深链）。
  *
- * 本文件刻意保持纯逻辑（无 React 渲染）：isPathWithin / isNavActive /
- * findGroupLayout 可被 node 环境单测直接覆盖。
+ * 底部工具簇：全局搜索（Ctrl+K）、通知浮层（Bell + /notifications 兜底）、主题切换、设置（/settings）。
  */
 import type { ComponentType, SVGProps } from "react";
 import {
   IconChat,
-  IconFlask,
-  IconHome,
   IconLibrary,
-  IconSettings,
   IconTasks,
 } from "@/components/icons";
 
 export type NavIcon = ComponentType<SVGProps<SVGSVGElement>>;
 
 export interface NavItemDef {
-  /** 入口点击后落地的主路由（= 组内第一个成员）。 */
+  /** 入口点击后落地的主路由。 */
   to: string;
   label: string;
   icon: NavIcon;
@@ -29,35 +25,34 @@ export interface NavItemDef {
   match: readonly string[];
 }
 
-/** 侧栏六项：总览 / 会话 / 任务中心 / 研究工作台 / 资料库 / 设置。 */
+/** 侧栏 3 主入口：对话 / 任务 / 资料。 */
 export const NAV_ITEMS: readonly NavItemDef[] = [
-  { to: "/", label: "总览", icon: IconHome, match: ["/"] },
-  { to: "/chat", label: "会话", icon: IconChat, match: ["/chat"] },
+  { to: "/", label: "对话", icon: IconChat, match: ["/", "/chat"] },
   {
-    to: "/tasks",
-    label: "任务中心",
+    to: "/runs",
+    label: "任务",
     icon: IconTasks,
-    // 迭代2：通知中心并入任务中心组（5 分区：进行中/看板/计划/历史/通知）
-    match: ["/tasks", "/scheduler", "/analysis", "/notifications"],
+    match: ["/runs", "/tasks", "/scheduler", "/analysis", "/notifications"],
   },
   {
-    to: "/research",
-    label: "研究工作台",
-    icon: IconFlask,
-    match: ["/research", "/threads", "/changes"],
-  },
-  {
-    to: "/papers",
-    label: "资料库",
+    to: "/library",
+    label: "资料",
     icon: IconLibrary,
-    match: ["/papers", "/sources", "/artifacts"],
+    match: [
+      "/library",
+      "/papers",
+      "/sources",
+      "/overview",
+      "/changes",
+      "/artifacts",
+      "/research",
+    ],
   },
-  { to: "/settings", label: "设置", icon: IconSettings, match: ["/settings"] },
 ] as const;
 
 /** 会话项在 Sidebar 中需要审批徽标的标记（数据驱动，避免字符串特判散落）。 */
 export function isChatEntry(item: NavItemDef): boolean {
-  return item.to === "/chat";
+  return item.to === "/" || item.to === "/chat";
 }
 
 /**
@@ -67,7 +62,7 @@ export function isChatEntry(item: NavItemDef): boolean {
  */
 export function isPathWithin(pathname: string, prefixes: readonly string[]): boolean {
   return prefixes.some(
-    (p) => pathname === p || pathname.startsWith(`${p}/`),
+    (p) => pathname === p || (p !== "/" && pathname.startsWith(`${p}/`)),
   );
 }
 
@@ -76,17 +71,18 @@ export function isNavActive(pathname: string, item: Pick<NavItemDef, "match">): 
   return isPathWithin(pathname, item.match);
 }
 
-/* ---------- 聚合组的页内二级 tab ---------- */
+/* ---------- 二级兼容路由的辅助 tab 条 ---------- */
 
 export interface GroupTabDef {
   to: string;
   label: string;
+  end?: boolean;
 }
 
 export interface GroupLayoutDef {
-  /** 组标识（调试/测试用）。 */
   key: string;
   tabs: readonly GroupTabDef[];
+  overflowTabs?: readonly GroupTabDef[];
 }
 
 interface GroupLayoutRule {
@@ -94,49 +90,32 @@ interface GroupLayoutRule {
   layout: GroupLayoutDef;
 }
 
-/** 三个聚合组的共享 tab 条定义；顺序即展示顺序。
- * 迭代2：任务中心按 5 分区 IA 重组（进行中/看板/计划/历史/通知），
- * 分析运行保留为第六 tab（既有功能不缩水）。 */
+/**
+ * 仅在访问独立二级审计页（/tasks/board、/tasks/history、/scheduler、/analysis）
+ * 时提供返回主工作面（/runs 或 /library）的轻量导航条；
+ * 主工作面（/runs、/tasks、/library 等）自带单行紧凑顶栏或页内 Tab，不叠双层导航条。
+ */
+const RUN_TABS: readonly GroupTabDef[] = [
+  { to: "/runs", label: "运行工作台", end: true },
+  { to: "/tasks/board", label: "看板" },
+  { to: "/scheduler", label: "队列与定时" },
+  { to: "/tasks/history", label: "历史检索" },
+  { to: "/analysis", label: "分析运行" },
+];
+
 const GROUP_LAYOUT_RULES: readonly GroupLayoutRule[] = [
   {
-    match: ["/tasks", "/scheduler", "/analysis", "/notifications"],
+    // 主工作面 /runs 本身也渲染 tab 栏，否则 4 个二级页没有任何可视化入口
+    // （此前只能在已身处二级页时才看到 nav 条，等价于「不可发现」）。
+    match: ["/runs", "/tasks", "/scheduler", "/analysis", "/notifications"],
     layout: {
-      key: "task-center",
-      tabs: [
-        { to: "/tasks", label: "进行中" },
-        { to: "/tasks/board", label: "看板" },
-        { to: "/scheduler", label: "计划" },
-        { to: "/tasks/history", label: "历史" },
-        { to: "/notifications", label: "通知" },
-        { to: "/analysis", label: "分析运行" },
-      ],
-    },
-  },
-  {
-    match: ["/research", "/threads", "/changes"],
-    layout: {
-      key: "workbench",
-      tabs: [
-        { to: "/research", label: "研究工作台" },
-        { to: "/threads", label: "研究线程" },
-        { to: "/changes", label: "变更" },
-      ],
-    },
-  },
-  {
-    match: ["/papers", "/sources", "/artifacts"],
-    layout: {
-      key: "library",
-      tabs: [
-        { to: "/papers", label: "文库" },
-        { to: "/sources", label: "资料库" },
-        { to: "/artifacts", label: "产物审阅" },
-      ],
+      key: "task-secondary",
+      tabs: RUN_TABS,
     },
   },
 ];
 
-/** 当前路径所属聚合组的 tab 布局；非聚合页返回 null（不渲染 tab 条）。 */
+/** 当前路径所属聚合组的 tab 布局；主工作面返回 null（不渲染额外 tab 条）。 */
 export function findGroupLayout(pathname: string): GroupLayoutDef | null {
   for (const rule of GROUP_LAYOUT_RULES) {
     if (isPathWithin(pathname, rule.match)) return rule.layout;

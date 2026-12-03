@@ -118,6 +118,7 @@ class HookBus:
         handlers approve (or have no opinion). Handler exceptions are caught
         and treated as "no opinion" — hooks must never crash the loop.
         """
+        first_ask: HookVerdict | None = None
         for handler in self._handlers.get(event.kind, []):
             try:
                 result = handler(event)
@@ -130,9 +131,12 @@ class HookBus:
                     "hook %r failed on %s: %s", handler, event.kind.value, exc
                 )
                 continue
-            if isinstance(result, HookVerdict) and (not result.allowed or result.ask):
-                return result
-        return HookVerdict()
+            if isinstance(result, HookVerdict):
+                if not result.allowed:
+                    return result
+                if result.ask and first_ask is None:
+                    first_ask = result
+        return first_ask if first_ask is not None else HookVerdict()
 
     async def first_response(self, event: AgentEvent) -> Any | None:
         """Run handlers of *kind* in order; return the first non-verdict value.

@@ -11,7 +11,12 @@ import os
 
 import pytest
 
-from research_assistant.tools.exec_provider import ExecProvider, LocalExecProvider
+from research_assistant.tools.exec_provider import (
+    DockerExecProvider,
+    ExecProvider,
+    LocalExecProvider,
+    RestrictedProcessExecProvider,
+)
 from research_assistant.tools.registry import ToolRegistry
 
 
@@ -48,15 +53,72 @@ class TestLocalExecProvider:
 
 
 class TestRegistryDefaultProvider:
-    def test_default_exec_provider_is_local(self):
+    def test_default_exec_provider_is_restricted(self, monkeypatch):
+        monkeypatch.delenv("RA_EXEC_PROVIDER", raising=False)
         registry = ToolRegistry()
-        assert isinstance(registry.exec_provider, LocalExecProvider)
+        assert isinstance(registry.exec_provider, RestrictedProcessExecProvider)
         assert isinstance(registry.exec_provider, ExecProvider)
 
     def test_explicit_provider_is_kept(self):
         provider = LocalExecProvider()
         registry = ToolRegistry(exec_provider=provider)
         assert registry.exec_provider is provider
+
+
+class TestDockerExecProvider:
+    @pytest.mark.asyncio
+    async def test_builds_hardened_container_command(self, tmp_path, monkeypatch):
+        from research_assistant.tools import bash as bash_mod
+
+        calls = []
+
+        async def fake_run(args, *, cwd, timeout, env=None, restricted=False):
+            calls.append((args, cwd, timeout))
+            return 0, b"isolated", b""
+
+        monkeypatch.setattr(bash_mod, "_run_process", fake_run)
+        work = tmp_path / "outputs"
+        work.mkdir()
+        provider = DockerExecProvider(tmp_path, image="ra-test-image")
+        result = await provider.run_bash("echo ok", timeout=12, cwd=str(work))
+        args = calls[0][0]
+        assert result == "isolated"
+        assert ["--network", "none"] == args[args.index("--network"):args.index("--network") + 2]
+        assert "--read-only" in args
+        assert ["--cap-drop", "ALL"] == args[args.index("--cap-drop"):args.index("--cap-drop") + 2]
+        assert ["-w", "/workspace/outputs"] == args[args.index("-w"):args.index("-w") + 2]
+        assert "ra-test-image" in args
+
+    def test_container_cwd_rejects_escape(self, tmp_path):
+        provider = DockerExecProvider(tmp_path)
+        with pytest.raises(ValueError, match="escapes workspace"):
+            provider._container_cwd(str(tmp_path.parent))
+
+    @pytest.mark.asyncio
+    async def test_cleans_up_named_container_on_timeout(self, tmp_path, monkeypatch):
+        import asyncio
+
+        from research_assistant.tools import bash as bash_mod
+
+        calls = []
+
+        async def fake_run(args, *, cwd, timeout, env=None, restricted=False):
+            calls.append(args)
+            if args[:2] == ["docker", "run"]:
+                raise asyncio.TimeoutError
+            return 0, b"", b""
+
+        monkeypatch.setattr(bash_mod, "_run_process", fake_run)
+        provider = DockerExecProvider(tmp_path, image="ra-test-image")
+        result = await provider.run_bash("sleep 99", timeout=3, cwd=str(tmp_path))
+
+        assert "timed out" in result.lower()
+        assert len(calls) == 2
+        run_args, rm_args = calls
+        assert "--name" in run_args
+        cname = run_args[run_args.index("--name") + 1]
+        assert cname.startswith("ra-exec-")
+        assert rm_args == ["docker", "rm", "-f", cname]
 
 
 class FakeExecProvider:

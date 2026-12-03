@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
+import { useShallow } from "zustand/react/shallow";
 import { api } from "@/lib/api";
-import { CHAT_PHASE_LABEL } from "@/lib/protocolChat";
 import { candidatePreviewPaths } from "@/lib/artifacts";
 import { sessionTitle } from "@/lib/format";
 import { shouldShowWaitHint } from "@/lib/waitHint";
+import type { DerivedJob, DerivedTask, IdeaWorkflowId } from "@/lib/types";
 import { useChatStore } from "@/stores/chatStore";
-import { NEW_DRAFT_KEY } from "@/stores/sessionStore";
+import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
 import { usePrefsStore, type Verbosity } from "@/stores/prefsStore";
+import { useTaskStore } from "@/stores/taskStore";
+import { toast } from "@/stores/toastStore";
+import { useUiStore } from "@/stores/uiStore";
 import { usePinnedScroll } from "@/hooks/usePinnedScroll";
 import { useChatBootstrap } from "@/hooks/useChatBootstrap";
 import { useChatDockRefresh } from "@/hooks/useChatDockRefresh";
@@ -19,28 +23,42 @@ import { useChatSessionRouting } from "@/hooks/useChatSessionRouting";
 import { useChatSplitPeer } from "@/hooks/useChatSplitPeer";
 import { useChatWaitWatchdog } from "@/hooks/useChatWaitWatchdog";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
-import { PlanCard } from "@/components/chat/PlanCard";
 import { ArtifactsPanel } from "@/components/chat/ArtifactsPanel";
 import { BudgetBar } from "@/components/chat/BudgetBar";
+import { ChatExecutionPanel } from "@/components/chat/ChatExecutionPanel";
 import { Composer, type EnhanceOutcome } from "@/components/chat/Composer";
 import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
+import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
 import { MessageList } from "@/components/chat/MessageList";
 import { PeerSessionPanel } from "@/components/chat/PeerSessionPanel";
+import { PlanCard } from "@/components/chat/PlanCard";
 import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
-import { NotificationsButton } from "@/components/layout/WorkspaceSearch";
 
 const PHASE_DOT: Record<string, string> = {
-  idle: "bg-ink-3",
   running: "bg-warn animate-pulse",
-  done: "bg-ok",
   error: "bg-danger",
 };
 
-/** 会话区：由 App 常驻挂载；active=当前路由处于会话区（控制可见性）。
- * 逻辑已按域拆到 hooks/（useChat*，工程债拆分 2026-08-31），本组件只做组合。 */
+const VERBOSITY_NEXT: Record<Verbosity, Verbosity> = {
+  minimal: "standard",
+  standard: "debug",
+  debug: "minimal",
+};
+
+const VERBOSITY_LABEL: Record<Verbosity, string> = {
+  minimal: "简洁",
+  standard: "标准",
+  debug: "调试",
+};
+
+/** 极简主对话工作台（默认首页）：
+ * 聚焦「聊 Idea → 一键落地执行 → 对话内跟进与迭代」主干道；
+ * 费用指标、过程详细度、分屏对照等诊断项收进顶栏「···」菜单，空会话默认不占右侧栏。 */
 export function ChatView({ active = true }: { active?: boolean }) {
+  const navigate = useNavigate();
   const {
     conn,
+    reconnectGaveUp,
     chat,
     sessions,
     pendingAttachments,
@@ -50,6 +68,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
     removePendingAttachment,
     respondApproval,
     respondPlan,
+    respondMemoryCandidate,
     stop,
     newSession,
     openSession,
@@ -58,39 +77,76 @@ export function ChatView({ active = true }: { active?: boolean }) {
     regenerateMessage,
     editAndResend,
     reconnectNow,
-  } = useChatStore();
+  } = useChatStore(
+    useShallow((s) => ({
+      conn: s.conn,
+      reconnectGaveUp: s.reconnectGaveUp,
+      chat: s.chat,
+      sessions: s.sessions,
+      pendingAttachments: s.pendingAttachments,
+      attaching: s.attaching,
+      send: s.send,
+      attachFiles: s.attachFiles,
+      removePendingAttachment: s.removePendingAttachment,
+      respondApproval: s.respondApproval,
+      respondPlan: s.respondPlan,
+      respondMemoryCandidate: s.respondMemoryCandidate,
+      stop: s.stop,
+      newSession: s.newSession,
+      openSession: s.openSession,
+      refreshSessions: s.refreshSessions,
+      promoteSession: s.promoteSession,
+      regenerateMessage: s.regenerateMessage,
+      editAndResend: s.editAndResend,
+      reconnectNow: s.reconnectNow,
+    })),
+  );
 
-  // R17 思考链显示分级：verbosity 档位（简洁/标准/调试），挂载时同步服务端
+  const {
+    liveTask,
+    startTask,
+    observeTask,
+    stopTask,
+    steerTask,
+    respondTaskApproval,
+  } = useTaskStore(
+    useShallow((s) => ({
+      liveTask: s.task,
+      startTask: s.start,
+      observeTask: s.observe,
+      stopTask: s.stop,
+      steerTask: s.steer,
+      respondTaskApproval: s.respondApproval,
+    })),
+  );
+
   const verbosity = usePrefsStore((s) => s.verbosity);
   const setVerbosity = usePrefsStore((s) => s.setVerbosity);
   useEffect(() => {
     void usePrefsStore.getState().hydrate();
   }, []);
-  const VERBOSITY_NEXT: Record<Verbosity, Verbosity> = {
-    minimal: "standard",
-    standard: "debug",
-    debug: "minimal",
-  };
-  const VERBOSITY_LABEL: Record<Verbosity, string> = {
-    minimal: "简洁",
-    standard: "标准",
-    debug: "调试",
-  };
+
+  const sessionDrawerOpen = useUiStore((s) => s.sessionDrawerOpen);
+  const setSessionDrawerOpen = useUiStore((s) => s.setSessionDrawerOpen);
 
   const [previewPaths, setPreviewPaths] = useState<string[] | null>(null);
   const [wsOpen, setWsOpen] = useState(false);
-  // 与全局 toast（stores/toastStore）并存的历史遗留轻提示：仅承载发送失败等旧文案
-  const [legacyToast, setLegacyToast] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [executeOpen, setExecuteOpen] = useState(false);
+  const [briefFocusText, setBriefFocusText] = useState("");
+  const [draftSyncTick, setDraftSyncTick] = useState(0);
+  const [derivedTasks, setDerivedTasks] = useState<DerivedTask[]>([]);
+  const [derivedJobs, setDerivedJobs] = useState<DerivedJob[]>([]);
+  const moreRef = useRef<HTMLDivElement>(null);
 
-  const { configured, wsInfo, setWsInfo } = useChatBootstrap(refreshSessions);
+  const { configured, wsInfo, setWsInfo } = useChatBootstrap(refreshSessions, active);
   useChatSessionRouting(
     chat.sessionId,
     openSession,
     refreshSessions,
-    (message) => setLegacyToast(message),
+    (message) => toast.error(message),
   );
 
-  // ---- 检查器（阶段 4）：宽屏 ≥1280px 内联 dock（Ctrl+I 开关）；<1280px 抽屉
   const {
     isWide,
     inspectorOpen,
@@ -100,13 +156,11 @@ export function ChatView({ active = true }: { active?: boolean }) {
     composerFocusTick,
   } = useChatInspector();
 
-  // dock 根目录：connected 帧权威，恢复期兜底会话摘要（旧会话两者皆空 → null）
   const activeSummary = sessions.find((s) => s.id === chat.sessionId);
   const dockRoot = chat.outputsDir ?? activeSummary?.outputs_dir ?? null;
   const dockRefreshKey = useChatDockRefresh(chat);
   const silentSeconds = useChatWaitWatchdog(chat);
 
-  // 智能滚动（R14-N）：贴底跟随 + 解除跟随期间的「回到底部」pill。
   const messageCount = useMemo(
     () => chat.items.reduce((n, i) => (i.kind === "tool" ? n : n + 1), 0),
     [chat.items],
@@ -118,7 +172,6 @@ export function ChatView({ active = true }: { active?: boolean }) {
   });
   useChatScrollAnchors(active, chat, containerRef, pinned);
 
-  // ---- 消息操作三件套（R14-M）+ 运行期禁用判定 ----
   const {
     opsEnabled,
     handleRegenerate,
@@ -131,27 +184,89 @@ export function ChatView({ active = true }: { active?: boolean }) {
     editAndResend,
   );
 
-  // 稳定引用是气泡 memo 边界生效的前提（R14-R）：此前内联箭头每帧换新，
-  // 会把所有工具卡行的 memo 打穿
   const handleOpenFile = useCallback(
     (p: string) => setPreviewPaths(candidatePreviewPaths(p, dockRoot)),
     [dockRoot],
   );
 
-  // R13-B：状态串必须透传给 Composer——它据此决定是否恢复草稿
+  const handleOpenDirectPath = useCallback(
+    (p: string) => setPreviewPaths([p]),
+    [],
+  );
+
+  const handleLaunchIdeaFromText = useCallback((text: string) => {
+    setBriefFocusText(text);
+    setExecuteOpen(true);
+  }, []);
+
+  // 点击外部收起「···」菜单
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(ev.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [moreOpen]);
+
+  // 加载并跟进本会话派生的后台执行任务
+  const refreshDerived = useCallback(async (sid: string | null) => {
+    if (!sid) {
+      setDerivedTasks([]);
+      setDerivedJobs([]);
+      return;
+    }
+    try {
+      const res = await api.get<{ tasks?: DerivedTask[]; jobs?: DerivedJob[] }>(
+        `/api/chat/sessions/${encodeURIComponent(sid)}/tasks`,
+      );
+      setDerivedTasks(res.tasks ?? []);
+      setDerivedJobs(res.jobs ?? []);
+    } catch {
+      /* 忽略旧版本后端或已删会话 */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDerived(chat.sessionId);
+  }, [chat.sessionId, refreshDerived]);
+
+  const prevTaskPhaseRef = useRef(liveTask.phase);
+  const prevTaskIdRef = useRef(liveTask.taskId);
+  useEffect(() => {
+    const taskIdChanged = liveTask.taskId && liveTask.taskId !== prevTaskIdRef.current;
+    const phaseFinished = prevTaskPhaseRef.current === "running" && liveTask.phase !== "running";
+    if ((taskIdChanged || phaseFinished) && chat.sessionId) {
+      void refreshDerived(chat.sessionId);
+      void refreshSessions().catch(() => {});
+    }
+    prevTaskIdRef.current = liveTask.taskId;
+    prevTaskPhaseRef.current = liveTask.phase;
+  }, [liveTask.taskId, liveTask.phase, chat.sessionId, refreshDerived, refreshSessions]);
+
+  const hasActiveDerived =
+    derivedJobs.length > 0 ||
+    derivedTasks.some((t) => t.status === "queued" || t.status === "running" || t.status === "stopping");
+
+  useEffect(() => {
+    if (!chat.sessionId || !hasActiveDerived) return;
+    const timer = window.setInterval(() => void refreshDerived(chat.sessionId), 2500);
+    return () => window.clearInterval(timer);
+  }, [chat.sessionId, hasActiveDerived, refreshDerived]);
+
   const handleSend = useCallback(
     async (text: string) => {
       const r = await send(text);
-      if (r === "offline") setLegacyToast("连接不可用，请稍候或新建会话");
-      else if (r === "empty") setLegacyToast("消息不能为空");
+      if (r === "offline") toast.error("连接不可用，请稍候或新建会话");
+      else if (r === "empty") toast.info("消息不能为空");
       if (r === "ok") void refreshSessions();
       return r;
     },
     [send, refreshSessions],
   );
 
-  /** R18 提示词增强：一次独立的短请求，不进会话历史、不占回合。
-   * 失败一律保留原文并回传原因——绝不静默吞掉，也绝不改动用户写好的话。 */
   const handleEnhance = useCallback(
     async (text: string): Promise<EnhanceOutcome> => {
       try {
@@ -170,112 +285,212 @@ export function ChatView({ active = true }: { active?: boolean }) {
     [],
   );
 
+  const draftMessages = useMemo(
+    () =>
+      chat.items
+        .filter((it): it is Extract<typeof it, { kind: "user" | "text" }> =>
+          it.kind === "user" || (it.kind === "text" && !it.channel),
+        )
+        .map((it) => ({
+          role: (it.kind === "user" ? "user" : "assistant") as "user" | "assistant",
+          content: it.text,
+        })),
+    [chat.items],
+  );
+
+  const handleLaunchExecution = async (spec: {
+    title: string;
+    goal: string;
+    workflowId: IdeaWorkflowId;
+    includeContext: boolean;
+    attachments: Array<{ name: string; path: string }>;
+  }) => {
+    const sid = chat.sessionId;
+    const contextLines = spec.includeContext
+      ? draftMessages
+          .slice(-10)
+          .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content.trim().slice(0, 400)}`)
+          .join("\n")
+      : "";
+    const fullQuery = contextLines
+      ? `${spec.goal}\n\n[来源对话上下文（节选，仅供参考，勿逐条回复）]\n${contextLines}`
+      : spec.goal;
+
+    const dataFiles = spec.attachments.map((a) => a.path);
+    const busy = liveTask.phase === "running";
+    if (sid && busy) {
+      const jobId = await promoteSession(sid, {
+        prompt: spec.goal,
+        workflowId: spec.workflowId,
+        title: spec.title,
+        includeContext: spec.includeContext,
+        dataFiles,
+      });
+      if (jobId) {
+        toast.success("已排入后台队列，完成后自动回传结果");
+        void refreshDerived(sid);
+      } else {
+        toast.error("排入后台队列失败");
+      }
+      return;
+    }
+
+    const res = await startTask({
+      query: fullQuery,
+      title: spec.title,
+      multiAgent: spec.workflowId !== "single",
+      workflowId: spec.workflowId,
+      sourceSessionId: sid,
+      dataFiles,
+    });
+    if (res === "ok") {
+      toast.success("已启动执行，进度将在当前会话同步");
+      // 派生任务将在 connected 帧落库 taskId 时由 useEffect 确定性刷新；此处补一次会话列表同步
+      if (sid) {
+        void refreshSessions().catch(() => {});
+      }
+    } else if (sid) {
+      const jobId = await promoteSession(sid, {
+        prompt: spec.goal,
+        workflowId: spec.workflowId,
+        title: spec.title,
+        includeContext: spec.includeContext,
+        dataFiles,
+      });
+      if (jobId) {
+        toast.success("已转交后台调度队列执行");
+        void refreshDerived(sid);
+      } else {
+        toast.error("无法建立与服务端的连接");
+      }
+    } else {
+      toast.error("无法建立与服务端的连接");
+    }
+  };
+
+  const handleBringTaskToChat = useCallback(
+    (t: DerivedTask) => {
+      const paths = t.artifacts.slice(0, 3).map((a) => a.path).join("、");
+      const text = paths
+        ? `基于刚才执行「${t.title}」产出的文件（${paths}），我想继续：`
+        : `基于刚才执行「${t.title}」的结果，我想继续：`;
+      useSessionStore.getState().setDraft(chat.sessionId, text);
+      setDraftSyncTick((n) => n + 1);
+      useUiStore.getState().bumpComposerFocus();
+    },
+    [chat.sessionId],
+  );
+
   const title = chat.sessionId
     ? sessionTitle(activeSummary?.title ?? null, activeSummary?.last_message ?? "")
     : chat.phase === "idle"
-      ? "新会话"
-      // R13-J：新会话兜底只用首条用户消息切片——旧的 sessions.find 兜底
-      // 会把列表里别的会话的话题借来当标题，纯属张冠李戴
+      ? "新对话"
       : sessionTitle(
           null,
           String(chat.items.find((i) => i.kind === "user")?.text ?? ""),
         );
 
-  // R16：reconnecting 是非致命态（服务端回合仍在跑）→ 警示横幅；自动重连
-  // 放弃后 conn==="closed" → 危险横幅 + 手动重连按钮。旧「断连即终止」文案废除。
   const reconnectBanner =
     conn === "reconnecting"
       ? { tone: "warn" as const, text: "连接中断，正在自动重连……回合仍在后台运行，完成后自动保存。" }
-      : conn === "closed" && chat.phase === "running"
+      : conn === "closed" && (chat.phase === "running" || reconnectGaveUp)
         ? {
             tone: "danger" as const,
             text: "连接已中断且未能自动恢复——回合仍在服务端继续并会保存到历史；重新打开本会话或点击重连查看进展。",
           }
         : null;
 
-  // 迭代2：分屏对照——主区交互 + 右侧只读对照会话（纯 UI 偏好入 localStorage）
   const { splitOpen, peerSessionId, toggleSplit, pickPeer } = useChatSplitPeer(
     sessions,
     chat.sessionId,
   );
 
+  const filesActive = isWide ? inspectorOpen : inspectorDrawerOpen;
+  const toggleFilesPanel = () => {
+    if (isWide) toggleInspector();
+    else setInspectorDrawerOpen(!inspectorDrawerOpen);
+  };
+  const derivedArtifactsCount = derivedTasks.reduce((n, t) => n + t.artifacts.length, 0);
+  const canLaunchIdea = chat.items.length > 0 && chat.phase !== "running";
+
+  const firstMemory = chat.memoryCandidates[0] ?? null;
+
   return (
     <div className="flex h-full min-h-0 flex-1">
-      {/* 主聊天列（会话列表已外置为导航栏二级抽屉 SessionDrawer） */}
+      {/* 主对话列 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 工具条 */}
-        <div className="flex shrink-0 items-center gap-2.5 border-b border-edge px-5 py-2.5">
-          <span className={`h-2 w-2 shrink-0 rounded-full ${PHASE_DOT[chat.phase]}`} />
-          <span className="truncate text-[13px] font-medium">{title}</span>
-          <span className="shrink-0 text-[11px] text-ink-3">
-            {CHAT_PHASE_LABEL[chat.phase]}
+        {/* 极简顶栏：会话列表开关 + 标题 + 工作区胶囊 ｜ 文件 + 一键落地 + 更多 */}
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-edge/80 px-4">
+          <button
+            type="button"
+            onClick={() => setSessionDrawerOpen(!sessionDrawerOpen)}
+            title="历史会话"
+            aria-label="会话列表"
+            className="rounded-lg p-1.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+              strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
+
+          {PHASE_DOT[chat.phase] && (
+            <span className={`h-2 w-2 shrink-0 rounded-full ${PHASE_DOT[chat.phase]}`} />
+          )}
+
+          <span className="min-w-0 truncate text-[14px] font-medium text-ink">
+            {title}
           </span>
-          <div className="ml-auto flex items-center gap-2.5">
-            {chat.budget && (
-              <div className="hidden sm:block">
-                <BudgetBar budget={chat.budget} />
-              </div>
-            )}
-            {/* 窄屏检查器入口（U-11：<1280px dock 变抽屉，入口常在） */}
-            {!isWide && (
-              <button
-                type="button"
-                title="产物文件面板（窄屏为抽屉形态）"
-                aria-pressed={inspectorDrawerOpen}
-                onClick={() => setInspectorDrawerOpen(!inspectorDrawerOpen)}
-                className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
-                  inspectorDrawerOpen
-                    ? "border-accent/50 bg-accent-tint text-accent-hover dark:text-accent"
-                    : "border-edge bg-surface text-ink-3 hover:border-accent/40 hover:text-accent-hover dark:hover:text-accent"
-                }`}
-              >
-                产物
-              </button>
-            )}
-            <NotificationsButton />
+
+          {wsInfo && (
             <button
               type="button"
-              title={splitOpen ? "关闭分屏对照" : "分屏对照——右侧只读展示另一会话"}
-              aria-pressed={splitOpen}
-              onClick={toggleSplit}
-              className={`hidden rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors lg:block ${
-                splitOpen
+              onClick={() => setWsOpen(true)}
+              title={`工作目录：${wsInfo.root}（点击更换）`}
+              className="hidden max-w-[12rem] shrink-0 items-center gap-1 truncate rounded-lg bg-surface-2/80 px-2 py-0.5 text-[11px] text-ink-3 transition-colors hover:text-accent sm:inline-flex"
+            >
+              <span aria-hidden>📁</span>
+              <span className="truncate">{wsInfo.name}</span>
+            </button>
+          )}
+
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleFilesPanel}
+              title="产出文件面板（Ctrl+I）"
+              aria-label="产出文件"
+              aria-pressed={filesActive}
+              className={`relative flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                filesActive
                   ? "border-accent/50 bg-accent-tint text-accent-hover dark:text-accent"
-                  : "border-edge bg-surface text-ink-3 hover:border-accent/40 hover:text-accent-hover dark:hover:text-accent"
+                  : "border-edge bg-surface text-ink-2 hover:border-accent/40 hover:text-ink"
               }`}
             >
-              分屏
+              <span>文件</span>
+              {derivedArtifactsCount > 0 && (
+                <span className="rounded-full bg-accent-tint px-1.5 text-[11px] text-accent-hover dark:text-accent">
+                  {derivedArtifactsCount}
+                </span>
+              )}
             </button>
-            <button
-              type="button"
-              title={`过程显示档位：${VERBOSITY_LABEL[verbosity]}（点击切换）——简洁=过程全折叠；标准=运行中自动展开；调试=全展开含堆栈/全参数`}
-              onClick={() => setVerbosity(VERBOSITY_NEXT[verbosity])}
-              className="rounded-lg border border-edge bg-surface px-2 py-1 text-[11px] font-medium text-ink-3 transition-colors hover:border-accent/40 hover:text-accent-hover dark:hover:text-accent"
-            >
-              {VERBOSITY_LABEL[verbosity]}
-            </button>
-            {chat.sessionId && chat.phase !== "running" && (
+
+            {canLaunchIdea && (
               <button
                 type="button"
-                title="把当前对话上下文打包为后台任务（任务中心可追踪，任务会回链本会话）"
                 onClick={() => {
-                  const sid = chat.sessionId;
-                  if (!sid) return;
-                  void promoteSession(sid)
-                    .then((jobId) =>
-                      setLegacyToast(
-                        jobId
-                          ? "已转为后台任务——进展见「任务中心」，任务与本会话已互链"
-                          : "转为任务失败",
-                      ),
-                    )
-                    .catch(() => setLegacyToast("转为任务失败"));
+                  setBriefFocusText("");
+                  setExecuteOpen(true);
                 }}
-                className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent-hover dark:hover:text-accent"
+                title="从当前对话提炼执行方案并一键启动落地"
+                className="flex items-center gap-1 rounded-lg bg-accent-solid px-3 py-1 text-[12px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
               >
-                转为任务
+                <span aria-hidden>⚡</span>
+                <span>一键落地</span>
               </button>
             )}
+
             {chat.phase === "running" && (
               <button
                 type="button"
@@ -285,8 +500,89 @@ export function ChatView({ active = true }: { active?: boolean }) {
                 停止
               </button>
             )}
+
+            {/* 更多诊断/高级菜单（收纳 BudgetBar / 过程档位 / 分屏 / 二线面板） */}
+            <div ref={moreRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMoreOpen((v) => !v)}
+                aria-expanded={moreOpen}
+                aria-label="更多选项"
+                title="更多选项与用量"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-edge bg-surface text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden>
+                  <circle cx="5" cy="12" r="1.75" />
+                  <circle cx="12" cy="12" r="1.75" />
+                  <circle cx="19" cy="12" r="1.75" />
+                </svg>
+              </button>
+
+              {moreOpen && (
+                <div className="absolute right-0 top-full z-30 mt-1.5 w-64 overflow-hidden rounded-2xl border border-edge bg-surface p-2 shadow-2xl">
+                  {chat.budget && (
+                    <div className="mb-2 rounded-xl bg-canvas p-2.5">
+                      <div className="mb-1.5 text-[11px] font-medium text-ink-3">本会话消耗</div>
+                      <BudgetBar budget={chat.budget} />
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setVerbosity(VERBOSITY_NEXT[verbosity])}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                  >
+                    <span>过程细节档位</span>
+                    <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-ink">
+                      {VERBOSITY_LABEL[verbosity]}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleSplit();
+                      setMoreOpen(false);
+                    }}
+                    className="hidden w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink xl:flex"
+                  >
+                    <span>分屏对照另一会话</span>
+                    <span className="text-[11px] text-ink-3">{splitOpen ? "开启" : "关闭"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWsOpen(true);
+                      setMoreOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                  >
+                    <span>切换工作目录</span>
+                    <span className="max-w-[7rem] truncate text-[11px] text-ink-3">{wsInfo?.name ?? "…"}</span>
+                  </button>
+
+                  <div className="my-1 border-t border-edge/60" />
+
+                  <Link
+                    to="/overview"
+                    onClick={() => setMoreOpen(false)}
+                    className="flex w-full items-center rounded-xl px-3 py-2 text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                  >
+                    项目总览大盘
+                  </Link>
+                  <Link
+                    to="/research"
+                    onClick={() => setMoreOpen(false)}
+                    className="flex w-full items-center rounded-xl px-3 py-2 text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                  >
+                    研究工作台与证据矩阵
+                  </Link>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        </header>
 
         {/* 横幅区 */}
         {(configured === false || reconnectBanner || chat.error || shouldShowWaitHint(chat.phase, silentSeconds)) && (
@@ -294,20 +590,20 @@ export function ChatView({ active = true }: { active?: boolean }) {
             {configured === false && (
               <Link
                 to="/settings"
-                className="block bg-warn/10 px-5 py-2 text-center text-[12.5px] text-warn transition-colors hover:bg-warn/15"
+                className="block bg-warn/10 px-5 py-2 text-center text-[13px] text-warn transition-colors hover:bg-warn/15"
               >
                 尚未配置模型服务——点击前往「设置」填写 API Key →
               </Link>
             )}
             {chat.error && (
-              <div className="bg-danger/10 px-5 py-2 text-center text-[12.5px] text-danger">
+              <div className="bg-danger/10 px-5 py-2 text-center text-[13px] text-danger">
                 出错：{chat.error}（重新发送即可重试）
                 {verbosity === "debug" && chat.errorTrace && (
                   <details className="mx-auto mt-1.5 max-w-3xl text-left">
                     <summary className="cursor-pointer text-[11px] text-danger/80">
                       堆栈详情（调试档）
                     </summary>
-                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-canvas/60 p-2 font-mono text-[10.5px] leading-4 text-danger/90">
+                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-canvas/60 p-2 font-mono text-[11px] leading-4 text-danger/90">
                       {chat.errorTrace}
                     </pre>
                   </details>
@@ -316,7 +612,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
             )}
             {reconnectBanner && (
               <div
-                className={`flex items-center justify-center gap-3 px-5 py-2 text-center text-[12.5px] ${
+                className={`flex items-center justify-center gap-3 px-5 py-2 text-center text-[13px] ${
                   reconnectBanner.tone === "warn"
                     ? "bg-warn/10 text-warn"
                     : "bg-danger/10 text-danger"
@@ -327,7 +623,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
                   <button
                     type="button"
                     onClick={reconnectNow}
-                    className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2 py-0.5 text-[11.5px] font-medium text-danger transition-colors hover:bg-surface-2"
+                    className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2 py-0.5 text-[12px] font-medium text-danger transition-colors hover:bg-surface-2"
                   >
                     重连
                   </button>
@@ -335,7 +631,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
               </div>
             )}
             {shouldShowWaitHint(chat.phase, silentSeconds) && (
-              <div className="bg-warn/10 px-5 py-2 text-center text-[12.5px] text-warn">
+              <div className="bg-warn/10 px-5 py-2 text-center text-[13px] text-warn">
                 已等待 {silentSeconds} 秒未见模型输出——首次响应慢或网络较慢时会这样；
                 若持续停滞，多为网络无法直连模型端点，可到「设置 → 测试连接」验证，
                 或点右上角「停止」。网络确属偏慢时，可在全局配置文件
@@ -346,8 +642,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
           </div>
         )}
 
-        {/* 消息流 + 回到底部 pill（R14-N）：pill 绝对定位于消息区右下角，
-            与 Toaster 的视口右下角固定区天然错开（中间还隔着输入区） */}
+        {/* 消息流 + 回到底部 pill */}
         <div className="relative min-h-0 flex-1">
           <MessageList
             chat={chat}
@@ -358,6 +653,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
             onCopyMessage={handleCopyMessage}
             onRegenerate={handleRegenerate}
             onEditSubmit={handleEditSubmit}
+            onLaunchIdea={handleLaunchIdeaFromText}
           />
           <AnimatePresence>
             {!pinned && (
@@ -369,7 +665,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 8, transition: { duration: 0.15, ease: "easeIn" } }}
                 transition={{ duration: 0.18, ease: "easeOut" }}
-                className="absolute bottom-4 right-5 z-20 flex items-center gap-2 rounded-full border border-edge bg-surface py-1.5 pl-3.5 pr-2.5 text-[12.5px] font-medium shadow-card transition-colors hover:bg-surface-2"
+                className="absolute bottom-4 right-5 z-20 flex items-center gap-2 rounded-full border border-edge bg-surface py-1.5 pl-3.5 pr-2.5 text-[13px] font-medium shadow-card transition-colors hover:bg-surface-2"
               >
                 回到底部
                 {missedCount > 0 && (
@@ -387,8 +683,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
           </AnimatePresence>
         </div>
 
-        {/* 审批卡 / Plan 确认卡（悬浮于输入区上方；二者互斥——
-            Plan 门 planner 阶段无工具，不会与工具审批并发） */}
+        {/* 审批卡 / Plan 确认卡 */}
         <AnimatePresence>
           {chat.approval && (
             <motion.div
@@ -412,46 +707,79 @@ export function ChatView({ active = true }: { active?: boolean }) {
           )}
         </AnimatePresence>
 
+        {/* 轻量化记忆建议条（收敛为单行胶囊，不堆叠多张大卡） */}
+        {firstMemory && !chat.approval && !chat.plan && (
+          <div className="mx-auto w-full max-w-3xl px-4 pb-2">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-accent/25 bg-accent-tint/20 px-3 py-1.5 text-[12px]">
+              <span className="min-w-0 flex-1 truncate text-ink">
+                💡 建议记住：{firstMemory.text}
+                {chat.memoryCandidates.length > 1 && `（另有 ${chat.memoryCandidates.length - 1} 条）`}
+              </span>
+              <button
+                type="button"
+                onClick={() => respondMemoryCandidate(firstMemory.id, true, "workspace")}
+                className="rounded-md bg-accent-solid px-2 py-0.5 font-medium text-on-accent"
+              >
+                记住
+              </button>
+              <button
+                type="button"
+                onClick={() => respondMemoryCandidate(firstMemory.id, true, "user")}
+                className="rounded-md border border-accent/40 bg-surface px-2 py-0.5 text-accent-hover dark:text-accent"
+              >
+                跨项目
+              </button>
+              <button
+                type="button"
+                onClick={() => respondMemoryCandidate(firstMemory.id, false)}
+                className="rounded-md px-1.5 py-0.5 text-ink-3 hover:text-ink"
+              >
+                忽略
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 对话内原地「落地执行」追踪卡 */}
+        <ChatExecutionPanel
+          tasks={derivedTasks}
+          jobs={derivedJobs}
+          liveTask={liveTask}
+          onObserve={(id) => void observeTask(id)}
+          onStop={() => void stopTask()}
+          onSteer={steerTask}
+          onRespondApproval={respondTaskApproval}
+          onOpenFile={handleOpenDirectPath}
+          onBringToChat={handleBringTaskToChat}
+        />
+
         <Composer
+          active={active}
           running={chat.phase === "running"}
           disabled={conn === "connecting" || conn === "reconnecting"}
           focusSignal={composerFocusTick}
+          draftSyncTick={draftSyncTick}
           draftKey={chat.sessionId ?? NEW_DRAFT_KEY}
           pendingAttachments={pendingAttachments}
           attaching={attaching}
           onSend={handleSend}
           onAttach={(files) =>
             attachFiles(files).then((r) => {
-              if (r === "offline") setLegacyToast("附件上传失败——请检查连接后重试");
-              else if (r === "limit") setLegacyToast("单条消息最多 8 个附件");
+              if (r === "offline") toast.error("附件上传失败——请检查连接后重试");
+              else if (r === "limit") toast.info("单条消息最多 8 个附件");
               return r;
             })
           }
           onRemoveAttachment={removePendingAttachment}
           onEnhance={handleEnhance}
         />
-
-        {/* 工作目录入口（R8 反馈 #1：Claude Desktop 式，对话框下方随时更换） */}
-        <button
-          type="button"
-          onClick={() => setWsOpen(true)}
-          title={wsInfo?.root || ""}
-          className="mx-auto mb-2.5 flex max-w-full shrink-0 items-center gap-1.5 px-2 text-[11.5px] text-ink-3 transition-colors hover:text-accent"
-        >
-          <span aria-hidden>📁</span>
-          工作目录：
-          <span className="max-w-[16rem] truncate font-medium">
-            {wsInfo?.name ?? "…"}
-          </span>
-          · 点击更换
-        </button>
       </div>
 
-      {/* 迭代2：分屏对照栏——只读第二会话（REST 快照 + 20s 轮询） */}
+      {/* 分屏对照栏 */}
       {splitOpen && (
         <div className="hidden w-[360px] shrink-0 border-l border-edge xl:block">
           <PeerSessionPanel
-            sessionId={peerSessionId}
+            sessionId={peerSessionId || null}
             sessions={sessions}
             excludeId={chat.sessionId}
             onPick={pickPeer}
@@ -460,41 +788,18 @@ export function ChatView({ active = true }: { active?: boolean }) {
         </div>
       )}
 
-      {/* 检查器（阶段 4）：宽屏内联 dock（Ctrl+I 开关）；窄屏抽屉（U-11） */}
-      {isWide && (
-        <div className="shrink-0 border-l border-edge bg-canvas">
-          {inspectorOpen ? (
-            <div className="flex h-full w-72 flex-col">
-              <ArtifactsPanel
-                rootRelPath={dockRoot}
-                refreshKey={dockRefreshKey}
-                onCollapse={toggleInspector}
-              />
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={toggleInspector}
-              title="展开产出文件"
-              aria-label="展开产出文件面板"
-              className="flex h-full w-8 flex-col items-center gap-2 pt-3 text-ink-3 transition-colors hover:text-accent"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
-                strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
-                <path d="m9 18 6-6-6-6" />
-              </svg>
-              <span
-                className="text-[11px] font-medium"
-                style={{ writingMode: "vertical-rl" }}
-              >
-                产出文件
-              </span>
-            </button>
-          )}
+      {/* 宽屏按需内联产出面板（默认收起，不占右侧边条） */}
+      {isWide && inspectorOpen && (
+        <div className="flex h-full w-72 shrink-0 flex-col border-l border-edge bg-canvas">
+          <ArtifactsPanel
+            rootRelPath={dockRoot}
+            refreshKey={dockRefreshKey}
+            onCollapse={toggleInspector}
+          />
         </div>
       )}
 
-      {/* 窄屏检查器抽屉：<1280px 滑出，内容复用同一 ArtifactsPanel */}
+      {/* 窄屏检查器抽屉 */}
       {!isWide && inspectorDrawerOpen && (
         <div
           data-testid="inspector-drawer"
@@ -524,37 +829,34 @@ export function ChatView({ active = true }: { active?: boolean }) {
           onSwitched={(next) => {
             setWsInfo(next);
             setWsOpen(false);
-            // §6.4 空会话治理：会话目录属于工作区，切走后旧 sessionId 失效——
-            // 若残留，下一条消息带旧 id 连入会触发服务端「幂等重建」，在新
-            // 工作区造出无标题空目录。复位为全新会话（与删除活跃会话同语义）。
+            setPreviewPaths(null);
+            if (splitOpen) toggleSplit();
+            pickPeer("");
+            useTaskStore.getState().reset();
             newSession();
-            setLegacyToast(`已切换到「${next.name}」`);
+            navigate("/chat");
+            toast.success(`已切换到「${next.name}」`);
             refreshSessions().catch(() => {});
+            void useTaskStore.getState().refreshRuns().catch(() => {});
+            void useTaskStore.getState().refreshDurableTasks().catch(() => {});
           }}
         />
       )}
 
+      <IdeaExecuteModal
+        open={executeOpen}
+        sessionId={chat.sessionId}
+        focusText={briefFocusText}
+        draftMessages={draftMessages}
+        pendingAttachments={pendingAttachments}
+        taskBusy={liveTask.phase === "running"}
+        onClose={() => setExecuteOpen(false)}
+        onLaunch={handleLaunchExecution}
+      />
+
       {previewPaths && previewPaths.length > 0 && (
         <FilePreviewModal paths={previewPaths} onClose={() => setPreviewPaths(null)} />
       )}
-
-      {/* 轻提示（旧式底部居中，仅承载发送失败等遗留文案，待全局化后移除） */}
-      <AnimatePresence>
-        {legacyToast && (
-          <motion.div
-            key="toast"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            onAnimationComplete={() => {
-              if (legacyToast) setTimeout(() => setLegacyToast(""), 2400);
-            }}
-            className="fixed bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-xl bg-ink px-4 py-2 text-[12.5px] text-canvas shadow-card dark:text-ink"
-          >
-            {legacyToast}
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

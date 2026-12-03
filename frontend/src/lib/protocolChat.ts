@@ -6,6 +6,7 @@
  * 流模型：items 是有序聊天流（用户气泡 / 助手文本气泡 / 工具卡占位），
  * 卡片实体存于 cards 映射、按 ref 引用——工具卡的多次推送合并在同一位置。
  */
+import { reduceDynamicWorkflow } from "./dynamicWorkflow";
 import type {
   AttachmentRef,
   ChatItem,
@@ -31,6 +32,7 @@ export function emptyChat(): ChatState {
     cards: {},
     approval: null,
     plan: null,
+    memoryCandidates: [],
     budget: null,
     phase: "idle",
     error: null,
@@ -189,6 +191,35 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       return c;
     }
 
+    case "workflow_event": {
+      const ev = msg.event;
+      if (!ev || typeof ev !== "object") return prev;
+      const c = clone(prev);
+      let targetId = typeof msg.id === "string" && c.cards[msg.id] ? msg.id : "";
+      if (!targetId) {
+        // Prefer active running run_workflow card, fallback to latest run_workflow card.
+        for (let i = c.items.length - 1; i >= 0; i -= 1) {
+          const item = c.items[i];
+          if (item.kind !== "tool") continue;
+          const card = c.cards[item.ref];
+          if (card?.tool === "run_workflow" && card.status === "running") {
+            targetId = card.id;
+            break;
+          }
+          if (!targetId && card?.tool === "run_workflow") {
+            targetId = card.id;
+          }
+        }
+      }
+      if (!targetId || !c.cards[targetId]) return prev;
+      const prevCard = c.cards[targetId];
+      c.cards[targetId] = {
+        ...prevCard,
+        workflow: reduceDynamicWorkflow(prevCard.workflow, ev),
+      };
+      return c;
+    }
+
     case "usage": {
       if (!msg.budget) return prev;
       const c = clone(prev);
@@ -211,13 +242,13 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
 
     case "command": {
       // 方案 4：slash 命令回执（不占回合、不落史）。raw=用户原文渲染成
-      // 普通用户气泡，message=服务端确认文案渲染成助手文本；chatStore 在
-      // 发送命令时不做乐观上屏，两端在这里汇合。
+      // 普通用户气泡（标记 command:true 防错位历史索引），message=服务端确认文案；
+      // chatStore 在发送命令时不做乐观上屏，两端在这里汇合。
       const raw = typeof msg.raw === "string" ? msg.raw : "";
       const message = typeof msg.message === "string" ? msg.message : "";
       if (!raw && !message) return prev;
       const c = clone(prev);
-      if (raw) c.items.push({ kind: "user", text: raw, t: Date.now() });
+      if (raw) c.items.push({ kind: "user", text: raw, t: Date.now(), command: true });
       if (message) c.items.push({ kind: "text", text: message, t: Date.now() });
       return c;
     }
@@ -236,6 +267,22 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       return c;
     }
 
+    case "memory_candidates": {
+      if (!Array.isArray(msg.candidates)) return prev;
+      const c = clone(prev);
+      const known = new Set(c.memoryCandidates.map((item) => item.id));
+      c.memoryCandidates = c.memoryCandidates.concat(
+        msg.candidates.filter((item: any) => item?.id && item?.text && !known.has(item.id)),
+      );
+      return c;
+    }
+
+    case "memory_candidate_resolved": {
+      const c = clone(prev);
+      c.memoryCandidates = c.memoryCandidates.filter((item) => item.id !== msg.id);
+      return c;
+    }
+
     case "result": {
       const c = clone(prev);
       // 后端口径：result 是唯一收尾帧。stop_reason=error 时终态就是出错——
@@ -246,17 +293,24 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       c.finishedAt = Date.now();
       c.stopReason = msg.stop_reason || c.stopReason;
       if (typeof msg.turns === "number") c.turns = msg.turns;
-      // cancelled/error 的流式文本是残缺回答：标记末条文本气泡（与
-      // history.json 落盘的 partial 标记同口径），视图据此提示续问。
+      // 5 类非正常中止的流式文本是残缺回答：标记末条正文气泡（跳过 thought/plan
+      // 渠道，与 history.json 落盘的 partial 标记同口径），视图据此提示续问。
       const stop = String(msg.stop_reason || "");
-      if (stop === "cancelled" || stop === "error") {
+      if (
+        stop === "cancelled" ||
+        stop === "error" ||
+        stop === "max_turns" ||
+        stop === "budget_exceeded" ||
+        stop === "loop_detected"
+      ) {
         for (let i = c.items.length - 1; i >= 0; i--) {
           const it = c.items[i]!;
           if (it.kind === "text") {
+            if (it.channel === "thought" || it.channel === "plan") continue;
             c.items[i] = { ...it, partial: true };
             break;
           }
-          if (it.kind === "user") break; // 本回合没有文本气泡，无需标记
+          if (it.kind === "user") break; // 本回合没有正文气泡，无需标记
         }
       }
       c.approval = null;
@@ -278,15 +332,18 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
 
     case "error": {
       // error 是伴随通知、不是终态帧：失败回合后端紧跟着还会发
-      // result{stop_reason:"error"}（唯一收尾帧），请求级拒绝（steer 为空/
-      // 超长等）则根本没有 result。这里只记录消息与清理审批，相位留给
-      // 真正的收尾帧决定——否则先到的 error 把 phase 打成 error、随后
-      // 的 result 又改写成 done，重放同一帧序同样复现。
+      // result{stop_reason:"error"}（唯一收尾帧），但回合前校验拒绝
+      // （空消息/附件异常/空 /plan 等）服务端带 reset_phase:true 且无后续
+      // result，必须恢复 phase 以免卡死在 running。
       const c = clone(prev);
       c.error = msg.message || "未知错误";
       // R17：可选 traceback 字段（L2 调试档展示堆栈；旧服务端无此字段归 null）
       c.errorTrace = typeof msg.traceback === "string" ? msg.traceback : null;
       c.approval = null;
+      if (msg.reset_phase && prev.phase === "running") {
+        c.phase = "error";
+        c.finishedAt = Date.now();
+      }
       return c;
     }
 

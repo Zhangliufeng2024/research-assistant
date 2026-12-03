@@ -27,7 +27,7 @@ def push_platform_approval(
     handle.approval_request_id = request.request_id
     metadata = task_metadata or {}
     store.create_agent_approval(
-        project_id=project_id, task_id=metadata.get("task_id"),
+        project_id=project_id, task_id=handle.task_id,
         thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
         agent_id=request.agent_id, role=request.agent_role,
         tool_name=request.tool_name, arguments=request.arguments,

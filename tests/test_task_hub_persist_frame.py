@@ -175,3 +175,48 @@ class TestPublishIntegration:
         message = asyncio.run(main())
         assert message["seq"] == 1
         assert len(store.read_events(task_id)) == 1
+
+
+class TestStageRerunSteps:
+    def test_reset_steps_from_resets_downstream_only(self, env):
+        store, project, _hub = env
+        task_id = "t" + "1" * 11
+        store.create_task(task_id=task_id, project_id=project["id"], query="q", mode="pipeline")
+        store.create_steps(task_id, list(task_hub_module.PAPER_WORKFLOW))
+        for sid in ("plan", "research", "figures", "assemble", "finalize"):
+            store.update_step(task_id, sid, status="done")
+        store.update_step(task_id, "gates", status="failed", error="gate fail")
+
+        reset_ids = task_hub_module.reset_steps_from(store, task_id, "assemble")
+        assert reset_ids == ["assemble", "gates", "finalize"]
+        statuses = {s["id"]: s["status"] for s in store.list_steps(task_id)}
+        assert statuses == {
+            "plan": "done",
+            "research": "done",
+            "figures": "done",
+            "assemble": "pending",
+            "gates": "pending",
+            "finalize": "pending",
+        }
+        gates_step = next(s for s in store.list_steps(task_id) if s["id"] == "gates")
+        assert gates_step["error"] == ""
+
+    def test_advance_steps_reopens_done_and_failed_on_intermediate_rerun(self, env):
+        store, project, hub = env
+        task_id = "t" + "2" * 11
+        store.create_task(task_id=task_id, project_id=project["id"], query="q", mode="pipeline")
+        store.create_steps(task_id, list(task_hub_module.PAPER_WORKFLOW))
+        for sid in ("plan", "research", "figures", "assemble", "finalize"):
+            store.update_step(task_id, sid, status="done")
+        store.update_step(task_id, "gates", status="failed", error="gate fail")
+
+        hub._persist_frame(task_id, {"type": "progress", "stage": "writing"})
+        statuses = {s["id"]: s["status"] for s in store.list_steps(task_id)}
+        assert statuses == {
+            "plan": "done",
+            "research": "done",
+            "figures": "done",
+            "assemble": "running",
+            "gates": "pending",
+            "finalize": "pending",
+        }

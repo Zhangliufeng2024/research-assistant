@@ -5,7 +5,7 @@
  * - 非聚合页：原样透传（fragment，不产生额外 DOM，view 高度语义与旧版
  *   完全一致）；
  * - 聚合页：包一层「h-full 纵向 flex」，tab 条在上、视图区占满剩余高度，
- *   使 TasksView / ThreadsView 等 h-full 工作区视图不会因多出一条 tab 而
+ *   使 TasksView 等 h-full 工作区视图不会因多出一条 tab 而
  *   溢出滚动；流式布局页（运行队列等 mx-auto 页）照常由 main 滚动，
  *   tab 条 sticky 钉在顶栏下方始终可见。
  */

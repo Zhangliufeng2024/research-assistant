@@ -23,15 +23,15 @@ def build_memory_extensions(
     """
     mem = store if store is not None else build_memory_store(workspace)
 
-    def save_memory(text: str, tag: str = "fact") -> str:
+    def save_memory(text: str, tag: str = "fact", scope: str = "workspace") -> str:
         """(内部) 保存一条跨会话记忆。"""
         try:
-            entry = mem.add(text, tag=tag)
+            entry = mem.add(text, tag=tag, scope=scope)
         except ValueError as exc:
             return f"Error: {exc}"
         return (
             f"已保存记忆 {entry['id']}：{entry['text']}"
-            f"（当前共 {len(mem.all_entries())} 条，新会话自动可见）"
+            f"（范围：{entry.get('scope', 'workspace')}；当前共 {len(mem.all_entries())} 条）"
         )
 
     def recall_memory(query: str = "", limit: int = 8) -> str:
@@ -66,6 +66,8 @@ def build_memory_extensions(
                     "text": {"type": "string", "description": "The fact to remember"},
                     "tag": {"type": "string", "enum": ["fact", "preference", "decision", "todo"],
                             "description": "Memory category"},
+                    "scope": {"type": "string", "enum": ["workspace", "user"],
+                              "description": "workspace=当前工作区；user=跨工作区用户记忆"},
                 },
                 "required": ["text"],
             },

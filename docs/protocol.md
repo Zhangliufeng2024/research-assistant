@@ -153,6 +153,9 @@ ws 服务端                                浏览器
 
 - 启动：`{"action":"start", "query", "multi_agent?", "workflow_id?", "max_cost_usd?", "max_wall_seconds?", "resume_run?"}`
 - 观察：`{"action":"observe", "task_id", "after": <seq>}` —— 重连后从 `after` 起回放错过的持久化事件（`GET /api/tasks/{id}/events?after=N` 亦可拉取）。
+- 前端任务通道在运行中断线后自动指数退避重连（最多 6 次），每次以当前
+  `task_id + lastSeq` 重新发送 `observe`；自动重连放弃后保留手动重连入口，
+  不把后台任务误判为终止。
 - 精确续跑：`{"action":"resume_task", "task_id"}` —— 复用 durable task 记录的产物根目录和工作流检查点。
 
 事件帧带单调递增 `seq`；`done` 帧含 `task_id/status`。停止必须显式调用
@@ -391,6 +394,8 @@ messages PATCH）在回合运行中一律 409——附件上传不受此限。
 | `tool_card` | `id`, `tool`, `arguments`, `status: running\|done\|error`, `result_preview`(≤400字), `files:[{path}]`, `seq` | 同 `id` 多次推送按卡合并；`files` 从 write_file/edit_file 的 `file_path` 与 bash/run_python 结果文本的扩展名启发式提取（去重保序，≤8 条） |
 | `usage` | `budget`: BudgetGuard.snapshot(), `seq` | 运行期约每 1s 一帧，结束至少一帧（复用 B5 usage_ticks） |
 | `approval_request` | `id`, `tool`, `summary`, `agent_id`, `role`, `seq` | PRE_TOOL_USE ask 升级时推送；`id` 为本次问询唯一标识（回执按 id 去重）；`agent_id`/`role` 为多 agent 场景标识（单 agent 空串） |
+| `memory_candidates` | `candidates:[{id,text,tag}]`, `seq` | 回合成功结束后用保守规则提取的待确认记忆候选；此帧本身不写记忆，前端必须让用户确认 |
+| `memory_candidate_resolved` | `id`, `saved`, `memory_id?`, `scope?` | `memory_decision` 的即时回执；前端按 id 移除候选 |
 | `result` | `stop_reason`, `turns`, `seq` | 一轮结束。stop_reason 枚举同 AgentResult（completed/cancelled/budget_exceeded/max_turns/max_continuations）；回合异常收场时为合成的 `"error"`。stop_reason=cancelled/error 时流式文本是残缺回答（与落盘 partial 标记同口径） |
 | `error` | `message`[, `seq`][, `traceback`] | 校验失败/配置错误（如缺 API key）为连接级即时帧、无 seq；回合失败的错误帧经发射路径带 seq，网络类错误自动附排查指引文案。**R17 起回合失败帧附可选 `traceback`（截尾 4000 字符）**：L0 只展示 message，堆栈供「调试」档（L2）渲染 |
 | `replay_begin` | `last_seq`, `status` | attach 应答头（无 seq）：缓冲内最新 seq 与目标回合当前状态（running\|complete\|failed\|cancelled） |
@@ -407,6 +412,7 @@ messages PATCH）在回合运行中一律 409——附件上传不受此限。
 | `steer` | `message`(≤2000) | 运行中注入 steer_queue（内核下一轮首并入 user 消息）。**R16 起空闲期显式报错「当前没有运行中的回合」**——不再静默入队待下轮（幽灵注入不可见）；空/超长同样报 error |
 | `stop` | — | 置位活动回合 cancel_event 协作停止本轮（结果帧 stop_reason=cancelled，已流出文本带 partial 落盘）；无活动回合为无害 no-op |
 | `attach` | `after`(<最后收到的 seq>) | R16 重连续传入口：服务端回 `replay_begin` → 补发 `seq > after` 的缓冲帧 → `replay_end`；无可回放回合回 `replay_empty`。attach 同时接管观察并撤销孤儿看门狗（§10.4）。**attach 之后同一回合新产生的帧经直播路由继续到达本连接**（发射按 sid 现查当前活跃连接的信箱，不绑死发起回合的 socket）——回放补历史、直播续尾流，两者衔接处由服务端同步段保证不重不漏。冷打开（REST 恢复历史后首次建连）不 attach：REST 历史已含完整旧轮次，整轮回放反而造成重复条目；但「自动重连放弃后用户直接再问」触发的全新连接**必须**带 `after=lastSeq`（lastSeq>0 时）——上一回合离线期的尾流只能由此补齐 |
+| `memory_decision` | `id`, `approved`, `scope:workspace\|user` | 确认或忽略自动记忆候选；只有 approved=true 才落盘，user 范围跨工作区共享 |
 
 未知 action/type 均容忍（error 帧 / 忽略），符合 §9 承诺。
 
@@ -509,7 +515,17 @@ pipeline `_run_stage_agent`（覆盖全部阶段与 resume 重放）、chat `_ch
   run_python），非目录 → 目录不存在文案；均 exit 2。桌面壳 main() 自动置
   `RA_ALLOW_SHELL_OPEN=1`（§8）。
 
-### 11.4 已知缺口
+### 11.4 ExecProvider 隔离
+
+- `ToolRegistry` 默认用 `RestrictedProcessExecProvider`：Windows 把子进程放入
+  kill-on-close Job Object 并限制 CPU 时间、内存与进程数；POSIX 使用独立进程组
+  与 rlimit（CPU、地址空间、文件大小、进程数、core dump）。
+- `RA_EXEC_PROVIDER=docker` 使用一次性容器：`--network none`、read-only root、
+  `cap-drop ALL`、`no-new-privileges`，仅把工作区 bind mount 为可写；镜像由
+  `RA_EXEC_DOCKER_IMAGE` 配置。`local` 仅作为显式兼容回退。
+- 冻结桌面包的 `run_python` 仍是进程内执行器；需要硬边界时必须选择 Docker。
+
+### 11.5 已知缺口
 
 - `verify_citations` 处理器以相对路径写 output_file 时不经过 write_anchor（独立处理器路径，
   未走 registry 注入）——调用方需传绝对路径。

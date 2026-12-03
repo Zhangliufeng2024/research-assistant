@@ -9,6 +9,8 @@ interface PywebviewApi {
   select_folder(title?: string): Promise<string>;
   /** 连通性探测：返回 "ok"。 */
   ping(): Promise<string>;
+  /** 桌面系统通知；非桌面环境由前端回退 Web Notifications API。 */
+  notify(title: string, message: string, kind?: string): Promise<boolean>;
 }
 
 interface Window {

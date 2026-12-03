@@ -4,20 +4,20 @@ Unified image generation script — single entry point for all image providers.
 
 Auto-detects provider from IMAGE_API_KEY format and model name:
   - Starts with "nvapi-" → NVIDIA NIM endpoint
-  - Model starts with "agnes-image" → Agnes Images API (/images/generations)
+  - Model starts with "gpt-image"/"dall-e" → OpenAI Images API (/images/generations)
   - Otherwise → OpenAI-compatible chat/completions endpoint
 
 Supports both image generation and editing (with input image).
 
 Usage:
     python generate_image.py "A scientific diagram of a neural network" -o output.png
-    python generate_image.py "Flowchart" -o flow.png --model agnes-2.0-flash
+    python generate_image.py "Flowchart" -o flow.png --model gpt-image-1
     python generate_image.py "Add a hat" -o edited.png --input original.png
 
 Environment variables (all IMAGE_* — fully decoupled from writing model):
     IMAGE_API_KEY        API key (required) — auto-detects NVIDIA vs OpenAI
     IMAGE_BASE_URL       Base URL for image API endpoint
-    IMAGE_MODEL          Model name (default: agnes-image-2.0-flash)
+    IMAGE_MODEL          Model name (default: gpt-image-1)
 """
 
 import argparse
@@ -40,8 +40,8 @@ if sys.platform == "win32":
 
 # ── Constants ────────────────────────────────────────────────────────────────
 NVIDIA_NIM_BASE_URL = "https://ai.api.nvidia.com/v1/genai"
-DEFAULT_OPENAI_BASE_URL = "https://apihub.agnes-ai.com/v1"
-DEFAULT_IMAGE_MODEL = "agnes-image-2.0-flash"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_IMAGE_MODEL = "gpt-image-1"
 REQUEST_TIMEOUT = 120
 MAX_RETRIES = 3
 DEFAULT_IMAGE_REQUEST_INTERVAL = 4.0
@@ -99,30 +99,15 @@ NVIDIA_DEFAULT_MODEL = "black-forest-labs/flux.1-dev"
 
 
 # ── Env Loading ──────────────────────────────────────────────────────────────
+_SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+from skill_runtime import load_skill_env as _shared_load_skill_env  # noqa: E402
+
+
 def _load_env():
-    """Walk up directories to find and load .env file."""
-    current = Path(__file__).resolve().parent
-    for _ in range(8):
-        env_path = current / ".env"
-        if env_path.exists():
-            try:
-                from dotenv import load_dotenv
-                load_dotenv(env_path, override=False)
-                return
-            except ImportError:
-                with open(env_path, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        line = line.strip()
-                        if line and not line.startswith('#') and '=' in line:
-                            key, val = line.split('=', 1)
-                            key = key.strip()
-                            val = val.strip().strip('"').strip("'")
-                            if key and key not in os.environ:
-                                os.environ[key] = val
-                return
-        if current == current.parent:
-            break
-        current = current.parent
+    """Load workspace/script .env and global ResearchAssistant .env."""
+    _shared_load_skill_env(__file__)
 
 
 _load_env()
@@ -176,7 +161,7 @@ def _is_nvidia_key(key: str) -> bool:
 
 def _is_images_api_model(model: str) -> bool:
     """Detect models that use the /images/generations endpoint (DALL-E-style API)."""
-    return model.startswith("agnes-image")
+    return model.startswith(("gpt-image", "dall-e"))
 
 
 def get_image_config() -> tuple:
@@ -189,7 +174,7 @@ def get_image_config() -> tuple:
             "  IMAGE_API_KEY=your-api-key\n\n"
             "Provider auto-detection:\n"
             '  - Key starts with "nvapi-" → NVIDIA NIM\n'
-            '  - Model starts with "agnes-image" → Agnes Images API\n'
+            '  - Model starts with "gpt-image" or "dall-e" → OpenAI Images API\n'
             "  - Otherwise → OpenAI-compatible chat/completions endpoint\n"
         )
 
@@ -312,7 +297,7 @@ def _generate_nvidia(
     return base64.b64decode(image_b64)
 
 
-# ── Backend: Agnes Images API (/images/generations) ──────────────────────────
+# ── Backend: OpenAI Images API (/images/generations) ─────────────────────────
 def _generate_images_api(
     prompt: str,
     model: str,
@@ -341,7 +326,7 @@ def _generate_images_api(
         "model": model,
         "prompt": full_prompt,
         "size": size,
-        # Agnes images API contract (2026-08): return_base64=true makes the
+        # Images API contract: return_base64=true makes the
         # endpoint fill data[0].b64_json; replaces the legacy OpenAI-style
         # response_format field, which this endpoint does not honor.
         "return_base64": True,
@@ -450,7 +435,7 @@ def _extract_image_from_chat_response(response: Dict[str, Any]) -> Optional[byte
 
         message = choices[0].get("message", {})
 
-        # Primary: 'images' field (Nano Banana Pro, agnes, etc.)
+        # Primary: 'images' field (provider-specific variants)
         images = message.get("images", [])
         if images and len(images) > 0:
             first_image = images[0]
@@ -590,7 +575,7 @@ Generate a high-quality image that follows the visual style guidelines above."""
         raise RuntimeError(
             "[ERROR] No image data in response. "
             "The model may not support image generation. "
-            "Try a different model (e.g., agnes-2.0-flash, google/gemini-3-pro-image-preview)."
+            "Try a different image model (e.g., gpt-image-1)."
         )
 
     return image_data
@@ -616,7 +601,7 @@ def generate_image(
 
     Provider detection:
       - IMAGE_API_KEY starts with "nvapi-" → NVIDIA NIM endpoint
-      - Model starts with "agnes-image" → Agnes /images/generations endpoint
+      - Model starts with "gpt-image"/"dall-e" → OpenAI /images/generations endpoint
       - Otherwise → OpenAI-compatible chat/completions endpoint
 
     Args:
@@ -659,7 +644,7 @@ def generate_image(
             scientific_mode=scientific_mode,
         )
     elif _is_images_api_model(model):
-        # Agnes /images/generations path
+        # Images API path
         url = base_url or DEFAULT_OPENAI_BASE_URL
         image_data = _generate_images_api(
             prompt=prompt, model=model, api_key=api_key,
@@ -688,7 +673,7 @@ def generate_image(
     return {
         "model": model,
         "output_path": output_path,
-        "provider": "nvidia" if _is_nvidia_key(api_key) else ("agnes-images" if _is_images_api_model(model) else "openai-compat"),
+        "provider": "nvidia" if _is_nvidia_key(api_key) else ("openai-images" if _is_images_api_model(model) else "openai-compat"),
         "size_bytes": len(image_data),
     }
 
@@ -701,7 +686,7 @@ def main():
         epilog=f"""
 Examples:
   python generate_image.py "Neural network architecture" -o nn.png
-  python generate_image.py "Flowchart" -o flow.png --model agnes-image-2.0-flash
+  python generate_image.py "Flowchart" -o flow.png --model gpt-image-1
   python generate_image.py "Add a hat" -o edited.png --input original.png
   python generate_image.py "Circuit" -o circuit.png --no-scientific
 
@@ -712,7 +697,7 @@ Environment variables (all IMAGE_* — fully decoupled from writing model):
 
 Provider auto-detection:
   - API key starts with "nvapi-"    → NVIDIA NIM
-  - Model starts with "agnes-image" → Agnes Images API (/images/generations)
+  - Model starts with "gpt-image"/"dall-e" → OpenAI Images API (/images/generations)
   - Otherwise                       → OpenAI-compatible chat/completions
         """,
     )

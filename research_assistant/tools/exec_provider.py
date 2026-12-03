@@ -9,7 +9,10 @@ providers are the documented extension point.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import uuid
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 # ---------------------------------------------------------------------------
@@ -93,3 +96,109 @@ class LocalExecProvider:
             code=code, timeout=timeout, cwd=cwd,
             workspace_root=workspace_root,
         )
+
+
+class RestrictedProcessExecProvider(LocalExecProvider):
+    """Local subprocesses with OS resource limits and isolated process groups."""
+
+    async def run_bash(self, command: str, timeout: int, cwd: str) -> str:
+        from .bash import run_bash
+
+        return await run_bash(command=command, timeout=timeout, cwd=cwd, restricted=True)
+
+    async def run_python(
+        self, code: str, timeout: int, cwd: str,
+        workspace_root: str | None = None,
+    ) -> str:
+        from .python_exec import run_python
+
+        return await run_python(
+            code=code, timeout=timeout, cwd=cwd,
+            workspace_root=workspace_root, restricted=True,
+        )
+
+
+class DockerExecProvider:
+    """Hard isolation using an ephemeral, network-disabled Docker container."""
+
+    def __init__(self, workspace_root: str | Path, image: str | None = None) -> None:
+        self.workspace_root = Path(workspace_root).resolve()
+        self.image: str = image or os.getenv("RA_EXEC_DOCKER_IMAGE", "python:3.12-slim") or "python:3.12-slim"
+
+    def _container_cwd(self, cwd: str) -> str:
+        try:
+            relative = Path(cwd).resolve().relative_to(self.workspace_root)
+        except ValueError as exc:
+            raise ValueError("container cwd escapes workspace") from exc
+        suffix = relative.as_posix()
+        return "/workspace" + (f"/{suffix}" if suffix != "." else "")
+
+    async def _cleanup_container(self, container_name: str) -> None:
+        """Best-effort removal of a timed-out or cancelled container."""
+        from .bash import _run_process
+
+        try:
+            await _run_process(
+                ["docker", "rm", "-f", container_name],
+                cwd=str(self.workspace_root),
+                timeout=5,
+            )
+        except BaseException:
+            pass
+
+    async def _run(self, argv: list[str], *, timeout: int, cwd: str) -> str:
+        from .bash import _run_process, decode_process_output
+
+        container_name = f"ra-exec-{uuid.uuid4().hex[:12]}"
+        args: list[str] = [
+            "docker", "run", "--rm", "--name", container_name,
+            "--network", "none", "--read-only",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", os.getenv("RA_EXEC_MEMORY", "1g"),
+            "--pids-limit", os.getenv("RA_EXEC_PIDS", "128"),
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
+            "-v", f"{self.workspace_root}:/workspace:rw",
+            "-w", self._container_cwd(cwd), self.image, *argv,
+        ]
+        try:
+            returncode, stdout, stderr = await _run_process(
+                args, cwd=str(self.workspace_root), timeout=timeout,
+            )
+        except FileNotFoundError:
+            return "Error: Docker executable not found; install Docker or set RA_EXEC_PROVIDER=restricted"
+        except asyncio.CancelledError:
+            await self._cleanup_container(container_name)
+            raise
+        except asyncio.TimeoutError:
+            await self._cleanup_container(container_name)
+            return f"Error: Docker execution timed out after {timeout} seconds"
+        output = "\n".join(
+            part for part in (decode_process_output(stdout), decode_process_output(stderr)) if part
+        ).strip()
+        return (f"Exit code: {returncode}\n{output}" if returncode else output) or "(no output)"
+
+    async def run_bash(self, command: str, timeout: int, cwd: str) -> str:
+        return await self._run(["/bin/sh", "-lc", command], timeout=timeout, cwd=cwd)
+
+    async def run_python(
+        self, code: str, timeout: int, cwd: str,
+        workspace_root: str | None = None,
+    ) -> str:
+        temp = Path(cwd) / f"_ra_exec_{uuid.uuid4().hex[:8]}.py"
+        temp.write_text(code, encoding="utf-8")
+        try:
+            return await self._run(["python", temp.name], timeout=timeout, cwd=cwd)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def build_exec_provider(workspace_root: str | Path) -> ExecProvider:
+    """Resolve RA_EXEC_PROVIDER=restricted|docker|local (restricted by default)."""
+    mode = os.getenv("RA_EXEC_PROVIDER", "restricted").strip().lower()
+    if mode in {"docker", "container"}:
+        return DockerExecProvider(workspace_root)
+    if mode == "local":
+        return LocalExecProvider()
+    if mode not in {"restricted", "sandbox", ""}:
+        raise ValueError(f"unknown RA_EXEC_PROVIDER: {mode}")
+    return RestrictedProcessExecProvider()

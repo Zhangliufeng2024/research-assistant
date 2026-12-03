@@ -34,12 +34,15 @@ interface PrefsState {
   hydrate(): Promise<void>;
 }
 
+let writeGen = 0;
+
 export const usePrefsStore = create<PrefsState>()((set, get) => ({
   verbosity: readLocal(),
   hydrated: false,
 
   setVerbosity: (v) => {
-    set({ verbosity: v });
+    writeGen += 1;
+    set({ verbosity: v, hydrated: true });
     try {
       globalThis.localStorage?.setItem(LOCAL_KEY, v);
     } catch {
@@ -50,10 +53,12 @@ export const usePrefsStore = create<PrefsState>()((set, get) => ({
 
   hydrate: async () => {
     if (get().hydrated) return;
+    const gen = writeGen;
     try {
       const res = await api.get<{ value: string | null }>(
         `/api/settings/${SERVER_KEY}`,
       );
+      if (gen !== writeGen) return;
       if (res.value && VALID.includes(res.value as Verbosity)) {
         const v = res.value as Verbosity;
         set({ verbosity: v, hydrated: true });
@@ -66,6 +71,7 @@ export const usePrefsStore = create<PrefsState>()((set, get) => ({
       }
     } catch {
       /* 离线/旧服务端：保持本地档 */
+      if (gen !== writeGen) return;
     }
     set({ hydrated: true });
   },

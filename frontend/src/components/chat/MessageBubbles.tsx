@@ -23,6 +23,7 @@ import { ToolCardView } from "@/components/chat/ToolCardView";
 import {
   IconCopy,
   IconEditPencil,
+  IconExecuteBolt,
   IconRegenerate,
   MessageActionBar,
 } from "@/components/chat/MessageActions";
@@ -118,7 +119,7 @@ export const UserBubble = memo(function UserBubble({
                 submitEdit();
               }
             }}
-            className="max-h-44 w-full resize-none bg-transparent px-2 py-1 text-[14.5px] leading-6 outline-none"
+            className="max-h-44 w-full resize-none bg-transparent px-2 py-1 text-[15px] leading-6 outline-none"
           />
           <div className="flex items-center gap-2 pt-1">
             <span className="mr-auto text-[11px] text-ink-3">
@@ -135,7 +136,7 @@ export const UserBubble = memo(function UserBubble({
               type="button"
               onClick={submitEdit}
               disabled={!draft.trim()}
-              className="rounded-lg bg-accent px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-40"
+              className="rounded-lg bg-accent-solid px-2.5 py-1 text-[12px] font-medium text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-40"
             >
               发送
             </button>
@@ -147,8 +148,8 @@ export const UserBubble = memo(function UserBubble({
 
   return (
     <motion.div {...ENTER_MOTION} className="group relative flex justify-end">
-      <div className="relative max-w-[85%] rounded-2xl rounded-br-md bg-accent-tint px-4 py-2.5">
-        <div className="whitespace-pre-wrap break-words text-[14.5px] leading-6">
+      <div className="relative max-w-[min(85%,calc(100%-4.5rem))] rounded-2xl rounded-br-md bg-accent-tint px-4 py-2.5">
+        <div className="whitespace-pre-wrap break-words text-[15px] leading-6">
           {text}
         </div>
         {attachments && attachments.length > 0 && (
@@ -171,30 +172,30 @@ export const UserBubble = memo(function UserBubble({
           </div>
         )}
         {steer && (
-          <div className="mt-1 text-right text-[10.5px] text-accent-hover dark:text-accent">
+          <div className="mt-1 text-right text-[11px] text-accent-hover dark:text-accent">
             已作为引导注入
           </div>
         )}
+        {opsEnabled && (
+          <MessageActionBar
+            placement="left-center"
+            actions={[
+              {
+                key: "copy",
+                title: "复制",
+                icon: <IconCopy />,
+                onClick: () => onCopyMessage(text),
+              },
+              {
+                key: "edit",
+                title: "编辑重发",
+                icon: <IconEditPencil />,
+                onClick: startEdit,
+              },
+            ]}
+          />
+        )}
       </div>
-      {opsEnabled && (
-        <MessageActionBar
-          placement="left-center"
-          actions={[
-            {
-              key: "copy",
-              title: "复制",
-              icon: <IconCopy />,
-              onClick: () => onCopyMessage(text),
-            },
-            {
-              key: "edit",
-              title: "编辑重发",
-              icon: <IconEditPencil />,
-              onClick: startEdit,
-            },
-          ]}
-        />
-      )}
     </motion.div>
   );
 });
@@ -211,13 +212,40 @@ export const AssistantBubble = memo(function AssistantBubble({
   opsEnabled,
   onCopyMessage,
   onRegenerate,
+  onLaunchIdea,
 }: BubbleOps & {
   text: string;
   showCursor: boolean;
   /** 残缺回答（R16）：回合被打断/失败时服务端落盘的标记，提示可续问 */
   partial?: boolean;
   onRegenerate: (idx: number) => void;
+  /** 基于这条回答一键启动落地执行（仅传入时渲染按钮）。 */
+  onLaunchIdea?: (text: string) => void;
 }) {
+  const actions = [
+    ...(onLaunchIdea
+      ? [
+          {
+            key: "launch",
+            title: "按此思路落地",
+            icon: <IconExecuteBolt />,
+            onClick: () => onLaunchIdea(text),
+          },
+        ]
+      : []),
+    {
+      key: "copy",
+      title: "复制",
+      icon: <IconCopy />,
+      onClick: () => onCopyMessage(text),
+    },
+    {
+      key: "regen",
+      title: "重新生成",
+      icon: <IconRegenerate />,
+      onClick: () => onRegenerate(idx),
+    },
+  ];
   return (
     <motion.div {...ENTER_MOTION} className="group relative flex gap-3">
       <LogoMark className="mt-0.5 h-7 w-7 shrink-0 rounded-lg shadow-sm" />
@@ -233,23 +261,7 @@ export const AssistantBubble = memo(function AssistantBubble({
         )}
       </div>
       {opsEnabled && (
-        <MessageActionBar
-          placement="above-right"
-          actions={[
-            {
-              key: "copy",
-              title: "复制",
-              icon: <IconCopy />,
-              onClick: () => onCopyMessage(text),
-            },
-            {
-              key: "regen",
-              title: "重新生成",
-              icon: <IconRegenerate />,
-              onClick: () => onRegenerate(idx),
-            },
-          ]}
-        />
+        <MessageActionBar placement="above-right" actions={actions} />
       )}
     </motion.div>
   );

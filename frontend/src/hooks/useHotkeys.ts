@@ -41,7 +41,7 @@ export interface HotkeyCommand {
   allowInInput?: boolean;
   /** 命令面板隐藏（纯键位实现细节，如 Esc 的「无浮层即无操作」）。 */
   hidden?: boolean;
-  run(): void;
+  run(): boolean | void;
 }
 
 /** HashRouter 导航：直接改 hash，路由器监听 hashchange 自行同步。 */
@@ -139,7 +139,8 @@ export function buildCommands(): HotkeyCommand[] {
       key: "j",
       ctrl: true,
       run: () => {
-        go("/chat");
+        const sid = chat().chat.sessionId;
+        go(sid ? `/chat/${encodeURIComponent(sid)}` : "/chat");
         ui().bumpComposerFocus();
       },
     },
@@ -176,6 +177,20 @@ export function buildCommands(): HotkeyCommand[] {
       ctrl: true,
       run: () => go("/settings"),
     },
+    /* ---- 命令面板直达跳转（3 工作面主入口 + 二线审计视图） ---- */
+    { id: "nav.chat", title: "前往：对话工作台", key: "", run: () => go("/") },
+    { id: "nav.tasks", title: "前往：任务运行工作台", key: "", run: () => go("/runs") },
+    { id: "nav.library", title: "前往：资料与项目库", key: "", run: () => go("/library") },
+    { id: "nav.board", title: "前往：任务看板", key: "", run: () => go("/tasks/board") },
+    { id: "nav.scheduler", title: "前往：运行队列与定时触发器", key: "", run: () => go("/scheduler") },
+    { id: "nav.papers", title: "前往：成果文库与工作区文件", key: "", run: () => go("/papers") },
+    { id: "nav.sources", title: "前往：参考资料库", key: "", run: () => go("/sources") },
+    { id: "nav.artifacts", title: "前往：产物审阅", key: "", run: () => go("/artifacts") },
+    { id: "nav.research", title: "前往：研究工作台（证据矩阵）", key: "", run: () => go("/research") },
+    { id: "nav.changes", title: "前往：文件变更记录", key: "", run: () => go("/changes") },
+    { id: "nav.analysis", title: "前往：可复现分析运行", key: "", run: () => go("/analysis") },
+    { id: "nav.notifications", title: "前往：通知中心", key: "", run: () => go("/notifications") },
+    { id: "nav.overview", title: "前往：项目总览大盘", key: "", run: () => go("/overview") },
   ];
 }
 
@@ -199,7 +214,7 @@ export function matchCommand(
 ): HotkeyCommand | null {
   const key = ev.key.toLowerCase();
   for (const c of commands) {
-    if (c.key !== key) continue;
+    if (!c.key || c.key !== key) continue;
     if (!!c.ctrl !== (ev.ctrlKey || ev.metaKey)) continue;
     if (!!c.shift !== ev.shiftKey) continue;
     if (!!c.alt !== ev.altKey) continue;
@@ -228,6 +243,10 @@ export function useHotkeys(): void {
       if (!cmd) return;
       // 输入框聚焦时仅发送类与 Esc 生效（不劫持打字键）
       if (isEditableTarget(ev.target) && !cmd.allowInInput) return;
+      if (cmd.id === "overlay.close") {
+        if (cmd.run()) ev.preventDefault();
+        return;
+      }
       ev.preventDefault();
       cmd.run();
     };

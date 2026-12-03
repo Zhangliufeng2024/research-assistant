@@ -24,6 +24,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -118,15 +119,47 @@ class VerificationReport:
 # Similarity helpers
 # ---------------------------------------------------------------------------
 
+_STOPWORDS: frozenset[str] = frozenset({
+    "the", "of", "and", "for", "in", "on", "to", "a", "an",
+    "with", "by", "from", "at", "as", "is", "are",
+})
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_NON_CJK_WORD_RE = re.compile(r"[^\W\u4e00-\u9fff_]+")
+_DOI_TITLE_MISMATCH_THRESHOLD: float = 0.45
+_DOI_TITLE_VERIFIED_THRESHOLD: float = 0.65
+
+
 def _normalize(text: str) -> str:
-    text = re.sub(r"[^a-z0-9 ]", " ", text.lower())
-    return re.sub(r"\s+", " ", text).strip()
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff ]|_", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _tokenize_for_jaccard(text: str) -> set[str]:
+    norm = _normalize(text)
+    if not norm:
+        return set()
+
+    cjk_tokens: set[str] = set()
+    for run in _CJK_RUN_RE.findall(norm):
+        if len(run) == 1:
+            cjk_tokens.add(run)
+        else:
+            for i in range(len(run) - 1):
+                cjk_tokens.add(run[i : i + 2])
+
+    non_cjk_words = set(_NON_CJK_WORD_RE.findall(norm))
+    filtered_words = non_cjk_words - _STOPWORDS
+
+    tokens = cjk_tokens | filtered_words
+    if not tokens:
+        return non_cjk_words
+    return tokens
 
 
 def _jaccard(a: str, b: str) -> float:
-    """Word-level Jaccard similarity between two strings."""
-    wa = set(_normalize(a).split())
-    wb = set(_normalize(b).split())
+    """Token-level Jaccard similarity with stopword filtering and CJK bigrams."""
+    wa = _tokenize_for_jaccard(a)
+    wb = _tokenize_for_jaccard(b)
     if not wa or not wb:
         return 0.0
     return len(wa & wb) / len(wa | wb)
@@ -144,31 +177,134 @@ def _classify(confidence: float) -> str:
 # Tier 1: Crossref DOI direct lookup
 # ---------------------------------------------------------------------------
 
+def _extract_crossref_year(msg: dict) -> int:
+    for key in ("issued", "published-print", "published-online", "created"):
+        part = msg.get(key)
+        if isinstance(part, dict):
+            date_parts = part.get("date-parts")
+            if (
+                isinstance(date_parts, list)
+                and date_parts
+                and isinstance(date_parts[0], list)
+                and date_parts[0]
+            ):
+                try:
+                    return int(date_parts[0][0])
+                except (TypeError, ValueError):
+                    continue
+    return 0
+
+
+def _authors_conflict(expected_authors: str, crossref_authors: list) -> bool:
+    """Return True when both sides have authors and no surname/name overlaps."""
+    norm_expected = _normalize(expected_authors)
+    if not norm_expected or not isinstance(crossref_authors, list) or not crossref_authors:
+        return False
+    expected_tokens = set(norm_expected.split())
+    candidate_names: list[str] = []
+    for author in crossref_authors:
+        if not isinstance(author, dict):
+            continue
+        raw = str(author.get("family") or author.get("name") or "").strip()
+        norm_name = _normalize(raw)
+        if norm_name:
+            candidate_names.append(norm_name)
+    if not candidate_names:
+        return False
+    for name in candidate_names:
+        if _CJK_RUN_RE.search(name) or " " in name:
+            if name in norm_expected:
+                return False
+        elif name in expected_tokens:
+            return False
+    return True
+
+
 async def _crossref_doi(
-    doi: str, expected_title: str, client: httpx.AsyncClient
+    doi: str,
+    expected_title: str,
+    client: httpx.AsyncClient,
+    expected_authors: str = "",
+    expected_year: int = 0,
 ) -> CitationResult | None:
     """Verify a DOI via Crossref /works/{doi}."""
     if not doi:
         return None
-    url = f"https://api.crossref.org/works/{doi.strip()}"
+    encoded_doi = urllib.parse.quote(doi.strip(), safe="/")
+    url = f"https://api.crossref.org/works/{encoded_doi}"
     try:
         resp = await client.get(url, timeout=_HTTP_TIMEOUT)
         if resp.status_code == 200:
             msg = resp.json().get("message", {})
             found_title = (msg.get("title") or [""])[0]
-            sim = _jaccard(expected_title, found_title) if (expected_title and found_title) else 0.5
-            confidence = round(0.75 + sim * 0.25, 3)
+            found_year = _extract_crossref_year(msg)
+            year_conflict = bool(
+                expected_year and found_year and abs(expected_year - found_year) > 1
+            )
+            author_conflict = _authors_conflict(expected_authors, msg.get("author") or [])
+
+            discrepancies: list[str] = []
+            if year_conflict:
+                discrepancies.append(f"year mismatch: expected {expected_year}, found {found_year}")
+            if author_conflict:
+                discrepancies.append("author mismatch")
+            discrepancy_suffix = f"; {', '.join(discrepancies)}" if discrepancies else ""
+
+            if expected_title:
+                if not found_title:
+                    return CitationResult(
+                        key="", title=expected_title, doi=doi, year=expected_year,
+                        authors=expected_authors, status="uncertain", confidence=0.60,
+                        matched_title=found_title, matched_doi=doi,
+                        source="crossref_doi",
+                        note=f"DOI resolved on Crossref (no title returned){discrepancy_suffix}",
+                    )
+                sim = _jaccard(expected_title, found_title)
+                if sim < _DOI_TITLE_MISMATCH_THRESHOLD:
+                    return CitationResult(
+                        key="", title=expected_title, doi=doi, year=expected_year,
+                        authors=expected_authors, status="unverified",
+                        confidence=round(sim, 3),
+                        matched_title=found_title, matched_doi=doi,
+                        source="crossref_doi",
+                        note=f"DOI_MISMATCH: DOI resolves to '{found_title}' (sim={sim:.2f})",
+                    )
+                if sim >= _DOI_TITLE_VERIFIED_THRESHOLD and not year_conflict:
+                    confidence = round(min(1.0, 0.80 + (sim - 0.65) * (0.20 / 0.35)), 3)
+                    status = "verified"
+                else:
+                    if sim >= _DOI_TITLE_VERIFIED_THRESHOLD:
+                        confidence = round(min(0.75, 0.55 + sim * 0.20), 3)
+                    else:
+                        confidence = round(0.55 + (sim - 0.45), 3)
+                    if author_conflict and year_conflict:
+                        confidence = min(confidence, 0.60)
+                    status = "uncertain"
+                return CitationResult(
+                    key="", title=expected_title, doi=doi, year=expected_year,
+                    authors=expected_authors, status=status, confidence=confidence,
+                    matched_title=found_title, matched_doi=doi,
+                    source="crossref_doi",
+                    note=f"DOI resolved on Crossref (title similarity {sim:.2f}){discrepancy_suffix}",
+                )
+
+            if year_conflict:
+                status = "uncertain"
+                confidence = 0.60 if author_conflict else 0.65
+            else:
+                status = "verified"
+                confidence = 0.85
             return CitationResult(
-                key="", title=expected_title, doi=doi, year=0, authors="",
-                status=_classify(confidence), confidence=confidence,
+                key="", title=expected_title, doi=doi, year=expected_year,
+                authors=expected_authors, status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=doi,
                 source="crossref_doi",
-                note=f"DOI resolved on Crossref (title similarity {sim:.2f})",
+                note=f"DOI resolved on Crossref (no expected title){discrepancy_suffix}",
             )
         if resp.status_code == 404:
             return CitationResult(
-                key="", title=expected_title, doi=doi, year=0, authors="",
-                status="unverified", confidence=0.0,
+                key="", title=expected_title, doi=doi, year=expected_year,
+                authors=expected_authors, status="unverified", confidence=0.0,
                 source="crossref_doi",
                 note="DOI not found on Crossref (HTTP 404) -- likely fabricated",
             )
@@ -333,7 +469,13 @@ async def _verify_one(
     )
 
     if base.doi:
-        result = await _crossref_doi(base.doi, base.title, client)
+        result = await _crossref_doi(
+            base.doi,
+            base.title,
+            client,
+            expected_authors=base.authors,
+            expected_year=base.year,
+        )
         if result:
             result.key, result.year, result.authors = base.key, base.year, base.authors
             return result
@@ -484,7 +626,7 @@ def _format_report(report: VerificationReport) -> str:
 def _cache_key(ref) -> str:
     doi = (getattr(ref, "doi", "") or "").strip().lower()
     title = _normalize(ref.title or "")
-    return f"doi:{doi}" if doi else f"title:{title}"
+    return f"doi:{doi}|title:{title}" if doi else f"title:{title}"
 
 
 def _default_cache_path(bib_path: Path) -> Path:
@@ -547,6 +689,9 @@ async def verify_bibtex_file(
         if isinstance(cached, dict) and now - float(cached.get("cached_at", 0)) <= _CACHE_TTL_SECONDS:
             try:
                 result_data = dict(cached.get("result") or {})
+                if result_data.get("status") == "unverified":
+                    missing.append(ref)
+                    continue
                 result_data.update({
                     "key": ref.key, "title": ref.title or "",
                     "doi": getattr(ref, "doi", "") or "",
@@ -559,10 +704,15 @@ async def verify_bibtex_file(
         missing.append(ref)
 
     fresh = await _verify_batch(missing, ss_api_key, openalex_email) if missing else []
+    cache_dirty = False
     for ref, result in zip(missing, fresh, strict=False):
         results_by_key[ref.key] = result
-        cache[_cache_key(ref)] = {"cached_at": now, "result": asdict(result)}
-    if fresh:
+        # Do not persist negative (unverified) results so transient network
+        # failures or timeouts cannot poison the 30-day cache.
+        if result.status != "unverified":
+            cache[_cache_key(ref)] = {"cached_at": now, "result": asdict(result)}
+            cache_dirty = True
+    if cache_dirty:
         try:
             _save_cache(resolved_cache_path, cache)
         except OSError:

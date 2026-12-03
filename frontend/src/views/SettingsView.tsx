@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { api } from "@/lib/api";
 import type { SettingsData } from "@/lib/types";
@@ -13,14 +13,25 @@ const PRESETS = [
   { id: "anthropic", label: "Anthropic 官方", base: "", model: "claude-sonnet-5", provider: "anthropic" },
 ] as const;
 
+type SettingsTab = "models" | "budget" | "instructions" | "status";
+
+const SETTINGS_TABS: ReadonlyArray<{ key: SettingsTab; label: string }> = [
+  { key: "models", label: "模型与分级" },
+  { key: "budget", label: "预算与安全" },
+  { key: "instructions", label: "项目指令" },
+  { key: "status", label: "运行状态" },
+];
+
 type StatusInfo = Record<string, any>;
 
-/** A2 设置页扩展字段（GET /api/settings 新增返回；types.ts 保持不动避免并行冲突）。 */
 type ExtendedSettings = SettingsData & {
   parallel_api_key_masked?: string;
   image_api_key_masked?: string;
   image_base_url?: string;
   image_model?: string;
+  ra_fast_model?: string;
+  ra_writing_model?: string;
+  ra_context_window?: number | string | null;
   ra_max_cost_usd?: number | string | null;
   ra_max_tokens?: number | string | null;
   ra_max_turns?: number | string | null;
@@ -31,12 +42,14 @@ type ExtendedSettings = SettingsData & {
   ra_permission_mode?: string;
 };
 
-/** PUT /api/settings 的完整载荷：数值键以字符串提交（后端做类型化校验）。 */
 type SavePayload = {
   llm_api_key: string;
   llm_base_url: string;
   llm_model: string;
   llm_provider: string;
+  ra_fast_model: string;
+  ra_writing_model: string;
+  ra_context_window: string;
   parallel_api_key: string;
   image_api_key: string;
   image_base_url: string;
@@ -52,27 +65,27 @@ type SavePayload = {
 };
 
 const inputCls =
-  "w-full rounded-xl border border-edge bg-canvas px-3 py-2 text-[13.5px] outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60";
+  "w-full rounded-xl border border-edge bg-canvas px-3 py-2 text-[14px] outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60";
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[12.5px] font-medium text-ink-2">{label}</span>
+      <span className="mb-1.5 block text-[13px] font-medium text-ink-2">{label}</span>
       {children}
     </label>
   );
 }
 
 function Hint({ children }: { children: React.ReactNode }) {
-  return <p className="text-[11.5px] leading-5 text-ink-3">{children}</p>;
+  return <p className="text-[12px] leading-5 text-ink-3">{children}</p>;
 }
 
 function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   if (!value) return null;
   return (
     <div className="flex items-baseline justify-between gap-4 border-b border-edge/60 py-2 last:border-0">
-      <span className="shrink-0 text-[12.5px] text-ink-2">{label}</span>
-      <span className={`min-w-0 truncate text-right text-[12.5px] ${mono ? "font-mono" : ""}`}>
+      <span className="shrink-0 text-[13px] text-ink-2">{label}</span>
+      <span className={`min-w-0 truncate text-right text-[13px] ${mono ? "font-mono" : ""}`}>
         {value}
       </span>
     </div>
@@ -88,7 +101,6 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
   );
 }
 
-/** 数值输入 + 单位提示（A2 预算与节奏分区用）；留空 = 使用系统默认。 */
 function NumberField({
   label, unit, value, onChange, min, step,
 }: {
@@ -117,16 +129,15 @@ function NumberField({
 const onoff = (v: unknown) =>
   v === true || v === "true" || v === 1 ? "开启" : String(v ?? "关闭");
 
-/** null/undefined → 空串（number 输入框的受控值约定） */
 const fmt = (v: number | string | null | undefined) =>
   v === null || v === undefined ? "" : String(v);
 
 /**
- * 设置页（A2 分区卡片）：模型接入、联网检索、图像生成、预算与节奏、
- * 审批与权限共用一次「保存配置」（写全局 .env，即刻生效）；
- * 其余为只读信息面板。
+ * 设置页（Phase 5 · 4 分区标签页 + 单一底部吸底保存栏）：
+ * 模型与分级 / 预算与安全 / 项目指令 / 运行状态。
  */
 export function SettingsView() {
+  const [tab, setTab] = useState<SettingsTab>("models");
   const [cfg, setCfg] = useState<ExtendedSettings | null>(null);
   const [sys, setSys] = useState<StatusInfo | null>(null);
   const [preset, setPreset] = useState("custom");
@@ -134,6 +145,10 @@ export function SettingsView() {
   const [model, setModel] = useState("");
   const [key, setKey] = useState("");
   const [provider, setProvider] = useState("");
+  // —— 分级模型与上下文窗口 ——
+  const [fastModel, setFastModel] = useState("");
+  const [writingModel, setWritingModel] = useState("");
+  const [contextWindow, setContextWindow] = useState("");
   // —— 联网检索 ——
   const [parallelKey, setParallelKey] = useState("");
   // —— 图像生成 ——
@@ -154,15 +169,12 @@ export function SettingsView() {
     kind: "",
     text: "",
   });
-  const [busy, setBusy] = useState<"" | "test" | "save">("");
+  const [busy, setBusy] = useState<"" | "test" | "save" | "instructions">("");
   const [instructions, setInstructions] = useState("");
   const [instrStatus, setInstrStatus] = useState("");
-  // 覆盖确认（R15）：已配置过模型时，保存会整体替换 .env 的接入配置——
-  // 不可逆，先经 ConfirmDialog 二次确认；首次配置则直接保存。
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
 
-  useEffect(() => {
-    document.title = "研究助手 · 设置";
+  const loadAll = useCallback(() => {
     Promise.allSettled([api.get<StatusInfo>("/api/status"), api.get<ExtendedSettings>("/api/settings")])
       .then(([r1, r2]) => {
         if (r1.status === "fulfilled") setSys(r1.value);
@@ -174,6 +186,9 @@ export function SettingsView() {
           setBase(c.llm_base_url || "");
           setModel(c.llm_model || "");
           setProvider(c.llm_provider || "");
+          setFastModel(c.ra_fast_model || "");
+          setWritingModel(c.ra_writing_model || "");
+          setContextWindow(fmt(c.ra_context_window));
           setImageBase(c.image_base_url || "");
           setImageModel(c.image_model || "");
           setMaxCost(fmt(c.ra_max_cost_usd));
@@ -186,12 +201,18 @@ export function SettingsView() {
           setPermissionMode(c.ra_permission_mode || "deny_dangerous");
         }
       });
+  }, []);
+
+  useEffect(() => {
+    document.title = "研究助手 · 设置";
+    loadAll();
     api.get<{ instructions: string }>("/api/project/instructions")
       .then((r) => setInstructions(r.instructions || ""))
       .catch(() => {});
-  }, []);
+  }, [loadAll]);
 
   async function saveInstructions() {
+    setBusy("instructions");
     setInstrStatus("保存中…");
     try {
       await api.put("/api/project/instructions", { instructions });
@@ -200,6 +221,8 @@ export function SettingsView() {
     } catch (e) {
       setInstrStatus(`✗ 保存失败：${(e as Error).message}`);
       toast.error(`项目指令保存失败：${(e as Error).message}`);
+    } finally {
+      setBusy("");
     }
   }
 
@@ -211,17 +234,19 @@ export function SettingsView() {
     setProvider(p.provider);
   }
 
-  /** 全部分区的表单值一次提交；密钥留空 = 后端沿用已配置值。 */
   const formValues = (): SavePayload => ({
     llm_base_url: base.trim(),
     llm_model: model.trim(),
     llm_provider: provider,
     llm_api_key: key.trim(),
-    parallel_api_key: parallelKey.trim(), // 留空 = 沿用已配置 Key
+    ra_fast_model: fastModel.trim(),
+    ra_writing_model: writingModel.trim(),
+    ra_context_window: contextWindow.trim(),
+    parallel_api_key: parallelKey.trim(),
     image_api_key: imageKey.trim(),
     image_base_url: imageBase.trim(),
     image_model: imageModel.trim(),
-    ra_max_cost_usd: maxCost.trim(), // 空 = 清除该上限（后端范围校验）
+    ra_max_cost_usd: maxCost.trim(),
     ra_max_tokens: maxTokens.trim(),
     ra_max_turns: maxTurns.trim(),
     ra_max_wall_seconds: maxWallSeconds.trim(),
@@ -238,6 +263,7 @@ export function SettingsView() {
       const r = await api.post<{ ok: boolean; model?: string; reply?: string; error?: string }>(
         "/api/settings/test",
         formValues(),
+        35_000,
       );
       setStatus(
         r.ok
@@ -251,7 +277,6 @@ export function SettingsView() {
     }
   }
 
-  /** 真正的保存执行体（R15 拆出：save() 只负责确认门禁）。 */
   async function performSave() {
     setBusy("save");
     try {
@@ -259,15 +284,14 @@ export function SettingsView() {
         "/api/settings",
         formValues(),
       );
-      setCfg({ ...(cfg || ({} as ExtendedSettings)), configured: true });
+      setCfg((prev) => (prev ? { ...prev, configured: true } : prev));
       setKey("");
       setParallelKey("");
       setImageKey("");
       setStatus({ kind: "ok", text: `✓ 已保存到 ${r.env_file}，即刻生效（${r.llm_api_key_masked}）` });
       toast.success(`配置已保存到 ${r.env_file}，即刻生效`);
-      // 回读刷新各密钥的掩码占位提示
+      window.dispatchEvent(new CustomEvent("ra:settings-updated"));
       api.get<ExtendedSettings>("/api/settings").then(setCfg).catch(() => {});
-      // 刷新「模型与端点」等信息卡：其数据来自挂载时的一次性快照（R7 反馈 #2）
       api.get<StatusInfo>("/api/status").then(setSys).catch(() => {});
     } catch (e) {
       setStatus({ kind: "err", text: `✗ 保存失败：${(e as Error).message}` });
@@ -279,7 +303,6 @@ export function SettingsView() {
 
   async function save() {
     if (cfg?.configured) {
-      // 已有接入配置：整体替换不可逆，走确认
       setConfirmOverwrite(true);
       return;
     }
@@ -295,280 +318,367 @@ export function SettingsView() {
   const imageKeyPlaceholder = cfg?.image_api_key_masked
     ? `已配置（${cfg.image_api_key_masked}），留空则沿用现有`
     : "nvapi-… 或 sk-…";
-  const saveHint = (
-    <Hint>修改后点击「模型」分区中的「保存配置」，与本页所有分区一并写入全局 .env。</Hint>
-  );
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5 px-6 py-6">
-      <Card title="模型">
-        <div className="space-y-4">
-          <Field label="服务商预设">
-            <select value={preset} onChange={(e) => pickPreset(e.target.value)} className={inputCls}>
-              {PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Base URL">
-            <input
-              value={base}
-              onChange={(e) => setBase(e.target.value)}
-              placeholder="https://api.deepseek.com（Anthropic 官方可留空）"
-              className={inputCls}
-            />
-          </Field>
-          <Field label="模型名称">
-            <input
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="claude-sonnet-5"
-              className={inputCls}
-            />
-          </Field>
-          <Field label="API Key">
-            <input
-              type="password"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              placeholder={keyPlaceholder}
-              className={inputCls}
-            />
-          </Field>
-          <Field label="Provider">
-            <select value={provider} onChange={(e) => setProvider(e.target.value)} className={inputCls}>
-              <option value="">自动识别</option>
-              <option value="openai">openai（OpenAI 兼容）</option>
-              <option value="anthropic">anthropic</option>
-            </select>
-          </Field>
-
-          {status.text && (
-            <div
-              className={`rounded-xl px-3.5 py-2.5 text-[12.5px] ${
-                status.kind === "ok"
-                  ? "bg-ok/10 text-ok"
-                  : status.kind === "err"
-                    ? "bg-danger/10 text-danger"
-                    : "bg-surface-2 text-ink-2"
+    <div className="flex h-full min-h-0 flex-col">
+      {/* 顶部标签栏 */}
+      <header className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-3 border-b border-edge bg-canvas/95 px-6 py-2.5 backdrop-blur">
+        <h1 className="text-[15px] font-semibold tracking-tight text-ink">系统设置</h1>
+        <div
+          className="flex gap-1 rounded-xl bg-surface-2 p-1"
+          role="tablist"
+          aria-label="设置分类"
+        >
+          {SETTINGS_TABS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.key}
+              onClick={() => setTab(t.key)}
+              className={`rounded-lg px-3 py-1 text-[13px] font-medium transition-colors ${
+                tab === t.key
+                  ? "bg-surface text-ink shadow-sm"
+                  : "text-ink-2 hover:text-ink"
               }`}
             >
-              {status.text}
-            </div>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {/* 内容区 */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+        <div className="mx-auto max-w-3xl space-y-5">
+          {tab === "models" && (
+            <>
+              <Card title="主模型接入">
+                <div className="space-y-4">
+                  <Field label="服务商预设">
+                    <select value={preset} onChange={(e) => pickPreset(e.target.value)} className={inputCls}>
+                      {PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Base URL">
+                      <input
+                        value={base}
+                        onChange={(e) => setBase(e.target.value)}
+                        placeholder="https://api.deepseek.com（Anthropic 可留空）"
+                        className={inputCls}
+                      />
+                    </Field>
+                    <Field label="模型名称">
+                      <input
+                        value={model}
+                        onChange={(e) => setModel(e.target.value)}
+                        placeholder="claude-sonnet-5"
+                        className={inputCls}
+                      />
+                    </Field>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="API Key">
+                      <input
+                        type="password"
+                        value={key}
+                        onChange={(e) => setKey(e.target.value)}
+                        placeholder={keyPlaceholder}
+                        className={inputCls}
+                      />
+                    </Field>
+                    <Field label="Provider">
+                      <select value={provider} onChange={(e) => setProvider(e.target.value)} className={inputCls}>
+                        <option value="">自动识别</option>
+                        <option value="openai">openai（OpenAI 兼容）</option>
+                        <option value="anthropic">anthropic</option>
+                      </select>
+                    </Field>
+                  </div>
+
+                  {status.text && (
+                    <div
+                      className={`rounded-xl px-3.5 py-2.5 text-[13px] ${
+                        status.kind === "ok"
+                          ? "bg-ok/10 text-ok"
+                          : status.kind === "err"
+                            ? "bg-danger/10 text-danger"
+                            : "bg-surface-2 text-ink-2"
+                      }`}
+                    >
+                      {status.text}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void testConn()}
+                      disabled={busy !== ""}
+                      className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium transition-colors hover:bg-surface-2 disabled:opacity-50"
+                    >
+                      {busy === "test" ? "测试中…" : "测试连接"}
+                    </button>
+                    <Hint>试连不会落盘；修改后请在下方统一保存。</Hint>
+                  </div>
+                </div>
+              </Card>
+
+              <Card title="模型分级与上下文窗口">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="快速模型 · RA_FAST_MODEL">
+                    <input
+                      value={fastModel}
+                      onChange={(e) => setFastModel(e.target.value)}
+                      placeholder={sys?.model_profiles?.fast ? `默认：${sys.model_profiles.fast}` : "留空 = 沿用主模型（用于规划/质检）"}
+                      className={inputCls}
+                    />
+                  </Field>
+                  <Field label="写作模型 · RA_WRITING_MODEL">
+                    <input
+                      value={writingModel}
+                      onChange={(e) => setWritingModel(e.target.value)}
+                      placeholder="留空 = 沿用主模型（用于调研/写作）"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+                <div className="mt-4">
+                  <NumberField
+                    label="上下文窗口覆盖 · RA_CONTEXT_WINDOW"
+                    unit="tokens，≥ 1024（自定义代理端点可手动指定）"
+                    value={contextWindow}
+                    onChange={setContextWindow}
+                    min="1024"
+                    step="1024"
+                  />
+                </div>
+                <div className="mt-3">
+                  <Hint>
+                    规划（plan）与质量审核（review）阶段自动路由至 Fast Model 以降低延迟与成本；
+                    章节撰写与组装走 Writing Model。上下文窗口留空时由模型注册表自动推导。
+                  </Hint>
+                </div>
+              </Card>
+
+              <Card title="图像生成与联网检索">
+                <div className="space-y-4">
+                  <Field label="PARALLEL_API_KEY（联网检索）">
+                    <input
+                      type="password"
+                      value={parallelKey}
+                      onChange={(e) => setParallelKey(e.target.value)}
+                      placeholder={parallelPlaceholder}
+                      className={inputCls}
+                    />
+                  </Field>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="IMAGE_API_KEY">
+                      <input
+                        type="password"
+                        value={imageKey}
+                        onChange={(e) => setImageKey(e.target.value)}
+                        placeholder={imageKeyPlaceholder}
+                        className={inputCls}
+                      />
+                    </Field>
+                    <Field label="IMAGE_MODEL">
+                      <input
+                        value={imageModel}
+                        onChange={(e) => setImageModel(e.target.value)}
+                        placeholder="agnes-image-2.0-flash"
+                        className={inputCls}
+                      />
+                    </Field>
+                  </div>
+                  <Field label="IMAGE_BASE_URL">
+                    <input
+                      value={imageBase}
+                      onChange={(e) => setImageBase(e.target.value)}
+                      placeholder="https://apihub.agnes-ai.com/v1"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+              </Card>
+            </>
           )}
 
-          <div className="flex gap-2.5">
+          {tab === "budget" && (
+            <>
+              <Card title="预算与节奏限制">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <NumberField
+                    label="成本预算上限（美元）· RA_MAX_COST_USD"
+                    unit="美元，须大于 0"
+                    value={maxCost}
+                    onChange={setMaxCost}
+                    min="0"
+                  />
+                  <NumberField
+                    label="Token 总量上限 · RA_MAX_TOKENS"
+                    unit="tokens，≥ 1"
+                    value={maxTokens}
+                    onChange={setMaxTokens}
+                    min="1"
+                    step="1"
+                  />
+                  <NumberField
+                    label="轮次上限 · RA_MAX_TURNS"
+                    unit="轮，≥ 1"
+                    value={maxTurns}
+                    onChange={setMaxTurns}
+                    min="1"
+                    step="1"
+                  />
+                  <NumberField
+                    label="墙钟时长上限（秒）· RA_MAX_WALL_SECONDS"
+                    unit="秒，> 0；留空 = 不限制"
+                    value={maxWallSeconds}
+                    onChange={setMaxWallSeconds}
+                    min="0"
+                    step="1"
+                  />
+                  <NumberField
+                    label="请求间隔（秒）· LLM_REQUEST_INTERVAL"
+                    unit="秒，≥ 0"
+                    value={reqInterval}
+                    onChange={setReqInterval}
+                    min="0"
+                  />
+                  <NumberField
+                    label="首字节超时（秒）· RA_LLM_FIRST_BYTE_TIMEOUT"
+                    unit="秒，≥ 5"
+                    value={firstByteTimeout}
+                    onChange={setFirstByteTimeout}
+                    min="5"
+                  />
+                </div>
+                <div className="mt-4">
+                  <Hint>
+                    单次任务的硬性预算（超出即优雅停止并保留已产出内容）与两次模型调用之间的最小间隔。
+                  </Hint>
+                </div>
+              </Card>
+
+              <Card title="审批与权限策略">
+                <div className="space-y-4">
+                  <Field label="审批模式 · RA_APPROVAL_MODE">
+                    <select value={approvalMode} onChange={(e) => setApprovalMode(e.target.value)} className={inputCls}>
+                      <option value="off">off —— 工具调用直接执行，无需人工确认</option>
+                      <option value="interactive">interactive —— 工具调用前逐次人工确认</option>
+                    </select>
+                  </Field>
+                  <Field label="权限拦截 · RA_PERMISSION_MODE">
+                    <select value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)} className={inputCls}>
+                      <option value="deny_dangerous">deny_dangerous —— 拦截灾难性命令（默认）</option>
+                      <option value="off">off —— 不做权限拦截</option>
+                    </select>
+                  </Field>
+                </div>
+              </Card>
+            </>
+          )}
+
+          {tab === "instructions" && (
+            <Card title="项目长期指令">
+              <div className="space-y-3">
+                <p className="text-[12px] leading-5 text-ink-3">
+                  面向整个研究项目的持久要求（领域约定、写作规范、引用风格、数据说明等）。
+                  会注入到流水线每个子代理的系统提示，随项目数据一起保存。
+                </p>
+                <textarea
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  rows={10}
+                  placeholder={"例：本文聚焦钙钛矿太阳能电池；引用采用 Nature 格式；图表标题使用中英双语…"}
+                  className={`${inputCls} resize-y font-mono text-[13px]`}
+                />
+                {instrStatus && <div className="text-[12px] text-ink-2">{instrStatus}</div>}
+              </div>
+            </Card>
+          )}
+
+          {tab === "status" && (
+            <>
+              {sys ? (
+                <>
+                  <Card title="模型与端点">
+                    <InfoRow label="主模型" value={sys.model} mono />
+                    <InfoRow label="快速模型" value={sys.model_profiles?.fast || ""} mono />
+                    <InfoRow label="Provider" value={sys.provider} />
+                    <InfoRow label="API Host" value={sys.base_url_host} mono />
+                    <InfoRow label="输出目录" value={sys.output_folder} mono />
+                  </Card>
+                  <Card title="机制开关">
+                    <InfoRow label="重复调用阈值 RA_REPEAT_TOOL_LIMIT" value={String(sys.repeat_limit ?? "")} mono />
+                    <InfoRow label="流水线状态机 RA_PIPELINE" value={onoff(sys.pipeline)} />
+                    <InfoRow label="自动续跑 RA_AUTO_CONTINUE" value={onoff(sys.auto_continue)} />
+                  </Card>
+                  <Card title="运行环境">
+                    <InfoRow label="版本" value={sys.version} mono />
+                    <InfoRow label="Python" value={sys.python} mono />
+                    <InfoRow label="活动任务" value={String(sys.active_tasks ?? "")} />
+                  </Card>
+                </>
+              ) : (
+                <div className="py-12 text-center text-sm text-ink-3">正在获取系统运行状态…</div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* 唯一吸底保存栏 */}
+      <footer
+        data-testid="settings-save-bar"
+        className="sticky bottom-0 z-10 flex shrink-0 items-center justify-between gap-4 border-t border-edge bg-canvas/95 px-6 py-3 backdrop-blur"
+      >
+        <span className="min-w-0 truncate text-[12px] text-ink-3">
+          {tab === "instructions"
+            ? instrStatus || "项目指令随工作区保存，下一次任务即刻生效。"
+            : status.text || "全局配置保存在 %APPDATA%\\ResearchAssistant\\.env，保存即刻生效。"}
+        </span>
+        <div className="flex shrink-0 items-center gap-2.5">
+          {tab === "status" ? (
             <button
               type="button"
-              onClick={() => void testConn()}
-              disabled={busy !== ""}
-              className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium transition-colors hover:bg-surface-2 disabled:opacity-50"
+              onClick={loadAll}
+              className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-surface-2"
             >
-              {busy === "test" ? "测试中…" : "测试连接"}
+              刷新状态
             </button>
+          ) : tab === "instructions" ? (
+            <button
+              type="button"
+              onClick={() => void saveInstructions()}
+              disabled={busy !== ""}
+              className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
+            >
+              {busy === "instructions" ? "保存中…" : "保存项目指令"}
+            </button>
+          ) : (
             <button
               type="button"
               onClick={() => void save()}
               disabled={busy !== ""}
-              className="rounded-xl bg-accent px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
+              className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
             >
               {busy === "save" ? "保存中…" : "保存配置"}
             </button>
-          </div>
-
-          <p className="text-[11.5px] leading-5 text-ink-3">
-            配置保存在应用数据目录（%APPDATA%\ResearchAssistant\.env），所有工作
-            目录共享一份，切换工作目录不会丢失；保存即刻生效。旧版本写在某个工作
-            目录里的配置会在首次打开本页时自动迁移。下方联网检索、图像生成、预算
-            与节奏、审批与权限各分区随本次保存一并写入。
-          </p>
+          )}
         </div>
-      </Card>
-
-      <Card title="联网检索">
-        <div className="space-y-4">
-          <Field label="PARALLEL_API_KEY">
-            <input
-              type="password"
-              value={parallelKey}
-              onChange={(e) => setParallelKey(e.target.value)}
-              placeholder={parallelPlaceholder}
-              className={inputCls}
-            />
-          </Field>
-          <Hint>
-            用于 parallel-web 联网检索与引文核验（文献搜索、网页抽取、深度调研都经它
-            出网）。留空则该功能不可用——任务仍可运行，但无法联网查证资料。
-          </Hint>
-          {saveHint}
-        </div>
-      </Card>
-
-      <Card title="图像生成">
-        <div className="space-y-4">
-          <Field label="IMAGE_API_KEY">
-            <input
-              type="password"
-              value={imageKey}
-              onChange={(e) => setImageKey(e.target.value)}
-              placeholder={imageKeyPlaceholder}
-              className={inputCls}
-            />
-          </Field>
-          <Field label="IMAGE_BASE_URL">
-            <input
-              value={imageBase}
-              onChange={(e) => setImageBase(e.target.value)}
-              placeholder="https://apihub.agnes-ai.com/v1"
-              className={inputCls}
-            />
-          </Field>
-          <Field label="IMAGE_MODEL">
-            <input
-              value={imageModel}
-              onChange={(e) => setImageModel(e.target.value)}
-              placeholder="agnes-image-2.0-flash"
-              className={inputCls}
-            />
-          </Field>
-          <Hint>
-            图表与配图出图通道，与写作模型完全解耦。模型默认 agnes-image-2.0-flash；
-            Key 以 nvapi- 开头时自动路由到 NVIDIA NIM 端点。
-          </Hint>
-          {saveHint}
-        </div>
-      </Card>
-
-      <Card title="预算与节奏">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <NumberField
-            label="成本预算上限（美元）· RA_MAX_COST_USD"
-            unit="美元，须大于 0"
-            value={maxCost}
-            onChange={setMaxCost}
-            min="0"
-          />
-          <NumberField
-            label="Token 总量上限 · RA_MAX_TOKENS"
-            unit="tokens，≥ 1"
-            value={maxTokens}
-            onChange={setMaxTokens}
-            min="1"
-            step="1"
-          />
-          <NumberField
-            label="轮次上限 · RA_MAX_TURNS"
-            unit="轮，≥ 1"
-            value={maxTurns}
-            onChange={setMaxTurns}
-            min="1"
-            step="1"
-          />
-          <NumberField
-            label="墙钟时长上限（秒）· RA_MAX_WALL_SECONDS"
-            unit="秒，> 0；留空 = 不限制"
-            value={maxWallSeconds}
-            onChange={setMaxWallSeconds}
-            min="0"
-            step="1"
-          />
-          <NumberField
-            label="请求间隔（秒）· LLM_REQUEST_INTERVAL"
-            unit="秒，≥ 0"
-            value={reqInterval}
-            onChange={setReqInterval}
-            min="0"
-          />
-          <NumberField
-            label="首字节超时（秒）· RA_LLM_FIRST_BYTE_TIMEOUT"
-            unit="秒，≥ 5"
-            value={firstByteTimeout}
-            onChange={setFirstByteTimeout}
-            min="5"
-          />
-        </div>
-        <div className="mt-4 space-y-4">
-          <Hint>
-            单次任务的硬性预算（超出即优雅停止并保留已产出内容）与两次写作模型调用
-            之间的最小间隔（限速防 429）。留空表示不设上限 / 使用默认节奏。
-          </Hint>
-          {saveHint}
-        </div>
-      </Card>
-
-      <Card title="审批与权限">
-        <div className="space-y-4">
-          <Field label="审批模式 · RA_APPROVAL_MODE">
-            <select value={approvalMode} onChange={(e) => setApprovalMode(e.target.value)} className={inputCls}>
-              <option value="off">off —— 工具调用直接执行，无需人工确认</option>
-              <option value="interactive">interactive —— 工具调用前逐次人工确认</option>
-            </select>
-          </Field>
-          <Field label="权限拦截 · RA_PERMISSION_MODE">
-            <select value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)} className={inputCls}>
-              <option value="deny_dangerous">deny_dangerous —— 拦截灾难性命令（默认）</option>
-              <option value="off">off —— 不做权限拦截</option>
-            </select>
-          </Field>
-          <Hint>
-            审批模式控制工具是否需要人工放行（交互式任务中会弹出审批卡片）；权限拦
-            控针对不可逆的系统级破坏操作（格式化磁盘、递归删除等），不影响正常读写。
-          </Hint>
-          {saveHint}
-        </div>
-      </Card>
-
-      <Card title="项目长期指令">
-        <div className="space-y-3">
-          <p className="text-[11.5px] leading-5 text-ink-3">
-            面向整个研究项目的持久要求（领域约定、写作规范、引用风格、数据说明等）。
-            会注入到流水线每个子代理的系统提示，随项目数据一起保存。
-          </p>
-          <textarea
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
-            rows={6}
-            placeholder={"例：本文聚焦钙钛矿太阳能电池；引用采用 Nature 格式；图表标题使用中英双语…"}
-            className={`${inputCls} resize-y font-mono text-[12.5px]`}
-          />
-          {instrStatus && <div className="text-[12px] text-ink-2">{instrStatus}</div>}
-          <button
-            type="button"
-            onClick={() => void saveInstructions()}
-            className="rounded-xl bg-accent px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover"
-          >
-            保存项目指令
-          </button>
-        </div>
-      </Card>
-
-      {sys && (
-        <>
-          <Card title="模型与端点">
-            <InfoRow label="模型" value={sys.model} mono />
-            <InfoRow label="Provider" value={sys.provider} />
-            <InfoRow label="API Host" value={sys.base_url_host} mono />
-            <InfoRow label="输出目录" value={sys.output_folder} mono />
-          </Card>
-          <Card title="机制开关">
-            <InfoRow label="重复调用阈值 RA_REPEAT_TOOL_LIMIT" value={String(sys.repeat_limit ?? "")} mono />
-            <InfoRow label="流水线状态机 RA_PIPELINE" value={onoff(sys.pipeline)} />
-            <InfoRow label="自动续跑 RA_AUTO_CONTINUE" value={onoff(sys.auto_continue)} />
-          </Card>
-          <Card title="运行环境">
-            <InfoRow label="版本" value={sys.version} mono />
-            <InfoRow label="Python" value={sys.python} mono />
-            <InfoRow label="活动任务" value={String(sys.active_tasks ?? "")} />
-          </Card>
-        </>
-      )}
+      </footer>
 
       <ConfirmDialog
         open={confirmOverwrite}
         title="覆盖现有配置？"
-        description="当前已保存过配置。保存将整体替换现有的模型接入设置，并按本页表单更新联网检索、图像生成、预算与审批配置，旧值不会保留；进行中的任务不受影响，新任务即刻使用新配置。"
+        description="当前已保存过配置。保存将整体替换现有的模型接入设置，并按本页表单更新模型分级、联网检索、图像生成、预算与审批配置，旧值不会保留；进行中的任务不受影响，新任务即刻使用新配置。"
         confirmLabel="覆盖保存"
         danger
         busy={busy === "save"}

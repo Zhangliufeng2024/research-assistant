@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,8 @@ COMMAND_HELP_TEXT = """可用命令：
     用法：/skill <技能名>
   /plan    先出计划，等你确认后再执行
     用法：/plan <请求内容>
+  /rerun   从指定阶段重跑本会话最新派生的论文任务
+    用法：/rerun <阶段> [修改指令]
   /help    显示本帮助"""
 _BUDGET_FIELD_MAP: dict[str, tuple[str, type]] = {
     "cost": ("max_cost_usd", float),
@@ -106,9 +109,9 @@ def bounded_put(queue: asyncio.Queue, frame: dict) -> bool:
 def _outbox_maxsize() -> int:
     raw = os.getenv("RA_CHAT_OUTBOX_MAXSIZE")
     try:
-        value = int(raw) if raw is not None else 1000
+        value = int(raw) if raw is not None else 4096
     except (TypeError, ValueError):
-        value = 1000
+        value = 4096  # 与 chat_state.FRAME_RING_CAP=4000 匹配，避免回放帧被驱逐
     return value if value > 0 else 0
 
 
@@ -435,6 +438,22 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
     一切经 run_python / run_script」。
     """
     base = load_system_instructions(work_dir)
+    if sys.platform == "win32":
+        env_shell_bullet = (
+            "- 运行环境为 Windows（`bash` 工具使用 `cmd.exe`，不是 Linux bash，不支持 "
+            "`ls`/`head`/`tail`/`grep`/`$VAR`）：列目录/搜文本/读文件优先用 `glob_files`、"
+            "`grep_search`、`read_file` 或 `run_python`（`pathlib`/`os`）。\n"
+        )
+    else:
+        env_shell_bullet = (
+            "- 列目录/搜文本/读文件优先使用 `glob_files`、`grep_search`、`read_file` "
+            "或 `run_python`。\n"
+        )
+    skill_env_bullet = (
+        "- 子进程（`bash`/`run_python`）环境已按安全基线剥离敏感密钥，`os.environ` 中"
+        "看不到 API Key 属正常设计；`.claude/skills/` 下的脚本启动时会自动加载"
+        "全局/工作区 `.env`，直接运行脚本即可，无需手动读取或打印 `.env`。\n"
+    )
     if outputs_dir is None:
         outputs_dir = work_dir
     return (
@@ -447,11 +466,14 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
 
 **执行原则**
 - 本工作区的根目录是 {work_dir}；本会话的专属产物目录是 {outputs_dir}。
+{env_shell_bullet}{skill_env_bullet.rstrip()}
 - 读写分工：产出文件（图表、文档、脚本、数据结果）一律放进产物目录——相对路径写入会自动落到那里，bash/run_python 的默认工作目录也是它；读取工作区里的既有共享数据（data/、sources/ 等）时用**绝对路径**（可拼接全局常量 WS，它就是 {work_dir}）。
 - 写出的文件会自动以卡片展示、可预览——优先把工作成果落成文件。
+- 文献/网页检索须及时收敛：通常完成 5–12 次针对性检索覆盖核心子方向与既有综述后，应立即停止补检，基于已保存资料整理对比并输出最终报告或写作计划，严禁对相同或近似关键词反复检索。
 - 能用工具完成的事不要停留在口头描述：读数据、跑分析、画图、写文档，直接做，完成后简要汇报结果与产物路径。
 - 用户每发一条消息，回复一轮即停下等下一条；除非用户明确要求连续产出长文档，不要自行连写。
 - 遇到需要多步的请求（如"帮我整理这批数据并出报告"），先给一句两三步的计划，然后在本轮内直接执行到底。
+- 当任务适合拆分为并行调研、多视角检索或流水线综合时，可调用 `run_workflow` 工具编写动态 Python 编排脚本（使用 `phase` / `agent` / `parallel` / `pipeline` 原语）调度多个专职子 Agent 协同完成。
 
 **产物规范（重要）**
 - 所有产物写入上面的专属产物目录；不要写进 writing_outputs/（那是任务模式的领地），也不要散落在工作区根。
@@ -466,6 +488,18 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
 """
         + execution_contract_addendum()
     )
+
+
+def _attachment_text_block(atts: Any) -> str:
+    """Format non-image attachment paths as a prompt block for the LLM."""
+    if not isinstance(atts, list) or not atts:
+        return ""
+    lines = "\n".join(
+        f'- {a.get("name", "")}: {a.get("path", "")}（可用 read_file/grep 直接读取）'
+        for a in atts
+        if isinstance(a, dict) and a.get("path") and not a.get("mime_type")
+    )
+    return f"\n\n[本条消息携带的附件]\n{lines}" if lines else ""
 
 
 def _content_for_llm(entry: dict) -> dict:
@@ -558,3 +592,160 @@ class _HistoryClient(LLMClient):
 
 
 OUTBOX_MAXSIZE = _outbox_maxsize()
+
+ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper")
+
+IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
+现在准备将其交给自动化执行引擎去落地。请根据对话内容提炼一份结构化的可执行方案，
+严格只输出一个 JSON 对象，不要附加任何解释或 Markdown 围栏：
+{
+  "title": "不超过24字的简洁任务标题",
+  "goal": "可直接交给 Agent 执行的清晰指令（150-350字，包含具体目标、关键数据/方法、交付产物）",
+  "workflow_id": "single | research_sprint | data_analysis | paper",
+  "reason": "不超过25字的推荐执行引擎理由"
+}
+工作流选择原则：
+- single：快速生成一段分析脚本、方案文档、报告或图表，一步直出；
+- research_sprint：需要多角度调研、澄清研究问题、汇总文献证据并给行动计划；
+- data_analysis：涉及数据文件统计、建模、显著性检验或图表绘制与解读；
+- paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）。"""
+
+
+def collect_session_attachments(messages: list[dict]) -> list[dict[str, Any]]:
+    """收集会话历史里上传过的附件（按 path 去重保序）。"""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for entry in messages:
+        atts = entry.get("attachments")
+        if not isinstance(atts, list):
+            continue
+        for item in atts:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "").strip()
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            out.append({
+                "name": str(item.get("name") or Path(path).name),
+                "path": path,
+            })
+    return out
+
+
+def build_chat_context_excerpt(
+    messages: list[dict],
+    *,
+    max_messages: int = 20,
+    max_chars: int = 6000,
+) -> str:
+    """从最近若干条消息构建受预算限制的对话上下文摘录。"""
+    tail = messages[-max_messages:]
+    parts: list[str] = []
+    budget = max_chars
+    for msg in reversed(tail):
+        role = "用户" if msg.get("role") == "user" else "助手"
+        content = str(msg.get("content") or "").strip()
+        if not content:
+            continue
+        chunk = f"{role}: {content[:500]}"
+        if budget - len(chunk) < 0:
+            break
+        parts.append(chunk)
+        budget -= len(chunk)
+    parts.reverse()
+    return "\n".join(parts)
+
+
+def suggest_workflow_from_text(
+    text: str,
+    *,
+    has_attachments: bool = False,
+) -> tuple[str, str]:
+    """根据对话语义启发式推荐最合适的工作流及一句话理由。"""
+    low = text.lower()
+    if any(k in low for k in ("论文", "投稿", "imrad", "manuscript", "paper", "综述", "期刊", "arxiv")):
+        return "paper", "适合需要文献核验与质量门禁的完整成稿流程"
+    if has_attachments or any(
+        k in low for k in (".csv", ".xlsx", "数据", "统计", "图表", "画图", "回归", "plot", "chart", "dataset")
+    ):
+        return "data_analysis", "适合先规划统计与制图、再执行脚本并解读结果"
+    if any(k in low for k in ("调研", "研究问题", "假设", "文献", "对比", "可行性", "sprint", "literature")):
+        return "research_sprint", "适合拆解子问题、汇总多方证据并形成行动方案"
+    return "single", "适合直接整合想法并快速产出一份可交付结果"
+
+
+def fallback_idea_brief(
+    session_title: str,
+    messages: list[dict],
+    focus_text: str = "",
+) -> dict[str, Any]:
+    """不依赖外部 LLM 的确定性兜底简报（离线/未配置 Key 时立即可用）。"""
+    attachments = collect_session_attachments(messages)
+    user_msgs = [str(m.get("content") or "").strip() for m in messages if m.get("role") == "user"]
+    assistant_msgs = [
+        str(m.get("content") or "").strip() for m in messages if m.get("role") == "assistant"
+    ]
+    user_msgs = [u for u in user_msgs if u]
+    assistant_msgs = [a for a in assistant_msgs if a]
+
+    raw_title = session_title.strip() or (user_msgs[-1] if user_msgs else "对话想法落地")
+    title = raw_title.splitlines()[0].strip()[:36]
+
+    goal_parts: list[str] = []
+    if focus_text.strip():
+        goal_parts.append(f"核心落地方向：\n{focus_text.strip()[:1200]}")
+    elif user_msgs:
+        goal_parts.append(f"任务目标：\n{user_msgs[-1][:800]}")
+        if assistant_msgs:
+            goal_parts.append(f"参考对话结论摘要：\n{assistant_msgs[-1][:800]}")
+    else:
+        goal_parts.append(f"基于会话「{title}」继续完成并产出可交付结果。")
+
+    if attachments:
+        att_names = "、".join(a["name"] for a in attachments[:6])
+        goal_parts.append(f"请结合会话已上传的资料/数据文件：{att_names}")
+
+    combined = "\n".join([title, *user_msgs[-4:], focus_text])
+    workflow_id, reason = suggest_workflow_from_text(
+        combined, has_attachments=bool(attachments),
+    )
+    return {
+        "title": title or "对话想法落地",
+        "goal": "\n\n".join(goal_parts),
+        "workflow_id": workflow_id,
+        "reason": reason,
+        "attachments": attachments,
+    }
+
+
+def parse_brief_json(raw: str) -> dict[str, str] | None:
+    """从模型输出中容错提取 Idea 简报 JSON。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    goal = str(data.get("goal") or "").strip()
+    if not goal:
+        return None
+    wf = str(data.get("workflow_id") or "single").strip()
+    if wf not in ALLOWED_IDEA_WORKFLOWS:
+        wf = "single"
+    return {
+        "title": str(data.get("title") or "").strip()[:48],
+        "goal": goal[:4000],
+        "workflow_id": wf,
+        "reason": str(data.get("reason") or "").strip()[:80],
+    }

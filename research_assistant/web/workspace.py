@@ -15,6 +15,7 @@ import os
 import platform
 import subprocess
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -35,6 +36,34 @@ TEXT_PREVIEW_LIMIT = 256 * 1024
 
 #: W3 docx 预览最多抽取的正文段落数（表格单元格文本另行全部拼接后再统一截断）。
 DOCX_PARAGRAPH_LIMIT = 200
+
+#: W4 禁止经系统默认程序直接打开的可执行/脚本扩展名（防止一键触发代码执行）。
+_DANGEROUS_OPEN_EXTENSIONS = frozenset(
+    {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".scr", ".com", ".lnk", ".sh"}
+)
+
+
+def _content_disposition(disposition: str, filename: str) -> str:
+    """Build RFC 5987 Content-Disposition header safe for Unicode filenames and header injection."""
+    clean = filename.replace("\r", "").replace("\n", "").replace("\x00", "").strip() or "download"
+    ascii_chars = [
+        ch if (32 <= ord(ch) < 127 and ch not in {'"', "\\", ";", "/"}) else "_"
+        for ch in clean
+    ]
+    ascii_fallback = "".join(ascii_chars).strip()
+    if not ascii_fallback or not ascii_fallback.strip("_."):
+        suffix = Path(clean).suffix
+        safe_suffix = (
+            suffix
+            if suffix and all(32 <= ord(c) < 127 and c not in {'"', "\\", ";", "/"} for c in suffix)
+            else ""
+        )
+        ascii_fallback = f"download{safe_suffix}"
+    if ascii_fallback == clean:
+        # 纯 ASCII 文件名无需 RFC 5987 扩展，保持与旧契约（及既有单测）一致。
+        return f'{disposition}; filename="{ascii_fallback}"'
+    encoded = quote(clean, safe="")
+    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def _root_of(request: Request) -> Path:
@@ -191,7 +220,7 @@ def _read_text_head(path: Path, size: int) -> tuple[str, bool]:
     return chunk.decode("utf-8", errors="replace"), size > len(chunk)
 
 
-def _docx_preview(target: Path, size: int) -> dict:
+def _docx_preview(target: Path, size: int) -> dict | FileResponse:
     """抽取 docx 前 DOCX_PARAGRAPH_LIMIT 个段落 + 表格单元格文本作为文本预览。
 
     解析失败时降级为附件下载，避免单个损坏文档让预览端点报错。
@@ -208,7 +237,7 @@ def _docx_preview(target: Path, size: int) -> dict:
         return FileResponse(
             path=str(target),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": f'attachment; filename="{target.name}"'},
+            headers={"Content-Disposition": _content_disposition("attachment", target.name)},
         )
     data = "\n".join(parts).encode("utf-8")
     truncated = len(data) > TEXT_PREVIEW_LIMIT
@@ -266,7 +295,18 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
         for tid, t in (tasks_reg or {}).items()
         if not tid.startswith("chat:") and t.get("status") in ("running", "stopping")
     ]
-    if busy:
+    hub = getattr(request.app.state, "task_hub", None)
+    hub_busy = [
+        tid
+        for tid, h in (getattr(hub, "handles", None) or {}).items()
+        if getattr(h, "status", None) in ("queued", "running", "stopping")
+    ]
+    analysis_tasks = getattr(request.app.state, "analysis_tasks", None)
+    analysis_busy = [
+        t for t in (analysis_tasks or ())
+        if hasattr(t, "done") and not t.done()
+    ]
+    if busy or hub_busy or analysis_busy:
         raise HTTPException(
             status_code=409, detail="有生成任务正在运行，请等待完成（或先停止）再切换工作目录"
         )
@@ -279,9 +319,7 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
     setup_claude_skills(package_dir, target)
     output_folder = ensure_output_folder(target)  # writing_outputs 就绪
     load_project_env(target)  # 全局 + 新工作区 .env
-    request.app.state.cwd = target
-    request.app.state.output_folder = output_folder
-    request.app.state.model = resolve_model(None)
+    new_model = resolve_model(None)
     # Switch the portable project catalog together with the filesystem root.
     # Existing background tasks keep their captured absolute paths and hub;
     # new work is registered in the newly selected project database.
@@ -291,6 +329,7 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
         # 活跃任务，可能把本 HTTP 请求挂起数小时）。drain=False 只让轮询退出，
         # 活跃任务持有旧 store/hub 的绝对路径引用自然跑完并照常落库。
         await old_scheduler.stop(drain=False)
+    from ..context import SourceStore
     from ..runtime import (
         BackgroundTaskHub,
         DurableScheduler,
@@ -299,20 +338,33 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
     )
     platform_store = PlatformStore(target / ".ra" / "platform.sqlite3")
     platform_store.mark_orphaned_running_tasks()
-    request.app.state.platform_store = platform_store
-    request.app.state.project = platform_store.ensure_project(target)
-    request.app.state.task_hub = BackgroundTaskHub(platform_store)
-    from ..context import SourceStore
-    request.app.state.source_store = SourceStore(target / ".ra" / "sources.sqlite3")
-    request.app.state.scheduler = DurableScheduler(platform_store, janitor_cwd=target)
+    project = platform_store.ensure_project(target)
+    task_hub = BackgroundTaskHub(platform_store)
+    source_store = SourceStore(target / ".ra" / "sources.sqlite3")
+    try:
+        ArtifactVersionStore(target).reconcile_snapshots()
+    except Exception:  # noqa: BLE001 — 启动/切换路径绝不能因治理逻辑失败而中断
+        pass
+    new_scheduler = DurableScheduler(platform_store, janitor_cwd=target)
     dispatchers, _dispatch = build_scheduler_dispatcher(
-        store=platform_store, hub=request.app.state.task_hub, cwd=target,
-        project=request.app.state.project, source_store=request.app.state.source_store,
-        default_model=request.app.state.model,
+        store=platform_store, hub=task_hub, cwd=target,
+        project=project, source_store=source_store,
+        default_model=new_model,
     )
     for workflow_id, dispatcher in dispatchers.items():
-        request.app.state.scheduler.register(workflow_id, dispatcher)
-    request.app.state.scheduler.start()
+        new_scheduler.register(workflow_id, dispatcher)
+
+    # 集中同步替换 app.state 关键字段，避免 await 期间出现新旧工作区状态撕裂
+    request.app.state.cwd = target
+    request.app.state.output_folder = output_folder
+    request.app.state.model = new_model
+    request.app.state.platform_store = platform_store
+    request.app.state.project = project
+    request.app.state.task_hub = task_hub
+    request.app.state.source_store = source_store
+    request.app.state.scheduler = new_scheduler
+    request.app.state.scheduler_dispatch = _dispatch
+    new_scheduler.start()
     return {"ok": True, "root": str(target), "output_folder": str(output_folder)}
 
 
@@ -363,11 +415,12 @@ async def get_workspace_tree(request: Request, path: str = "", depth: int = 1):
 
 
 @router.get("/workspace/file")
-async def get_workspace_file(request: Request, path: str):
+async def get_workspace_file(request: Request, path: str, download: bool = False):
     """W3 泛化文件预览：按类型分流返回。
 
     - 敏感目标（``.env*`` / ``.ra*`` / ``.git*`` 路径段）一律 403，且先于
       存在性判断 —— 不能借 404/200 探测密钥文件是否存在；
+    - ``download=True`` 时跳过文本/docx JSON 预览，直接返回原始文件下载；
     - 文本类扩展名 / 无扩展名小文件 → 头部 ≤256KB UTF-8 文本 JSON；
     - ``.docx`` → python-docx 抽段落与表格文本，仍为 text kind；
     - 图片 / PDF → FileResponse inline（浏览器内嵌预览）；SVG 除外：
@@ -383,6 +436,14 @@ async def get_workspace_file(request: Request, path: str):
     size = target.stat().st_size
     suffix = target.suffix.lower()
 
+    if download:
+        mime, _ = mimetypes.guess_type(str(target))
+        return FileResponse(
+            path=str(target),
+            media_type=mime or "application/octet-stream",
+            headers={"Content-Disposition": _content_disposition("attachment", target.name)},
+        )
+
     if suffix in _TEXT_EXTENSIONS or suffix == "":
         content, truncated = _read_text_head(target, size)
         return {"kind": "text", "content": content, "truncated": truncated, "size": size}
@@ -391,7 +452,7 @@ async def get_workspace_file(request: Request, path: str):
         return _docx_preview(target, size)
 
     mime, _ = mimetypes.guess_type(str(target))
-    inline_ok = bool(mime) and (mime.startswith("image/") or mime == "application/pdf")
+    inline_ok = mime is not None and (mime.startswith("image/") or mime == "application/pdf")
     if mime == "image/svg+xml":
         # SVG 可内嵌 <script>，浏览器同源渲染有 XSS 风险：只允许附件下载。
         inline_ok = False
@@ -399,7 +460,7 @@ async def get_workspace_file(request: Request, path: str):
     return FileResponse(
         path=str(target),
         media_type=mime or "application/octet-stream",
-        headers={"Content-Disposition": f'{disposition}; filename="{target.name}"'},
+        headers={"Content-Disposition": _content_disposition(disposition, target.name)},
     )
 
 
@@ -415,8 +476,15 @@ async def open_in_system(request: Request, path: str = ""):
         raise HTTPException(status_code=403, detail="未启用：需设置环境变量 RA_ALLOW_SHELL_OPEN=1")
     root = _root_of(request)
     target = _fence(path, root)
+    if _is_protected_target(target, root):
+        raise HTTPException(status_code=403, detail="受保护目标，禁止通过系统打开")
     if not (target.is_file() or target.is_dir()):
         raise HTTPException(status_code=404, detail="目标不存在")
+    if not target.is_dir() and target.suffix.lower() in _DANGEROUS_OPEN_EXTENSIONS:
+        raise HTTPException(
+            status_code=403,
+            detail=f"禁止直接打开可执行或脚本文件：{target.suffix.lower()}",
+        )
 
     system = platform.system()
     try:
@@ -424,7 +492,9 @@ async def open_in_system(request: Request, path: str = ""):
             if target.is_dir():
                 subprocess.Popen(["explorer", str(target)])
             else:
-                os.startfile(str(target))
+                startfile = getattr(os, "startfile", None)
+                if callable(startfile):
+                    startfile(str(target))
         elif system == "Darwin":
             subprocess.Popen(["open", str(target)])
         else:

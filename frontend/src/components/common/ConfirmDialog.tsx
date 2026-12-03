@@ -60,7 +60,7 @@ export function ConfirmDialog({
           >
             <h2 className="text-[15px] font-semibold">{title}</h2>
             {description && (
-              <p className="mt-1.5 text-[12.5px] leading-5 text-ink-2">{description}</p>
+              <p className="mt-1.5 text-[13px] leading-5 text-ink-2">{description}</p>
             )}
             <div className="mt-4 flex justify-end gap-2.5">
               <button

@@ -346,3 +346,37 @@ class TestHeavyIoOffEventLoop:
         assert not d.exists()
         assert flags and all(not f for f in flags), \
             f"目录删除仍跑在事件循环线程: {flags}"
+
+    def test_list_runs_off_loop(self, tmp_path, monkeypatch):
+        app, out, _, _ = _make_app(tmp_path)
+        (out / "run_a").mkdir(parents=True)
+        flags = _spy_loop(monkeypatch, routes_mod, "_run_summary")
+        client = TestClient(app)
+
+        resp = client.get("/api/runs")
+
+        assert resp.status_code == 200
+        assert flags and all(not f for f in flags), f"_run_summary 仍跑在事件循环: {flags}"
+
+
+def test_reproduce_analysis_sanitizes_secret_env(tmp_path, monkeypatch):
+    app, _, store, pid = _make_app(tmp_path)
+    script = tmp_path / "env_check.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    original = _make_analysis_run(store, pid, script)
+    monkeypatch.setenv("LLM_API_KEY", "sk-secret-value-should-not-leak")
+    captured_envs: list[dict] = []
+
+    async def fake_run(*, script, cwd, env, timeout):
+        captured_envs.append(dict(env))
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(routes_mod, "_run_reproduce_script", fake_run)
+    with TestClient(app) as client:
+        resp = client.post(f"/api/analysis/runs/{original['id']}/rerun")
+        assert resp.status_code == 200
+        _wait_terminal(store, pid, resp.json()["run"]["id"])
+
+    assert captured_envs
+    assert "LLM_API_KEY" not in captured_envs[0]
+    assert "RA_ANALYSIS_RUN_ID" in captured_envs[0]

@@ -17,6 +17,8 @@ False——成本上限形同虚设。
 ``tests::test_model_registry_consistency`` 锁定。
 """
 
+import os
+
 # ---------------------------------------------------------------------------
 # 上下文窗口（输入 token 口径）
 #
@@ -45,12 +47,52 @@ MODEL_WINDOWS: tuple[tuple[str, int], ...] = (
     ("gpt-4.1", 1_000_000),
     ("gpt-4o", 128_000),
     ("gpt-4", 128_000),
+    # Gemini 2.5 系列：1,048,576（≈1M）输入窗口。版本号条目在前，家族兜底在后，
+    # 否则 "gemini" 兜底会先截走具体版本。
+    ("gemini-2.5-pro", 1_048_576),
+    ("gemini-2.5-flash", 1_048_576),
+    ("gemini-2.5", 1_048_576),
+    ("gemini", 1_048_576),
+    ("o4-mini", 200_000),
+    ("o3-mini", 200_000),
+    ("o3", 200_000),
+    ("o1", 200_000),
     ("deepseek-reasoner", 128_000),
     ("deepseek-chat", 128_000),
     ("qwen", 128_000),
 )
 
 DEFAULT_CONTEXT_WINDOW = 128_000
+
+
+def normalize_model_name(model: str) -> str:
+    """Lowercase and strip provider prefixes like ``openai/`` or ``openrouter/anthropic/``."""
+    cleaned = (model or "").strip().lower()
+    if "/" in cleaned:
+        cleaned = cleaned.rsplit("/", 1)[-1]
+    return cleaned
+
+
+def context_window_for(model: str) -> int:
+    """Return the context-window size (input tokens) for *model*.
+
+    Honors ``RA_CONTEXT_WINDOW`` when set to a positive integer so custom
+    gateway models (e.g. ``Atria-Dawn``) are not misclassified as 128k and
+    prematurely compacted.
+    """
+    raw = (os.getenv("RA_CONTEXT_WINDOW") or "").strip()
+    if raw:
+        try:
+            override = int(raw)
+            if override > 0:
+                return override
+        except ValueError:
+            pass
+    low = normalize_model_name(model)
+    for prefix, size in MODEL_WINDOWS:
+        if low.startswith(prefix):
+            return size
+    return DEFAULT_CONTEXT_WINDOW
 
 # ---------------------------------------------------------------------------
 # 价格（USD per million tokens）
@@ -88,6 +130,23 @@ PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     "gpt-5": {"input": 1.25, "output": 10.0, "cache_write": 1.25, "cache_read": 0.125},
     "gpt-4.1": {"input": 2.0, "output": 8.0, "cache_write": 2.5, "cache_read": 0.50},
     "gpt-4": {"input": 10.0, "output": 30.0, "cache_write": 10.0, "cache_read": 5.0},
+    # Gemini 2.5 系列（补齐：窗口表已有条目但价格表缺失 → 成本恒为 0）。
+    # 来源：Google AI Studio 公开价目表，核实日期 2026-12-03：
+    #   2.5 Pro   $1.25 / $10    （≤200k 输入档；>200k 为 $2.50 / $15）
+    #   2.5 Flash $0.30 / $2.50
+    # 上下文缓存（cache_read）公开价：Pro $0.125、Flash $0.03。
+    # cache_write 沿用本表口径 = 1.25 × input（Google 不单列写缓存价）。
+    # 若条目过期，宁高勿低：2.5 Pro 取 ≤200k 档是官方列表价，不构成低估。
+    "gemini-2.5-pro": {"input": 1.25, "output": 10.0, "cache_write": 1.5625, "cache_read": 0.125},
+    "gemini-2.5-flash": {"input": 0.30, "output": 2.50, "cache_write": 0.375, "cache_read": 0.03},
+    "gemini-2.5": {"input": 1.25, "output": 10.0, "cache_write": 1.5625, "cache_read": 0.125},
+    # 家族兜底：窗口表有 "gemini" 条目（1M），价格表此前没有 → 未知型号成本恒为 0。
+    # 按 Pro 档兜底（宁高勿低）。
+    "gemini": {"input": 1.25, "output": 10.0, "cache_write": 1.5625, "cache_read": 0.125},
+    "o4-mini": {"input": 1.10, "output": 4.40, "cache_write": 1.10, "cache_read": 0.275},
+    "o3-mini": {"input": 1.10, "output": 4.40, "cache_write": 1.10, "cache_read": 0.275},
+    "o3": {"input": 2.00, "output": 8.00, "cache_write": 2.00, "cache_read": 0.50},
+    "o1": {"input": 15.0, "output": 60.0, "cache_write": 15.0, "cache_read": 7.50},
     "deepseek-chat": {"input": 0.27, "output": 1.10, "cache_write": 0.27, "cache_read": 0.07},
     "deepseek-reasoner": {"input": 0.55, "output": 2.19, "cache_write": 0.55, "cache_read": 0.14},
     "qwen": {"input": 0.4, "output": 1.2, "cache_write": 0.4, "cache_read": 0.1},

@@ -65,8 +65,17 @@ let lastSeq = 0;
  * 每次 await 后仍是最新的才允许落位，否则静默放弃。 */
 let openToken = 0;
 
+export interface PromoteOptions {
+  prompt?: string;
+  workflowId?: string;
+  title?: string;
+  includeContext?: boolean;
+  dataFiles?: string[];
+}
+
 interface ChatStore {
   conn: ConnStatus;
+  reconnectGaveUp: boolean;
   chat: ChatState;
   sessions: SessionSummary[];
   sessionsLoading: boolean;
@@ -101,6 +110,7 @@ interface ChatStore {
   respondApproval(ok: boolean): void;
   /** Plan 门裁决（方案 1）：/plan 计划卡上的批准/拒绝。 */
   respondPlan(ok: boolean): void;
+  respondMemoryCandidate(id: string, approved: boolean, scope?: "workspace" | "user"): void;
   stop(): void;
   /** 新会话：清空本地流；真正建目录延迟到首条消息。 */
   newSession(): void;
@@ -109,7 +119,7 @@ interface ChatStore {
   refreshSessions(): Promise<void>;
   deleteSession(id: string): Promise<void>;
   /** R17：把会话转为后台任务（对话→任务互链）；返回 job_id。 */
-  promoteSession(id: string, prompt?: string): Promise<string | null>;
+  promoteSession(id: string, opts?: string | PromoteOptions): Promise<string | null>;
   /** 手动重连（R16）：自动重连放弃后的恢复入口，从 lastSeq 续播。 */
   reconnectNow(): void;
 }
@@ -123,8 +133,9 @@ interface ChatStore {
  * 定时器用 setTimeout 而非 rAF：无头测试环境与后台标签页里 rAF 不跑。 */
 const COALESCE_MS = 50;
 
-/** 待冲刷的 text 增量（按到达序拼接）。 */
+/** 待冲刷的 text 增量（按到达序拼接）及对应通道。 */
 let pendingDeltas: string[] = [];
+let pendingChannel: "thought" | "plan" | undefined = undefined;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** 立即把缓冲增量合并为一帧 text 写入 store（空缓冲为无操作；幂等可重入）。 */
@@ -135,9 +146,15 @@ function flushPendingDeltas(): void {
   }
   if (pendingDeltas.length === 0) return;
   const merged = pendingDeltas.join("");
+  const channel = pendingChannel;
   pendingDeltas = [];
+  pendingChannel = undefined;
   useChatStore.setState((s) => ({
-    chat: reduceChat(s.chat, { type: "text", delta: merged }),
+    chat: reduceChat(s.chat, {
+      type: "text",
+      delta: merged,
+      ...(channel ? { channel } : {}),
+    }),
   }));
 }
 
@@ -149,6 +166,7 @@ function discardPendingDeltas(): void {
     flushTimer = null;
   }
   pendingDeltas = [];
+  pendingChannel = undefined;
 }
 
 /* ---- R16 断线处理 ---- */
@@ -162,11 +180,13 @@ function discardPendingDeltas(): void {
  *
  * 置 idle 不会说谎：用户点手动「重连」时，若回合仍在跑，attach 的
  * replay_begin 会把相位翻回 running（见 nudgeReconnectAfterSteerFailure 注释
- * 里记录的同一条回归路径）。conn 仍是 "closed"，横幅与重连入口不受影响。 */
+ * 里记录的同一条回归路径）。conn 仍是 "closed"，reconnectGaveUp 为 true，
+ * 横幅与重连入口仍可用。 */
 function giveUpReconnect(): void {
   // phase 嵌套在 chat 下（顶层只有 conn），必须保留 chat 其余字段
   useChatStore.setState((s) => ({
     conn: "closed",
+    reconnectGaveUp: true,
     chat: { ...s.chat, phase: "idle" },
   }));
 }
@@ -226,6 +246,14 @@ function connectSocket(
           msg.delta &&
           useChatStore.getState().chat.phase === "running"
         ) {
+          const ch =
+            msg.channel === "thought" || msg.channel === "plan"
+              ? msg.channel
+              : undefined;
+          if (pendingDeltas.length > 0 && ch !== pendingChannel) {
+            flushPendingDeltas();
+          }
+          pendingChannel = ch;
           pendingDeltas.push(msg.delta);
           if (flushTimer === null) {
             flushTimer = setTimeout(flushPendingDeltas, COALESCE_MS);
@@ -236,7 +264,15 @@ function connectSocket(
         useChatStore.setState((s) => ({ chat: reduceChat(s.chat, msg) }));
       },
       onStatus: (st) => {
-        useChatStore.setState({ conn: st });
+        if (st === "open") {
+          useChatStore.setState({ conn: "open", reconnectGaveUp: false });
+        } else if (st === "closed" && reconnectTimer !== null) {
+          // BUG-FE-2：onerror 已启动重连定时器，随后到达的 onclose 保持 reconnecting，
+          // 避免把 conn 覆写为 closed 导致误报「连接已中断且未能自动恢复」红横幅。
+          useChatStore.setState({ conn: "reconnecting" });
+        } else {
+          useChatStore.setState({ conn: st });
+        }
         if (st === "open") {
           opened = true;
           wantConnected = true;
@@ -295,7 +331,7 @@ async function locateUserHistoryIndex(
   let k = 0; // 目标气泡之前的真实用户气泡数 = 它自己的 0 基序号
   for (let i = 0; i < idx; i++) {
     const it = items[i];
-    if (it?.kind === "user" && !it.steer) k += 1;
+    if (it?.kind === "user" && !it.steer && !it.command) k += 1;
   }
   try {
     const hist = await api.get<{ messages: HistoryMessage[] }>(
@@ -334,6 +370,7 @@ async function truncateHistory(
 
 export const useChatStore = create<ChatStore>()((set, get) => ({
   conn: "idle",
+  reconnectGaveUp: false,
   chat: emptyChat(),
   sessions: [],
   sessionsLoading: false,
@@ -358,7 +395,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
           ...s.chat,
           items: [
             ...s.chat.items,
-            { kind: "user" as const, text: v, t: Date.now() },
+            { kind: "user" as const, text: v, t: Date.now(), command: true },
             { kind: "text" as const, text: parsed.error ?? "", t: Date.now() },
           ],
         },
@@ -371,16 +408,42 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     const atts = running || commandSend
       ? []
       : (opts?.attachments ?? get().pendingAttachments);
-    // 乐观上屏（与旧版一致：本地先归约，不等服务端回显）
-    set((s) => ({ chat: applyUserMessage(s.chat, v, atts) }));
+    // 乐观上屏（非 slash 命令：命令不占回合，由服务端 command 帧统一渲染）
+    let optimisticItem: ChatItem | null = null;
+    if (!commandSend) {
+      set((s) => {
+        const next = applyUserMessage(s.chat, v, atts);
+        optimisticItem = next.items[next.items.length - 1] ?? null;
+        return { chat: next };
+      });
+    }
     // 连接失败兜底（R9）：乐观置位的 running 必须复位，否则界面永远「思考中」
     const failOffline = () =>
       set((s) => ({
-        chat: applySendFailure(s.chat, "无法建立与服务端的连接——请重启应用；若反复出现请把日志发给开发者"),
+        chat: commandSend
+          ? {
+              ...s.chat,
+              error: "无法建立与服务端的连接——请重启应用；若反复出现请把日志发给开发者",
+            }
+          : applySendFailure(
+              s.chat,
+              "无法建立与服务端的连接——请重启应用；若反复出现请把日志发给开发者",
+            ),
       }));
 
     if (running) {
       if (!wsSend({ action: "steer", message: v.slice(0, MAX_STEER_LENGTH) }, "chat")) {
+        // BUG-FE-8：steer 未发出时回滚刚乐观插入的用户气泡，避免假象留屏。
+        if (optimisticItem) {
+          const target = optimisticItem;
+          set((s) => {
+            const idx = s.chat.items.lastIndexOf(target);
+            if (idx === -1) return s;
+            const items = s.chat.items.slice();
+            items.splice(idx, 1);
+            return { chat: { ...s.chat, items } };
+          });
+        }
         // R16 语义重写：断线不终止回合——服务端继续跑到终态并落盘。
         // phase 必须保持 running（真实状态）：打成 error 既与契约矛盾，
         // 又会掩盖「正在自动重连/未能自动恢复」横幅和手动重连入口；
@@ -392,14 +455,20 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     }
 
     // 空闲发送：确保有会话目录与活跃连接
+    const token = openToken;
+    const initialSid = get().chat.sessionId;
     let createdSid: string | null = null; // 本次调用新建的目录（失败需补偿删除）
     if (!wsConnected("chat")) {
       try {
-        let sid = get().chat.sessionId;
+        let sid = initialSid;
         if (!sid) {
           const created = await api.post<{ id: string }>("/api/chat/sessions", {
             title: v.slice(0, 40),
           });
+          if (token !== openToken || get().chat.sessionId !== initialSid) {
+            discardJustCreated(created.id);
+            return "offline";
+          }
           sid = created.id;
           createdSid = created.id;
           set((s) => ({ chat: { ...s.chat, sessionId: sid } }));
@@ -412,9 +481,14 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
           `session=${encodeURIComponent(sid)}`,
           lastSeq > 0 ? { attachAfter: lastSeq } : {},
         );
+        if (token !== openToken || get().chat.sessionId !== sid) {
+          if (createdSid) discardJustCreated(createdSid);
+          return "offline";
+        }
       } catch {
-        set({ conn: "error" });
         if (createdSid) discardJustCreated(createdSid);
+        if (token !== openToken) return "offline";
+        set({ conn: "error" });
         failOffline();
         return "offline";
       }
@@ -442,13 +516,19 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     const room = MAX_ATTACHMENTS - get().pendingAttachments.length;
     if (room <= 0) return "limit";
     const batch = files.slice(0, room);
+    const token = openToken;
+    const initialSid = get().chat.sessionId;
     set({ attaching: true });
     try {
-      let sid = get().chat.sessionId;
+      let sid = initialSid;
       if (!sid) {
         const created = await api.post<{ id: string }>("/api/chat/sessions", {
           title: "附件",
         });
+        if (token !== openToken || get().chat.sessionId !== initialSid) {
+          discardJustCreated(created.id);
+          return "offline";
+        }
         sid = created.id;
         set((s) => ({ chat: { ...s.chat, sessionId: sid } }));
       }
@@ -458,6 +538,9 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
         `/api/chat/sessions/${encodeURIComponent(sid)}/attachments`,
         form,
       );
+      if (token !== openToken || get().chat.sessionId !== sid) {
+        return "offline";
+      }
       set((s) => ({
         pendingAttachments: [...s.pendingAttachments, ...(res.files || [])],
       }));
@@ -466,7 +549,9 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
       // 失败且目录是本次新建：同样会成为零轮次残骸，交给服务端清退兜底
       return "offline";
     } finally {
-      set({ attaching: false });
+      if (token === openToken) {
+        set({ attaching: false });
+      }
     }
   },
 
@@ -498,10 +583,13 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
       // 草稿态/离线：无可截断也无必要，回落保守重发（同样带原附件）
       return get().send(prompt, { attachments: atts });
     }
+    const token = openToken;
     const histIdx = await locateUserHistoryIndex(sid, st.chat.items, idx);
+    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
     if (histIdx === null) return "empty";
     if (histIdx === "error") return "offline";
     const cut = await truncateHistory(sid, histIdx);
+    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
     if (cut === null) return "empty";
     if (cut === "error") return "offline";
     discardPendingDeltas();
@@ -529,10 +617,12 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     const atts = target.kind === "user" ? (target.attachments ?? []) : [];
     const sid = st.chat.sessionId;
     if (!sid || !wsConnected("chat")) return get().send(text, { attachments: atts });
+    const token = openToken;
     // 文档口径三步（protocol.md §10.2 / 后端 docstring）：先 PATCH 原消息
     // 文本、再截断、再重发——三步全部服务端落盘。缺了 PATCH 这步会让编辑
     // 端点成为 UI 死代码，审计轨迹也与文档不符。
     const histIdx = await locateUserHistoryIndex(sid, st.chat.items, messageId);
+    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
     if (histIdx === null) return "empty";
     if (histIdx === "error") return "offline";
     try {
@@ -541,10 +631,13 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
         { text },
       );
     } catch (err) {
+      if (token !== openToken || get().chat.sessionId !== sid) return "empty";
       const msgText = err instanceof Error ? err.message : String(err);
       return /^HTTP 4/.test(msgText) ? "empty" : "offline";
     }
+    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
     const cut = await truncateHistory(sid, histIdx);
+    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
     if (cut === null) return "empty";
     if (cut === "error") return "offline";
     discardPendingDeltas();
@@ -583,18 +676,35 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     set((s) => ({ chat: { ...s.chat, plan: null } }));
   },
 
+  respondMemoryCandidate: (id, approved, scope = "workspace") => {
+    if (!wsSend({ action: "memory_decision", id, approved, scope }, "chat")) return;
+    set((s) => ({
+      chat: {
+        ...s.chat,
+        memoryCandidates: s.chat.memoryCandidates.filter((item) => item.id !== id),
+      },
+    }));
+  },
+
   stop: () => {
     wsSend({ action: "stop" }, "chat");
   },
 
   newSession: () => {
+    openToken += 1;
     // R14-S：丢弃未冲刷的增量，绝不串进新会话（服务端历史是权威）
     discardPendingDeltas();
     cancelReconnect();
     wsClose("chat");
     activeQuery = "";
     lastSeq = 0;
-    set({ conn: "idle", chat: emptyChat(), pendingAttachments: [] });
+    set({
+      conn: "idle",
+      reconnectGaveUp: false,
+      chat: emptyChat(),
+      pendingAttachments: [],
+      attaching: false,
+    });
   },
 
   openSession: async (id) => {
@@ -611,7 +721,13 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     cancelReconnect();
     wsClose("chat");
     lastSeq = 0; // 新会话新游标：不跨会话续播
-    set({ conn: "connecting", chat: { ...emptyChat(), sessionId: id, items } });
+    set({
+      conn: "connecting",
+      reconnectGaveUp: false,
+      chat: { ...emptyChat(), sessionId: id, items },
+      pendingAttachments: [],
+      attaching: false,
+    });
     try {
       await connectSocket(`session=${encodeURIComponent(id)}`);
       if (token !== openToken) return; // 连接期间被反超：新连接已接任，无需善后
@@ -639,10 +755,22 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     await get().refreshSessions();
   },
 
-  promoteSession: async (id, prompt) => {
+  promoteSession: async (id, opts) => {
+    const payload =
+      typeof opts === "string"
+        ? { prompt: opts }
+        : opts
+          ? {
+              ...(opts.prompt ? { prompt: opts.prompt } : {}),
+              ...(opts.workflowId ? { workflow_id: opts.workflowId } : {}),
+              ...(opts.title ? { title: opts.title } : {}),
+              ...(opts.includeContext !== undefined ? { include_context: opts.includeContext } : {}),
+              ...(opts.dataFiles?.length ? { data_files: opts.dataFiles } : {}),
+            }
+          : {};
     const res = await api.post<{ job_id?: string }>(
       `/api/chat/sessions/${encodeURIComponent(id)}/promote`,
-      prompt ? { prompt } : {},
+      payload,
     );
     await get().refreshSessions(); // derived_run_count 徽标刷新
     return res.job_id ?? null;

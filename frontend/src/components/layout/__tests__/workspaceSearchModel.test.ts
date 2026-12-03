@@ -12,8 +12,8 @@ import {
 const hit = (kind: string, id = "x1"): SearchHit => ({ kind, id });
 
 describe("searchHitPath（深链映射：收敛后仍直达成员页）", () => {
-  it("线程直达详情页 /threads/:id", () => {
-    expect(searchHitPath({ kind: "thread", id: "t-9" })).toBe("/threads/t-9");
+  it("线程页已下线：搜索命中降级到证据矩阵", () => {
+    expect(searchHitPath({ kind: "thread", id: "t-9" })).toBe("/research");
   });
 
   it("其余类别落到对应成员页", () => {

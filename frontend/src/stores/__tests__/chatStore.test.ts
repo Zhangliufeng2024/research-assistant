@@ -297,4 +297,42 @@ describe("P0-3 放弃重连必须让相位落地（「永远思考中」残留�
     expect(() => useChatStore.getState().reconnectNow()).not.toThrow();
     expect(useChatStore.getState().conn).toBe("idle");
   });
+
+  it("slash 命令（如 /help）不置 running、不发 user 帧，且保持空闲可继续对话", async () => {
+    h.wsConnected.mockReturnValue(true);
+    h.wsSend.mockReturnValue(true);
+
+    const r = await useChatStore.getState().send("/help");
+
+    expect(r).toBe("ok");
+    expect(h.wsSend).toHaveBeenCalledWith({ action: "command", text: "/help" }, "chat");
+    expect(useChatStore.getState().chat.phase).toBe("idle");
+    expect(useChatStore.getState().chat.items).toEqual([]);
+  });
+
+  it("运行中流式合帧保留 channel=thought 与 channel=plan", () => {
+    let onMsg: ((msg: Record<string, unknown>) => void) | undefined;
+    h.wsConnected.mockReturnValue(false);
+    h.wsSend.mockReturnValue(true);
+    h.wsConnect.mockImplementation((opts: { onStatus?: (s: string) => void; onMessage?: (m: Record<string, unknown>) => void }) => {
+      onMsg = opts.onMessage;
+      opts.onStatus?.("open");
+    });
+
+    useChatStore.setState({
+      chat: { ...emptyChat(), sessionId: "s-ch", phase: "running" },
+    });
+    useChatStore.getState().reconnectNow();
+    onMsg?.({ type: "text", delta: "正在思考", channel: "thought" });
+    onMsg?.({ type: "text", delta: "制定计划", channel: "plan" });
+    onMsg?.({ type: "text", delta: "正文回复" });
+    onMsg?.({ type: "result", stop_reason: "complete", turns: 1 });
+
+    const texts = useChatStore.getState().chat.items.filter((i) => i.kind === "text");
+    expect(texts.map((t) => (t.kind === "text" ? [t.channel ?? null, t.text] : []))).toEqual([
+      ["thought", "正在思考"],
+      ["plan", "制定计划"],
+      [null, "正文回复"],
+    ]);
+  });
 });

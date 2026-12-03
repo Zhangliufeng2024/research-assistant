@@ -5,7 +5,7 @@ import os
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .agent import run_agent
 from .config import (
@@ -16,13 +16,14 @@ from .config import (
     resolve_model,
 )
 from .core import (
+    create_data_context_message,
     ensure_output_folder,
     get_api_key,
     get_data_files,
     process_data_files,
     setup_claude_skills,
 )
-from .models import PaperFiles, PaperMetadata, PaperResult, ProgressUpdate, TextUpdate
+from .models import IdeaSpec, PaperFiles, PaperMetadata, PaperResult, ProgressUpdate, TextUpdate
 from .orchestrator import run_orchestrated_generation
 from .retry import (
     ContextLimitError,
@@ -113,6 +114,10 @@ async def generate_paper(
     steer_queue: asyncio.Queue | None = None,
     project_instructions: str | None = None,
     retrieval_block: str = "",
+    idea_spec: IdeaSpec | None = None,
+    start_from_stage: str | None = None,
+    rerun_targets: list[str] | None = None,
+    stage_instructions: dict[str, str] | str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Generate a scientific document asynchronously with progress updates.
 
@@ -135,10 +140,12 @@ async def generate_paper(
         get_api_key(api_key)
     except ValueError as e:
         yield {"type": "progress", "stage": "error", "message": str(e)}
-        yield {"type": "result", "status": "error", "message": str(e)}
+        yield _create_error_result(str(e))
         return
 
     package_dir = Path(__file__).parent.absolute()
+    if not (package_dir / ".claude").exists():
+        package_dir = package_dir.parent
     setup_claude_skills(package_dir, work_dir)
     output_folder = ensure_output_folder(work_dir, output_dir)
 
@@ -169,6 +176,15 @@ async def generate_paper(
         )
     if retrieval_block:
         system_instructions += f"\n\n{retrieval_block.strip()}"
+    idea_block = idea_spec.to_prompt_block() if idea_spec is not None else ""
+    if idea_block:
+        system_instructions += f"\n\n{idea_block}"
+    from .kernel.memory import build_memory_store
+    from .tools.memory_tools import memory_prompt_section
+
+    _mem_section = memory_prompt_section(build_memory_store(work_dir))
+    if _mem_section:
+        system_instructions += _mem_section
 
     # Resolve data files once; reuse the list later for actual processing.
     data_file_paths: list = []
@@ -190,6 +206,18 @@ async def generate_paper(
         if use_pipeline is None:
             use_pipeline = os.environ.get("RA_PIPELINE", "true").lower() in ("true", "1", "yes")
 
+        data_context = ""
+        if data_file_paths:
+            processed_info = process_data_files(
+                work_dir, data_file_paths, str(paper_output_dir), delete_originals=False,
+            )
+            if processed_info:
+                data_context = create_data_context_message(processed_info)
+                yield ProgressUpdate(
+                    message=f"Processed {len(processed_info['all_files'])} file(s)",
+                    stage="initialization",
+                ).to_dict()
+
         yield ProgressUpdate(
             message=f"Multi-agent mode ({'pipeline' if use_pipeline else 'orchestrator'}): "
                     f"model {model}",
@@ -197,6 +225,7 @@ async def generate_paper(
             details={"mode": "multi_agent", "model": model},
         ).to_dict()
 
+        latest_budget: dict[str, Any] | None = None
         if use_pipeline:
             from .kernel.events import HookBus
             from .pipeline.runner import run_pipeline
@@ -216,8 +245,26 @@ async def generate_paper(
                 steer_queue=steer_queue,  # B4: 中途转向透传给各阶段子代理
                 project_instructions=project_instructions,
                 retrieval_block=retrieval_block,
+                data_context=data_context,
+                idea_spec=idea_spec,
+                start_from_stage=start_from_stage,
+                rerun_targets=rerun_targets,
+                stage_instructions=stage_instructions,
             ):
+                if update.get("type") == "usage" and isinstance(update.get("budget"), dict):
+                    latest_budget = update["budget"]
+                if update.get("type") == "result" and track_token_usage and latest_budget:
+                    if "token_usage" not in update:
+                        from .models import TokenUsage
+                        update["token_usage"] = TokenUsage(
+                            input_tokens=int(latest_budget.get("input_tokens") or 0),
+                            output_tokens=int(latest_budget.get("output_tokens") or 0),
+                            cache_creation_input_tokens=int(latest_budget.get("cache_creation_tokens") or 0),
+                            cache_read_input_tokens=int(latest_budget.get("cache_read_tokens") or 0),
+                            model=str(latest_budget.get("model") or model),
+                        ).to_dict()
                 yield update
+            return
         else:
             # legacy orchestrator：不接 steer/usage 流（仅 pipeline 与单代理支持）。
             async for update in run_orchestrated_generation(
@@ -233,6 +280,15 @@ async def generate_paper(
 
         file_info = scan_paper_directory(paper_output_dir)
         result = _build_paper_result(paper_output_dir, file_info)
+        if track_token_usage and latest_budget:
+            from .models import TokenUsage
+            result.token_usage = TokenUsage(
+                input_tokens=int(latest_budget.get("input_tokens") or 0),
+                output_tokens=int(latest_budget.get("output_tokens") or 0),
+                cache_creation_input_tokens=int(latest_budget.get("cache_creation_tokens") or 0),
+                cache_read_input_tokens=int(latest_budget.get("cache_read_tokens") or 0),
+                model=str(latest_budget.get("model") or model),
+            )
         yield result.to_dict()
         return
 
@@ -243,6 +299,9 @@ async def generate_paper(
     # R12 P2/B5：单代理同样写入归巢论文目录（sandbox 围栏仍是工作区根）
     tool_registry = ToolRegistry(
         work_dir=str(work_dir), write_anchor=str(paper_output_dir))
+    from .mcp_client import attach_configured_mcp
+
+    await attach_configured_mcp(tool_registry)
 
     from .session.store import SessionStore
     single_session = SessionStore.create(
@@ -250,6 +309,19 @@ async def generate_paper(
         query=query, model=model, mode="single",
     )
     single_session.log_event("run_start", {"query_chars": len(query)})
+
+    if data_file_paths:
+        processed_info = process_data_files(
+            work_dir, data_file_paths, str(paper_output_dir), delete_originals=False,
+        )
+        if processed_info:
+            data_context = create_data_context_message(processed_info)
+            if data_context:
+                system_instructions += f"\n\n{data_context}"
+            yield ProgressUpdate(
+                message=f"Processed {len(processed_info['all_files'])} file(s)",
+                stage="initialization",
+            ).to_dict()
 
     collected_text_parts: list[str] = []
     tool_call_count = 0
@@ -273,7 +345,7 @@ async def generate_paper(
     async def _on_tool(name: str, args: dict, result: str) -> None:
         nonlocal tool_call_count
         tool_call_count += 1
-        if name == "write_file":
+        if name == "write_file" and not result.startswith(("Error", "[DENIED")):
             fp = args.get("file_path", "")
             if fp:
                 files_written.append(fp)
@@ -340,16 +412,6 @@ async def generate_paper(
             yield error_result
             return
 
-        if data_file_paths:
-                processed_info = process_data_files(
-                    work_dir, data_file_paths, str(output_directory), delete_originals=False,
-                )
-                if processed_info:
-                    yield ProgressUpdate(
-                        message=f"Processed {len(processed_info['all_files'])} file(s)",
-                        stage="complete",
-                    ).to_dict()
-
         file_info = scan_paper_directory(output_directory)
         result = _build_paper_result(output_directory, file_info)
 
@@ -370,6 +432,7 @@ async def generate_paper(
         yield _create_error_result(f"Error during document generation: {e}")
     finally:
         await llm_client.close()
+        await tool_registry.close()
 
 
 def _find_most_recent_output(output_folder: Path, start_time: float) -> Path | None:
@@ -388,7 +451,7 @@ def _find_most_recent_output(output_folder: Path, start_time: float) -> Path | N
 
 def _build_paper_result(paper_dir: Path, file_info: dict[str, Any]) -> PaperResult:
     """Build a comprehensive PaperResult from scanned files."""
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     tex_file = file_info['tex_final'] or (file_info['tex_drafts'][0] if file_info['tex_drafts'] else None)
     docx_file = file_info.get('docx_final') or (file_info.get('docx_drafts', [])[0] if file_info.get('docx_drafts') else None)
@@ -407,7 +470,7 @@ def _build_paper_result(paper_dir: Path, file_info: dict[str, Any]) -> PaperResu
 
     metadata = PaperMetadata(
         title=title,
-        created_at=datetime.fromtimestamp(paper_dir.stat().st_ctime).isoformat() + "Z",
+        created_at=datetime.fromtimestamp(paper_dir.stat().st_ctime, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
         topic=topic,
         word_count=word_count,
     )
@@ -435,7 +498,7 @@ def _build_paper_result(paper_dir: Path, file_info: dict[str, Any]) -> PaperResu
         'file': file_info['bibliography'],
     }
 
-    status = "success"
+    status: Literal["success", "partial", "failed"] = "success"
     has_final = file_info['pdf_final'] is not None or file_info.get('docx_final') is not None
     compilation_success = has_final
     if not has_final:

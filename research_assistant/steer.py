@@ -59,10 +59,15 @@ def _win_reader(put: Callable[[str], None], stop: threading.Event) -> None:
     """Windows non-blocking stdin reader using msvcrt."""
     import msvcrt
 
+    kbhit = getattr(msvcrt, "kbhit", None)
+    getwch = getattr(msvcrt, "getwch", None)
+    if not callable(kbhit) or not callable(getwch):
+        return
+
     buf: list[str] = []
     while not stop.is_set():
-        if msvcrt.kbhit():
-            ch = msvcrt.getwch()
+        if kbhit():
+            ch = str(getwch())
             if ch in ("\r", "\n"):
                 line = "".join(buf).strip()
                 buf.clear()
@@ -79,7 +84,7 @@ def _win_reader(put: Callable[[str], None], stop: threading.Event) -> None:
                 break
             elif ch == "\x00" or ch == "\xe0":
                 # Skip special keys (arrows, function keys)
-                msvcrt.getwch()
+                getwch()
             else:
                 buf.append(ch)
                 sys.stdout.write(ch)

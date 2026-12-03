@@ -1090,6 +1090,14 @@ class TestChatSystemInstructions:
         assert "run_script" in text
         assert "sys.executable" in text
 
+    def test_includes_os_shell_and_sanitized_env_skill_guidance(self, tmp_path):
+        text = self._build(tmp_path)
+        assert ".claude/skills/" in text
+        assert "os.environ" in text
+        if sys.platform == "win32":
+            assert "cmd.exe" in text
+        assert "run_script" not in text
+
 
 # ---------------------------------------------------------------------------
 # 方案 4：slash 命令服务端分派
@@ -1404,3 +1412,90 @@ class TestChatPlanGate:
         # 假 id 不消费裁决，超时按拒绝收场
         assert tail[-1]["stop_reason"] == "cancelled"
         assert len(captured["calls"]) == 1
+
+
+def test_current_turn_non_image_attachment_injected_into_prompt(tmp_path, monkeypatch):
+    captured = _install_fakes(monkeypatch, _happy_behavior)
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/chat") as ws:
+            ready = ws.receive_json()
+            sid = ready["session_id"]
+            up = client.post(
+                f"/api/chat/sessions/{sid}/attachments",
+                files={"file": ("notes.txt", b"hello attachment", "text/plain")},
+            )
+            assert up.status_code == 200
+            atts = up.json()["files"]
+            ws.send_json({"action": "user", "text": "analyze", "attachments": atts})
+            tail = _collect_until(ws, ("result",))
+    assert tail[-1]["stop_reason"] == "completed"
+    assert "[本条消息携带的附件]" in captured["prompt"]
+    assert "notes.txt" in captured["prompt"]
+
+
+def test_chat_rerun_slash_command_and_rest_endpoint(tmp_path, monkeypatch):
+    from research_assistant.runtime import BackgroundTaskHub, PlatformStore
+
+    app = _make_app(tmp_path)
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    app.state.platform_store = store
+    app.state.project = project
+    app.state.task_hub = BackgroundTaskHub(store)
+
+    captured: list[dict] = []
+
+    async def fake_generate(**kwargs):
+        captured.append(kwargs)
+        yield {"type": "progress", "stage": "writing", "message": "ok"}
+        yield {"type": "result", "status": "success", "output_dir": kwargs.get("output_dir")}
+
+    monkeypatch.setattr(chat_mod, "generate_paper", fake_generate)
+
+    out_dir = tmp_path / "writing_outputs" / "derived_paper"
+    out_dir.mkdir(parents=True)
+
+    with TestClient(app) as client:
+        sid = client.post("/api/chat/sessions", json={"title": "重跑测试"}).json()["id"]
+        store.create_task(
+            task_id="derived-paper-1",
+            project_id=project["id"],
+            query="超声检测综述",
+            mode="pipeline",
+            output_dir=str(out_dir),
+            metadata={"workflow_id": "paper"},
+            source_session_id=sid,
+        )
+        store.update_task("derived-paper-1", status="complete")
+
+        with client.websocket_connect(f"/ws/chat?session={sid}") as ws:
+            ws.receive_json()
+            ws.send_json({"action": "command", "text": "/rerun research_figures:fig02 Make lines thicker"})
+            cmd = _collect_until(ws, ("command",))[-1]
+            assert cmd["command"] == "rerun"
+            assert cmd["start_from_stage"] == "research_figures"
+            assert cmd["rerun_targets"] == ["fig02"]
+            assert cmd["task_id"]
+
+            assert _wait_until(lambda: len(captured) == 1)
+            assert captured[0]["output_dir"] == str(out_dir)
+            assert captured[0]["start_from_stage"] == "research_figures"
+            assert captured[0]["rerun_targets"] == ["fig02"]
+            assert captured[0]["stage_instructions"] == "Make lines thicker"
+
+        assert _wait_until(
+            lambda: (store.get_task(cmd["task_id"]) or {}).get("status") == "complete"
+        )
+
+        resp = client.post(
+            f"/api/chat/sessions/{sid}/rerun",
+            json={"stage": "assemble", "instructions": "Shorten conclusion"},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["start_from_stage"] == "assemble"
+        assert _wait_until(lambda: len(captured) == 2)
+        assert captured[1]["start_from_stage"] == "assemble"
+        assert captured[1]["stage_instructions"] == "Shorten conclusion"

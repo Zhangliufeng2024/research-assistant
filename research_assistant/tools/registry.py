@@ -1,6 +1,7 @@
 """Tool definitions and registry for the agent loop."""
 
 import asyncio
+import inspect
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -9,9 +10,21 @@ from typing import Any
 
 from ..artifacts import ArtifactVersionStore
 from ..core import safe_resolve
+from .academic_search import academic_search
+from .analysis_capture import execution_succeeded, persist_analysis_script, record_analysis_run
+from .browser_automation import BrowserAutomation
 from .citation_verify import verify_citations
-from .exec_provider import ExecProvider, LocalExecProvider
-from .file_ops import apply_patch, edit_file, glob_files, grep_search, read_file, write_file
+from .doc_reader import read_document
+from .exec_provider import ExecProvider, build_exec_provider
+from .file_ops import (
+    _unquote_path,
+    apply_patch,
+    edit_file,
+    glob_files,
+    grep_search,
+    read_file,
+    write_file,
+)
 from .research_os import (
     list_research_ledger,
     record_research_claim,
@@ -30,6 +43,35 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "file_path": {"type": "string", "description": "Absolute path to the file to read."},
                 "offset": {"type": "integer", "description": "Line number to start reading from (0-based). Default 0.", "default": 0},
                 "limit": {"type": "integer", "description": "Maximum number of lines to read. Default 2000.", "default": 2000},
+            },
+            "required": ["file_path"],
+        },
+    },
+    {
+        "name": "read_document",
+        "description": (
+            "读取 PDF/DOCX/文本，返回带页码或段落锚点的内容；读论文、稿件、"
+            "报告时优先用它而不是 read_file（read_file 会把 .docx 读成 ZIP "
+            "二进制乱码，.pdf 读成不可读字符）。.pdf 按页返回（每页前有 "
+            "`--- p.N ---` 锚点，offset/limit 为页序号与页数）；.docx 按段落块"
+            "返回（表格输出为 `[表 N]` 与 `单元格 | 单元格` 行，offset/limit "
+            "为段落块序号与数量）；.md/.txt 等价于 read_file。输出末尾附 "
+            "`[共 N 页/段，已显示 a-b]` 统计行。内容被截断时用 offset/limit 继续读取。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string", "description": "Absolute path to the file to read."},
+                "offset": {
+                    "type": "integer",
+                    "description": "页序号（.pdf）或段落块序号（.docx），0-based。默认 0。",
+                    "default": 0,
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "最多返回的页数或段落块数。默认 40。",
+                    "default": 40,
+                },
             },
             "required": ["file_path"],
         },
@@ -69,6 +111,29 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "timeout": {"type": "integer", "description": "Timeout in seconds. Default 120.", "default": 120},
             },
             "required": ["command"],
+        },
+    },
+    {
+        "name": "browser",
+        "description": (
+            "Control a real Chromium page with Playwright for research: open/search pages, "
+            "click, fill forms, press keys, extract visible text, take screenshots, and "
+            "download files into the workspace. Reuses one browser session per agent run."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["open", "search", "click", "fill", "press", "extract", "screenshot", "download", "close"]},
+                "url": {"type": "string", "description": "http/https URL for open, direct download, or optional search URL."},
+                "query": {"type": "string", "description": "Search terms for search."},
+                "selector": {"type": "string", "description": "CSS/text selector for page interaction or click-triggered download."},
+                "text": {"type": "string", "description": "Text to fill."},
+                "key": {"type": "string", "description": "Keyboard key for press; default Enter."},
+                "path": {"type": "string", "description": "Workspace-relative output path for screenshot/download."},
+                "wait_for": {"type": "string", "description": "Optional selector to await after the action."},
+                "timeout": {"type": "integer", "description": "Timeout seconds, 1-120."},
+            },
+            "required": ["action"],
         },
     },
     {
@@ -144,6 +209,45 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["patches"],
+        },
+    },
+    {
+        "name": "academic_search",
+        "description": (
+            "Search Crossref and OpenAlex concurrently for real, peer-reviewed academic "
+            "papers by query, with optional year filtering, DOI/title deduplication, and "
+            "in-memory/disk caching. Returns titles, authors, years, venues, DOIs, "
+            "citation counts, and abstracts. Prefer this over web scraping or bash "
+            "scripts for literature discovery."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Academic search query (keywords, paper title, or topic).",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "Maximum number of deduplicated results to return (1-30). Default 10.",
+                    "default": 10,
+                },
+                "year_from": {
+                    "type": "integer",
+                    "description": "Optional earliest publication year (inclusive).",
+                },
+                "year_to": {
+                    "type": "integer",
+                    "description": "Optional latest publication year (inclusive).",
+                },
+                "sources": {
+                    "type": "string",
+                    "enum": ["both", "crossref", "openalex"],
+                    "description": "Which academic APIs to query. Default 'both'.",
+                    "default": "both",
+                },
+            },
+            "required": ["query"],
         },
     },
     {
@@ -300,11 +404,13 @@ def get_tool_schemas() -> list[dict[str, Any]]:
 
 _TOOL_HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "read_file": read_file,
+    "read_document": read_document,
     "write_file": write_file,
     "edit_file": edit_file,
     "apply_patch": apply_patch,
     "glob_files": glob_files,
     "grep_search": grep_search,
+    "academic_search": academic_search,
     "verify_citations": verify_citations,
     "record_research_claim": record_research_claim,
     "record_research_evidence": record_research_evidence,
@@ -480,6 +586,8 @@ class ToolRegistry:
         allowed_tools: tuple[str, ...] | list[str] | None = None,
         artifact_store: Any | None = None,
         artifact_session: str | None = None,
+        analysis_project_id: str | None = None,
+        analysis_task_id: str | None = None,
     ):
         self.work_dir = work_dir
         self.write_anchor = write_anchor
@@ -488,10 +596,14 @@ class ToolRegistry:
         self._handlers = dict(_TOOL_HANDLERS)
         #: Declarative extra tools attached by hosts (see :class:`ToolExtension`).
         self.extensions: dict[str, ToolExtension] = {}
+        self._mcp_connections: list[Any] = []
         self.version_store = ArtifactVersionStore(work_dir)
+        self.browser = BrowserAutomation(work_dir, output_root=write_anchor or work_dir)
         # Execution-world seam: defaults to the local provider. Swapping in a
         # container/remote provider moves bash/run_python wholesale.
-        self.exec_provider: ExecProvider = exec_provider if exec_provider is not None else LocalExecProvider()
+        self.exec_provider: ExecProvider = (
+            exec_provider if exec_provider is not None else build_exec_provider(work_dir)
+        )
         # A+ 阶段 2 / F-2：产物索引**推模式**回填。
         #
         # 此前 artifacts 表只在有人调用 `/chat/sessions/{id}/manifest` 时才被
@@ -502,6 +614,11 @@ class ToolRegistry:
         # CLI / 单代理路径不注入（None）→ 行为与现状完全一致。
         self.artifact_store = artifact_store
         self.artifact_session = artifact_session or ""
+        # 分析运行留存（诊断报告遗留项 ②）：只有会话宿主注入 project_id 时
+        # 才把 run_python 的执行记成可复现 analysis_run。CLI / 单代理路径
+        # 不注入（None）→ 行为与现状完全一致。
+        self.analysis_project_id = analysis_project_id
+        self.analysis_task_id = analysis_task_id
 
     def _notify_artifact(self, path: Path) -> None:
         """写入成功后把产物推入索引（F-2 推模式）。
@@ -537,6 +654,18 @@ class ToolRegistry:
             base.append(ext.to_definition())
         return base
 
+    async def close(self) -> None:
+        """Release browser and attached MCP resources owned by this registry."""
+        try:
+            await self.browser.close()
+        except Exception:
+            pass
+        for conn in list(getattr(self, "_mcp_connections", ())):
+            try:
+                await conn.close()
+            except Exception:
+                pass
+
     def register_extension(self, ext: ToolExtension) -> None:
         """Attach a declarative extra tool so the loop can call it.
 
@@ -545,7 +674,7 @@ class ToolRegistry:
         """
         if not ext.name:
             raise ValueError("extension must have a non-empty name")
-        if ext.name in _TOOL_HANDLERS or ext.name == "bash" or ext.name == "run_python":
+        if ext.name in _TOOL_HANDLERS or ext.name in {"bash", "run_python", "browser"}:
             raise ValueError(f"extension name {ext.name!r} collides with a built-in tool")
         if ext.handler is None:
             raise ValueError(f"extension {ext.name!r} has no handler")
@@ -561,8 +690,11 @@ class ToolRegistry:
         """
         if self.allowed_tools is not None and name not in self.allowed_tools:
             return f"Error: 工具 {name} 不在当前 Agent 的允许列表中"
+        arguments = dict(arguments)
         if name in self.extensions:
             return await self._execute_extension(name, arguments)
+        if name == "browser":
+            return await self._execute_browser(arguments)
         if name in ("bash", "run_python"):
             return await self._execute_via_provider(name, arguments)
         if name == "apply_patch":
@@ -573,12 +705,46 @@ class ToolRegistry:
         """声明式扩展优先派发（它们不在 _TOOL_HANDLERS 里）。"""
         ext = self.extensions[name]
         try:
-            result = ext.handler(**arguments)
-            if asyncio.iscoroutine(result):
-                result = await result
+            handler = ext.handler
+            if handler is None:
+                raise RuntimeError(f"Extension {name} has no callable handler")
+            if inspect.iscoroutinefunction(handler):
+                result = await handler(**arguments)
+            else:
+                result = await asyncio.to_thread(handler, **arguments)
+                if asyncio.iscoroutine(result):
+                    result = await result
             return str(result)
         except Exception as e:  # noqa: BLE001 — untrusted handler; report and continue
             return f"Error executing extension {name}: {e}"
+
+    async def _execute_browser(self, arguments: dict[str, Any]) -> str:
+        """Run Playwright and version any screenshot/download artifacts."""
+        action = str(arguments.get("action") or "").lower()
+        roots = [Path(self.write_anchor)] if self.write_anchor else [Path(self.work_dir)]
+        raw_out = _unquote_path(str(arguments.get("path") or "")).strip()
+        if raw_out:
+            try:
+                target = safe_resolve(
+                    self.browser._output_path(raw_out, "artifact"),
+                    Path(self.work_dir),
+                )
+                if target not in roots:
+                    roots.append(target)
+            except (OSError, ValueError):
+                pass
+        before: dict[Path, bytes] = {}
+        if action in {"screenshot", "download"}:
+            before, _stats = await asyncio.to_thread(
+                _snapshot_exec_outputs, roots, Path(self.work_dir),
+            )
+        try:
+            result = await self.browser.execute(**arguments)
+        except Exception as e:
+            return f"Error executing browser: {e}"
+        if action in {"screenshot", "download"}:
+            return await self._record_exec_changes(before, roots, "browser", result)
+        return result
 
     async def _execute_via_provider(self, name: str, arguments: dict[str, Any]) -> str:
         """bash / run_python：经执行缝派发（交换 exec_provider 即整体迁移执行世界）。
@@ -616,8 +782,37 @@ class ToolRegistry:
             before, _before_stats = await asyncio.to_thread(
                 _snapshot_exec_outputs, snapshot_roots, Path(self.work_dir),
             )
+            # 诊断报告遗留项 ②：执行前按内容寻址留存代码副本。
+            #
+            # python_exec 的临时脚本在 finally 里立即删除（执行热路径，刻意
+            # 不动），而 analysis_runs.script_path 是复现的必要条件。因此在
+            # 派发外层先把代码落到 <cwd>/scripts/，复现才有真实文件可依。
+            # 留存是旁路：失败只记 warning，绝不阻断执行。
+            captured_script: Path | None = None
+            if name == "run_python" and self.artifact_store is not None:
+                try:
+                    captured_script = await asyncio.to_thread(
+                        persist_analysis_script, str(arguments.get("code", "")), cwd,
+                    )
+                except Exception:  # noqa: BLE001 — 留存失败不影响执行
+                    logging.getLogger(__name__).warning(
+                        "分析脚本留存失败 cwd=%s", cwd, exc_info=True,
+                    )
             result = await run(str(cwd))
-            return await self._record_exec_changes(before, snapshot_roots, name, result)
+            result = await self._record_exec_changes(before, snapshot_roots, name, result)
+            if captured_script is not None and execution_succeeded(result):
+                # 成功才有复现价值：失败执行记成 analysis_run 只会让用户在
+                # 「分析运行」页点开一条必然失败的记录。
+                await asyncio.to_thread(
+                    record_analysis_run,
+                    store=self.artifact_store,
+                    project_id=self.analysis_project_id,
+                    script_path=captured_script,
+                    code=str(arguments.get("code", "")),
+                    task_id=self.analysis_task_id,
+                    succeeded=True,
+                )
+            return result
         except ValueError:
             return f"Error executing {name}: working directory escapes workspace"
         except Exception as e:
@@ -634,12 +829,34 @@ class ToolRegistry:
         if self.write_anchor is not None:
             arguments["write_anchor"] = self.write_anchor
         snapshot_roots = [Path(self.write_anchor)] if self.write_anchor else [Path(self.work_dir)]
+        raw_patches = arguments.get("patches")
+        if isinstance(raw_patches, list):
+            root_path = Path(self.work_dir)
+            anchor_path = Path(self.write_anchor) if self.write_anchor else root_path
+            for patch in raw_patches:
+                if not isinstance(patch, dict):
+                    continue
+                fp_raw = _unquote_path(str(patch.get("file_path") or "")).strip()
+                if not fp_raw:
+                    continue
+                p = Path(fp_raw)
+                try:
+                    if p.is_absolute():
+                        target = safe_resolve(p, root_path)
+                    else:
+                        cand_root = safe_resolve(root_path / p, root_path)
+                        cand_anchor = safe_resolve(anchor_path / p, root_path)
+                        target = cand_anchor if (cand_anchor.exists() or not cand_root.exists()) else cand_root
+                    if target not in snapshot_roots:
+                        snapshot_roots.append(target)
+                except (OSError, ValueError):
+                    continue
         before, _before_stats = await asyncio.to_thread(
             _snapshot_exec_outputs, snapshot_roots, Path(self.work_dir),
         )
         try:
             result = await apply_patch(
-                patches=arguments.get("patches"),
+                patches=raw_patches if isinstance(raw_patches, list) else [],
                 sandbox=arguments.get("sandbox", self.work_dir),
                 write_anchor=arguments.get("write_anchor"),
             )
@@ -659,8 +876,8 @@ class ToolRegistry:
         # 安全修复 C：**无条件覆盖**——补缺式注入（if key not in arguments）会被
         # 模型自带的伪造 sandbox 键绕过围栏；write_anchor 同理先 pop 再注入。
         if name in (
-            "read_file", "write_file", "edit_file", "glob_files", "grep_search",
-            "verify_citations",
+            "read_file", "read_document", "write_file", "edit_file", "glob_files", "grep_search",
+            "academic_search", "verify_citations",
         ):
             arguments["sandbox"] = self.work_dir
         # 研究台账工具同理无条件覆盖注入 workspace（模型传入的一律丢弃）：
@@ -683,8 +900,9 @@ class ToolRegistry:
         tracked_path = None
         before_bytes = None
         if name in ("write_file", "edit_file"):
-            raw = Path(str(arguments.get("file_path") or ""))
-            if raw:
+            raw_fp = _unquote_path(str(arguments.get("file_path") or "")).strip()
+            raw = Path(raw_fp)
+            if raw_fp:
                 root = Path(self.work_dir)
                 anchor = Path(self.write_anchor) if self.write_anchor else None
                 try:

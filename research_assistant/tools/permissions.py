@@ -113,20 +113,25 @@ _DANGEROUS_RES: tuple[re.Pattern, ...] = tuple(
 )
 
 #: 明确只读的工具：既无副作用，也不需要跑命令黑名单。
-_READ_ONLY_TOOLS = frozenset({"read_file", "glob_files", "grep_search"})
+_READ_ONLY_TOOLS = frozenset({"read_file", "read_document", "glob_files", "grep_search"})
 
 #: 已知的非执行工具：路径安全归工作区围栏，内容不该被 shell 黑名单误伤。
 #: （write_file / edit_file / apply_patch 写的是文件内容；
 #:   verify_citations 走网络；record_research_* / list_research_ledger 写库。）
 _KNOWN_NON_EXEC_TOOLS = frozenset({
-    "write_file", "edit_file", "apply_patch", "verify_citations",
+    "write_file", "edit_file", "apply_patch", "academic_search", "verify_citations", "browser",
+    "save_memory", "recall_memory", "forget_memory",
     "record_research_claim", "record_research_evidence",
     "record_research_item", "record_research_decision",
     "list_research_ledger",
 })
 
 #: 直接携带可执行载荷的内建工具 → 取对应的参数键。
-_EXEC_ARG_KEYS = {"bash": ("command",), "run_python": ("code",)}
+_EXEC_ARG_KEYS = {
+    "bash": ("command",),
+    "run_python": ("code",),
+    "run_workflow": ("script",),
+}
 
 
 def _scan_text(tool_name: str, arguments: dict) -> str:

@@ -30,6 +30,9 @@ AI-powered research and writing assistant that combines deep research with publi
   文件夹即可在原生窗口中开工（pywebview，零 node）
 - **26 specialized skills** — from scientific writing and venue templates to LCA/carbon analysis and infographics
 - **Built-in tools** — read_file, write_file, edit_file, bash, glob_files, grep_search, run_python
+- **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
+- **Layered memory** — confirmed workspace memory plus cross-workspace user memory, end-of-turn candidates, and optional real embedding retrieval
+- **Isolated execution providers** — restricted local processes by default, or an ephemeral network-disabled Docker container for `bash` / `run_python`
 - **Programmatic API** — async generator interface with streaming progress updates
 
 ## Architecture: The Mechanism Layer
@@ -71,8 +74,13 @@ payloads and MCP extension arguments; file *content* is deliberately not
 scanned so that papers about shell commands are not false-positived), the local
 HTTP API requires a one-time startup token (`/api` and `/ws`; static assets are
 exempt), and MCP subprocesses inherit a sanitized environment without API keys.
-True isolation for the execution tools (container / restricted process) remains
-the documented extension point — do not try to fix it inside `safe_resolve`.
+Execution goes through `ExecProvider`: the default `restricted` provider uses
+isolated process groups and OS resource limits; set `RA_EXEC_PROVIDER=docker`
+for an ephemeral container with no network, dropped capabilities, a read-only
+root filesystem, and only the workspace mounted writable.
+`RA_EXEC_PROVIDER=local` is an explicit compatibility escape hatch. Frozen
+builds still require Docker for a hard boundary around `run_python`, because
+their bundled Python executor necessarily runs in-process.
 
 ## Quick Start
 
@@ -104,6 +112,12 @@ uv sync
 # Or with pip
 pip install -e .
 ```
+
+浏览器工具使用 Playwright。Windows 桌面端默认优先复用系统 Microsoft Edge；
+其它源码环境首次安装后运行 `playwright install chromium`。可用
+`RA_BROWSER_HEADLESS=0` 显示受控浏览器窗口；默认禁止 localhost/内网地址，
+只有显式设置 `RA_BROWSER_ALLOW_PRIVATE=1` 才放开。企业网络需要连 DNS 解析结果
+也按私网地址拦截时，可额外设置 `RA_BROWSER_STRICT_DNS=1`。
 
 ### Configuration
 
@@ -137,6 +151,15 @@ cp .env.example .env
 | `PARALLEL_API_KEY` | Web search and deep research ([parallel.ai](https://www.parallel.ai/)) | Recommended |
 | `SEMANTIC_SCHOLAR_API_KEY` | Academic paper metadata | Optional |
 | `TAVILY_API_KEY` | Market data and news search | Optional |
+
+**Memory embeddings and execution isolation:**
+
+| Key | Purpose | Default |
+|-----|---------|---------|
+| `RA_EMBEDDING_MODEL` | OpenAI-compatible embedding model; unset keeps lexical fallback for compatibility | unset |
+| `RA_EMBEDDING_BASE_URL` / `RA_EMBEDDING_API_KEY` | Embeddings endpoint credentials; fall back to `LLM_*` when omitted | `LLM_*` |
+| `RA_EXEC_PROVIDER` | `restricted`, `docker`, or explicit compatibility mode `local` | `restricted` |
+| `RA_EXEC_DOCKER_IMAGE` | Image used by the Docker provider; install scientific packages in a custom image when needed | `python:3.12-slim` |
 
 **Provider auto-detection:** `LLM_PROVIDER` is inferred from the API key format — keys starting with `sk-ant-` use Anthropic, all others use OpenAI-compatible. Image generation auto-detects from `IMAGE_API_KEY`: `nvapi-*` keys route to NVIDIA NIM, all others use OpenAI-compatible chat/completions.
 

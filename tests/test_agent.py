@@ -466,3 +466,184 @@ class TestAgentResult:
         assert r.files_written == []
         assert r.error is None
         assert r.turns == 0
+
+    @pytest.mark.asyncio
+    async def test_failed_write_file_not_recorded_in_files_written(self, tmp_path):
+        escaped = tmp_path.parent / "outside.txt"
+        client = MockLLMClient([
+            LLMResponse(
+                tool_calls=[ToolCall(id="tc_1", name="write_file", arguments={"file_path": str(escaped), "content": "x"})],
+                stop_reason="tool_use",
+            ),
+            LLMResponse(content="Done.", stop_reason="end_turn"),
+        ])
+        result = await run_agent(
+            prompt="Write outside",
+            system_prompt="",
+            llm_client=client,
+            tools=ToolRegistry(work_dir=str(tmp_path)),
+            auto_continue=False,
+        )
+        assert result.files_written == []
+
+    @pytest.mark.asyncio
+    async def test_read_file_10k_chars_not_truncated_and_wrapup_notice_injected(self, tmp_path):
+        big = tmp_path / "big.txt"
+        big.write_text(("A" * 100 + "\n") * 100, encoding="utf-8")
+
+        seen_tool_results: list[str] = []
+
+        async def on_tool_use(_name, _args, res):
+            seen_tool_results.append(res)
+
+        # Turn 1-5: call read_file/bash repeatedly across 6 turns; wrap-up must arrive on turn 6.
+        responses = [
+            LLMResponse(
+                tool_calls=[ToolCall(id="r1", name="read_file", arguments={"file_path": str(big)})],
+                stop_reason="tool_use",
+            ),
+        ] + [
+            LLMResponse(
+                tool_calls=[ToolCall(id=f"g{i}", name="glob_files", arguments={"pattern": f"*.t{i}"})],
+                stop_reason="tool_use",
+            )
+            for i in range(4)
+        ] + [
+            LLMResponse(content="Final synthesis.", stop_reason="end_turn"),
+        ]
+        class _RecordingClient(MockLLMClient):
+            def __init__(self, resps):
+                super().__init__(resps)
+                self.calls: list[list[dict]] = []
+
+            async def chat(self, messages, **kwargs):
+                self.calls.append([dict(m) for m in messages])
+                return await super().chat(messages, **kwargs)
+
+        client = _RecordingClient(responses)
+        result = await run_agent(
+            prompt="Analyze",
+            system_prompt="",
+            llm_client=client,
+            tools=ToolRegistry(work_dir=str(tmp_path)),
+            max_turns=6,
+            auto_continue=False,
+            on_tool_use=on_tool_use,
+        )
+        assert result.stop_reason == "completed"
+        assert "OUTPUT TRUNCATED" not in seen_tool_results[0]
+        assert len(seen_tool_results[0]) > 10_000
+        # Final LLM call received the System Notice wrap-up reminder.
+        last_msgs = client.calls[-1]
+        assert any("[System Notice]" in str(m.get("content", "")) for m in last_msgs)
+
+    @pytest.mark.asyncio
+    async def test_consecutive_guard_denials_circuit_breaker_stops_run(self, tmp_path):
+        class _StubTools:
+            def get_schemas(self):
+                return [{"name": "bash", "description": "bash", "parameters": {"type": "object", "properties": {}}}]
+
+            async def execute(self, name, arguments):
+                return "ok"
+
+        class _StubbornClient(LLMClient):
+            def __init__(self):
+                self.calls: list[list[dict]] = []
+
+            async def chat(self, messages, **kwargs):
+                turn = len(self.calls) + 1
+                self.calls.append([dict(m) for m in messages])
+                return LLMResponse(
+                    tool_calls=[ToolCall(
+                        id=f"c{turn}",
+                        name="bash",
+                        arguments={"command": f'python parallel_web.py search "same query" -o sources\\s{turn}.md'},
+                    )],
+                    stop_reason="tool_use",
+                )
+
+            async def close(self):
+                pass
+
+        client = _StubbornClient()
+        result = await run_agent(
+            prompt="Search",
+            system_prompt="",
+            llm_client=client,
+            tools=_StubTools(),
+            max_turns=20,
+            auto_continue=False,
+        )
+        # Turn 1, 2 execute; turns 3, 4, 5, 6 get denied (4 consecutive denied turns -> circuit breaker).
+        assert result.stop_reason == "loop_detected"
+        assert result.turns == 6
+        assert any(
+            "blocked by the repetition/budget guard" in str(m.get("content", ""))
+            for m in client.calls[-1]
+        )
+
+    @pytest.mark.asyncio
+    async def test_search_convergence_notice_injected_at_milestone(self):
+        class _StubTools:
+            def get_schemas(self):
+                return [{"name": "bash", "description": "bash", "parameters": {"type": "object", "properties": {}}}]
+
+            async def execute(self, name, arguments):
+                return "ok"
+
+        class _SearchManyClient(LLMClient):
+            def __init__(self):
+                self.calls: list[list[dict]] = []
+
+            async def chat(self, messages, **kwargs):
+                turn = len(self.calls) + 1
+                self.calls.append([dict(m) for m in messages])
+                if turn <= 12:
+                    return LLMResponse(
+                        tool_calls=[ToolCall(
+                            id=f"s{turn}",
+                            name="bash",
+                            arguments={"command": f'python research_lookup.py "distinct query {turn}" -o p{turn}.md'},
+                        )],
+                        stop_reason="tool_use",
+                    )
+                return LLMResponse(content="Done.", stop_reason="end_turn")
+
+            async def close(self):
+                pass
+
+        client = _SearchManyClient()
+        result = await run_agent(
+            prompt="Review",
+            system_prompt="",
+            llm_client=client,
+            tools=_StubTools(),
+            max_turns=30,
+            auto_continue=False,
+        )
+        assert result.stop_reason == "completed"
+        assert result.turns == 13
+        assert any(
+            "completed 12 literature/web searches" in str(m.get("content", ""))
+            for m in client.calls[-1]
+        )
+
+    @pytest.mark.asyncio
+    async def test_multiturn_collected_text_inserts_paragraph_break_only_between_turns(self, tmp_path):
+        client = MockLLMClient([
+            LLMResponse(
+                content="Starting search.",
+                tool_calls=[ToolCall(id="g1", name="glob_files", arguments={"pattern": "*.md"})],
+                stop_reason="tool_use",
+            ),
+            LLMResponse(content="Partial...", stop_reason="max_tokens"),
+            LLMResponse(content="...complete.", stop_reason="end_turn"),
+        ])
+        result = await run_agent(
+            prompt="Run",
+            system_prompt="",
+            llm_client=client,
+            tools=ToolRegistry(work_dir=str(tmp_path)),
+            auto_continue=False,
+        )
+        assert result.text_output == "Starting search.\n\nPartial......complete."

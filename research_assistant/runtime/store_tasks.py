@@ -12,8 +12,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .store_base import StoreMixinBase
 
-class TaskMixin:
+
+class TaskMixin(StoreMixinBase):
     def create_task(
         self,
         *,
@@ -78,20 +80,24 @@ class TaskMixin:
         now = time.time()
         fields = ["status = ?", "error = ?"]
         values: list[Any] = [status, error]
-        if status == "running":
+        if status == "pending":
+            fields.extend(["started_at = NULL", "finished_at = NULL"])
+        elif status == "running":
             fields.append("started_at = COALESCE(started_at, ?)")
             values.append(now)
-        if status in {"done", "failed", "skipped", "cancelled"}:
+        elif status in {"done", "failed", "skipped", "cancelled"}:
             fields.append("finished_at = ?")
             values.append(now)
         values.extend([task_id, step_id])
         conn.execute(f"UPDATE task_steps SET {', '.join(fields)} WHERE task_id = ? AND id = ?", values)
         run_status = "complete" if status == "done" else status
         conn.execute(
-            "UPDATE agent_runs SET status=?, error=?, started_at=CASE WHEN ?='running' THEN COALESCE(started_at, ?) ELSE started_at END, "
-            "finished_at=CASE WHEN ? IN ('complete','failed','cancelled','skipped') THEN ? ELSE finished_at END, updated_at=? "
+            "UPDATE agent_runs SET status=?, error=?, "
+            "started_at=CASE WHEN ?='pending' THEN NULL WHEN ?='running' THEN COALESCE(started_at, ?) ELSE started_at END, "
+            "finished_at=CASE WHEN ?='pending' THEN NULL WHEN ? IN ('complete','failed','cancelled','skipped') THEN ? ELSE finished_at END, "
+            "updated_at=? "
             "WHERE task_id=? AND agent_id=?",
-            (run_status, error, status, now, run_status, now, now, task_id, step_id),
+            (run_status, error, status, status, now, status, run_status, now, now, task_id, step_id),
         )
 
     def update_step(self, task_id: str, step_id: str, *, status: str, error: str = "") -> None:
@@ -567,6 +573,16 @@ class TaskMixin:
                 session_ids,
             ).fetchall()
         return {str(r["source_session_id"]): int(r["n"]) for r in rows}
+
+    def list_tasks_for_session(self, session_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """按创建时间倒序返回由指定会话派生的后台任务列表。"""
+        limit = max(1, min(int(limit), 100))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE source_session_id = ? ORDER BY created_at DESC LIMIT ?",
+                (session_id, limit),
+            ).fetchall()
+        return [self._decode_task(row) or {} for row in rows]
 
     def search_runs(
         self,

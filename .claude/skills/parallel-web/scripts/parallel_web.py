@@ -34,34 +34,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# Load .env from project root (walk up from this script)
-def _load_env():
-    current = Path(__file__).resolve().parent
-    for _ in range(8):
-        env_file = current / ".env"
-        if env_file.exists():
-            try:
-                from dotenv import load_dotenv
-                load_dotenv(env_file, override=False)
-            except ImportError:
-                # Fallback: manual parse for key vars
-                for line in env_file.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if line and not line.startswith("#") and "=" in line:
-                        k, v = line.split("=", 1)
-                        os.environ.setdefault(k.strip(), v.strip())
-            return
-        if current == current.parent:
-            break
-        current = current.parent
+# Load .env from workspace, script ancestors, or global ResearchAssistant config
+_SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+from skill_runtime import load_skill_env as _load_env  # noqa: E402
 
-_load_env()
+_load_env(__file__)
 
 
 def _get_api_key():
-    """Validate and return the Parallel API key."""
-    api_key = os.getenv("PARALLEL_API_KEY")
-    if not api_key:
+    """Validate and return the Parallel API key (or empty when Tavily fallback is configured)."""
+    _load_env(__file__)
+    api_key = os.getenv("PARALLEL_API_KEY", "").strip()
+    if not api_key and not os.getenv("TAVILY_API_KEY", "").strip():
         raise ValueError(
             "PARALLEL_API_KEY environment variable not set.\n"
             "Get your key at https://platform.parallel.ai and set it:\n"
@@ -71,15 +57,12 @@ def _get_api_key():
 
 
 def _get_extract_client():
-    """Create and return a Parallel SDK client for the Extract API."""
+    """Create and return a Parallel SDK client for the Extract API, or None if SDK absent."""
     try:
         from parallel import Parallel
+        return Parallel(api_key=_get_api_key())
     except ImportError:
-        raise ImportError(
-            "The 'parallel-web' package is required for extract. Install it with:\n"
-            "  pip install parallel-web"
-        )
-    return Parallel(api_key=_get_api_key())
+        return None
 
 
 class ParallelChat:
@@ -96,18 +79,55 @@ class ParallelChat:
     CHAT_BASE_URL = "https://api.parallel.ai"
 
     def __init__(self):
-        try:
-            from openai import OpenAI
-        except ImportError:
-            raise ImportError(
-                "The 'openai' package is required. Install it with:\n"
-                "  pip install openai"
-            )
+        self.api_key = _get_api_key()
 
-        self.client = OpenAI(
-            api_key=_get_api_key(),
-            base_url=self.CHAT_BASE_URL,
-        )
+    def _tavily_fallback(self, user_message: str, timestamp: str) -> Optional[Dict[str, Any]]:
+        import requests
+
+        tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
+        if not tavily_key:
+            return None
+        try:
+            print("[Parallel Chat] Falling back to Tavily Search API...", file=sys.stderr)
+            resp = requests.post(
+                "https://api.tavily.com/search",
+                json={
+                    "api_key": tavily_key,
+                    "query": user_message,
+                    "search_depth": "advanced",
+                    "include_answer": True,
+                    "max_results": 8,
+                },
+                timeout=60,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            parts: List[str] = []
+            answer = (payload.get("answer") or "").strip()
+            if answer:
+                parts.append(answer)
+            sources: List[Dict[str, str]] = []
+            for idx, item in enumerate(payload.get("results") or [], 1):
+                url = str(item.get("url") or "")
+                title = str(item.get("title") or "Untitled")
+                snippet = str(item.get("content") or "").strip()
+                if url:
+                    sources.append({"type": "source", "url": url, "title": title, "excerpts": [snippet] if snippet else []})
+                parts.append(f"[{idx}] {title}\nURL: {url}\n{snippet}")
+            content = "\n\n".join(parts).strip()
+            if not content:
+                return None
+            return {
+                "success": True,
+                "content": content,
+                "sources": sources,
+                "citation_count": len(sources),
+                "model": "tavily-fallback",
+                "timestamp": timestamp,
+            }
+        except Exception as tav_exc:
+            print(f"[Parallel Chat] Tavily fallback failed: {tav_exc}", file=sys.stderr)
+            return None
 
     def query(
         self,
@@ -125,6 +145,8 @@ class ParallelChat:
         Returns:
             Dict with 'content' (response text), 'sources' (citations), and metadata.
         """
+        import requests
+
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         messages = []
@@ -132,18 +154,35 @@ class ParallelChat:
             messages.append({"role": "system", "content": system_message})
         messages.append({"role": "user", "content": user_message})
 
+        if not self.api_key:
+            fb = self._tavily_fallback(user_message, timestamp)
+            if fb is not None:
+                return fb
+            return {"success": False, "error": "PARALLEL_API_KEY not set", "model": model, "timestamp": timestamp}
+
         try:
             print(f"[Parallel Chat] Querying model={model}...", file=sys.stderr)
 
-            response = self.client.chat.completions.create(
-                model=model,
-                messages=messages,
-                stream=False,
+            resp = requests.post(
+                f"{self.CHAT_BASE_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "messages": messages,
+                    "stream": False,
+                },
+                timeout=300,
             )
+            resp.raise_for_status()
+            response = resp.json()
 
             content = ""
-            if response.choices and len(response.choices) > 0:
-                content = response.choices[0].message.content or ""
+            choices = response.get("choices") or []
+            if choices:
+                content = (choices[0].get("message") or {}).get("content") or ""
 
             sources = self._extract_basis(response)
 
@@ -157,6 +196,9 @@ class ParallelChat:
             }
 
         except Exception as e:
+            fb = self._tavily_fallback(user_message, timestamp)
+            if fb is not None:
+                return fb
             return {
                 "success": False,
                 "error": str(e),
@@ -167,7 +209,7 @@ class ParallelChat:
     def _extract_basis(self, response) -> List[Dict[str, str]]:
         """Extract citation sources from the Chat API research basis."""
         sources = []
-        basis = getattr(response, "basis", None)
+        basis = response.get("basis") if isinstance(response, dict) else getattr(response, "basis", None)
         if not basis:
             return sources
 
@@ -293,11 +335,40 @@ class ParallelExtract:
             kwargs["objective"] = objective
 
         try:
-            response = self.client.beta.extract(**kwargs)
+            if self.client is not None:
+                response = self.client.beta.extract(**kwargs)
+                raw_results = getattr(response, "results", None) or []
+                raw_errors = getattr(response, "errors", None) or []
+                extract_id = getattr(response, "extract_id", None)
+            else:
+                import requests
+
+                resp = requests.post(
+                    "https://api.parallel.ai/v1beta/extract",
+                    headers={
+                        "x-api-key": _get_api_key(),
+                        "Content-Type": "application/json",
+                    },
+                    json=kwargs,
+                    timeout=120,
+                )
+                resp.raise_for_status()
+                response = resp.json()
+                raw_results = response.get("results") or []
+                raw_errors = response.get("errors") or []
+                extract_id = response.get("extract_id")
 
             results = []
-            if hasattr(response, "results") and response.results:
-                for r in response.results:
+            for r in raw_results:
+                if isinstance(r, dict):
+                    result = {
+                        "url": r.get("url", ""),
+                        "title": r.get("title", ""),
+                        "publish_date": r.get("publish_date"),
+                        "excerpts": r.get("excerpts", []),
+                        "full_content": r.get("full_content"),
+                    }
+                else:
                     result = {
                         "url": getattr(r, "url", ""),
                         "title": getattr(r, "title", ""),
@@ -305,11 +376,9 @@ class ParallelExtract:
                         "excerpts": getattr(r, "excerpts", []),
                         "full_content": getattr(r, "full_content", None),
                     }
-                    results.append(result)
+                results.append(result)
 
-            errors = []
-            if hasattr(response, "errors") and response.errors:
-                errors = [str(e) for e in response.errors]
+            errors = [str(e) for e in raw_errors]
 
             return {
                 "success": True,
@@ -317,7 +386,7 @@ class ParallelExtract:
                 "results": results,
                 "errors": errors,
                 "timestamp": timestamp,
-                "extract_id": getattr(response, "extract_id", None),
+                "extract_id": extract_id,
             }
 
         except Exception as e:
@@ -544,9 +613,6 @@ Examples:
         return 1
 
     output_file = None
-    if hasattr(args, "output") and args.output:
-        output_file = open(args.output, "w", encoding="utf-8")
-
     try:
         if args.command == "search":
             searcher = ParallelSearch()
@@ -554,12 +620,6 @@ Examples:
                 objective=args.objective,
                 model=args.model,
             )
-            if args.json:
-                text = json.dumps(result, indent=2, ensure_ascii=False, default=str)
-                (output_file or sys.stdout).write(text + "\n")
-            else:
-                _print_search_results(result, output_file)
-
         elif args.command == "extract":
             extractor = ParallelExtract()
             result = extractor.extract(
@@ -567,23 +627,32 @@ Examples:
                 objective=args.objective,
                 full_content=args.full_content,
             )
-            if args.json:
-                text = json.dumps(result, indent=2, ensure_ascii=False, default=str)
-                (output_file or sys.stdout).write(text + "\n")
-            else:
-                _print_extract_results(result, output_file)
-
         elif args.command == "research":
             researcher = ParallelDeepResearch()
             result = researcher.research(
                 query=args.query,
                 model=args.model,
             )
-            if args.json:
-                text = json.dumps(result, indent=2, ensure_ascii=False, default=str)
-                (output_file or sys.stdout).write(text + "\n")
-            else:
-                _print_research_results(result, output_file)
+        else:
+            return 1
+
+        if not result.get("success"):
+            print(f"Error: {result.get('error', 'Unknown error')}", file=sys.stderr)
+            return 1
+
+        if hasattr(args, "output") and args.output:
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            output_file = open(args.output, "w", encoding="utf-8")
+
+        if args.json:
+            text = json.dumps(result, indent=2, ensure_ascii=False, default=str)
+            (output_file or sys.stdout).write(text + "\n")
+        elif args.command == "search":
+            _print_search_results(result, output_file)
+        elif args.command == "extract":
+            _print_extract_results(result, output_file)
+        elif args.command == "research":
+            _print_research_results(result, output_file)
 
         return 0
 

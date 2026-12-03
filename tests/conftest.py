@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 
 
-@pytest.fixture()
-def isolated_appdata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """把「应用数据目录」重定向到 tmp_path/RA_APPDATA。"""
-    fake = tmp_path / "RA_APPDATA"
-    fake.mkdir()
+@pytest.fixture(autouse=True)
+def isolated_appdata(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """把「应用数据目录」重定向到独立临时目录（默认对全套件生效，防止读写真实配置）。"""
+    fake = tmp_path_factory.mktemp("ra_appdata")
     if os.name == "nt":
         monkeypatch.setenv("APPDATA", str(fake))
     else:

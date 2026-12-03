@@ -6,6 +6,7 @@
  * overlay.close 命令）统一关闭，这里不再单独挂监听（单一 Esc 分发路径）。
  */
 import { SessionList } from "@/components/chat/SessionList";
+import { go } from "@/hooks/useHotkeys";
 import { toast } from "@/stores/toastStore";
 import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -14,6 +15,7 @@ export function SessionDrawer() {
   const open = useUiStore((s) => s.sessionDrawerOpen);
   const setOpen = useUiStore((s) => s.setSessionDrawerOpen);
   const bumpComposerFocus = useUiStore((s) => s.bumpComposerFocus);
+  const railCollapsed = useUiStore((s) => s.railCollapsed);
   const {
     chat,
     sessions,
@@ -35,7 +37,7 @@ export function SessionDrawer() {
       {/* 遮罩下的透明层承接点击关闭；面板本体阻止事件冒泡 */}
       <aside
         aria-label="会话列表"
-        className="absolute bottom-0 left-16 top-0 w-72 border-r border-edge bg-canvas shadow-xl"
+        className={`absolute bottom-0 ${railCollapsed ? "left-0" : "left-16"} top-0 w-72 border-r border-edge bg-canvas shadow-xl`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <SessionList
@@ -48,10 +50,12 @@ export function SessionDrawer() {
             setOpen(false);
           }}
           onNew={() => {
+            go("/chat");
             newSession();
             setOpen(false);
           }}
           onOpen={(id) => {
+            go(`/chat/${encodeURIComponent(id)}`);
             void openSession(id)
               .then(() => refreshSessions())
               .catch(() => {});

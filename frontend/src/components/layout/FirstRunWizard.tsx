@@ -38,7 +38,7 @@ export function FirstRunWizard() {
         role="dialog"
         aria-modal="true"
         aria-label="欢迎使用研究助手"
-        className="w-full max-w-xl rounded-3xl border border-edge bg-surface p-7 shadow-card"
+        className="w-full max-w-xl rounded-2xl border border-edge bg-surface p-7 shadow-card"
         initial={{ opacity: 0, y: 18, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.24, ease: "easeOut" }}
@@ -48,7 +48,7 @@ export function FirstRunWizard() {
         <div className="flex items-center gap-3">
           <LogoMark className="h-11 w-11 rounded-[12px] shadow-sm" />
           <div>
-            <div className="text-[17px] font-semibold leading-tight">研究助手</div>
+            <div className="text-[15px] font-semibold leading-tight">研究助手</div>
             <div className="text-[11px] leading-tight text-ink-3">Research Assistant</div>
           </div>
         </div>
@@ -64,7 +64,7 @@ export function FirstRunWizard() {
               1
             </span>
             <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-medium">配置模型 API</div>
+              <div className="text-[14px] font-medium">配置模型 API</div>
               <p className="mt-0.5 text-[12px] leading-5 text-ink-3">
                 填入服务商与 API Key，写入后即刻生效，驱动整条研究流水线。
               </p>
@@ -72,7 +72,7 @@ export function FirstRunWizard() {
             <button
               type="button"
               onClick={() => go("/settings")}
-              className="shrink-0 self-center rounded-xl bg-accent px-3.5 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-accent-hover"
+              className="shrink-0 self-center rounded-xl bg-accent-solid px-3.5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
             >
               前往设置
             </button>
@@ -83,17 +83,17 @@ export function FirstRunWizard() {
               2
             </span>
             <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-medium">发起第一项研究</div>
+              <div className="text-[14px] font-medium">在对话中聊 Idea 并一键落地</div>
               <p className="mt-0.5 text-[12px] leading-5 text-ink-3">
-                在会话中描述课题，Agent 会按「规划 → 研究 → 写作 → 定稿」推进。
+                自由讨论思路、上传数据或文献，想法成形后点击「一键落地」自动执行交付。
               </p>
             </div>
             <button
               type="button"
               onClick={() => go("/chat")}
-              className="shrink-0 self-center rounded-xl border border-edge px-3.5 py-2 text-[12.5px] font-medium transition-colors hover:border-accent/50 hover:text-accent"
+              className="shrink-0 self-center rounded-xl border border-edge px-3.5 py-2 text-[13px] font-medium transition-colors hover:border-accent/50 hover:text-accent"
             >
-              打开会话
+              打开对话
             </button>
           </div>
 
@@ -102,10 +102,10 @@ export function FirstRunWizard() {
               3
             </span>
             <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-medium">全局搜索随手可达</div>
+              <div className="text-[14px] font-medium">全局搜索随手可达</div>
               <p className="mt-0.5 text-[12px] leading-5 text-ink-3">
                 任意页面按{" "}
-                <kbd className="rounded border border-edge px-1.5 py-0.5 font-mono text-[10px]">
+                <kbd className="rounded border border-edge px-1.5 py-0.5 font-mono text-[11px]">
                   Ctrl K
                 </kbd>{" "}
                 即可直达线程、任务、资料与产物。
@@ -120,7 +120,7 @@ export function FirstRunWizard() {
             type="button"
             onClick={dismiss}
             autoFocus
-            className="rounded-xl bg-accent px-5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover"
+            className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
           >
             开始使用
           </button>

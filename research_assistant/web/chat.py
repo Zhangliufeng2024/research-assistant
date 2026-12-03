@@ -51,23 +51,31 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from ..agent import RunConfig, run_agent
-from ..api import usage_ticks
+from ..api import generate_paper, usage_ticks
 from ..config import build_llm_client, resolve_model
 from ..core import (
     atomic_write_text,
+    get_api_key,
     safe_resolve,
 )
 from ..kernel.approval import QueueApprover, ToolApprovalRequest
 from ..kernel.budget import BudgetGuard
 from ..kernel.events import HookBus
-from ..kernel.memory import build_memory_store
+from ..kernel.memory import build_memory_store, extract_memory_candidates
 from ..kernel.tracing import maybe_attach_tracing
+from ..pipeline.artifacts import normalize_pipeline_stage
+from ..runtime.stage_rerun import (
+    find_latest_session_paper_task,
+    parse_rerun_options,
+    start_paper_stage_rerun,
+)
 from ..session.store import load_run_state as _load_run_state
 from ..tools.memory_tools import build_memory_extensions, memory_prompt_section
-from ..tools.registry import ToolRegistry
+from ..tools.registry import ToolExtension, ToolRegistry
 from .chat_history import router as _chat_history_router
 from .chat_protocol import (
     COMMAND_HELP_TEXT,
+    IDEA_BRIEF_SYSTEM_PROMPT,
     MAX_STEER_LENGTH,
     MAX_USER_LENGTH,
     OUTBOX_MAXSIZE,
@@ -75,6 +83,7 @@ from .chat_protocol import (
     VISION_IMAGE_MAX_BYTES,  # noqa: F401 — 测试经 chat_mod 读取的兼容再导出
     VISION_MAX_IMAGES,  # noqa: F401 — 测试经 chat_mod 读取的兼容再导出
     _apply_budget_override,
+    _attachment_text_block,
     _budget_limits_summary,
     _chat_system_instructions,
     _content_for_llm,
@@ -88,7 +97,10 @@ from .chat_protocol import (
     _prepare_attachments,
     _split_slash,
     bounded_put,
+    build_chat_context_excerpt,
     extract_artifact_paths,
+    fallback_idea_brief,
+    parse_brief_json,
 )
 from .chat_state import (
     _ACTIVE,
@@ -98,7 +110,9 @@ from .chat_state import (
     _TOMBSTONES,
     DELETE_SETTLE_TIMEOUT_S,
     SessionStore,
+    _add_tombstone,
     _cwd_of,
+    _is_tombstoned,
     _new_session_dir,
     _outputs_root,
     _read_history,
@@ -111,11 +125,13 @@ from .chat_state import (
     _write_history,
 )
 
+rest_router = APIRouter()
+ws_router = APIRouter()
 router = APIRouter()
 LOG = logging.getLogger("ra.web.chat")
-router.include_router(_chat_history_router)
+rest_router.include_router(_chat_history_router)
 PLAN_DECISION_TIMEOUT_S = 600.0
-@router.post("/chat/sessions")
+@rest_router.post("/chat/sessions")
 async def create_session(request: Request):
     """新建会话目录（run.json mode="chat" + 空 history.json），返回名片。"""
     title = ""
@@ -137,7 +153,7 @@ async def create_session(request: Request):
     store.log_event("session_create", {"title": title})
     _write_history(run_dir, [])
     return {"id": run_dir.name, "created_at": store.state.created_at}
-@router.get("/chat/sessions")
+@rest_router.get("/chat/sessions")
 async def list_sessions(request: Request):
     """全部会话摘要，按 updated_at 倒序（最近活跃在前）。
 
@@ -192,7 +208,7 @@ def _platform_of(request: Request):
     store = getattr(request.app.state, "platform_store", None)
     project = getattr(request.app.state, "project", None) or {}
     return store, project.get("id")
-@router.post("/chat/sessions/{session_id}/flags")
+@rest_router.post("/chat/sessions/{session_id}/flags")
 async def set_session_flags(session_id: str, request: Request):
     """R17：设置会话置顶/归档标志（持久在 platform.sqlite3，跨端可见）。
 
@@ -227,7 +243,211 @@ async def set_session_flags(session_id: str, request: Request):
     return {"ok": True, **result}
 PROMOTE_CONTEXT_MESSAGES = 20
 PROMOTE_CONTEXT_CHARS = 6000
-@router.post("/chat/sessions/{session_id}/promote")
+BRIEF_LLM_TIMEOUT_S = 20
+
+
+def _relative_posix(cwd: Path, raw_path: str | None) -> str | None:
+    if not raw_path:
+        return None
+    try:
+        resolved = Path(raw_path).resolve()
+        return resolved.relative_to(Path(cwd).resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+def _scan_task_artifacts(cwd: Path, output_dir: str | None, limit: int = 25) -> list[dict[str, Any]]:
+    if not output_dir:
+        return []
+    root = Path(output_dir)
+    if not root.is_absolute():
+        root = cwd / root
+    try:
+        resolved_root = safe_resolve(root, cwd)
+    except ValueError:
+        return []
+    if not resolved_root.is_dir():
+        return []
+    entries: list[dict[str, Any]] = []
+    cwd_resolved = Path(cwd).resolve()
+    for p in resolved_root.rglob("*"):
+        if not p.is_file():
+            continue
+        try:
+            rel_inside = p.relative_to(resolved_root).as_posix()
+        except ValueError:
+            continue
+        if rel_inside.startswith(".ra/") or "/.ra/" in rel_inside or p.name.startswith("_ra_exec"):
+            continue
+        try:
+            st = p.stat()
+            rel_ws = p.resolve().relative_to(cwd_resolved).as_posix()
+        except (OSError, ValueError):
+            continue
+        entries.append({
+            "name": p.name,
+            "path": rel_ws,
+            "rel_path": rel_inside,
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+        })
+    entries.sort(key=lambda item: item["mtime"], reverse=True)
+    return entries[:limit]
+
+
+@rest_router.post("/chat/sessions/{session_id}/brief")
+async def build_idea_brief(session_id: str, request: Request):
+    """从当前会话对话提炼「可执行落地简报」：标题 + 执行指令 + 推荐工作流。
+
+    未配置模型或超时/失败时自动降级为确定性局部摘要，确保「一键落地」永远可用。
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    focus_text = str(body.get("focus_text") or "").strip()[:3000]
+    cwd = _cwd_of(request)
+    try:
+        run_dir = _resolve_session_dir(cwd, session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="会话不存在") from exc
+    if _is_tombstoned(cwd, session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    state = _load_run_state(run_dir) or {}
+    session_title = str(state.get("query") or "").strip()
+    messages = _read_history(run_dir)
+    base = fallback_idea_brief(session_title, messages, focus_text=focus_text)
+    if not messages and not focus_text:
+        return {"ok": True, **base, "used_llm": False}
+
+    try:
+        api_key = get_api_key()
+    except ValueError:
+        return {"ok": True, **base, "used_llm": False}
+
+    excerpt = build_chat_context_excerpt(messages, max_messages=16, max_chars=5000)
+    prompt_lines = [f"会话标题：{session_title or '未命名'}"]
+    if focus_text:
+        prompt_lines.append(f"用户重点选中的想法片段：\n{focus_text}")
+    if excerpt:
+        prompt_lines.append(f"近期对话上下文：\n{excerpt}")
+    if base["attachments"]:
+        names = ", ".join(a["name"] for a in base["attachments"][:8])
+        prompt_lines.append(f"已上传附件：{names}")
+
+    model = getattr(request.app.state, "model", None) or resolve_model(None)
+    from ..llm.factory import create_llm_client
+
+    client = create_llm_client(api_key=api_key, model=model)
+    chunks: list[str] = []
+    try:
+        resp = await asyncio.wait_for(
+            client.chat(
+                [{"role": "user", "content": "\n\n".join(prompt_lines)}],
+                system=IDEA_BRIEF_SYSTEM_PROMPT,
+                max_tokens=900,
+                on_chunk=lambda d: chunks.append(d) if d else None,
+            ),
+            timeout=BRIEF_LLM_TIMEOUT_S,
+        )
+        raw = ((getattr(resp, "content", "") or "") or "".join(chunks)).strip()
+        parsed = parse_brief_json(raw)
+        if parsed:
+            return {
+                "ok": True,
+                "title": parsed["title"] or base["title"],
+                "goal": parsed["goal"],
+                "workflow_id": parsed["workflow_id"],
+                "reason": parsed["reason"] or base["reason"],
+                "attachments": base["attachments"],
+                "used_llm": True,
+            }
+    except Exception:
+        LOG.debug("提炼 Idea 简报失败，已回退确定性摘要", exc_info=True)
+    finally:
+        try:
+            await client.close()
+        except Exception:
+            pass
+    return {"ok": True, **base, "used_llm": False}
+
+
+@rest_router.get("/chat/sessions/{session_id}/tasks")
+async def list_session_derived_tasks(session_id: str, request: Request):
+    """返回由指定对话派生的全部后台任务与尚在排队中的作业。"""
+    cwd = _cwd_of(request)
+    try:
+        _resolve_session_dir(cwd, session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="会话不存在") from exc
+    if _is_tombstoned(cwd, session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    store, project_id = _platform_of(request)
+    if store is None or not project_id:
+        return {"tasks": [], "jobs": []}
+
+    raw_tasks = await asyncio.to_thread(store.list_tasks_for_session, session_id, 30)
+    enriched_tasks: list[dict[str, Any]] = []
+    for t in raw_tasks:
+        tid = str(t.get("id") or "")
+        meta = t.get("metadata") if isinstance(t.get("metadata"), dict) else {}
+        workflow_id = str(
+            meta.get("workflow_id")
+            or ("paper" if t.get("mode") == "pipeline" else "single")
+        )
+        raw_query = str(t.get("query") or "")
+        display_title = str(meta.get("title") or "").strip() or raw_query.splitlines()[0].strip()[:60]
+        steps = await asyncio.to_thread(store.list_steps, tid)
+        out_dir = t.get("output_dir")
+        out_rel = _relative_posix(cwd, str(out_dir) if out_dir else None)
+        artifacts = await asyncio.to_thread(_scan_task_artifacts, cwd, out_dir)
+        enriched_tasks.append({
+            "id": tid,
+            "title": display_title or tid,
+            "query": raw_query,
+            "mode": t.get("mode"),
+            "workflow_id": workflow_id,
+            "status": t.get("status"),
+            "error": t.get("error"),
+            "created_at": t.get("created_at"),
+            "updated_at": t.get("updated_at"),
+            "finished_at": t.get("finished_at"),
+            "output_dir_rel": out_rel,
+            "steps": steps,
+            "artifacts": artifacts,
+        })
+
+    all_jobs = await asyncio.to_thread(store.list_jobs, project_id, limit=100)
+    pending_jobs: list[dict[str, Any]] = []
+    for job in all_jobs:
+        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        if payload.get("source_session_id") != session_id:
+            continue
+        if job.get("task_id"):
+            continue
+        if job.get("status") not in ("queued", "running"):
+            continue
+        raw_q = str(payload.get("query") or "")
+        pending_jobs.append({
+            "id": job.get("id"),
+            "workflow_id": job.get("workflow_id"),
+            "status": job.get("status"),
+            "title": str(payload.get("title") or "").strip() or raw_q.splitlines()[0].strip()[:60],
+            "created_at": job.get("created_at"),
+            "updated_at": job.get("updated_at"),
+        })
+
+    return {"tasks": enriched_tasks, "jobs": pending_jobs}
+
+
+@rest_router.post("/chat/sessions/{session_id}/promote")
 async def promote_session_to_task(session_id: str, request: Request):
     """R17：把当前对话转为后台任务（对话→任务互链的核心入口）。
 
@@ -253,20 +473,19 @@ async def promote_session_to_task(session_id: str, request: Request):
     state = _load_run_state(run_dir) or {}
     title = str(state.get("query") or session_id).strip()
     messages = _read_history(run_dir)
-    tail = messages[-PROMOTE_CONTEXT_MESSAGES:]
-    context_parts: list[str] = []
-    budget = PROMOTE_CONTEXT_CHARS
-    for msg in reversed(tail):  # 从最近往回装，预算用尽即止
-        role = "用户" if msg["role"] == "user" else "助手"
-        chunk = f"{role}: {msg['content'].strip()[:500]}"
-        if budget - len(chunk) < 0:
-            break
-        context_parts.append(chunk)
-        budget -= len(chunk)
-    context_parts.reverse()
-    context_block = "\n".join(context_parts)
+    include_context = body.get("include_context", True) is not False
+    context_block = (
+        build_chat_context_excerpt(
+            messages,
+            max_messages=PROMOTE_CONTEXT_MESSAGES,
+            max_chars=PROMOTE_CONTEXT_CHARS,
+        )
+        if include_context
+        else ""
+    )
 
     goal = str(body.get("prompt") or "").strip()[:MAX_USER_LENGTH]
+    custom_title = str(body.get("title") or "").strip()[:120]
     workflow_id = str(body.get("workflow_id") or "single").strip() or "single"
     if goal:
         query = goal
@@ -277,13 +496,164 @@ async def promote_session_to_task(session_id: str, request: Request):
             "\n\n[来源对话上下文（节选，仅供参考，勿逐条回复）]\n"
             f"{context_block}"
         )
+    job_payload: dict[str, Any] = {"query": query, "source_session_id": session_id}
+    if custom_title:
+        job_payload["title"] = custom_title
+    raw_data_files = body.get("data_files")
+    if isinstance(raw_data_files, list) and raw_data_files:
+        safe_files = [str(p).strip() for p in raw_data_files[:20] if isinstance(p, str) and str(p).strip()]
+        if safe_files:
+            job_payload["data_files"] = safe_files
     job = await asyncio.to_thread(
         store.enqueue_job,
         project_id=project_id,
         workflow_id=workflow_id,
-        payload={"query": query, "source_session_id": session_id},
+        payload=job_payload,
     )
     return {"ok": True, "job_id": job.get("id"), "workflow_id": workflow_id}
+
+
+def _parse_rerun_slash(rest: str) -> tuple[str, list[str] | None, str | None]:
+    """Parse ``/rerun <stage> [instructions]`` into ``(stage, targets, instructions)``."""
+    cleaned = rest.strip()
+    if not cleaned:
+        raise ValueError(
+            "用法：/rerun <stage> [instructions]"
+            "（阶段：plan / research_figures / assemble / gates / finalize；支持 stage:target）"
+        )
+    parts = cleaned.split(None, 1)
+    head = parts[0].strip()
+    instructions = parts[1].strip() or None if len(parts) > 1 else None
+    targets: list[str] | None = None
+    if ":" in head:
+        stage_token, raw_targets = head.split(":", 1)
+        targets = [t.strip() for t in raw_targets.split(",") if t.strip()] or None
+        stage = normalize_pipeline_stage(stage_token)
+    elif head.lower().startswith("figure_"):
+        stage = "research_figures"
+        targets = [head]
+    elif head.lower().startswith("research_") and head.lower() != "research_figures":
+        stage = "research_figures"
+        targets = [head]
+    else:
+        stage = normalize_pipeline_stage(head)
+    return stage, targets, instructions
+
+
+async def trigger_session_stage_rerun(
+    app_state: Any,
+    cwd: Path,
+    session_id: str,
+    *,
+    start_from_stage: str,
+    rerun_targets: list[str] | None = None,
+    stage_instructions: dict[str, str] | str | None = None,
+) -> dict[str, Any]:
+    """Locate *session_id*'s latest derived paper task and start or enqueue a stage rerun."""
+    store = getattr(app_state, "platform_store", None)
+    project = getattr(app_state, "project", None)
+    if store is None or not project:
+        raise RuntimeError("平台存储不可用，无法重跑派生任务")
+
+    task = await asyncio.to_thread(find_latest_session_paper_task, store, session_id)
+    if task is None:
+        raise LookupError("当前会话没有可重跑的派生论文任务")
+    if task.get("status") in {"queued", "running", "stopping"}:
+        raise RuntimeError("派生论文任务仍在运行，请先停止后再重跑阶段")
+
+    canonical_stage = normalize_pipeline_stage(start_from_stage)
+    hub = getattr(app_state, "task_hub", None)
+    if hub is not None and task.get("output_dir"):
+        handle = start_paper_stage_rerun(
+            hub=hub,
+            store=store,
+            project=project,
+            cwd=cwd,
+            task_record=task,
+            start_from_stage=canonical_stage,
+            rerun_targets=rerun_targets,
+            stage_instructions=stage_instructions,
+            source_store=getattr(app_state, "source_store", None),
+            generate_fn=generate_paper,
+        )
+        return {
+            "ok": True,
+            "mode": "task",
+            "task_id": handle.task_id,
+            "rerun_from": task.get("id"),
+            "start_from_stage": canonical_stage,
+            "rerun_targets": rerun_targets or [],
+        }
+
+    payload: dict[str, Any] = {
+        "query": task.get("query") or f"阶段重跑：{canonical_stage}",
+        "output_dir": task.get("output_dir"),
+        "source_session_id": session_id,
+        "start_from_stage": canonical_stage,
+    }
+    if rerun_targets:
+        payload["rerun_targets"] = list(rerun_targets)
+    if stage_instructions:
+        payload["stage_instructions"] = stage_instructions
+    job = await asyncio.to_thread(
+        store.enqueue_job,
+        project_id=str(project["id"]),
+        workflow_id="paper",
+        payload=payload,
+    )
+    return {
+        "ok": True,
+        "mode": "job",
+        "job_id": job.get("id"),
+        "rerun_from": task.get("id"),
+        "start_from_stage": canonical_stage,
+        "rerun_targets": rerun_targets or [],
+    }
+
+
+@rest_router.post("/chat/sessions/{session_id}/rerun")
+async def rerun_session_derived_task(session_id: str, request: Request):
+    """Trigger a stage-level rerun on the latest paper task derived from *session_id*."""
+    cwd = _cwd_of(request)
+    try:
+        _resolve_session_dir(cwd, session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="会话不存在") from exc
+    if _is_tombstoned(cwd, session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="请求体必须是合法 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象")
+    normalized_body = dict(body)
+    if not normalized_body.get("start_from_stage") and normalized_body.get("stage"):
+        normalized_body["start_from_stage"] = normalized_body["stage"]
+    try:
+        stage, targets, instructions = parse_rerun_options(normalized_body, require_stage=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    assert stage is not None
+
+    try:
+        return await trigger_session_stage_rerun(
+            request.app.state,
+            cwd,
+            session_id,
+            start_from_stage=stage,
+            rerun_targets=targets,
+            stage_instructions=instructions,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 MANIFEST_MAX_FILES = 500
 MANIFEST_NAME = "manifest.json"
 def _scan_outputs_for_manifest(outputs_dir: Path) -> list[dict[str, Any]]:
@@ -306,7 +676,7 @@ def _scan_outputs_for_manifest(outputs_dir: Path) -> list[dict[str, Any]]:
         })
     entries.sort(key=lambda e: e["mtime"], reverse=True)
     return entries[:MANIFEST_MAX_FILES]
-@router.get("/chat/sessions/{session_id}/manifest")
+@rest_router.get("/chat/sessions/{session_id}/manifest")
 async def get_session_manifest(session_id: str, request: Request):
     """迭代2：会话产物清单（懒生成 + 落盘 manifest.json + 回填 artifacts 索引）。
 
@@ -348,7 +718,7 @@ async def get_session_manifest(session_id: str, request: Request):
     if store is not None:
         await asyncio.to_thread(store.replace_artifacts, session_id, files)
     return {"session_id": session_id, "count": len(files), "files": files}
-@router.get("/chat/sessions/{session_id}")
+@rest_router.get("/chat/sessions/{session_id}")
 async def get_session(session_id: str, request: Request):
     """取单个会话的全量归约历史（前端恢复聊天流用）。"""
     try:
@@ -374,7 +744,7 @@ async def _settle_active_turn(handle: _TurnHandle | None) -> None:
         handle.cancel_event.set()
         handle.task.cancel()
         await asyncio.wait({handle.task}, timeout=2.0)
-@router.delete("/chat/sessions/{session_id}")
+@rest_router.delete("/chat/sessions/{session_id}")
 async def delete_session(session_id: str, request: Request):
     """删除整个会话目录（含 run/events/history）。
 
@@ -387,8 +757,9 @@ async def delete_session(session_id: str, request: Request):
     残留。即使回合收尾超过等待窗口，迟到的写回也不会把目录重建回幽灵
     会话；墓碑保留到进程结束或同名重建接管（见 _TOMBSTONES）。
     """
+    cwd = _cwd_of(request)
     try:
-        run_dir = _resolve_session_dir(_cwd_of(request), session_id)
+        run_dir = _resolve_session_dir(cwd, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
     except FileNotFoundError as exc:
@@ -396,7 +767,7 @@ async def delete_session(session_id: str, request: Request):
 
     # 墓碑先行：本语句与下方 rmtree 之间无 await（事件循环不会插入其他
     # 协程的写回），「先标后删」不给迟到写回任何复活窗口。
-    _TOMBSTONES.add(session_id)
+    _add_tombstone(cwd, session_id)
 
     live = _LIVE.get(session_id)
     if live is not None:
@@ -424,7 +795,7 @@ async def delete_session(session_id: str, request: Request):
         except Exception:  # noqa: BLE001 —— 清索引失败不影响删除主流程
             pass
     return {"ok": True}
-@router.patch("/chat/sessions/{session_id}")
+@rest_router.patch("/chat/sessions/{session_id}")
 async def rename_session(session_id: str, request: Request):
     """重命名会话：更新 run.json 的标题字段（query，列表摘要 title 的来源）。
 
@@ -442,15 +813,16 @@ async def rename_session(session_id: str, request: Request):
     title = str(raw_title or "").strip()[:80]  # 截断口径对齐 create_session
     if not title:
         raise HTTPException(status_code=422, detail="会话标题不能为空")
+    cwd = _cwd_of(request)
     try:
-        run_dir = _resolve_session_dir(_cwd_of(request), session_id)
+        run_dir = _resolve_session_dir(cwd, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
     # 幽灵会话拦截（A3，run_state 保存点）：已删除会话的改名写回会把目录
     # 重建回来——墓碑命中时按「会话不存在」收场（与 GET 同一 404 口径）。
-    if session_id in _TOMBSTONES:
+    if _is_tombstoned(cwd, session_id):
         raise HTTPException(status_code=404, detail="会话不存在")
 
     store = SessionStore(run_dir)
@@ -528,7 +900,7 @@ async def _orphan_reap(sid: str, handle: _TurnHandle) -> None:
             handle.task.cancel()
     except asyncio.CancelledError:
         pass  # 控制流：定时器自身被取消即正常退出路径
-@router.websocket("/ws/chat")
+@ws_router.websocket("/ws/chat")
 async def ws_chat(websocket: WebSocket, session: str | None = None):
     """通用 agentic 会话端点。
 
@@ -657,6 +1029,20 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         if handle not in watching:
             watching.append(handle)
 
+    tools: ToolRegistry | None = None
+    tools_tasks: set[asyncio.Task[Any]] = set()
+    ws_closed = False
+    tools_closed = False
+
+    async def _close_tools_if_idle() -> None:
+        nonlocal tools_closed
+        if tools_closed or not ws_closed or tools is None:
+            return
+        if any(not t.done() for t in tools_tasks):
+            return
+        tools_closed = True
+        await tools.close()
+
     try:
         cwd = _cwd_of(websocket)
         root = _sessions_root(cwd)
@@ -755,25 +1141,109 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         # 只在有人调用 manifest 端点时才回填，没人查就不记。
         # CLI / 单代理路径不注入，行为不变。
         _platform_store = getattr(websocket.app.state, "platform_store", None)
+        _analysis_project = getattr(websocket.app.state, "project", None) or {}
+        _analysis_project_id = (
+            _analysis_project.get("id")
+            if isinstance(_analysis_project, dict)
+            else getattr(_analysis_project, "id", None)
+        )
         tools = ToolRegistry(
             work_dir=str(cwd),
             write_anchor=str(outputs_abs),
             exec_cwd=str(outputs_abs),
             artifact_store=_platform_store,
             artifact_session=sid,
+            # 诊断报告遗留项 ②：run_python 的成功执行记成可复现 analysis_run。
+            # 取不到项目时传 None，registry 侧据此跳过（CLI/单代理行为不变）。
+            analysis_project_id=_analysis_project_id,
+            analysis_task_id=None,
         )
+        from ..mcp_client import attach_configured_mcp
+
+        await attach_configured_mcp(tools)
 
         # A+ 阶段 5 / G-1：跨会话记忆。工具三件套经声明式扩展注册（存/取/忘），
-        # 既有记忆摘要在**连接建立时**注入系统提示（每回合重复构建
-        # system_instructions 时的读取成本 = 一次 JSON 读，可忽略；回合中
-        # 新存的记忆从下一轮提示可见——模型也可 recall_memory 即时取）。
+        # 既有记忆摘要在每回合构建 system_now 时动态注入，回合中新存或删除的
+        # 记忆立即可见。
         _memory_store = build_memory_store(cwd)
         for _ext in build_memory_extensions(cwd, store=_memory_store):
             tools.register_extension(_ext)
+
+        # RA-PROD-9：把项目文献库真正暴露成 Chat 可调用的只读检索工具。
+        # 此前只有任务/调度入口一次性注入检索块，首页对话完全看不见
+        # 用户在「资料」里上传的 PDF/BibTeX。
+        _source_store = getattr(websocket.app.state, "source_store", None)
+        if _source_store is not None:
+            def _search_project_sources(
+                query: str = "", limit: int = 6, mode: str = "hybrid",
+            ) -> str:
+                q = " ".join(str(query or "").split())
+                if not q:
+                    return "Error: query 不能为空"
+                try:
+                    hits = _source_store.search(q, limit=int(limit or 6), mode=mode)
+                except Exception as exc:  # noqa: BLE001 - 工具面必须如实回报
+                    return f"Error: 资料库检索失败：{exc}"
+                if not hits:
+                    return "资料库中未检到相关内容。可先让用户在「资料」页添加文献。"
+                lines: list[str] = []
+                for i, hit in enumerate(hits[:12], 1):
+                    anchor = hit.get("anchor") or {}
+                    page = anchor.get("page")
+                    where = f"{anchor.get('file') or '?'}"
+                    if page:
+                        where += f" p.{page}"
+                    snippet = " ".join(str(hit.get("snippet") or "").split())
+                    lines.append(f"[{i}] {where} :: {snippet[:400]}")
+                return "以下为项目资料库命中片段（可直接引用并标注页码）：\n" + "\n".join(lines)
+
+            tools.register_extension(
+                ToolExtension(
+                    name="search_project_sources",
+                    description=(
+                        "在当前项目资料库（用户上传的 PDF/文献/BibTeX）中检索，返回带"
+                        "文件名与页码的片段。回答涉及项目既有文献时优先使用本工具，"
+                        "不要凭空引用。"
+                    ),
+                    schema={
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "检索关键词或研究问题"},
+                            "limit": {"type": "integer", "description": "返回片段数（默认 6）"},
+                            "mode": {
+                                "type": "string",
+                                "enum": ["keyword", "semantic", "hybrid"],
+                                "description": "检索模式，默认 hybrid",
+                            },
+                        },
+                        "required": ["query"],
+                    },
+                    handler=_search_project_sources,
+                )
+            )
+        from ..tools.workflow_tool import build_workflow_extension
+        from ..workflows.primitives import WorkflowContext
+
+        def _workflow_ctx_factory() -> WorkflowContext:
+            active_handle = _ACTIVE.get(sid)
+            active_model = rt.get("model_override") or resolve_model(None)
+            return WorkflowContext(
+                work_dir=cwd,
+                output_dir=outputs_abs,
+                model=active_model,
+                budget=budget,
+                cancel_event=active_handle.cancel_event if active_handle else None,
+                approver=active_handle.approver if active_handle else None,
+                steer_queue=active_handle.steers if active_handle else None,
+                event_sink=(
+                    (lambda ev: _emit(active_handle, {"type": "workflow_event", "event": ev}))
+                    if active_handle is not None
+                    else None
+                ),
+            )
+
+        tools.register_extension(build_workflow_extension(_workflow_ctx_factory))
         system_instructions = _chat_system_instructions(cwd, outputs_abs)
-        memory_section = memory_prompt_section(_memory_store)
-        if memory_section:
-            system_instructions += memory_section
 
         card_seq = itertools.count(1)  # 卡片 ID 连接内唯一（跨轮不重置：
         # 前端 cards 映射按 id 合并；回合私有的是 pending_cards FIFO 配对表）
@@ -797,10 +1267,11 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
 
         async def _on_plan_text(handle: _TurnHandle, delta: str) -> None:
             # R17 思考链分级（阶段3）：planner 直播打 channel="plan" 标记，
-            # 前端据此折叠进 L1 过程区而非正文气泡；文本仍入账 partial_text
-            #（plan_proposal 的兜底来源，与 _on_text 口径一致）。
+            # 前端据此折叠进 L1 过程区而非正文气泡。
+            # EXTRA-2：规划草稿只进独立的 plan_text，绝不混进 partial_text——
+            # 规划被硬取消/抛异常时否则会把半截计划当成 assistant 正文落盘。
             if delta:
-                handle.partial_text += delta
+                handle.plan_text += delta
                 await _emit(
                     handle, {"type": "text", "delta": delta, "channel": "plan"},
                 )
@@ -866,7 +1337,15 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 )
 
             handle.approver = QueueApprover(
-                approvals, timeout=120.0, on_request=_push_approval
+                approvals,
+                timeout=120.0,
+                on_request=_push_approval,
+                waiters=handle.approval_waiters,
+                on_settle=lambda rid: (
+                    ask_state.__setitem__("current", "")
+                    if ask_state.get("current") == rid
+                    else None
+                ),
             )
 
             pending_cards: deque[str] = deque()  # 工具顺序执行：FIFO 配对结束回调
@@ -917,7 +1396,24 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             # 方案 4：/model 会话级覆盖优先；/role、/skill 攒在 pending_context
             # 里，只对本回合生效（取用即清，不跨回合残留）。
             model_now = rt.get("model_override") or resolve_model(None)
-            system_now = system_instructions
+            budget.set_model(model_now)
+            system_now = system_instructions + memory_prompt_section(_memory_store)
+            _project_instructions = ""
+            try:
+                _live_project = getattr(websocket.app.state, "project", None) or {}
+                if _platform_store is not None:
+                    _pid = str(_live_project.get("id") or "")
+                    _refresh = getattr(_platform_store, "ensure_project", None)
+                    if _pid and _refresh is not None:
+                        _live_project = _refresh(cwd) or _live_project
+                _project_instructions = str((_live_project or {}).get("instructions") or "").strip()
+            except Exception:  # noqa: BLE001 - 指令注入失败不应中断回合
+                _project_instructions = ""
+            if _project_instructions:
+                system_now += (
+                    "\n\n## 项目长期指令（用户设定，必须遵守）\n"
+                    + _project_instructions
+                )
             pending_ctx = rt.pop("pending_context", [])
             if pending_ctx:
                 lines = "\n".join(
@@ -945,7 +1441,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 # G-6 执行链路 tracing：RA_TRACE_DIR 设置时每次 run 写
                 # trace-<ts>.jsonl；未设置返回 None、不注册任何 handler。
                 run_hooks = HookBus()
-                maybe_attach_tracing(run_hooks)
+                tracer = maybe_attach_tracing(run_hooks)
                 try:
                     return await run_agent(
                         prompt=user_prompt,
@@ -969,6 +1465,8 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                         steer_queue=steers,
                     )
                 finally:
+                    if tracer is not None:
+                        tracer.close()
                     try:
                         await llm_client.close()
                     except Exception:
@@ -1000,7 +1498,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 llm_client = _HistoryClient(build_llm_client(model=model_now))
                 # G-6：planner 回合同样按 env 开关挂 tracing（独立 run 独立文件）
                 plan_hooks = HookBus()
-                maybe_attach_tracing(plan_hooks)
+                plan_tracer = maybe_attach_tracing(plan_hooks)
                 try:
                     result = await run_agent(
                         prompt=query,
@@ -1019,9 +1517,11 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                     )
                     plan_text = (
                         (getattr(result, "text_output", "") or "")
-                        or handle.partial_text
+                        or handle.plan_text
                     ).strip()
                 finally:
+                    if plan_tracer is not None:
+                        plan_tracer.close()
                     try:
                         await llm_client.close()
                     except Exception:
@@ -1065,8 +1565,9 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 plan_text = ""
                 plan_denied = False
                 try:
+                    att_block = _attachment_text_block(attachments)
                     if plan_query is not None:
-                        approved, plan_text = await _run_plan_gate(plan_query)
+                        approved, plan_text = await _run_plan_gate(f"{plan_query}{att_block}")
                         if not approved:
                             plan_denied = True
                         else:
@@ -1074,10 +1575,10 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                             # 重置流式累积——执行阶段的 partial 只算执行文本。
                             handle.partial_text = ""
                     if not plan_denied:
-                        model_prompt = text
+                        model_prompt = f"{text}{att_block}"
                         if plan_query is not None and plan_text:
                             model_prompt = (
-                                f"{text}\n\n[已确认的执行计划]\n{plan_text}\n\n"
+                                f"{text}{att_block}\n\n[已确认的执行计划]\n{plan_text}\n\n"
                                 "请严格按上述计划执行，完成后汇报结果与产物路径。"
                             )
                         agent_task = asyncio.ensure_future(_invoke(model_prompt))
@@ -1118,6 +1619,19 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                     reply, stop_reason = handle.partial_text.strip(), "cancelled"
                 else:
                     reply, stop_reason = handle.partial_text.strip(), "error"
+                turns_used = int(getattr(agent_result, "turns", 0) or 0)
+                if stop_reason in {"max_turns", "budget_exceeded"} and not reply:
+                    reply = (
+                        f"已达到单轮工具调用上限（{turns_used} 轮）或预算限制，本轮执行已自动停止。"
+                        "已生成的中间产物保存在产物目录中，你可以继续发送指令让我基于已有文件直接汇总结论。"
+                    )
+                    await _emit(handle, {"type": "text", "delta": reply})
+                elif stop_reason == "loop_detected" and not reply:
+                    reply = (
+                        f"检测到工具调用陷入重复循环（共执行 {turns_used} 轮），系统已自动中止重复执行。"
+                        "已检索保存的文献与中间产物保留在产物目录中，你可以直接发送「基于已有 sources 文件汇总并输出综述对比与写作计划」继续完成后续整理。"
+                    )
+                    await _emit(handle, {"type": "text", "delta": reply})
                 cancelled = (
                     stop_reason == "cancelled"
                     or isinstance(failure, asyncio.CancelledError)
@@ -1127,8 +1641,10 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                     or stop_reason == "error"
                 )
                 status = "cancelled" if cancelled else ("failed" if errored else "complete")
-                # partial 标记：文本是残缺回答（被打断/失败），前端可提示续问
-                partial_flag = bool(reply) and (cancelled or errored)
+                # partial 标记：文本是残缺回答（被打断/失败/触及轮次或预算上限），前端可提示续问
+                partial_flag = bool(reply) and (
+                    cancelled or errored or stop_reason in {"max_turns", "budget_exceeded", "loop_detected"}
+                )
 
                 if reply:
                     done_entry: dict[str, Any] = {"role": "assistant", "content": reply}
@@ -1139,6 +1655,14 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 LOG.info("回合结束 sid=%s 状态=%s 用时=%.1fs 字数=%d",
                          sid, status, time.monotonic() - turn_t0, len(reply))
                 store.finish(status, budget.snapshot())
+
+                if status == "complete":
+                    candidates = extract_memory_candidates(text, reply)
+                    if candidates:
+                        pending = rt.setdefault("memory_candidates", {})
+                        for candidate in candidates:
+                            pending[candidate["id"]] = candidate
+                        await _emit(handle, {"type": "memory_candidates", "candidates": candidates})
 
                 if errored and failure is not None:
                     message = str(failure) + (
@@ -1178,8 +1702,13 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                     await _turn_main()
                 finally:
                     _cleanup_turn()
+                    cur = asyncio.current_task()
+                    if cur is not None:
+                        tools_tasks.discard(cur)
+                    await _close_tools_if_idle()
 
             handle.task = asyncio.ensure_future(_turn_main_wrapped())
+            tools_tasks.add(handle.task)
             _ACTIVE[sid] = handle
             rt["last"] = handle
             tasks_reg = getattr(websocket.app.state, "active_tasks", None)
@@ -1285,6 +1814,28 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                     await _send({"type": "command", "command": name,
                                  "message": f"/{name} {parts[0]} 将在下一回合注入系统上下文。",
                                  "raw": raw})
+            elif name == "rerun":
+                try:
+                    stage, targets, instructions = _parse_rerun_slash(rest)
+                    outcome = await trigger_session_stage_rerun(
+                        websocket.app.state,
+                        cwd,
+                        sid,
+                        start_from_stage=stage,
+                        rerun_targets=targets,
+                        stage_instructions=instructions,
+                    )
+                except (ValueError, LookupError, RuntimeError) as exc:
+                    await _send({"type": "error", "message": str(exc)})
+                else:
+                    ref = outcome.get("task_id") or outcome.get("job_id") or ""
+                    await _send({
+                        "type": "command",
+                        "command": "rerun",
+                        "message": f"已触发从阶段 {stage} 重跑（{ref}）。",
+                        "raw": raw,
+                        **outcome,
+                    })
             else:
                 await _send({"type": "error",
                              "message": f"未知命令: /{name}（输入 /help 查看可用命令）"})
@@ -1299,8 +1850,15 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 ask_id = str(msg.get("id") or "")
                 if ask_id and ask_id == handle.ask_state["current"]:
                     handle.ask_state["current"] = ""
-                    # QueueApprover 按字符串真值判定："true" 在 _YES 集内
-                    handle.approvals.put_nowait(str(bool(msg.get("approved"))).lower())
+                    approved = bool(msg.get("approved"))
+                    # BUG-WEB-1：优先唤醒按 request_id 精确匹配的 waiter，
+                    # 只有队列兜底路径（无 request_id）才落到共享队列。
+                    waiter = handle.approval_waiters.pop(ask_id, None)
+                    if waiter is not None and not waiter.done():
+                        waiter.set_result(approved)
+                    else:
+                        # QueueApprover 按字符串真值判定："true" 在 _YES 集内
+                        handle.approvals.put_nowait(str(approved).lower())
                 # 迟到 / 未知 id 的回执直接忽略：避免残留答案自动应答下一次问询
             elif action == "steer":
                 message = str(msg.get("message") or "").strip()
@@ -1328,6 +1886,25 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                         handle.plans.put_nowait(
                             "approve" if msg.get("approved") else "deny"
                         )
+            elif action == "memory_decision":
+                candidate_id = str(msg.get("id") or "")
+                pending = rt.setdefault("memory_candidates", {})
+                candidate = pending.pop(candidate_id, None)
+                if candidate is not None and msg.get("approved"):
+                    scope = "user" if msg.get("scope") == "user" else "workspace"
+                    saved = await asyncio.to_thread(
+                        _memory_store.add, candidate["text"],
+                        tag=candidate.get("tag", "fact"), scope=scope,
+                    )
+                    await _send({
+                        "type": "memory_candidate_resolved", "id": candidate_id,
+                        "saved": True, "memory_id": saved["id"], "scope": scope,
+                    })
+                else:
+                    await _send({
+                        "type": "memory_candidate_resolved", "id": candidate_id,
+                        "saved": False,
+                    })
             elif action == "command":
                 # 方案 4：空闲期命令。运行中不会走到这里——运行期的 user/
                 # command 都在主循环按 steer 转交。
@@ -1357,12 +1934,13 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             if msg.get("action") == "user":
                 text = str(msg.get("text") or "").strip()
                 if not text:
-                    await _send({"type": "error", "message": "消息不能为空"})
+                    await _send({"type": "error", "message": "消息不能为空", "reset_phase": True})
                 elif len(text) > MAX_USER_LENGTH:
                     await _send(
                         {
                             "type": "error",
                             "message": f"消息过长（最大 {MAX_USER_LENGTH} 字符）",
+                            "reset_phase": True,
                         }
                     )
                 else:
@@ -1372,17 +1950,16 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                     # 时 _ACTIVE 可能还挂着已结束的旧句柄——此刻转 steer 等于
                     # 把话塞进无人消费的队列（幽灵消息，界面永久沉默）。
                     # 任务对象已 done 即视为空闲，放行走新回合。
-                    active_live = active is not None and not (
+                    if active is not None and not (
                         active.task is not None and active.task.done()
-                    )
-                    if active_live:
+                    ):
                         # 运行中收到新消息：按 steer 转交（原行为保留——
                         # 前端输入框在运行期本就是 steer 通道）。
                         active.steers.put_nowait(text[:MAX_STEER_LENGTH])
                         continue
                     atts_meta, att_err = _prepare_attachments(cwd, sid, msg.get("attachments"))
                     if att_err:
-                        await _send({"type": "error", "message": att_err})
+                        await _send({"type": "error", "message": att_err, "reset_phase": True})
                         continue
                     # 方案 4：空闲期收到 slash 命令——/plan 启动带确认门的回合
                     #（用户消息照常落盘），其余命令就地分派（不占回合）。
@@ -1394,6 +1971,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                                     "type": "error",
                                     "message": ("用法：/plan <请求内容>——"
                                                 "助手先给出计划，确认后再执行"),
+                                    "reset_phase": True,
                                 })
                             else:
                                 await _start_turn(text, atts_meta, plan_query=rest)
@@ -1414,6 +1992,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         except Exception:
             pass
     finally:
+        ws_closed = True
         for h in list(watching):
             _release(h)
         if sid and _LIVE.get(sid) is websocket:
@@ -1425,3 +2004,8 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             await pump_task
         except asyncio.CancelledError:
             pass  # 控制流：泵任务按计划被取消，属正常收尾
+        await _close_tools_if_idle()
+
+
+router.include_router(rest_router)
+router.include_router(ws_router)

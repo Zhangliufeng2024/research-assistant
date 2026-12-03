@@ -1,6 +1,4 @@
-/* 导航收敛模型（R15）：段边界前缀匹配、六项侧栏定义、聚合组 tab 布局。
- * 纯逻辑 node 测试——这是「13 入口全部可达且激活态正确」的验收核心。
- */
+/* 导航收敛模型（Phase 5 · 3 工作面 IA）：段边界前缀匹配、3 主项侧栏定义、二级兼容路由条。 */
 import { describe, expect, it } from "vitest";
 import {
   findGroupLayout,
@@ -14,6 +12,7 @@ describe("isPathWithin（段边界感知前缀匹配）", () => {
   it("精确命中与子路径命中", () => {
     expect(isPathWithin("/tasks", ["/tasks"])).toBe(true);
     expect(isPathWithin("/tasks/", ["/tasks"])).toBe(true);
+    expect(isPathWithin("/runs", ["/runs"])).toBe(true);
     expect(isPathWithin("/threads/deep-id", ["/threads"])).toBe(true);
   });
 
@@ -29,121 +28,122 @@ describe("isPathWithin（段边界感知前缀匹配）", () => {
   });
 });
 
-describe("NAV_ITEMS（六项侧栏）", () => {
-  it("共 6 项且入口路由唯一", () => {
-    expect(NAV_ITEMS).toHaveLength(6);
+describe("NAV_ITEMS（Phase 5 · 3 工作面主导航）", () => {
+  it("共 3 项（对话 / 任务 / 资料）且入口路由唯一", () => {
+    expect(NAV_ITEMS).toHaveLength(3);
     const tos = NAV_ITEMS.map((n) => n.to);
-    expect(new Set(tos).size).toBe(6);
-    expect(tos).toEqual(["/", "/chat", "/tasks", "/research", "/papers", "/settings"]);
+    expect(new Set(tos).size).toBe(3);
+    expect(tos).toEqual(["/", "/runs", "/library"]);
+    expect(NAV_ITEMS.map((n) => n.label)).toEqual(["对话", "任务", "资料"]);
   });
 
-  it("聚合组覆盖全部成员路由；独立项只认自己", () => {
+  it("覆盖全部成员路由（含旧深链兼容别名）", () => {
     const byTo = new Map(NAV_ITEMS.map((n) => [n.to, n]));
-    // 迭代2：任务中心 = tasks(+board/history) + scheduler + analysis + notifications
-    expect(byTo.get("/tasks")!.match).toEqual([
+    expect(byTo.get("/")!.match).toEqual(["/", "/chat"]);
+    expect(byTo.get("/runs")!.match).toEqual([
+      "/runs",
       "/tasks",
       "/scheduler",
       "/analysis",
       "/notifications",
     ]);
-    // 研究工作台 = research + threads + changes
-    expect(byTo.get("/research")!.match).toEqual(["/research", "/threads", "/changes"]);
-    // 资料库 = papers + sources + artifacts
-    expect(byTo.get("/papers")!.match).toEqual(["/papers", "/sources", "/artifacts"]);
-    // 独立项
-    expect(byTo.get("/")!.match).toEqual(["/"]);
-    expect(byTo.get("/chat")!.match).toEqual(["/chat"]);
-    expect(byTo.get("/settings")!.match).toEqual(["/settings"]);
+    expect(byTo.get("/library")!.match).toEqual([
+      "/library",
+      "/papers",
+      "/sources",
+      "/overview",
+      "/changes",
+      "/artifacts",
+      "/research",
+    ]);
   });
 
-  it("会话入口被标记为审批角标承载者", () => {
-    const chat = NAV_ITEMS.find((n) => n.to === "/chat")!;
+  it("对话入口被标记为审批角标承载者", () => {
+    const chat = NAV_ITEMS.find((n) => n.to === "/")!;
     expect(isChatEntry(chat)).toBe(true);
-    expect(isChatEntry(NAV_ITEMS[0]!)).toBe(false);
+    expect(isChatEntry(NAV_ITEMS[1]!)).toBe(false);
   });
 });
 
-describe("isNavActive（聚合组激活态）", () => {
+describe("isNavActive（3 工作面侧栏激活态）", () => {
   const byTo = new Map(NAV_ITEMS.map((n) => [n.to, n]));
-  const tasks = byTo.get("/tasks")!;
-  const research = byTo.get("/research")!;
-  const library = byTo.get("/papers")!;
-  const home = byTo.get("/")!;
+  const chat = byTo.get("/")!;
+  const runs = byTo.get("/runs")!;
+  const library = byTo.get("/library")!;
 
-  it("任务中心：三个成员页及深链均高亮", () => {
-    expect(isNavActive("/tasks", tasks)).toBe(true);
-    expect(isNavActive("/scheduler", tasks)).toBe(true);
-    expect(isNavActive("/analysis", tasks)).toBe(true);
+  it("默认根路径 / 与 /chat/:id 均高亮「对话」", () => {
+    expect(isNavActive("/", chat)).toBe(true);
+    expect(isNavActive("/chat", chat)).toBe(true);
+    expect(isNavActive("/chat/sess-1", chat)).toBe(true);
+    expect(isNavActive("/runs", chat)).toBe(false);
   });
 
-  it("成员页之间互不串扰", () => {
-    expect(isNavActive("/scheduler", research)).toBe(false);
-    expect(isNavActive("/analysis", library)).toBe(false);
-    expect(isNavActive("/changes", tasks)).toBe(false);
-    expect(isNavActive("/sources", research)).toBe(false);
+  it("任务组：覆盖 /runs、/tasks、/scheduler、/analysis、/notifications 且互不串扰", () => {
+    expect(isNavActive("/runs", runs)).toBe(true);
+    expect(isNavActive("/tasks", runs)).toBe(true);
+    expect(isNavActive("/scheduler", runs)).toBe(true);
+    expect(isNavActive("/analysis", runs)).toBe(true);
+    expect(isNavActive("/scheduler", library)).toBe(false);
+    expect(isNavActive("/changes", runs)).toBe(false);
   });
 
-  it("研究工作台：线程深链 /threads/:id 高亮该组", () => {
-    expect(isNavActive("/threads/t-123", research)).toBe(true);
-    expect(isNavActive("/changes", research)).toBe(true);
-  });
-
-  it("资料库：三成员页高亮", () => {
+  it("资料组：覆盖 /library、/papers、/sources、/overview、/artifacts、/research、/changes", () => {
+    expect(isNavActive("/library", library)).toBe(true);
     expect(isNavActive("/papers", library)).toBe(true);
     expect(isNavActive("/sources", library)).toBe(true);
+    expect(isNavActive("/overview", library)).toBe(true);
     expect(isNavActive("/artifacts", library)).toBe(true);
-  });
-
-  it("总览只在根路径高亮", () => {
-    expect(isNavActive("/", home)).toBe(true);
-    expect(isNavActive("/settings", home)).toBe(false);
+    expect(isNavActive("/research", library)).toBe(true);
+    expect(isNavActive("/threads/t-123", library)).toBe(false);
+    expect(isNavActive("/changes", library)).toBe(true);
   });
 });
 
-describe("findGroupLayout（聚合组二级 tab）", () => {
-  it("任务中心组：5 分区 + 分析运行，顺序稳定（迭代2）", () => {
+describe("findGroupLayout（主工作面无冗余 tab 条，仅二级兼容路由提供返回条）", () => {
+  it("任务二级页面提供返回 /runs 的辅助导航", () => {
     const layout = findGroupLayout("/scheduler");
-    expect(layout?.key).toBe("task-center");
+    expect(layout?.key).toBe("task-secondary");
     expect(layout?.tabs.map((t) => t.to)).toEqual([
-      "/tasks",
+      "/runs",
       "/tasks/board",
       "/scheduler",
       "/tasks/history",
-      "/notifications",
       "/analysis",
     ]);
-    expect(layout?.tabs.map((t) => t.label)).toEqual([
-      "进行中",
-      "看板",
-      "计划",
-      "历史",
-      "通知",
-      "分析运行",
-    ]);
   });
 
-  it("任务中心新分区路由命中同一组", () => {
-    expect(findGroupLayout("/tasks/board")?.key).toBe("task-center");
-    expect(findGroupLayout("/tasks/history")?.key).toBe("task-center");
-    expect(findGroupLayout("/notifications")?.key).toBe("task-center");
+  it("线程页已下线：不再提供辅助导航（/threads → /runs 兼容重定向）", () => {
+    expect(findGroupLayout("/threads")).toBeNull();
+    expect(findGroupLayout("/threads/t-abc")).toBeNull();
   });
 
-  it("研究工作台组含线程深链页", () => {
-    expect(findGroupLayout("/threads/t-abc")?.key).toBe("workbench");
-    expect(findGroupLayout("/changes")?.tabs.map((t) => t.to)).toEqual([
-      "/research",
+  it("任务工作面与 4 个二级页共用同一 tab 栏（B-2：入口可发现）", () => {
+    // /runs 必须自带 tab 栏，否则 4 个二级页无任何可视化入口
+    for (const p of ["/runs", "/tasks", "/scheduler", "/analysis"]) {
+      const layout = findGroupLayout(p);
+      expect(layout?.key).toBe("task-secondary");
+      expect(layout?.tabs.map((tab) => tab.to)).toEqual([
+        "/runs",
+        "/tasks/board",
+        "/scheduler",
+        "/tasks/history",
+        "/analysis",
+      ]);
+    }
+  });
+
+  it("非任务工作面返回 null（避免双层 tab 条堆叠）", () => {
+    for (const p of [
+      "/",
+      "/chat",
+      "/chat/s1",
+      "/library",
+      "/papers",
+      "/sources",
+      "/overview",
+      "/settings",
       "/threads",
-      "/changes",
-    ]);
-  });
-
-  it("资料库组三 tab", () => {
-    expect(findGroupLayout("/sources")?.key).toBe("library");
-    expect(findGroupLayout("/artifacts")?.tabs).toHaveLength(3);
-  });
-
-  it("非聚合页返回 null（总览/会话/设置不挂 tab 条）", () => {
-    for (const p of ["/", "/chat", "/settings"]) {
+    ]) {
       expect(findGroupLayout(p)).toBeNull();
     }
   });

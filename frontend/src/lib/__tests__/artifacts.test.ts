@@ -10,8 +10,10 @@ import {
   IGNORED_TREE_PREFIXES,
   candidatePreviewPaths,
   isIgnoredTreeName,
+  isNoiseArtifactName,
   loadDockCollapsed,
   normalizeArtifactPath,
+  resolveTaskDockRoot,
   saveDockCollapsed,
 } from "../artifacts";
 
@@ -123,5 +125,32 @@ describe("dock 折叠偏好（loadDockCollapsed / saveDockCollapsed）", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("isNoiseArtifactName & resolveTaskDockRoot", () => {
+  it("过滤临时缓存与脚本但保留正文与图表交付物", () => {
+    expect(isNoiseArtifactName("_api")).toBe(true);
+    expect(isNoiseArtifactName(".scratch")).toBe(true);
+    expect(isNoiseArtifactName("crsearch.py")).toBe(true);
+    expect(isNoiseArtifactName("oa1.json")).toBe(true);
+    expect(isNoiseArtifactName("events.jsonl")).toBe(true);
+    expect(isNoiseArtifactName("final")).toBe(false);
+    expect(isNoiseArtifactName("drafts")).toBe(false);
+    expect(isNoiseArtifactName("manuscript.docx")).toBe(false);
+    expect(isNoiseArtifactName("bib_conclusion.bib")).toBe(false);
+  });
+
+  it("优先从任务 output_dir 解析 Windows/POSIX 相对路径并回退 selectedRun", () => {
+    expect(
+      resolveTaskDockRoot("D:\\ws\\writing_outputs\\20261201_190914_paper_005e27", "old_run"),
+    ).toBe("writing_outputs/20261201_190914_paper_005e27");
+    expect(resolveTaskDockRoot("/srv/outputs/20261201_chat", null)).toBe(
+      "outputs/20261201_chat",
+    );
+    expect(resolveTaskDockRoot(null, "20261201_190914_paper_005e27")).toBe(
+      "writing_outputs/20261201_190914_paper_005e27",
+    );
+    expect(resolveTaskDockRoot(null, null)).toBeNull();
   });
 });

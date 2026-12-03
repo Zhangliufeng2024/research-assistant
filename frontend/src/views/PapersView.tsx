@@ -3,6 +3,7 @@ import { api } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
 import type { PaperSummary } from "@/stores/taskStore";
+import { toast } from "@/stores/toastStore";
 
 /* ---------- 论文成果 ---------- */
 
@@ -62,7 +63,7 @@ function PapersTab() {
               </span>
               <div className="min-w-0 flex-1">
                 <h3 className="line-clamp-2 text-[14px] font-semibold leading-snug">{title}</h3>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-ink-3">
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-ink-3">
                   <span>{p.date || formatRelative(p.name.slice(0, 15))}</span>
                   {p.word_count != null && <span>· {p.word_count.toLocaleString()} 字</span>}
                   <span>· {p.figures_count} 图</span>
@@ -74,12 +75,17 @@ function PapersTab() {
               </span>
             </div>
             <div className="mt-3.5 flex items-center gap-2 border-t border-edge/60 pt-3">
-              <a
-                href={`/api/papers/${encodeURIComponent(p.name)}/export`}
+              <button
+                type="button"
+                onClick={() =>
+                  void api
+                    .download(`/api/papers/${encodeURIComponent(p.name)}/export`, `${p.name}.zip`)
+                    .catch((e) => toast.error(e instanceof Error ? e.message : "导出失败"))
+                }
                 className="rounded-lg border border-edge px-2.5 py-1 text-[12px] transition-colors hover:bg-surface-2"
               >
                 导出 ZIP
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={() => void del(p.name)}
@@ -137,7 +143,7 @@ function FilesTab({ onOpenFile }: { onOpenFile: (path: string) => void }) {
   return (
     <div className="overflow-hidden rounded-2xl border border-edge bg-surface shadow-card">
       {/* 路径条 */}
-      <div className="flex items-center gap-1 border-b border-edge px-4 py-2.5 text-[12.5px]">
+      <div className="flex items-center gap-1 border-b border-edge px-4 py-2.5 text-[13px]">
         <button
           type="button"
           onClick={() => load("")}
@@ -179,7 +185,7 @@ function FilesTab({ onOpenFile }: { onOpenFile: (path: string) => void }) {
               <span className="w-4 shrink-0 text-center text-[13px]">
                 {it.type === "dir" ? "📁" : "📄"}
               </span>
-              <span className="min-w-0 flex-1 truncate text-[13.5px]">{it.name}</span>
+              <span className="min-w-0 flex-1 truncate text-[14px]">{it.name}</span>
               {it.type === "file" && (
                 <>
                   <span className="shrink-0 font-mono text-[11px] text-ink-3">{fmtSize(it.size)}</span>

@@ -12,7 +12,7 @@ describe("isOnSourcePage（审批来源 → 页面归属）", () => {
   it("chat 来源：会话页及其子路径视为在场", () => {
     expect(isOnSourcePage("/chat", "chat")).toBe(true);
     expect(isOnSourcePage("/chat/anything", "chat")).toBe(true);
-    expect(isOnSourcePage("/", "chat")).toBe(false);
+    expect(isOnSourcePage("/", "chat")).toBe(true);
     expect(isOnSourcePage("/tasks", "chat")).toBe(false);
     expect(isOnSourcePage("/settings", "chat")).toBe(false);
   });

@@ -35,12 +35,20 @@ export function wsClose(channel?: WsChannel): void {
   }
   const s = socks.get(channel);
   if (s) {
+    // BUG-FE-3：关闭旧 socket 前清空回调，杜绝旧连接迟到帧污染新会话与 lastSeq；
+    // onclose 在 close() 之后同步置 null（浏览器 close 永远异步派发，而单测
+    // FakeWebSocket.close() 同步触发以验证有意关闭的 "closed" 上报）。
+    s.onopen = null;
+    s.onmessage = null;
+    s.onerror = null;
     try {
       s.close();
     } catch {
       /* ignore */
+    } finally {
+      s.onclose = null;
+      socks.delete(channel);
     }
-    socks.delete(channel);
   }
 }
 
@@ -73,10 +81,12 @@ export function wsConnect({
   socks.set(channel, sock);
 
   sock.onopen = () => {
+    if (socks.get(channel) !== sock) return;
     opened = true;
     onStatus?.("open");
   };
   sock.onmessage = (ev) => {
+    if (socks.get(channel) !== sock) return;
     let msg: ServerFrame;
     try {
       msg = JSON.parse(ev.data);

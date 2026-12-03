@@ -4,7 +4,7 @@
 模块顶部无 tkinter/webview 依赖，import 安全。
 """
 
-from research_assistant.desktop import workspace_arg_error
+from research_assistant.desktop import DesktopBridge, workspace_arg_error
 
 
 class TestWorkspaceArgError:
@@ -43,3 +43,36 @@ class TestDesktopShellOpenGate:
         assert re.search(
             r'setdefault\(\s*"RA_ALLOW_SHELL_OPEN",\s*"1"', source
         )
+
+
+def test_desktop_bridge_routes_native_notifications():
+    calls = []
+    bridge = DesktopBridge(notifier=lambda message, title: calls.append((title, message)))
+    assert bridge.notify("任务完成", "结果已生成", "complete") is True
+    assert calls == [("任务完成", "结果已生成")]
+
+
+def test_desktop_bridge_notification_fallback_is_nonfatal():
+    assert DesktopBridge().notify("x", "y") is False
+
+
+def test_desktop_bridge_truncates_win32_notify_limits():
+    calls = []
+    bridge = DesktopBridge(notifier=lambda message, title: calls.append((title, message)))
+    assert bridge.notify("T" * 100, "M" * 400) is True
+    title, msg = calls[0]
+    assert len(title) <= 64
+    assert len(msg) <= 256
+
+
+def test_uvicorn_config_safe_with_none_stdio(monkeypatch):
+    import sys
+
+    import uvicorn
+
+    from research_assistant.web.app import create_app
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    cfg = uvicorn.Config(create_app(), host="127.0.0.1", port=0, log_level="warning", log_config=None)
+    assert cfg.log_config is None

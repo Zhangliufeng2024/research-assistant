@@ -29,8 +29,8 @@ KEEP_RECENT_MESSAGES = 12
 MIN_SPAN_MESSAGES = 6
 
 # 窗口数据已收敛到 model_registry（P2-5）：新增/核实模型只改那一处。
-# 匹配语义（first-match）保留在本模块。
-from .model_registry import DEFAULT_CONTEXT_WINDOW, MODEL_WINDOWS  # noqa: E402
+# 匹配语义（first-match）与 env 覆盖统一在 model_registry.context_window_for。
+from .model_registry import context_window_for  # noqa: E402
 
 
 @dataclass
@@ -42,11 +42,7 @@ class ModelWindow:
 
 def window_for(model: str) -> int:
     """Return the known context-window size (input tokens) for *model*."""
-    low = (model or "").lower()
-    for prefix, size in MODEL_WINDOWS:
-        if low.startswith(prefix):
-            return size
-    return DEFAULT_CONTEXT_WINDOW
+    return context_window_for(model)
 
 
 def _message_chars(msg: dict) -> int:
@@ -78,9 +74,11 @@ def externalize_tool_result(
     tool_name: str,
     turn: int,
     artifacts_dir: Path,
+    *,
+    threshold: int = EXTERNALIZE_THRESHOLD_CHARS,
 ) -> str:
     """Write *result* to disk if oversized; return preview-with-pointer either way."""
-    if len(result) <= EXTERNALIZE_THRESHOLD_CHARS:
+    if len(result) <= threshold:
         return result
 
     try:
@@ -101,6 +99,12 @@ def externalize_tool_result(
     # 不加引号时模型（以及按 \S+ 解析的测试）只能拿到被空格截断的残缺路径，
     # 后续 read_file 必然失败——表现为「外置产物永远读不回来」。
     # file_ops 的路径入口会剥掉这对包裹引号，模型照抄即可。
+    if tool_name == "read_file":
+        return (
+            f"{head}\n\n"
+            f"[OUTPUT TRUNCATED — full {len(result)}-char result saved to: "
+            f'"{path}" (pass offset/limit to read_file on the original file instead of re-reading slices)]'
+        )
     return (
         f"{head}\n\n"
         f"[OUTPUT TRUNCATED — full {len(result)}-char result saved to: "

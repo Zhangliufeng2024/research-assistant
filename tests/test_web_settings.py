@@ -42,8 +42,13 @@ def _isolated_appdata(isolated_appdata):
 
 @pytest.fixture(autouse=True)
 def _clean_environ(monkeypatch):
+    import os
+
     for key in _TOUCHED_ENV:
         monkeypatch.delenv(key, raising=False)
+    yield
+    for key in _TOUCHED_ENV:
+        os.environ.pop(key, None)
 
 
 def _app(tmp_path) -> TestClient:
@@ -422,3 +427,61 @@ class TestEnvImmediateEffect:
         assert os.environ["RA_MAX_TURNS"] == "40"  # 保存覆盖
         c.post("/api/settings", json=_ext_payload(ra_max_turns=""))
         assert "RA_MAX_TURNS" not in os.environ  # 清空 = 从环境移除（免重启）
+
+
+class TestModelTiersAndEnvInjection:
+    def test_fast_writing_models_and_context_window_roundtrip(self, tmp_path):
+        import os
+
+        c = _app(tmp_path)
+        r = c.post(
+            "/api/settings",
+            json=_payload(
+                ra_fast_model="gpt-4.1-mini",
+                ra_writing_model="claude-opus-4-6",
+                ra_context_window=128000,
+            ),
+        )
+        assert r.status_code == 200, r.text
+        env = app_config_env_path().read_text(encoding="utf-8")
+        assert "RA_FAST_MODEL=gpt-4.1-mini" in env
+        assert "RA_WRITING_MODEL=claude-opus-4-6" in env
+        assert "RA_CONTEXT_WINDOW=128000" in env
+        assert os.environ["RA_FAST_MODEL"] == "gpt-4.1-mini"
+        assert os.environ["RA_WRITING_MODEL"] == "claude-opus-4-6"
+        assert os.environ["RA_CONTEXT_WINDOW"] == "128000"
+
+        body = c.get("/api/settings").json()
+        assert body["ra_fast_model"] == "gpt-4.1-mini"
+        assert body["ra_writing_model"] == "claude-opus-4-6"
+        assert body["ra_context_window"] == 128000
+
+    @pytest.mark.parametrize("bad_window", [0, 500, 999, 1000.5, "abc"])
+    def test_invalid_context_window_rejected(self, tmp_path, bad_window):
+        r = _app(tmp_path).post(
+            "/api/settings",
+            json=_payload(ra_context_window=bad_window),
+        )
+        assert r.status_code == 400
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("llm_model", "gpt-4\nINJECTED=1"),
+            ("llm_base_url", "https://api.example.com\r\nEVIL=1"),
+            ("llm_api_key", f"{FULL_KEY}\nEXTRA=1"),
+            ("ra_fast_model", "mini\nRA_PERMISSION_MODE=off"),
+            ("ra_writing_model", "strong\x00null"),
+            ("image_model", "img\rbad"),
+        ],
+    )
+    def test_newline_and_nul_injection_rejected_without_touching_env(self, tmp_path, field, value):
+        gpath = app_config_env_path()
+        gpath.parent.mkdir(parents=True, exist_ok=True)
+        gpath.write_text("LLM_MODEL=safe-model\n", encoding="utf-8")
+        before = gpath.read_text(encoding="utf-8")
+
+        r = _app(tmp_path).post("/api/settings", json=_payload(**{field: value}))
+        assert r.status_code == 400
+        assert gpath.read_text(encoding="utf-8") == before
+

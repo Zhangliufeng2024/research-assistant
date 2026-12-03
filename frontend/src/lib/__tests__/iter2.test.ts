@@ -1,6 +1,6 @@
 /* 迭代2 前端纯函数测试：MessageList 分段（过程聚合）+ 检索产物命中合并。 */
 import { describe, expect, it } from "vitest";
-import { segmentItems } from "@/components/chat/MessageList";
+import { mergeSegmentTexts, segmentItems } from "@/components/chat/MessageList";
 import {
   mergeArtifactHits,
   searchHitPath,
@@ -57,6 +57,23 @@ describe("segmentItems（查看过程 N 项）", () => {
     expect(segs).toHaveLength(2);
     expect(segs[0]!.texts).toHaveLength(0);
     expect(segs[1]!.user?.idx).toBe(1);
+  });
+
+  it("mergeSegmentTexts：thought 穿插直接拼接，tool 间隔自动补双换行", () => {
+    const items: ChatItem[] = [
+      user("q"),
+      text("目录"),
+      thought("思考中"),
+      text("已建好。"),
+      tool("c1"),
+      text("检索完成"),
+    ];
+    const segs = segmentItems(items);
+    expect(segs).toHaveLength(1);
+    const merged = mergeSegmentTexts(segs[0]!.texts, items);
+    expect(merged).not.toBeNull();
+    expect(merged!.text).toBe("目录已建好。\n\n检索完成");
+    expect(merged!.idx).toBe(5);
   });
 });
 

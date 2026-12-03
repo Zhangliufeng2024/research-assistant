@@ -125,7 +125,9 @@ export function CommandPalette() {
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      event.stopPropagation(); // 只关面板，不落进全局 Esc 分发
+      // 只关面板，不落进全局 Esc 分发（useHotkeys 的 overlay.close 会再关一次
+      // 下层抽屉——这里是面板最上层，关一次即止）。
+      event.stopPropagation();
       setOpen(false);
       return;
     }
@@ -138,7 +140,8 @@ export function CommandPalette() {
       });
       return;
     }
-    if (event.key === "Enter") {
+    // isComposing 守卫：中文/日文输入法回车用于上屏候选，不应执行条目
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault();
       const entry = entries[highlight];
       if (entry) choose(entry);
@@ -149,10 +152,12 @@ export function CommandPalette() {
     <div
       className="fixed inset-0 z-40 bg-black/20 p-4"
       data-testid="command-palette"
+      // 遮罩按 mousedown 关闭：面板内拖选文本后松手落到遮罩上不会误关（UI-3）
       onMouseDown={() => setOpen(false)}
     >
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="命令面板"
         className="mx-auto mt-[8vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl"
         onMouseDown={(event) => event.stopPropagation()}
@@ -180,7 +185,7 @@ export function CommandPalette() {
                   i === highlight ? "bg-surface-2" : ""
                 }`}
               >
-                <span className="mt-0.5 rounded bg-accent-tint px-1.5 py-0.5 text-[10px] text-accent">
+                <span className="mt-0.5 rounded bg-accent-tint px-1.5 py-0.5 text-[11px] text-accent">
                   {KIND_LABELS[entry.kind]}
                 </span>
                 <span className="min-w-0 flex-1">
@@ -192,7 +197,7 @@ export function CommandPalette() {
                   )}
                 </span>
                 {entry.hotkey && (
-                  <kbd className="shrink-0 rounded border border-edge px-1.5 py-0.5 font-mono text-[10px] text-ink-3">
+                  <kbd className="shrink-0 rounded border border-edge px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
                     {entry.hotkey}
                   </kbd>
                 )}

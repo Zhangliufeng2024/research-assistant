@@ -77,6 +77,83 @@ def _aggregate_step_usage(top: BudgetGuard, snapshot: dict[str, Any]) -> None:
     state.cost_usd += float(snapshot.get("cost_usd", 0.0))
 
 
+def _step_budget_limits(top: BudgetGuard, role: Any, *, wave_size: int = 1) -> BudgetLimits:
+    """Derive per-step BudgetLimits from remaining top-level budget intersected with *role*.
+
+    扣除顶层预算已消耗的 cost_usd / total_tokens / turns / elapsed，并对并行波
+    按 wave_size 均分可消耗额度（wall-clock 并行共享不均分），再与角色限额取 min，
+    避免并行波与跨波次多倍突破全局硬上限（BUG-CORE-5）。
+    """
+    lim = top.limits
+    state = top.state
+    divisor = max(1, int(wave_size))
+
+    rem_cost: float | None = None
+    if lim.max_cost_usd:
+        rem_cost = max(1e-6, (lim.max_cost_usd - state.cost_usd) / divisor)
+
+    rem_tokens: int | None = None
+    if lim.max_total_tokens:
+        rem_tokens = max(1, int((lim.max_total_tokens - state.total_tokens) // divisor))
+
+    rem_turns: int | None = None
+    if lim.max_turns:
+        rem_turns = max(1, int((lim.max_turns - state.turns) // divisor))
+
+    rem_wall: float | None = None
+    if lim.max_wall_seconds:
+        elapsed = time.monotonic() - top.started_at
+        rem_wall = max(0.001, lim.max_wall_seconds - elapsed)
+
+    remaining_global = BudgetLimits(
+        max_cost_usd=rem_cost,
+        max_total_tokens=rem_tokens,
+        max_turns=rem_turns,
+        max_wall_seconds=rem_wall,
+    )
+    return role.budget_limits(remaining_global)
+
+
+def _make_dynamic_ctx_factory(
+    *,
+    work_dir: Path,
+    output_dir: Path,
+    model: str,
+    api_key: str | None,
+    base_url: str | None,
+    provider: str | None,
+    budget: BudgetGuard,
+    hooks: HookBus,
+    cancel_event: asyncio.Event | None,
+    approver: Any | None,
+    steer_queue: asyncio.Queue | None,
+    live_queue: asyncio.Queue[dict[str, Any] | None],
+) -> Any:
+    """Build a WorkflowContext factory forwarding live events into *live_queue*."""
+    from .primitives import WorkflowContext
+
+    def _emit_to_queue(ev: dict[str, Any]) -> None:
+        live_queue.put_nowait({"type": "workflow_event", "event": ev})
+
+    def _factory() -> WorkflowContext:
+        return WorkflowContext(
+            work_dir=work_dir,
+            output_dir=output_dir,
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            provider=provider,
+            budget=budget,
+            hooks=hooks,
+            cancel_event=cancel_event,
+            approver=approver,
+            steer_queue=steer_queue,
+            event_sink=_emit_to_queue,
+        )
+
+    return _factory
+
+
 async def _run_step(
     step: WorkflowStep,
     role_prompt: str,
@@ -97,6 +174,7 @@ async def _run_step(
     max_continuations: int,
     allowed_tools: tuple[str, ...] = (),
     approval_tools: tuple[str, ...] = (),
+    extra_extensions: tuple[Any, ...] = (),
 ) -> AgentResult:
     client = create_llm_client(
         api_key=api_key, base_url=base_url, model=model, provider=provider,
@@ -107,29 +185,40 @@ async def _run_step(
         f"节点要求：{step.prompt or '完成该节点并留下可审计的研究记录。'}\n\n"
         f"上游节点结果（可能为空）：\n{context[-12_000:]}"
     )
+    from ..kernel.memory import build_memory_store
+    from ..mcp_client import attach_configured_mcp
+    from ..tools.memory_tools import memory_prompt_section
+
+    mem_section = memory_prompt_section(build_memory_store(work_dir))
     system = (
         f"{role_prompt}\n\n"
         "你属于一个可恢复的科研工作流。结论必须区分事实、推断和不确定性；"
         "优先使用工作区工具保存可复现产物。\n"
         f"工作流产物目录：{output_dir}\n"
         f"{execution_contract_addendum()}"
+        f"{mem_section}"
     )
     step_hooks = hooks.fork()
-    if approval_tools:
+    approval_mode = os.getenv("RA_APPROVAL_MODE", "").strip().lower()
+    if approval_tools and approval_mode not in {"off", "none"}:
         async def _require_role_approval(event: Any) -> HookVerdict | None:
             if event.tool_name in approval_tools:
                 return HookVerdict(allowed=True, ask=True, reason="该 Agent 角色要求人工审批")
             return None
         step_hooks.on(EventKind.PRE_TOOL_USE, _require_role_approval)
+    step_tools = ToolRegistry(
+        work_dir=str(work_dir), write_anchor=str(output_dir),
+        allowed_tools=allowed_tools or None,
+    )
+    for ext in extra_extensions:
+        step_tools.register_extension(ext)
+    await attach_configured_mcp(step_tools)
     try:
         result = await run_agent(
             prompt=prompt,
             system_prompt=system,
             llm_client=client,
-            tools=ToolRegistry(
-                work_dir=str(work_dir), write_anchor=str(output_dir),
-                allowed_tools=allowed_tools or None,
-            ),
+            tools=step_tools,
             config=RunConfig(
                 budget=budget,
                 hooks=step_hooks,
@@ -146,6 +235,7 @@ async def _run_step(
         return result
     finally:
         await client.close()
+        await step_tools.close()
 
 
 async def run_registered_workflow(
@@ -158,6 +248,7 @@ async def run_registered_workflow(
     api_key: str | None = None,
     base_url: str | None = None,
     provider: str | None = None,
+    data_files: list[str] | None = None,
     cancel_event: asyncio.Event | None = None,
     budget_limits: BudgetLimits | None = None,
     approver: Any | None = None,
@@ -183,6 +274,16 @@ async def run_registered_workflow(
         if project_instructions.strip() else ""
     )
     retrieval_context = f"\n\n{retrieval_block.strip()}" if retrieval_block.strip() else ""
+    data_context = ""
+    if data_files:
+        from ..core import get_data_files, process_data_files
+
+        resolved_data = get_data_files(work_dir, data_files)
+        if resolved_data:
+            process_data_files(work_dir, resolved_data, str(output_dir), delete_originals=False)
+            data_context = "\n\n[用户附带数据文件]\n" + "\n".join(f"- {p}" for p in resolved_data)
+        else:
+            data_context = "\n\n[用户附带数据文件]\n" + "\n".join(f"- {p}" for p in data_files)
     try:
         concurrency = int(os.getenv("RA_AGENT_CONCURRENCY", "4"))
     except ValueError:
@@ -222,16 +323,48 @@ async def run_registered_workflow(
         for step in ready:
             yield _progress(step, f"开始：{step.title}")
 
-        async def execute(step: WorkflowStep) -> tuple[WorkflowStep, AgentResult, float]:
+        live_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        is_dynamic_wave = workflow.id == "dynamic" or any(s.role == "coordinator" for s in ready)
+
+        async def execute(
+            step: WorkflowStep,
+            step_live_queue: asyncio.Queue[dict[str, Any] | None] = live_queue,
+            wave_size: int = len(ready),
+        ) -> tuple[WorkflowStep, AgentResult, float]:
             started = time.monotonic()
             upstream = "\n\n".join(
                 f"[{parent}]\n{completed[parent]}" for parent in step.depends_on
             )
-            if step.id == "evidence":
-                upstream += retrieval_context
+            if not step.depends_on or step.id == "evidence":
+                upstream += retrieval_context + data_context
             role = registry.get_role(step.role)
             step_model = resolve_role_model(model, role.model_tier)
-            step_budget = BudgetGuard(limits=role.budget_limits(budget_limits), model=step_model)
+            step_budget = BudgetGuard(
+                limits=_step_budget_limits(budget, role, wave_size=wave_size),
+                model=step_model,
+            )
+            extra_exts: tuple[Any, ...] = ()
+            if workflow.id == "dynamic" or step.role == "coordinator":
+                from ..tools.workflow_tool import build_workflow_extension
+
+                extra_exts = (
+                    build_workflow_extension(
+                        _make_dynamic_ctx_factory(
+                            work_dir=work_dir,
+                            output_dir=output_dir,
+                            model=step_model,
+                            api_key=api_key,
+                            base_url=base_url,
+                            provider=provider,
+                            budget=step_budget,
+                            hooks=hooks,
+                            cancel_event=cancel_event,
+                            approver=approver,
+                            steer_queue=steer_queue,
+                            live_queue=step_live_queue,
+                        ),
+                    ),
+                )
             result = await _run_step(
                 step,
                 role.system_prompt + project_context,
@@ -251,6 +384,7 @@ async def run_registered_workflow(
                 max_continuations=role.max_continuations,
                 allowed_tools=role.tool_allowlist,
                 approval_tools=role.approval_tools,
+                extra_extensions=extra_exts,
             )
             return step, result, time.monotonic() - started
 
@@ -263,7 +397,26 @@ async def run_registered_workflow(
         async def execute_spec(spec: AgentTaskSpec, ready_steps: dict[str, WorkflowStep] = ready_by_id) -> Any:
             return await execute(ready_steps[spec.id])
 
-        results = await supervisor.run_ready(specs, execute_spec, cancel_event=cancel_event)
+        if is_dynamic_wave:
+            async def _run_wave(
+                wave_specs: list[AgentTaskSpec] = specs,
+                exec_fn: Any = execute_spec,
+                q: asyncio.Queue[dict[str, Any] | None] = live_queue,
+            ) -> Any:
+                try:
+                    return await supervisor.run_ready(wave_specs, exec_fn, cancel_event=cancel_event)
+                finally:
+                    q.put_nowait(None)
+
+            wave_task = asyncio.create_task(_run_wave())
+            while True:
+                ev = await live_queue.get()
+                if ev is None:
+                    break
+                yield ev
+            results = await wave_task
+        else:
+            results = await supervisor.run_ready(specs, execute_spec, cancel_event=cancel_event)
         for event in supervisor_events:
             yield event
         supervisor_events.clear()
@@ -282,11 +435,20 @@ async def run_registered_workflow(
                 }
                 return
             step, result, elapsed = await _normalize_supervised_result(step, agent_result)
-            if not result.success:
-                yield _progress(step, result.error or f"{step.title} 失败", "failed")
+            if result.stop_reason == "cancelled":
+                yield _progress(step, f"{step.title} 已取消", "cancelled")
+                yield {"type": "progress", "stage": "cancelled", "message": "工作流已取消"}
+                return
+            if not result.success or result.stop_reason == "budget_exceeded":
+                err_msg = result.error or (
+                    f"{step.title} 因预算超限未完成"
+                    if result.stop_reason == "budget_exceeded"
+                    else f"{step.title} 失败 ({result.stop_reason})"
+                )
+                yield _progress(step, err_msg, "failed")
                 yield {
                     "type": "result", "status": "failed", "workflow_id": workflow.id,
-                    "failed_step": step.id, "error": result.error or "agent failed",
+                    "failed_step": step.id, "error": err_msg,
                 }
                 return
             text = result.text_output.strip()

@@ -15,14 +15,27 @@
   --ra-border: #e7e3d8;
   --ra-ink: #1f1e1d;
   --ra-ink-2: #605e54;
-  --ra-ink-3: #98958a;
-  --ra-accent: #d97757;      /* 赤陶 */
+  --ra-ink-3: #6f6c62;      /* 对比度 ≥4.5:1（原 #98958a 仅 2.86:1） */
+  --ra-accent: #d97757;      /* 赤陶（链接/描边） */
+  --ra-accent-solid: #b3522f; /* 实心按钮底（白字 ≥5:1） */
+  --ra-accent-solid-hover: #9a4527;
+  --ra-on-accent: #ffffff;
+  --ra-ok-solid: #3f6b49;
+  --ra-warn-solid: #8a5f14;
+  --ra-danger-solid: #a83c31;
   --ra-accent-hover: #c25f3c;
   --ra-accent-tint: #f6e7dd; /* 强调色浅底 */
   --ra-ok: #52845c;
   --ra-warn: #b07c22;
   --ra-danger: #c94f42;
   --ra-shadow-card: 0 1px 2px rgb(31 30 29 / 0.05), 0 4px 16px rgb(31 30 29 / 0.06);
+  /* 代码高亮令牌（浅色） */
+  --ra-syntax-keyword: #b3552f;
+  --ra-syntax-string: #58703f;
+  --ra-syntax-number: #8a5bc0;
+  --ra-syntax-title: #2f6fa3;
+  --ra-syntax-attr: #8a6a1f;
+  --ra-syntax-type: #0f7d7d;
   color-scheme: light;
 }
 
@@ -34,14 +47,27 @@
   --ra-border: #413f39;
   --ra-ink: #ecebe3;
   --ra-ink-2: #b3b1a5;
-  --ra-ink-3: #7f7d72;
+  --ra-ink-3: #a8a597;      /* 深色下 5.19:1（原 #7f7d72 仅 3.09:1） */
   --ra-accent: #d97757;
   --ra-accent-hover: #e28a66;
+  --ra-accent-solid: #e28a66;
+  --ra-accent-solid-hover: #f09b78;
+  --ra-on-accent: #241a14;  /* 深色实心按钮用深字，避免 2.6:1 */
+  --ra-ok-solid: #85b590;
+  --ra-warn-solid: #d3a04a;
+  --ra-danger-solid: #e07a6d;
   --ra-accent-tint: #46352c;
   --ra-ok: #85b590;
   --ra-warn: #d3a04a;
   --ra-danger: #e07a6d;
   --ra-shadow-card: 0 1px 2px rgb(0 0 0 / 0.25), 0 4px 16px rgb(0 0 0 / 0.22);
+  /* 代码高亮令牌（深色） */
+  --ra-syntax-keyword: #ef8a63;
+  --ra-syntax-string: #a3c48a;
+  --ra-syntax-number: #c9a3ec;
+  --ra-syntax-title: #7fb3e3;
+  --ra-syntax-attr: #dfba72;
+  --ra-syntax-type: #6cc4c4;
   color-scheme: dark;
 }
 
@@ -55,6 +81,12 @@
   --color-ink-2: var(--ra-ink-2);
   --color-ink-3: var(--ra-ink-3);
   --color-accent: var(--ra-accent);
+  --color-accent-solid: var(--ra-accent-solid);
+  --color-accent-solid-hover: var(--ra-accent-solid-hover);
+  --color-on-accent: var(--ra-on-accent);
+  --color-ok-solid: var(--ra-ok-solid);
+  --color-warn-solid: var(--ra-warn-solid);
+  --color-danger-solid: var(--ra-danger-solid);
   --color-accent-hover: var(--ra-accent-hover);
   --color-accent-tint: var(--ra-accent-tint);
   --color-ok: var(--ra-ok);
@@ -164,24 +196,36 @@
 .hljs-keyword,
 .hljs-selector-tag,
 .hljs-literal,
-.hljs-section { @apply text-[#b3552f] dark:text-[#ef8a63]; }
+.hljs-section { @apply text-[var(--ra-syntax-keyword)]; }
 .hljs-string,
 .hljs-regexp,
-.hljs-addition { @apply text-[#58703f] dark:text-[#a3c48a]; }
+.hljs-addition { @apply text-[var(--ra-syntax-string)]; }
 .hljs-number,
 .hljs-symbol,
-.hljs-bullet { @apply text-[#8a5bc0] dark:text-[#c9a3ec]; }
+.hljs-bullet { @apply text-[var(--ra-syntax-number)]; }
 .hljs-title,
 .hljs-name,
 .hljs-function .hljs-title,
-.hljs-function { @apply text-[#2f6fa3] dark:text-[#7fb3e3]; }
+.hljs-function { @apply text-[var(--ra-syntax-title)]; }
 .hljs-attr,
 .hljs-attribute,
 .hljs-variable,
-.hljs-template-variable { @apply text-[#8a6a1f] dark:text-[#dfba72]; }
+.hljs-template-variable { @apply text-[var(--ra-syntax-attr)]; }
 .hljs-type,
-.hljs-class .hljs-title { @apply text-[#0f7d7d] dark:text-[#6cc4c4]; }
+.hljs-class .hljs-title { @apply text-[var(--ra-syntax-type)]; }
 .hljs-meta,
 .hljs-deletion { @apply text-ink-2; }
 .hljs-emphasis { @apply italic; }
 .hljs-strong { @apply font-semibold; }
+
+/* 尊重系统「减少动态效果」设置：装饰性动画全部降级 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

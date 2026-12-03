@@ -26,7 +26,6 @@ export const SEARCH_KIND_LABELS: Record<string, string> = {
 
 /** 命中 → 深链：线程直达详情，产物文件直达所属会话，其余落对应成员页。 */
 export function searchHitPath(hit: SearchHit): string {
-  if (hit.kind === "thread") return `/threads/${hit.id}`;
   if (hit.kind === "artifact_file" && hit.sessionId) {
     return `/chat/${encodeURIComponent(hit.sessionId)}`;
   }

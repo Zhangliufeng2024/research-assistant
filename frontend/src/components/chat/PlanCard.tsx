@@ -42,7 +42,7 @@ export function PlanCard({
             {expired ? "—" : `${remainS}s`}
           </span>
         </div>
-        <pre className="mt-2.5 max-h-56 overflow-auto whitespace-pre-wrap rounded-xl bg-surface-2 px-3 py-2.5 font-mono text-[11.5px] leading-5 text-ink-2">
+        <pre className="mt-2.5 max-h-56 overflow-auto whitespace-pre-wrap rounded-xl bg-surface-2 px-3 py-2.5 font-mono text-[12px] leading-5 text-ink-2">
           {plan.plan || "（空计划）"}
         </pre>
       </div>
@@ -52,7 +52,7 @@ export function PlanCard({
           onClick={() => onRespond(true)}
           disabled={expired}
           title={expired ? "已超时，服务端已按拒绝收场" : "批准后按此计划执行"}
-          className="flex-1 rounded-xl bg-accent px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-accent"
+          className="flex-1 rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-accent-solid"
         >
           同意，按计划执行
         </button>

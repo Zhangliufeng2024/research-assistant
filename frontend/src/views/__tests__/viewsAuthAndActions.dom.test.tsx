@@ -1,0 +1,321 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { FilePreview } from "@/components/chat/FilePreview";
+import { Composer } from "@/components/chat/Composer";
+import { SessionList } from "@/components/chat/SessionList";
+import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
+import { renderWithRouter } from "@/test/domTestUtils";
+import { useToastStore } from "@/stores/toastStore";
+import { AnalysisRunsView } from "@/views/AnalysisRunsView";
+import { ArtifactReviewView } from "@/views/ArtifactReviewView";
+import { LibraryView } from "@/views/LibraryView";
+import { ResearchView } from "@/views/ResearchView";
+import { SourcesView } from "@/views/SourcesView";
+
+const HOME_PAYLOAD = {
+  project: { id: "p1", name: "测试研究项目", root: "D:/ws/proj", instructions: "" },
+  overview: { counts: {}, uncovered_claims: 0 },
+  quality: {
+    ready_for_synthesis: true,
+    failed_runs: 0,
+    orphan_evidence: 0,
+    claims: { total: 1, supported: 1, uncovered: 0 },
+  },
+  threads: [],
+  tasks: [],
+  quality_items: [],
+  artifacts: [],
+  decisions: [],
+  usage: { summary: { cost_usd: 0.1, total_tokens: 100, turns: 1, runs: 1, failed_runs: 0, seconds: 1.5 } },
+  notifications: [],
+  activity: [],
+};
+
+const origFetch = globalThis.fetch;
+const origCreateObjectURL = URL.createObjectURL;
+const origRevokeObjectURL = URL.revokeObjectURL;
+
+function resetToasts() {
+  for (const t of useToastStore.getState().toasts) {
+    useToastStore.getState().dismiss(t.id);
+  }
+}
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  const hdrs = new Headers({ "content-type": "application/json", ...headers });
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: hdrs,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+    blob: async () => new Blob([JSON.stringify(body)], { type: "application/json" }),
+  } as unknown as Response;
+}
+
+describe("核心视图鉴权与交互回归锁", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetToasts();
+    window.__RA_API_TOKEN__ = "secret-local-token";
+    URL.createObjectURL = vi.fn(() => "blob:mock-object-url");
+    URL.revokeObjectURL = vi.fn();
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    resetToasts();
+    delete window.__RA_API_TOKEN__;
+    globalThis.fetch = origFetch;
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    vi.restoreAllMocks();
+  });
+
+  it("SourcesView 导入资料经 api.upload 携带 X-RA-Token", async () => {
+    const calls: Array<{ url: string; token: string | null; isForm: boolean }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({
+        url,
+        token: new Headers(init?.headers).get("X-RA-Token"),
+        isForm: init?.body instanceof FormData,
+      });
+      if (url === "/api/sources") return jsonResponse([]);
+      if (url === "/api/sources/upload") return jsonResponse({ sources: [{ id: "s1", name: "a.pdf", kind: "pdf", chunks: 2 }] });
+      return jsonResponse({});
+    }) as typeof globalThis.fetch;
+
+    const { container } = renderWithRouter(<SourcesView />);
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/sources")).toBe(true));
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["hello"], "paper.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(screen.getByText(/已导入 1 份资料/)).toBeTruthy());
+    const uploadCall = calls.find((c) => c.url === "/api/sources/upload");
+    expect(uploadCall).toBeTruthy();
+    expect(uploadCall?.token).toBe("secret-local-token");
+    expect(uploadCall?.isForm).toBe(true);
+  });
+
+  it("LibraryView 导出研究包附带 X-RA-Token 且切换失败弹错误 toast", async () => {
+    // 断言方式随实现迁移而调整，语义保持等价：
+    //   - 旧落地页视图是手写 <a href="/api/project/export"> + onClick 拦截；
+    //   - LibraryView 是 <button> → api.download("/api/project/export", ...)
+    //     → authedFetch 注入 X-RA-Token → blob → 临时 <a download>.click()。
+    // 因此不再断言「存在 link 角色」，而是断言：
+    //   ① 点击导出按钮后确实打到 /api/project/export 且带 X-RA-Token（token 注入点未丢）；
+    //   ② 仍然触发了一次 anchor.click() 下载（用户可见行为未变）；
+    //   ③ 切换工作区失败仍弹错误 toast。
+    const calls: Array<{ url: string; token: string | null }> = [];
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, token: new Headers(init?.headers).get("X-RA-Token") });
+      if (url === "/api/project/export") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            "content-type": "application/zip",
+            "content-disposition": 'attachment; filename="pkg.zip"',
+          }),
+          blob: async () => new Blob(["zipdata"]),
+        } as unknown as Response;
+      }
+      if (url === "/api/workspace/root") {
+        return jsonResponse({ detail: "工作区目录无效" }, 400);
+      }
+      if (url.includes("/api/approvals")) return jsonResponse([]);
+      return jsonResponse(HOME_PAYLOAD);
+    });
+    globalThis.fetch = fetchSpy as typeof globalThis.fetch;
+    localStorage.setItem("ra.recentProjects", JSON.stringify([{ root: "D:/bad/ws", name: "坏目录" }]));
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    renderWithRouter(<LibraryView defaultTab="overview" />);
+    const exportButton = await screen.findByRole("button", { name: /导出研究归档包/ });
+    fireEvent.click(exportButton);
+
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/project/export")).toBe(true));
+    const exportCall = calls.find((c) => c.url === "/api/project/export");
+    expect(exportCall?.token).toBe("secret-local-token");
+    // 下载链路走完（createObjectURL → anchor.click）才会命中该 spy。
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+
+    const select = screen.getByLabelText("最近项目") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "D:/bad/ws" } });
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("工作区目录无效"))).toBe(true),
+    );
+  });
+
+  it("FilePreview 与 ArtifactReviewView 的二进制预览携带 X-RA-Token", async () => {
+    const seenUrls: Array<{ url: string; token: string | null }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seenUrls.push({ url, token: new Headers(init?.headers).get("X-RA-Token") });
+      if (url === "/api/artifacts/reviews") {
+        return jsonResponse([{ id: "rev1", artifact_path: "figures/fig.png", status: "pending", version: 1, comment: "", updated_at: 1000 }]);
+      }
+      if (url === "/api/artifacts/reviews/rev1") {
+        return jsonResponse({
+          review: { id: "rev1", artifact_path: "figures/fig.png", status: "pending", version: 1, comment: "", updated_at: 1000 },
+          provenance: [],
+          quality_items: [],
+        });
+      }
+      if (url === "/api/artifacts/reviews/rev1/preview") {
+        return jsonResponse({ kind: "binary", mime: "image/png", url: "/api/workspace/file?path=figures/fig.png" });
+      }
+      if (url === "/api/artifacts/reviews/rev1/diff") {
+        return jsonResponse({ changes: [] });
+      }
+      if (url.startsWith("/api/workspace/file")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/png" }),
+          blob: async () => new Blob(["png"]),
+        } as unknown as Response;
+      }
+      return jsonResponse({});
+    }) as typeof globalThis.fetch;
+
+    const fp = render(<FilePreview paths={["figures/chart.png"]} />);
+    const img1 = await screen.findByAltText("figures/chart.png");
+    expect((img1 as HTMLImageElement).src).toBe("blob:mock-object-url");
+    fp.unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock-object-url");
+
+    renderWithRouter(<ArtifactReviewView />);
+    const img2 = await screen.findByAltText("figures/fig.png");
+    expect((img2 as HTMLImageElement).src).toBe("blob:mock-object-url");
+    expect(
+      seenUrls.filter((c) => c.url.startsWith("/api/workspace/file")).every((c) => c.token === "secret-local-token"),
+    ).toBe(true);
+  });
+
+  it("AnalysisRunsView 复现失败弹 toast，挂接证据清空输入框", async () => {
+    const runItem = {
+      id: "run-12345678",
+      status: "complete",
+      script_path: "analyze.py",
+      script_sha256: "abc",
+      inputs: { x: 1 },
+      parameters: {},
+      environment: {},
+      outputs: {},
+      exit_code: 0,
+      started_at: 1,
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/analysis/runs") return jsonResponse([runItem]);
+      if (url.endsWith("/rerun")) return jsonResponse({ detail: "脚本执行异常" }, 500);
+      if (url.endsWith("/evidence")) return jsonResponse({ ok: true });
+      return jsonResponse({});
+    }) as typeof globalThis.fetch;
+
+    renderWithRouter(<AnalysisRunsView />);
+    const rerunBtn = await screen.findByRole("button", { name: "复现运行" });
+    fireEvent.click(rerunBtn);
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("脚本执行异常"))).toBe(true),
+    );
+
+    const claimInput = screen.getByPlaceholderText("主张 ID") as HTMLInputElement;
+    fireEvent.change(claimInput, { target: { value: "claim-9" } });
+    fireEvent.click(screen.getByRole("button", { name: "挂接" }));
+    await waitFor(() => expect(claimInput.value).toBe(""));
+    expect(screen.getByText("分析结果已挂接到主张证据")).toBeTruthy();
+  });
+
+  it("ResearchView 记主张失败展示错误 toast", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/research/overview") return jsonResponse({ counts: {}, uncovered_claims: 0 });
+      if (url === "/api/research/evidence-matrix") {
+        return jsonResponse({ rows: [], unlinked_evidence: [], summary: { claims: { total: 0, supported: 0, uncovered: 0 }, ready_for_synthesis: false } });
+      }
+      if (url === "/api/research/claims") return jsonResponse({ detail: "主张格式无效" }, 422);
+      return jsonResponse([]);
+    }) as typeof globalThis.fetch;
+
+    renderWithRouter(<ResearchView />);
+    const claimBox = await screen.findByPlaceholderText(/方法 A 在三个数据集上优于基线/);
+    fireEvent.change(claimBox, { target: { value: "测试主张" } });
+    fireEvent.click(screen.getByRole("button", { name: "记录" }));
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("主张格式无效"))).toBe(true),
+    );
+  });
+
+  it("Composer 仅在 active=true 时响应全局发送快捷键事件", () => {
+    const onSend = vi.fn(() => "ok" as const);
+    const view = render(
+      <Composer
+        active={false}
+        running={false}
+        pendingAttachments={[]}
+        attaching={false}
+        onSend={onSend}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "隐藏页内容" } });
+    window.dispatchEvent(new CustomEvent(EVENT_COMPOSER_SEND));
+    expect(onSend).not.toHaveBeenCalled();
+
+    view.rerender(
+      <Composer
+        active={true}
+        running={false}
+        pendingAttachments={[]}
+        attaching={false}
+        onSend={onSend}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+      />,
+    );
+    window.dispatchEvent(new CustomEvent(EVENT_COMPOSER_SEND));
+    expect(onSend).toHaveBeenCalledWith("隐藏页内容");
+  });
+
+  it("SessionList 本地归档迁移部分失败时保留未迁移项且不置完成标记", async () => {
+    localStorage.setItem("ra.archived-sessions.v1", JSON.stringify(["s1", "s2"]));
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/s1/flags")) return jsonResponse({ ok: true });
+      if (url.includes("/s2/flags")) return jsonResponse({ detail: "暂不可用" }, 503);
+      return jsonResponse([]);
+    }) as typeof globalThis.fetch;
+
+    renderWithRouter(
+      <SessionList
+        sessions={[
+          { id: "s1", title: "会话1", last_message: "", turns: 1, created_at: 900, updated_at: 1000 },
+          { id: "s2", title: "会话2", last_message: "", turns: 1, created_at: 800, updated_at: 900 },
+        ]}
+        activeId={null}
+        loading={false}
+        onNew={vi.fn()}
+        onOpen={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(localStorage.getItem("ra.archived-sessions.v1")).toBe(JSON.stringify(["s2"])),
+    );
+    expect(localStorage.getItem("ra.flags-migrated.v1")).toBeNull();
+  });
+});

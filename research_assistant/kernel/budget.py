@@ -34,7 +34,7 @@ LOG = logging.getLogger(__name__)
 #: 价格数据已收敛到 model_registry（P2-5）：此前价格表与窗口表各自维护，
 #: ``gpt-4.1`` 有窗口条目却无价格条目 → 成本恒为 0，预算闸静默失效。
 #: 新增/核实模型只改 kernel/model_registry.py。
-from .model_registry import PRICES_USD_PER_MTOK  # noqa: E402
+from .model_registry import PRICES_USD_PER_MTOK, normalize_model_name  # noqa: E402
 
 _DEFAULT_PRICE = {"input": 0.0, "output": 0.0, "cache_write": 0.0, "cache_read": 0.0}
 _WARN_FRACTION = 0.8
@@ -42,9 +42,10 @@ _WARN_FRACTION = 0.8
 
 def price_for(model: str) -> dict[str, float]:
     """Longest-prefix price match for *model*; zero-price default if unknown."""
+    low = normalize_model_name(model)
     best_key = ""
     for key in PRICES_USD_PER_MTOK:
-        if model.lower().startswith(key) and len(key) > len(best_key):
+        if low.startswith(key) and len(key) > len(best_key):
             best_key = key
     return PRICES_USD_PER_MTOK.get(best_key, _DEFAULT_PRICE)
 

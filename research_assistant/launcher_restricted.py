@@ -9,6 +9,9 @@ entry（产出 ResearchAssistant_Trial.exe），故保留此薄委托壳：本�
 """
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     from research_assistant.launcher import main
 
     main()

@@ -205,7 +205,7 @@ def check_env_safety():
     print("[OK] .env safety check passed.\n")
 
 
-def _get_datas():
+def _get_datas(cleanup_dirs: list[Path] | None = None):
     static_dir = PACKAGE / "web" / "static"
     claude_dir = PACKAGE / ".claude"
     root_claude_dir = ROOT / ".claude"
@@ -214,16 +214,16 @@ def _get_datas():
         print(f"ERROR: {static_dir} not found!")
         sys.exit(1)
 
-    # 打包副本放到系统临时目录，避免每次构建在项目 build/ 内留下
-    # 需要批量删除的旧副本（会触发环境的 bulk-delete 确认而中止构建）。
-    clean_claude_dir = Path(tempfile.mkdtemp(prefix="ra_claude_clean_"))
-
     datas = [f"{static_dir};research_assistant/web/static"]
 
     if claude_dir.exists():
         datas.append(f"{claude_dir};research_assistant/.claude")
 
     if root_claude_dir.exists():
+        # 打包副本放到系统临时目录，避免在项目内遗留旧副本；调用方负责在构建后清理。
+        clean_claude_dir = Path(tempfile.mkdtemp(prefix="ra_claude_clean_"))
+        if cleanup_dirs is not None:
+            cleanup_dirs.append(clean_claude_dir)
         exclude = {"settings.local.json", "plans", "memory", "skills.zip"}
         shutil.copytree(
             root_claude_dir, clean_claude_dir,
@@ -270,12 +270,13 @@ HIDDEN_IMPORTS = [
     "research_assistant.llm.factory",
     "research_assistant.tools", "research_assistant.tools.registry",
     "research_assistant.tools.file_ops", "research_assistant.tools.bash",
-    "research_assistant.tools.python_exec",
+    "research_assistant.tools.python_exec", "research_assistant.tools.browser_automation",
     "research_assistant.launcher", "research_assistant.launcher_desktop",
     "research_assistant.desktop",
     # pywebview 桌面壳：Windows 后端与 .NET 桥均为运行期动态导入，必须显式声明
     "webview", "webview.platforms.winforms", "webview.platforms.edgechromium",
     "clr_loader", "clr_loader.netfx", "pythonnet", "clr",
+    "pystray", "playwright", "playwright.async_api", "playwright._impl._driver",
 ]
 
 # R8 反馈 #4（cowork 交付物）：numpy/pandas/matplotlib/PIL 不再排除——
@@ -312,11 +313,16 @@ def build(restricted: bool = False, debug_console: bool = False):
         entry = PACKAGE / "launcher_desktop.py"
         print(f"Building UNRESTRICTED version ({'console' if debug_console else 'noconsole'})...\n")
 
-    datas = _get_datas()
+    temp_dirs: list[Path] = []
+    datas = _get_datas(cleanup_dirs=temp_dirs)
+    # 临时 spec 目录防止 PyInstaller 覆盖根目录 ResearchAssistant.spec（会写入本机绝对路径与临时目录）
+    spec_dir = Path(tempfile.mkdtemp(prefix="ra_pyinstaller_spec_"))
+    temp_dirs.append(spec_dir)
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--name", app_name,
+        "--specpath", str(spec_dir),
         "--noconfirm", "--clean",
         "--console" if debug_console else "--noconsole",
         "--icon", str(ROOT / "packaging" / "app_icon.ico"),
@@ -331,7 +337,7 @@ def build(restricted: bool = False, debug_console: bool = False):
 
     # pywebview 的 .NET 桥携带数据/二进制（WinForms.dll、WebView2Loader 等），
     # 整体收集以免运行期缺文件
-    for pkg in ("webview", "clr_loader", "pythonnet"):
+    for pkg in ("webview", "clr_loader", "pythonnet", "pystray", "playwright"):
         cmd.extend(["--collect-all", pkg])
 
     cmd.append(str(entry))
@@ -340,7 +346,11 @@ def build(restricted: bool = False, debug_console: bool = False):
     print(f"  Output: dist/{app_name}/")
     print()
 
-    result = subprocess.run(cmd, cwd=str(ROOT))
+    try:
+        result = subprocess.run(cmd, cwd=str(ROOT))
+    finally:
+        for tmp_dir in temp_dirs:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     if result.returncode != 0:
         print(f"\nBuild FAILED (exit code {result.returncode})")

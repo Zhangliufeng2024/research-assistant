@@ -4,6 +4,7 @@ import asyncio
 import locale
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -46,6 +47,118 @@ _QUOTE_CHARS = "\"'"
 
 # Windows 下抑制子进程控制台窗（Bug B）：getattr 兼容非 Windows 平台导入。
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _windows_restricted_job(proc: subprocess.Popen, timeout: int):
+    """Attach a Windows child to a kill-on-close, bounded Job Object."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class BASIC_LIMITS(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class EXTENDED_LIMITS(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BASIC_LIMITS),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # BUG-CORE-6：显式声明 Win32 原型，避免 64 位句柄被 ctypes 默认按
+        # 32 位 c_int 截断（HANDLE 高位非零时 Job Object 会静默失效）。
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        limits = EXTENDED_LIMITS()
+        limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0004 | 0x0008 | 0x0100 | 0x0200
+        limits.BasicLimitInformation.PerJobUserTimeLimit = max(1, timeout) * 10_000_000
+        limits.BasicLimitInformation.ActiveProcessLimit = int(os.getenv("RA_EXEC_PIDS", "128"))
+        memory = int(os.getenv("RA_EXEC_MEMORY_BYTES", str(1024 * 1024 * 1024)))
+        limits.ProcessMemoryLimit = memory
+        limits.JobMemoryLimit = memory
+        ok = kernel32.SetInformationJobObject(
+            job, 9, ctypes.byref(limits), ctypes.sizeof(limits),
+        )
+        proc_handle = getattr(proc, "_handle", None)
+        if not ok or not proc_handle or not kernel32.AssignProcessToJobObject(job, wintypes.HANDLE(proc_handle)):
+            kernel32.CloseHandle(job)
+            return None
+        return job
+    except Exception:
+        return None
+
+
+def _close_windows_job(job) -> None:
+    if job is None or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
+    except Exception:
+        pass
+
+
+def _kill_windows_process_tree(proc: subprocess.Popen, job=None) -> None:
+    """Terminate a Windows child process tree and bound pipe draining so timeouts never hang."""
+    if job is not None:
+        _close_windows_job(job)
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=5)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        for pipe in (proc.stdout, proc.stderr, proc.stdin):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
 
 def _segments(command: str) -> list[str]:
@@ -184,7 +297,7 @@ def _windows_ansi_codec() -> str | None:
     try:
         import ctypes
 
-        acp = int(ctypes.windll.kernel32.GetACP())  # type: ignore[attr-defined]
+        acp = int(ctypes.windll.kernel32.GetACP())
         if acp > 0:
             return f"cp{acp}"
     except Exception:  # noqa: BLE001 — 编码探测失败不应影响命令执行
@@ -223,16 +336,30 @@ def decode_process_output(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")  # pragma: no cover — 永不可达
 
 
-async def _kill_process(proc: asyncio.subprocess.Process) -> None:
-    """Terminate a subprocess, escalating to kill if necessary."""
+async def _kill_process(proc: asyncio.subprocess.Process, *, kill_group: bool = False) -> None:
+    """Terminate a subprocess (or its POSIX process group), escalating to kill if necessary."""
     if proc.returncode is not None:
         return
     try:
-        proc.terminate()
+        if kill_group and sys.platform != "win32":
+            try:
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                proc.terminate()
+        else:
+            proc.terminate()
         try:
             await asyncio.wait_for(proc.wait(), timeout=5)
         except asyncio.TimeoutError:
-            proc.kill()
+            if kill_group and sys.platform != "win32":
+                try:
+                    pgid = os.getpgid(proc.pid)
+                    os.killpg(pgid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    proc.kill()
+            else:
+                proc.kill()
             await proc.wait()
     except ProcessLookupError:
         pass  # 尽力而为：进程已自行退出，终止目标已达成
@@ -244,6 +371,7 @@ async def _run_process(
     cwd: str,
     timeout: int,
     env: dict[str, str] | None = None,
+    restricted: bool = False,
 ) -> tuple[int, bytes, bytes]:
     """Run a child process with fully awaited pipe cleanup.
 
@@ -270,48 +398,82 @@ async def _run_process(
             "creationflags": _CREATE_NO_WINDOW,
         }
         popen_kwargs["env"] = effective_env
-        proc = subprocess.Popen(args, **popen_kwargs)
+        if restricted:
+            popen_kwargs["creationflags"] |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        # On Windows, passing [cmd.exe, "/c", command] goes through list2cmdline(),
+        # escaping inner `"` to `\"` which cmd.exe rejects ("文件名、目录名或卷标语法不正确").
+        # Passing a raw string `f'"{shell}" /c "{command}"'` preserves cmd.exe quoting rules.
+        popen_args: list[str] | str = args
+        if (
+            len(args) == 3
+            and args[1].lower() == "/c"
+            and os.path.basename(args[0]).lower() in {"cmd", "cmd.exe"}
+        ):
+            popen_args = f'"{args[0]}" /c "{args[2]}"'
+        proc = subprocess.Popen(popen_args, **popen_kwargs)
+        job = _windows_restricted_job(proc, timeout) if restricted else None
         try:
             stdout, stderr = await asyncio.to_thread(
                 proc.communicate, timeout=timeout,
             )
         except subprocess.TimeoutExpired as exc:
-            proc.kill()
-            await asyncio.to_thread(proc.communicate)
+            await asyncio.to_thread(_kill_windows_process_tree, proc, job)
+            job = None
             raise asyncio.TimeoutError from exc
         except asyncio.CancelledError:
-            proc.kill()
-            await asyncio.to_thread(proc.communicate)
+            await asyncio.to_thread(_kill_windows_process_tree, proc, job)
+            job = None
             raise
+        finally:
+            _close_windows_job(job)
         return proc.returncode, stdout, stderr
 
+    preexec_fn = None
+    if restricted:
+        def _restrict_child() -> None:
+            import resource
+
+            def _set_clamped(limit: int, value: int) -> None:
+                _cur_soft, cur_hard = resource.getrlimit(limit)
+                hard = value if cur_hard == resource.RLIM_INFINITY else min(value, cur_hard)
+                soft = hard
+                resource.setrlimit(limit, (soft, hard))
+
+            _set_clamped(resource.RLIMIT_CPU, max(1, timeout))
+            _set_clamped(resource.RLIMIT_FSIZE, 256 * 1024 * 1024)
+            _set_clamped(resource.RLIMIT_CORE, 0)
+        preexec_fn = _restrict_child
     proc = await asyncio.create_subprocess_exec(
         *args,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
         env=effective_env,
+        start_new_session=restricted,
+        preexec_fn=preexec_fn,
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except (asyncio.CancelledError, asyncio.TimeoutError):
-        await _kill_process(proc)
+        await _kill_process(proc, kill_group=restricted)
         raise
-    return proc.returncode, stdout, stderr
+    return (proc.returncode if proc.returncode is not None else -1), stdout, stderr
 
 
 async def run_bash(
     command: str,
     timeout: int = 120,
     cwd: str = ".",
+    restricted: bool = False,
 ) -> str:
     """Execute a bash command and return stdout + stderr.
 
     Args:
         command: The shell command to execute.
-        timeout: Timeout in seconds.
+        timeout: Timeout in seconds (clamped to [1, 180]).
         cwd: Working directory for the command.
     """
+    timeout = max(1, min(int(timeout), 180))
     # R12 P1/A4：冻结态没有独立 Python——python/pip 调用只会把应用 exe
     # 再启动一遍（目标机「目录不存在」弹窗的直接成因）。逐段检查复合命令，
     # 命中即不 spawn、直接给出替代路径指引。
@@ -319,6 +481,13 @@ async def run_bash(
         _is_python_invocation(seg) for seg in _segments(command)
     ):
         return _FROZEN_PY_GUARD_MSG
+
+    if sys.platform == "win32" and ("\n" in command.strip() or "\r" in command.strip()):
+        return (
+            "Error: Windows cmd.exe 不支持在 bash 工具中直接执行多行脚本"
+            "（换行会导致后续命令静默丢失）。请改用单行命令（使用 && 连接），"
+            "或改用 run_python 执行多行 Python 代码。"
+        )
 
     shell = "/bin/bash"
     if sys.platform == "win32":
@@ -330,9 +499,14 @@ async def run_bash(
         args = [shell, "-c", command]
 
     try:
-        returncode, stdout, stderr = await _run_process(
-            args, cwd=cwd, timeout=timeout,
-        )
+        if restricted:
+            returncode, stdout, stderr = await _run_process(
+                args, cwd=cwd, timeout=timeout, restricted=True,
+            )
+        else:
+            returncode, stdout, stderr = await _run_process(
+                args, cwd=cwd, timeout=timeout,
+            )
     except asyncio.TimeoutError:
         return f"Error: Command timed out after {timeout} seconds"
     except FileNotFoundError:

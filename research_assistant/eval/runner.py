@@ -2,7 +2,7 @@
 
 Usage::
 
-    python -m research_assistant.eval.runner eval/golden_tasks/fem_literature_review.yaml \
+    python -m research_assistant.eval.runner eval/golden_tasks/fem_short_paper.yaml \
         [--model deepseek-chat] [--workdir /tmp/ra-eval]
 
 Executes the task through the pipeline (headless), computes metrics from the
@@ -56,7 +56,8 @@ async def run_task(task: dict, model: str, base_workdir: Path) -> dict[str, Any]
         track_token_usage=True,
     ):
         if update.get("type") == "result":
-            run_dir = Path(update.get("paper_directory") or "")
+            raw_dir = str(update.get("paper_directory") or "").strip()
+            run_dir = Path(raw_dir) if raw_dir else None
 
     duration = time.time() - started
     report: dict[str, Any] = {
@@ -67,8 +68,8 @@ async def run_task(task: dict, model: str, base_workdir: Path) -> dict[str, Any]
     }
     if run_dir and run_dir.exists():
         report.update(compute_metrics(run_dir))
-        report.pop("_gates_raw", None)
         report["threshold_failures"] = check_thresholds(report, task)
+        report.pop("_gates_raw", None)
     else:
         report["threshold_failures"] = ["run produced no output directory"]
     report["passed"] = not report["threshold_failures"]

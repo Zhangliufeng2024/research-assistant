@@ -511,3 +511,21 @@ def client_gets_protected(app: FastAPI, token: str) -> bool:
     """辅助断言：生成 token 后 /api 确实被守卫保护。"""
     client = TestClient(app)
     return client.get("/api/settings").status_code == 401
+
+
+def test_chat_rest_routes_cannot_bypass_api_token(tmp_path, monkeypatch, isolated_appdata):
+    """chat REST 端点不再裸挂在 /chat/... 绕过本地 API token 校验。"""
+    from research_assistant.web.app import TOKEN_HEADER, create_app
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("RA_DISABLE_API_TOKEN", raising=False)
+    app = create_app()
+    with TestClient(app) as client:
+        token = getattr(app.state, "api_token", "")
+        assert token
+        # 裸路径不应命中 REST 路由（静态挂载 GET → 404，POST → 405）
+        assert client.get("/chat/sessions").status_code == 404
+        assert client.post("/chat/sessions").status_code in (404, 405)
+        # /api/chat/sessions 必须强制带 token
+        assert client.get("/api/chat/sessions").status_code == 401
+        assert client.get("/api/chat/sessions", headers={TOKEN_HEADER: token}).status_code == 200

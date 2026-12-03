@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { isIgnoredTreeName } from "@/lib/artifacts";
+import { isIgnoredTreeName, isNoiseArtifactName } from "@/lib/artifacts";
 import { FilePreview } from "@/components/chat/FilePreview";
+
+const DELIVERABLE_DIRS = new Set(["final", "drafts", "figures", "sources", "references"]);
 
 interface TreeNode {
   name: string;
@@ -35,13 +37,23 @@ export function ArtifactsPanel({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [previewFile, setPreviewFile] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [deliverablesOnly, setDeliverablesOnly] = useState(true);
+  const [autoExpandedRoot, setAutoExpandedRoot] = useState<string | null>(null);
   const [toast, setToast] = useState("");
+
+  // 本地提示条自动消失（UI-16）：4s 后清空，卸载/重置时清理定时器。
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(""), 4000);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   // 根/刷新信号变化：整棵树复位重载
   useEffect(() => {
     setLayers({});
     setExpanded(new Set());
     setPreviewFile(null);
+    setAutoExpandedRoot(null);
   }, [rootRelPath, refreshKey, reloadTick]);
 
   const fetchLayer = useCallback(
@@ -65,6 +77,26 @@ export function ArtifactsPanel({
   useEffect(() => {
     if (rootRelPath && !(rootRelPath in layers)) fetchLayer(rootRelPath);
   }, [rootRelPath, layers, fetchLayer]);
+
+  useEffect(() => {
+    if (!rootRelPath || autoExpandedRoot === rootRelPath) return;
+    const rootLayer = layers[rootRelPath];
+    if (!Array.isArray(rootLayer)) return;
+    setAutoExpandedRoot(rootRelPath);
+    const toOpen = rootLayer.filter(
+      (n) => n.type === "dir" && DELIVERABLE_DIRS.has(n.name),
+    );
+    if (toOpen.length > 0) {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (const n of toOpen) next.add(n.path);
+        return next;
+      });
+      for (const n of toOpen) {
+        if (!(n.path in layers)) fetchLayer(n.path);
+      }
+    }
+  }, [rootRelPath, layers, autoExpandedRoot, fetchLayer]);
 
   const toggleDir = (node: TreeNode) => {
     const next = new Set(expanded);
@@ -96,28 +128,31 @@ export function ArtifactsPanel({
     const layer = layers[dirRel];
     if (layer === "loading" || layer === undefined) {
       return (
-        <div className="px-3 py-1.5 text-[11.5px] text-ink-3" style={{ paddingLeft: depth * 12 + 12 }}>
+        <div className="px-3 py-1.5 text-[12px] text-ink-3" style={{ paddingLeft: depth * 12 + 12 }}>
           加载中…
         </div>
       );
     }
     if (layer === "error") {
       return (
-        <div className="px-3 py-1.5 text-[11.5px] text-danger" style={{ paddingLeft: depth * 12 + 12 }}>
+        <div className="px-3 py-1.5 text-[12px] text-danger" style={{ paddingLeft: depth * 12 + 12 }}>
           目录不可读
         </div>
       );
     }
-    if (layer.length === 0 && depth === 0) {
+    const filtered = deliverablesOnly
+      ? layer.filter((node) => !isNoiseArtifactName(node.name))
+      : layer;
+    if (filtered.length === 0 && depth === 0) {
       return (
         <div className="px-4 py-6 text-center text-[12px] leading-5 text-ink-3">
-          本会话还没有产物。
-          <br />
-          让助手生成图表或文档后，文件会出现在这里。
+          {layer.length > 0 && deliverablesOnly
+            ? "暂无交付物（临时文件已过滤，可点上方「全部」查看）。"
+            : "还没有产出文件。"}
         </div>
       );
     }
-    return layer.map((node) =>
+    return filtered.map((node) =>
       node.type === "dir" ? (
         <div key={node.path}>
           <button
@@ -148,7 +183,7 @@ export function ArtifactsPanel({
           style={{ paddingLeft: depth * 12 + 8 + 14 }}
           title={node.path}
         >
-          <span className="truncate font-mono text-[11.5px]">{node.name}</span>
+          <span className="truncate font-mono text-[12px]">{node.name}</span>
         </button>
       ),
     );
@@ -169,17 +204,32 @@ export function ArtifactsPanel({
               strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5 shrink-0 text-ink-2" aria-hidden>
               <path d="m15 18-6-6 6-6" />
             </svg>
-            <span className="truncate font-mono text-[11.5px] text-ink-2">
+            <span className="truncate font-mono text-[12px] text-ink-2">
               {previewFile.split("/").pop()}
             </span>
           </button>
         ) : (
-          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-ink-2">
+          <span
+            title={rootRelPath || undefined}
+            className="min-w-0 flex-1 truncate text-[12px] font-semibold text-ink-2"
+          >
             产出文件{rootRelPath ? ` · ${rootRelPath.split("/").slice(1).join("/") || rootRelPath}` : ""}
           </span>
         )}
         {!previewFile && (
           <>
+            <button
+              type="button"
+              onClick={() => setDeliverablesOnly((v) => !v)}
+              title={deliverablesOnly ? "当前只看交付物，点击显示全部（含缓存与临时脚本）" : "当前显示全部文件，点击只看交付物"}
+              className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                deliverablesOnly
+                  ? "border-accent/40 bg-accent-tint text-accent-hover dark:text-accent"
+                  : "border-edge bg-surface text-ink-3 hover:text-ink"
+              }`}
+            >
+              {deliverablesOnly ? "交付物" : "全部"}
+            </button>
             {onCollapse && (
               <button
                 type="button"

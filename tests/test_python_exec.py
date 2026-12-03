@@ -74,3 +74,19 @@ class TestRunPython:
     async def test_exit_code_nonzero(self, tmp_path):
         result = await run_python("import sys; sys.exit(42)", cwd=str(tmp_path))
         assert "Exit code: 42" in result
+
+    @pytest.mark.asyncio
+    async def test_injects_ws_and_run_script(self, tmp_path):
+        ws = tmp_path / "ws"
+        sub = ws / "work"
+        sub.mkdir(parents=True)
+        helper = ws / "scripts" / "hello.py"
+        helper.parent.mkdir()
+        helper.write_text(
+            "import sys\nprint('HELLO_FROM_SCRIPT', WS, sys.argv[1:])\n",
+            encoding="utf-8",
+        )
+        code = "print('TOP_WS', WS)\nrun_script('scripts/hello.py', ['--flag', '42'])\n"
+        result = await run_python(code, cwd=str(sub), workspace_root=str(ws))
+        assert f"TOP_WS {ws.resolve()}" in result
+        assert f"HELLO_FROM_SCRIPT {ws.resolve()} ['--flag', '42']" in result

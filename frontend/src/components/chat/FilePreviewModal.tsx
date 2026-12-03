@@ -1,8 +1,10 @@
 import { motion } from "framer-motion";
 import { FilePreview } from "@/components/chat/FilePreview";
+import { useEscapeStack } from "@/hooks/useEscapeStack";
 
 /** 工作区文件预览弹窗（R12 P3/C2 退化为遮罩壳）：预览主体在 FilePreview，
- * 候选路径按序回退；与右侧产出 dock 共用。 */
+ * 候选路径按序回退；与右侧产出 dock 共用。Esc 关闭走层级栈（UI-3），
+ * 与 ConfirmDialog / StageRerunModal 同一模式。 */
 export function FilePreviewModal({
   paths,
   onClose,
@@ -11,19 +13,24 @@ export function FilePreviewModal({
   onClose: () => void;
 }) {
   const path = paths[0] ?? "";
+  useEscapeStack(true, onClose);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6"
-      onClick={onClose}
       role="presentation"
+      onMouseDown={(e) => {
+        // 只有按下点落在遮罩本身才关闭：弹窗内拖选文本后松手落在遮罩上不误关
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.97 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
         className="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-edge bg-surface shadow-card"
-        onClick={(e) => e.stopPropagation()}
         role="dialog"
+        aria-modal="true"
         aria-label={`预览 ${path}`}
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-edge px-4 py-2.5">

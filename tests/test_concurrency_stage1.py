@@ -400,7 +400,14 @@ class TestOutboxBackpressure:
         import research_assistant.web.chat as chat_mod
 
         monkeypatch.setenv("RA_CHAT_OUTBOX_MAXSIZE", "not-a-number")
-        assert chat_mod._outbox_maxsize() == 1000
+        # 默认值必须 ≥ chat_state.FRAME_RING_CAP(4000)，否则 attach 回放时
+        # outbox 会从队头驱逐 replay_begin（BUG-WEB-3）。
+        from research_assistant.web.chat_state import FRAME_RING_CAP
+
+        fallback = chat_mod._outbox_maxsize()
+        assert fallback >= FRAME_RING_CAP, (
+            f"outbox 默认上限 {fallback} 小于帧环形缓冲 {FRAME_RING_CAP}"
+        )
 
     def test_ws_chat_applies_the_bound(self):
         import research_assistant.web.chat as chat_mod

@@ -183,6 +183,22 @@ describe("本地动作", () => {
   });
 });
 
+describe("自动记忆候选", () => {
+  it("候选帧去重，裁决帧按 id 移除", () => {
+    let s = reduceChat(emptyChat(), {
+      type: "memory_candidates",
+      candidates: [{ id: "c1", text: "用户偏好中文", tag: "preference" }],
+    });
+    s = reduceChat(s, {
+      type: "memory_candidates",
+      candidates: [{ id: "c1", text: "用户偏好中文", tag: "preference" }],
+    });
+    expect(s.memoryCandidates).toHaveLength(1);
+    s = reduceChat(s, { type: "memory_candidate_resolved", id: "c1", saved: true });
+    expect(s.memoryCandidates).toEqual([]);
+  });
+});
+
 describe("historyToItems", () => {
   it("恢复历史为 user/text 气泡序列", () => {
     const items = historyToItems([
@@ -210,5 +226,31 @@ describe("applySendFailure（R9 发送失败兜底）", () => {
   it("非 running 状态原样返回（幂等）", () => {
     const idle = emptyChat();
     expect(applySendFailure(idle, "x")).toBe(idle);
+  });
+});
+
+
+describe("command 与 reset_phase error 归约", () => {
+  it("command 帧标记 command:true 且不置 running", () => {
+    const s = reduceChat(emptyChat(), {
+      type: "command",
+      raw: "/help",
+      message: "可用命令列表",
+    });
+    expect(s.phase).toBe("idle");
+    expect(s.items[0]).toMatchObject({ kind: "user", text: "/help", command: true });
+    expect(s.items[1]).toMatchObject({ kind: "text", text: "可用命令列表" });
+  });
+
+  it("error 帧带 reset_phase:true 时从 running 回落到 error", () => {
+    const running = applyUserMessage(emptyChat(), "/plan");
+    expect(running.phase).toBe("running");
+    const err = reduceChat(running, {
+      type: "error",
+      message: "用法：/plan <请求内容>",
+      reset_phase: true,
+    });
+    expect(err.phase).toBe("error");
+    expect(err.error).toContain("/plan");
   });
 });

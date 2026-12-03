@@ -4,9 +4,8 @@ __pycache__/
 *.pyc
 *$py.class
 *.egg-info/
-# 构建产物默认忽略；安装包 exe（<100MB）显式放行入库（R17：随仓库分发测试版）
-dist/*
-!dist/ResearchAssistant_setup_*.exe
+# 构建产物一律忽略：安装包体积数十 MB，不入库（发布走 Release 附件/内网分发）
+dist/
 build/
 *.egg
 
@@ -40,8 +39,14 @@ desktop.ini
 .pytest_cache/
 .ruff_cache/
 
+# Agent session memory (personal working notes, never distributed)
+.workbuddy/
+
 # Writing outputs (generated at runtime)
 writing_outputs/
+# Session/task artifacts (generated at runtime; never commit user research files)
+outputs/
+.ra/
 
 # User data files (local only)
 data/

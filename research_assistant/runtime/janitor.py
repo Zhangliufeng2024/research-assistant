@@ -26,6 +26,7 @@ import logging
 import os
 import shutil
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -373,16 +374,26 @@ def run_janitor(cwd: Path, store: Any = None, config: JanitorConfig | None = Non
     # tool_outputs 与 audit 放最后：前者是最"可丢"的层；后者必须等其他层
     # 的审计记录都写完再滚动，否则会丢「刚刚删了什么」的证据。
     # db 层放最前：纯行删除、与文件层无依赖，早删早释放 WAL 空间。
-    for name, fn in (
+    store_layers: tuple[tuple[str, Callable[[Path, Any, JanitorConfig, dict[str, int]], None]], ...] = (
         ("db", _sweep_db),
-        ("cold", _sweep_cold), ("warm", _sweep_warm),
-        ("changes", _sweep_changes), ("rotate", _rotate_events),
+        ("cold", _sweep_cold),
+        ("warm", _sweep_warm),
+    )
+    fs_layers: tuple[tuple[str, Callable[[Path, JanitorConfig, dict[str, int]], None]], ...] = (
+        ("changes", _sweep_changes),
+        ("rotate", _rotate_events),
         ("tmp", _sweep_tmp),
         ("tool_outputs", _sweep_tool_outputs),
         ("audit", _rotate_audit),
-    ):
+    )
+    for name, store_fn in store_layers:
         try:
-            fn(cwd, store, cfg, stats) if name in {"warm", "cold", "db"} else fn(cwd, cfg, stats)
+            store_fn(cwd, store, cfg, stats)
+        except Exception:  # noqa: BLE001 —— 看门狗不许把调度器带崩
+            LOG.exception("janitor 层 %s 失败（已跳过）", name)
+    for name, fs_fn in fs_layers:
+        try:
+            fs_fn(cwd, cfg, stats)
         except Exception:  # noqa: BLE001 —— 看门狗不许把调度器带崩
             LOG.exception("janitor 层 %s 失败（已跳过）", name)
     if any(stats.values()):

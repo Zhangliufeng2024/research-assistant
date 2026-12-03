@@ -1,7 +1,9 @@
 """File operation tools: read, write, edit, glob, grep."""
 
 import asyncio
+import os
 import re
+import sys
 from pathlib import Path
 
 from ..constants import BINARY_EXTENSIONS, GLOB_MAX_RESULTS, GREP_MAX_RESULTS
@@ -40,7 +42,8 @@ async def read_file(
         write_anchor: 双轨回退（修复 G）：相对路径在 sandbox 根下不存在而
             anchor 下存在时读 anchor 副本；绝对路径行为完全不变。
     """
-    raw = Path(_unquote_path(file_path))
+    clean = _unquote_path(file_path)
+    raw = Path(clean)
     relative = not raw.is_absolute()
     p: Path
     if sandbox:
@@ -109,15 +112,16 @@ def _reject_windows_hazard(file_path: str) -> str | None:
     跨模块 import 私有名是因为两者需要**同一套判定规则**；这里的语义差异
     （拒绝 vs 降级）是调用方的策略，不该复制成两份实现。
     """
-    raw = Path(_unquote_path(file_path))
+    clean = _unquote_path(file_path)
+    raw = Path(clean)
     name = raw.name
     if _WINDOWS_RESERVED_RE.fullmatch(name):
         return (
             f"Error: '{name}' 是 Windows 保留设备名，无法作为普通文件写入"
             "（内容会被设备吞掉导致静默丢失）。请换一个文件名。"
         )
-    if ":" in file_path:
-        normalized = file_path.replace("\\", "/")
+    if ":" in clean:
+        normalized = clean.replace("\\", "/")
         head = normalized.split("/", 1)[0]
         # 仅允许首段出现一次盘符冒号（D:\... / D:/...）；其余位置或数量的
         # 冒号均为 ADS 形态。
@@ -208,7 +212,8 @@ async def edit_file(
             时编辑 anchor 副本（与 write_file 同一落点），否则退回 sandbox 根
             （共享文件编辑兼容）；绝对路径行为完全不变。
     """
-    raw = Path(_unquote_path(file_path))
+    clean = _unquote_path(file_path)
+    raw = Path(clean)
     # P1-4：edit 通道此前漏了 Windows 危险名校验——write_file 与 apply_patch
     # 都在入口处拦（CON/NUL 等保留设备名、NTFS ADS 冒号路径），唯独 edit_file
     # 没有，模型可以用 edit 绕过这两个通道的校验写设备文件。必须在 resolve
@@ -271,7 +276,8 @@ def _resolve_edit_target(
     reuse the exact same resolution rule without disturbing the fully-tested
     :func:`edit_file`.
     """
-    raw = Path(_unquote_path(file_path))
+    clean = _unquote_path(file_path)
+    raw = Path(clean)
     relative = not raw.is_absolute()
     p: Path
     if sandbox:
@@ -319,6 +325,7 @@ async def apply_patch(
     # plan: list[(path, orig_bytes, new_text)] on success; (path, error) on failure
     plan: list[tuple[Path, bytes, str]] = []
     by_file: dict[str, list[dict]] = {}
+    labels: dict[str, str] = {}
     for i, patch in enumerate(patches):
         if not isinstance(patch, dict):
             return f"Error: apply_patch patch #{i} is not an object"
@@ -334,14 +341,24 @@ async def apply_patch(
         hazard = _reject_windows_hazard(file_path)
         if hazard is not None:
             return f"Error: apply_patch patch #{i}: {hazard}"
-        by_file.setdefault(file_path, []).append(
-            {"old": old_string, "new": new_string}
+        resolved_target, resolve_err = _resolve_edit_target(
+            file_path, sandbox, write_anchor
+        )
+        if resolve_err is not None:
+            return f"Error: apply_patch {file_path}: {resolve_err}"
+        if resolved_target is None:
+            return f"Error: apply_patch File does not exist: {file_path}"
+        # BUG-CORE-9: 按规范化真实路径分组，避免 "a.md" 与 "./a.md" 被当作两个文件
+        # 各自读写、后写静默覆盖前写。
+        key = os.path.normcase(str(resolved_target))
+        labels.setdefault(key, file_path)
+        by_file.setdefault(key, []).append(
+            {"old": old_string, "new": new_string, "_target": resolved_target}
         )
 
-    for file_path, file_patches in by_file.items():
-        target, err = _resolve_edit_target(file_path, sandbox, write_anchor)
-        if err is not None:
-            return f"Error: apply_patch {file_path}: {err}"
+    for key, file_patches in by_file.items():
+        file_path = labels[key]
+        target = file_patches[0]["_target"]
         if target is None or not target.exists():
             return f"Error: apply_patch File does not exist: {file_path}"
         try:
@@ -364,12 +381,20 @@ async def apply_patch(
             new_text = new_text.replace(p["old"], p["new"], 1)
         plan.append((target, text.encode("utf-8", errors="replace"), new_text))
 
-    # ---- Pass 2: all validated — write them all ----
+    # ---- Pass 2: all validated — write them all, roll back on partial failure ----
+    written: list[tuple[Path, bytes]] = []
     for target, _orig, new_text in plan:
         try:
             target.write_text(new_text, encoding="utf-8")
         except Exception as e:
-            return f"Error: apply_patch writing {target}: {e}"
+            # 原子性契约：任一写入失败即回滚已写文件，不留半应用状态。
+            for done_target, orig_bytes in reversed(written):
+                try:
+                    done_target.write_bytes(orig_bytes)
+                except Exception:
+                    print(f"apply_patch rollback failed: {done_target}", file=sys.stderr)
+            return f"Error: apply_patch writing {target}: {e} (batch rolled back)"
+        written.append((target, _orig))
 
     return f"Successfully applied {sum(len(v) for v in by_file.values())} edit(s) across {len(plan)} file(s)"
 

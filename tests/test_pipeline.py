@@ -169,6 +169,19 @@ def _extract(prompt: str, pattern: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def _make_minimal_png(width: int = 120, height: int = 120) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
 def _make_fake_agent(calls: list, workdir_holder: dict):
     """Build a fake _run_stage_agent that creates the files each stage promises."""
 
@@ -195,9 +208,9 @@ def _make_fake_agent(calls: list, workdir_holder: dict):
             return AgentResult(stop_reason="completed")
 
         if stage_name.startswith("figure_"):
-            out = Path(_extract(prompt, r"Output: (.+)"))
+            out = Path(_extract(prompt, r"The output file MUST be exactly ([^;]+);"))
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(b"png")
+            out.write_bytes(_make_minimal_png())
             return AgentResult(stop_reason="completed")
 
         if stage_name == "assemble":
@@ -507,10 +520,9 @@ class TestStageWriteAnchor:
         paper_dir = tmp_path / "writing_outputs" / "20260823_paper"
         tools = (await self._run_stage(
             monkeypatch, tmp_path, write_anchor=str(paper_dir)))["tools"]
-        # 相对写入归巢论文目录；exec_cwd 不动（阶段提示词全绝对路径，
-        # CWD=根 的既有语义保持）
+        # 相对写入与命令执行统一归巢论文目录（避免临时脚本/缓存散落工作区根）。
         assert tools.write_anchor == str(paper_dir)
-        assert tools.exec_cwd == str(tmp_path)
+        assert tools.exec_cwd == str(paper_dir)
 
     async def test_default_keeps_legacy_no_anchor(self, monkeypatch, tmp_path):
         tools = (await self._run_stage(monkeypatch, tmp_path))["tools"]
@@ -540,3 +552,707 @@ class TestStageWriteAnchor:
 
         assert calls  # 各阶段确实运行
         assert set(anchors) == {str(out_dir)}
+
+
+@pytest.mark.asyncio
+async def test_pipeline_plan_failure_emits_failed_result_and_hub_marks_failed(tmp_path, monkeypatch):
+    from research_assistant.pipeline.runner import run_pipeline
+    from research_assistant.runtime import BackgroundTaskHub, PlatformStore
+
+    async def fail_stage(stage_name, prompt, system_prompt, **kw):
+        from research_assistant.agent import AgentResult
+        return AgentResult(success=False, error="planner exploded")
+
+    monkeypatch.setattr("research_assistant.pipeline.runner._run_stage_agent", fail_stage)
+    out_dir = tmp_path / "writing_outputs" / "fail_plan"
+    frames = await _collect(run_pipeline(
+        query="bad plan", model="m", work_dir=tmp_path, output_dir=out_dir,
+    ))
+    assert any(f.get("type") == "result" and f.get("status") == "failed" for f in frames)
+
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    proj = store.ensure_project(tmp_path)
+    hub = BackgroundTaskHub(store)
+    handle = hub.start(
+        project_id=proj["id"],
+        query="bad plan",
+        mode="pipeline",
+        runner_factory=lambda _h: run_pipeline(
+            query="bad plan", model="m", work_dir=tmp_path, output_dir=tmp_path / "writing_outputs" / "fail_plan_2",
+        ),
+        output_dir=str(tmp_path / "writing_outputs" / "fail_plan_2"),
+    )
+    assert handle.task is not None
+    await handle.task
+    assert handle.status == "failed"
+    assert store.get_task(handle.task_id)["status"] == "failed"
+
+
+def test_stage_max_turns_and_browser_filtering(tmp_path, monkeypatch):
+    import importlib.util
+
+    from research_assistant.pipeline import runner
+
+    assert runner._stage_max_turns("plan") == 15
+    assert runner._stage_max_turns("research_intro") == 18
+    assert runner._stage_max_turns("figure_fig1") == 15
+    assert runner._stage_max_turns("assemble") == 45
+    assert runner._stage_max_turns("review") == 10
+    assert runner._stage_write_reminder_turn("research_intro") == 8
+    assert runner._stage_write_reminder_turn("figure_fig1") == 7
+    assert runner._stage_write_reminder_turn("assemble") == 6
+    assert runner._stage_write_reminder_turn("plan") is None
+    assert "add_references_from_bibtex" in runner._ASSEMBLE_PROMPT
+    assert "add_table" in runner._ASSEMBLE_PROMPT
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "playwright" else object())
+    tools = runner._tools_for(tmp_path, str(tmp_path))
+    names = {s["name"] for s in tools.get_schemas()}
+    assert "browser" not in names
+    assert "read_file" in names
+
+
+@pytest.mark.asyncio
+async def test_phase3_preflight_aborts_when_zero_summaries_produced(tmp_path, monkeypatch, gate_stub):
+    from research_assistant.agent import AgentResult
+    from research_assistant.pipeline.runner import run_pipeline
+
+    calls: list = []
+
+    async def fake_agent(stage_name, prompt, system_prompt, **kwargs):
+        calls.append(stage_name)
+        if stage_name == "plan":
+            return AgentResult(text_output=json.dumps(PLAN_JSON), stop_reason="completed")
+        if stage_name.startswith("research_"):
+            return AgentResult(success=False, stop_reason="budget_exceeded", error="budget exceeded")
+        raise AssertionError(f"stage {stage_name} should not run after 0 summaries")
+
+    monkeypatch.setattr("research_assistant.pipeline.runner._run_stage_agent", fake_agent)
+
+    out_dir = tmp_path / "writing_outputs" / "abort_run"
+    updates = await _collect(run_pipeline(
+        query="write a fem paper", model="test-model",
+        work_dir=tmp_path, output_dir=out_dir,
+    ))
+    result = next(u for u in updates if u.get("type") == "result")
+    assert result["status"] == "failed"
+    assert "0/2 section summaries" in result["error"]
+    assert "assemble" not in calls
+    session = SessionStore(out_dir)
+    assert session.state.status == "failed"
+    assert session.stage_status("assemble") == "failed"
+
+
+class TestArtifactInvalidation:
+    def test_backwards_compatible_manifest_without_new_fields(self, tmp_path):
+        f = tmp_path / "plan.json"
+        f.write_text('{"a": 1}', encoding="utf-8")
+        from research_assistant.pipeline.artifacts import sha256_of
+        manifest = tmp_path / ".ra" / "artifacts" / "manifest.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({
+            "artifacts": [
+                {"key": "plan.json", "path": str(f), "sha256": sha256_of(f), "stage": "plan", "created_at": 1.0},
+            ],
+        }), encoding="utf-8")
+        store = ArtifactStore(tmp_path)
+        entry = store.get("plan.json")
+        assert entry is not None
+        assert entry.inputs_hash == ""
+        assert entry.depends_on == []
+        assert store.is_valid("plan.json")
+
+    def _seed_full_artifacts(self, tmp_path: Path) -> ArtifactStore:
+        store = ArtifactStore(tmp_path)
+        for sub in ("sources", "figures", "drafts", "references", "final", ".ra/artifacts"):
+            (tmp_path / sub).mkdir(parents=True, exist_ok=True)
+        plan_p = tmp_path / ".ra" / "artifacts" / "plan.json"
+        plan_p.write_text("{}", encoding="utf-8")
+        store.register("plan.json", plan_p, stage="plan")
+
+        for sec in ("intro", "contact_ndt"):
+            sp = tmp_path / "sources" / f"summary_{sec}.md"
+            bp = tmp_path / "sources" / f"bib_{sec}.bib"
+            sp.write_text(f"summary {sec}", encoding="utf-8")
+            bp.write_text(f"@article{{{sec}2024}}", encoding="utf-8")
+            store.register(f"summary_{sec}", sp, stage="research")
+            store.register(f"bib_{sec}", bp, stage="research")
+
+        for fname in ("fig01_overview.png", "fig02_mesh.png"):
+            fp = tmp_path / "figures" / fname
+            fp.write_bytes(b"png")
+            store.register(f"figure_{fname}", fp, stage="figures")
+
+        draft1 = tmp_path / "drafts" / "v1_draft.docx"
+        draft2 = tmp_path / "drafts" / "v2_draft.docx"
+        ref_bib = tmp_path / "references" / "references.bib"
+        draft1.write_bytes(b"docx1")
+        draft2.write_bytes(b"docx2")
+        ref_bib.write_text("bib", encoding="utf-8")
+        store.register("draft_docx", draft1, stage="assemble")
+        store.register("references_bib", ref_bib, stage="assemble")
+
+        gates_p = tmp_path / "gates_report.json"
+        gates_p.write_text('{"passed": true}', encoding="utf-8")
+        store.register("gates_report.json", gates_p, stage="gates")
+
+        final_p = tmp_path / "final" / "manuscript.docx"
+        final_p.write_bytes(b"final")
+        store.register("manuscript.docx", final_p, stage="finalize")
+        (tmp_path / "PEER_REVIEW.md").write_text("# review", encoding="utf-8")
+        (tmp_path / "SUMMARY.md").write_text("# summary", encoding="utf-8")
+        return store
+
+    def test_invalidate_from_stage_aliases_and_downstream_files(self, tmp_path):
+        store = self._seed_full_artifacts(tmp_path)
+        removed = store.invalidate_from_stage("writing")  # alias for assemble
+        assert set(removed) == {"draft_docx", "references_bib", "gates_report.json", "manuscript.docx"}
+        assert not (tmp_path / "drafts" / "v1_draft.docx").exists()
+        assert not (tmp_path / "drafts" / "v2_draft.docx").exists()
+        assert not (tmp_path / "references" / "references.bib").exists()
+        assert not (tmp_path / "gates_report.json").exists()
+        assert not (tmp_path / "final" / "manuscript.docx").exists()
+        assert not (tmp_path / "PEER_REVIEW.md").exists()
+        assert not (tmp_path / "SUMMARY.md").exists()
+
+        reloaded = ArtifactStore(tmp_path)
+        assert reloaded.is_valid("plan.json")
+        assert reloaded.is_valid("summary_intro")
+        assert reloaded.is_valid("figure_fig01_overview.png")
+        assert reloaded.get("draft_docx") is None
+
+        with pytest.raises(ValueError, match="Unknown pipeline stage"):
+            store.invalidate_from_stage("nonexistent_stage")
+
+    def test_invalidate_scoped_figure_target_keeps_siblings_intact(self, tmp_path):
+        store = self._seed_full_artifacts(tmp_path)
+        removed = store.invalidate_from_stage("research_figures", targets=["figure_fig02"])
+        assert "figure_fig02_mesh.png" in removed
+        assert "draft_docx" in removed
+        assert "references_bib" in removed
+        assert "gates_report.json" in removed
+        assert "manuscript.docx" in removed
+        assert "figure_fig01_overview.png" not in removed
+        assert "summary_intro" not in removed
+        assert "summary_contact_ndt" not in removed
+
+        assert not (tmp_path / "figures" / "fig02_mesh.png").exists()
+        assert (tmp_path / "figures" / "fig01_overview.png").exists()
+        assert (tmp_path / "sources" / "summary_contact_ndt.md").exists()
+        assert not (tmp_path / "drafts" / "v1_draft.docx").exists()
+        assert not (tmp_path / "final" / "manuscript.docx").exists()
+
+    def test_invalidate_scoped_section_target_and_remove_files_false(self, tmp_path):
+        store = self._seed_full_artifacts(tmp_path)
+        removed = store.invalidate_from_stage(
+            "research", targets=["research_contact_ndt"], remove_files=False,
+        )
+        assert {"summary_contact_ndt", "bib_contact_ndt", "draft_docx", "references_bib"}.issubset(set(removed))
+        assert "summary_intro" not in removed
+        assert "figure_fig01_overview.png" not in removed
+        # remove_files=False leaves files untouched on disk
+        assert (tmp_path / "sources" / "summary_contact_ndt.md").exists()
+        assert (tmp_path / "drafts" / "v1_draft.docx").exists()
+        reloaded = ArtifactStore(tmp_path)
+        assert reloaded.get("summary_contact_ndt") is None
+        assert reloaded.is_valid("summary_intro")
+
+
+@pytest.mark.asyncio
+async def test_pipeline_single_target_figure_and_section_rerun(tmp_path, monkeypatch, gate_stub):
+    from research_assistant.agent import AgentResult
+    from research_assistant.pipeline.runner import run_pipeline
+
+    custom_plan = {
+        "paper_title": "NDT Paper",
+        "paper_type": "research_paper",
+        "venue": "NDT&E",
+        "sections": [
+            {"name": "intro", "title": "Introduction", "description": "intro", "estimated_words": 100, "search_queries": ["ndt"]},
+            {"name": "contact_ndt", "title": "Contact NDT", "description": "ndt", "estimated_words": 100, "search_queries": ["contact ndt"]},
+        ],
+        "figures": [
+            {"name": "fig01", "description": "overview", "type": "diagram", "filename": "fig01_overview.png"},
+            {"name": "fig02", "description": "mesh", "type": "plot", "filename": "fig02_mesh.png"},
+        ],
+        "total_estimated_words": 200,
+        "citation_target": 2,
+    }
+    calls: list[str] = []
+    prompts: dict[str, str] = {}
+
+    async def fake_agent(stage_name, prompt, system_prompt, **kwargs):
+        calls.append(stage_name)
+        prompts[stage_name] = prompt
+        if stage_name == "plan":
+            return AgentResult(text_output=json.dumps(custom_plan), stop_reason="completed")
+        if stage_name.startswith("research_"):
+            bib = Path(_extract(prompt, r"Write BibTeX entries to: (.+)"))
+            summary = Path(_extract(prompt, r"Write a summary to: (.+)"))
+            bib.parent.mkdir(parents=True, exist_ok=True)
+            bib.write_text("@article{real2024, author={A}, title={Real}, journal={J}, year={2024}}\n")
+            summary.write_text(f"Summary for {stage_name}")
+            return AgentResult(stop_reason="completed")
+        if stage_name.startswith("figure_"):
+            out = Path(_extract(prompt, r"The output file MUST be exactly ([^;]+);"))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(_make_minimal_png())
+            return AgentResult(stop_reason="completed")
+        if stage_name == "assemble":
+            docx = Path(_extract(prompt, r"Then create the \.docx at: (.+)"))
+            docx.parent.mkdir(parents=True, exist_ok=True)
+            from docx import Document
+            doc = Document()
+            for s in custom_plan["sections"]:
+                doc.add_heading(s["title"], level=1)
+                doc.add_paragraph(" ".join(["data"] * 150))
+            doc.save(str(docx))
+            bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
+            bib_file.parent.mkdir(parents=True, exist_ok=True)
+            bib_file.write_text("@article{real2024, author={A}, title={Real}, journal={J}, year={2024}}\n")
+            return AgentResult(stop_reason="completed")
+        if stage_name == "review":
+            out_dir = Path(_extract(prompt, r"Write (.+)/PEER_REVIEW\.md"))
+            (out_dir / "PEER_REVIEW.md").write_text("# review")
+            (out_dir / "SUMMARY.md").write_text("# summary")
+            return AgentResult(stop_reason="completed")
+        raise AssertionError(f"unexpected stage {stage_name}")
+
+    monkeypatch.setattr("research_assistant.pipeline.runner._run_stage_agent", fake_agent)
+
+    out_dir = tmp_path / "writing_outputs" / "rerun_test"
+    await _collect(run_pipeline("write ndt paper", "test-model", tmp_path, out_dir))
+    assert set(calls) >= {"plan", "research_intro", "research_contact_ndt", "figure_fig01", "figure_fig02", "assemble", "review"}
+
+    # Single-figure rerun with stage_instructions
+    calls.clear()
+    prompts.clear()
+    updates = await _collect(run_pipeline(
+        "write ndt paper", "test-model", tmp_path, out_dir,
+        start_from_stage="research_figures",
+        rerun_targets=["figure_fig02"],
+        stage_instructions={"figure_fig02": "Use viridis palette and larger axis labels"},
+    ))
+    assert calls == ["figure_fig02", "assemble", "review"]
+    assert "## User Revision Instructions (MUST FOLLOW)\nUse viridis palette and larger axis labels" in prompts["figure_fig02"]
+    assert "User Revision Instructions" not in prompts["assemble"]
+    assert any("[rerun] Invalidated from stage 'research_figures'" in str(u.get("message", "")) for u in updates)
+    events = SessionStore(out_dir).read_events()
+    inv = [e for e in events if e["kind"] == "stage_invalidated"]
+    assert inv and inv[-1]["data"]["stage"] == "research_figures"
+    assert "figure_fig02_mesh.png" in inv[-1]["data"]["keys"]
+
+    # Single-section rerun with global string stage_instructions
+    calls.clear()
+    prompts.clear()
+    await _collect(run_pipeline(
+        "write ndt paper", "test-model", tmp_path, out_dir,
+        start_from_stage="research",
+        rerun_targets=["contact_ndt"],
+        stage_instructions="Cite ISO 16810 standard",
+    ))
+    assert calls == ["research_contact_ndt", "assemble", "review"]
+    assert "## User Revision Instructions (MUST FOLLOW)\nCite ISO 16810 standard" in prompts["research_contact_ndt"]
+    assert "## User Revision Instructions (MUST FOLLOW)\nCite ISO 16810 standard" in prompts["assemble"]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_stage_instructions_on_plan_and_revision(tmp_path, monkeypatch, gate_stub):
+    import research_assistant.gates as gates_pkg
+    from research_assistant.agent import AgentResult
+    from research_assistant.gates import GateResult
+    from research_assistant.pipeline.runner import _format_stage_instructions, run_pipeline
+
+    assert _format_stage_instructions(None, "plan") == ""
+    assert _format_stage_instructions("Go", "plan") == "\n\n## User Revision Instructions (MUST FOLLOW)\nGo"
+    assert _format_stage_instructions({"research": "Deepen"}, "research_intro").endswith("Deepen")
+    assert _format_stage_instructions({"research": "Deepen"}, "assemble") == ""
+
+    gate_calls = {"n": 0}
+
+    class FlakyDocGate(gates_pkg.DocGate):
+        async def run(self, context):
+            gate_calls["n"] += 1
+            if gate_calls["n"] == 1:
+                return GateResult(name="document", passed=False, failures=["missing table 1"])
+            return GateResult(name="document", passed=True)
+
+    monkeypatch.setattr(gates_pkg, "DocGate", FlakyDocGate)
+
+    prompts: dict[str, str] = {}
+    base_agent = _make_fake_agent([], {})
+
+    async def fake_agent(stage_name, prompt, system_prompt, **kwargs):
+        prompts[stage_name] = prompt
+        if stage_name.startswith("revision_"):
+            return AgentResult(stop_reason="completed")
+        return await base_agent(stage_name, prompt, system_prompt, **kwargs)
+
+    monkeypatch.setattr("research_assistant.pipeline.runner._run_stage_agent", fake_agent)
+
+    out_dir = tmp_path / "writing_outputs" / "inst_run"
+    await _collect(run_pipeline(
+        "write fem paper", "test-model", tmp_path, out_dir,
+        stage_instructions={
+            "plan": "Include validation section",
+            "revision": "Fix table 1 caption formatting",
+        },
+    ))
+    assert "## User Revision Instructions (MUST FOLLOW)\nInclude validation section" in prompts["plan"]
+    assert "## User Revision Instructions (MUST FOLLOW)\nFix table 1 caption formatting" in prompts["revision_1"]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_filters_abstract_sections_and_injects_coherence(tmp_path, monkeypatch, gate_stub):
+    from research_assistant.agent import AgentResult
+    from research_assistant.pipeline.plan import _parse_plan
+    from research_assistant.pipeline.runner import _check_section_coherence, run_pipeline
+
+    plan_with_abstract = {
+        "paper_title": "Coherence Paper",
+        "paper_type": "research_paper",
+        "venue": "J. Struct",
+        "sections": [
+            {"name": "abstract", "title": "Abstract", "description": "dup abstract", "estimated_words": 200, "search_queries": ["abs"]},
+            {"name": "abstract_assembly", "title": "Abstract Assembly", "description": "dup", "estimated_words": 150, "search_queries": ["abs"]},
+            {"name": "intro", "title": "Introduction", "description": "intro", "estimated_words": 300, "search_queries": ["q1"]},
+        ],
+        "figures": [{"name": "fig1", "description": "arch", "type": "schematic", "filename": "fig1.png"}],
+        "total_estimated_words": 300,
+        "citation_target": 2,
+    }
+    calls: list[str] = []
+    prompts: dict[str, str] = {}
+
+    async def fake_agent(stage_name, prompt, system_prompt, **kwargs):
+        calls.append(stage_name)
+        prompts[stage_name] = prompt
+        if stage_name == "plan":
+            return AgentResult(text_output=json.dumps(plan_with_abstract), stop_reason="completed")
+        if stage_name.startswith("research_"):
+            bib = Path(_extract(prompt, r"Write BibTeX entries to: (.+)"))
+            summary = Path(_extract(prompt, r"Write a summary to: (.+)"))
+            bib.parent.mkdir(parents=True, exist_ok=True)
+            bib.write_text("@article{k1, title={Real}, year={2024}}\n", encoding="utf-8")
+            summary.write_text("See Figure 1 and Table 1 for details.", encoding="utf-8")
+            return AgentResult(stop_reason="completed")
+        if stage_name.startswith("figure_"):
+            out = Path(_extract(prompt, r"The output file MUST be exactly ([^;]+);"))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(_make_minimal_png())
+            return AgentResult(stop_reason="completed")
+        if stage_name == "assemble":
+            docx = Path(_extract(prompt, r"Then create the \.docx at: (.+)"))
+            docx.parent.mkdir(parents=True, exist_ok=True)
+            from docx import Document
+            doc = Document()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph(" ".join(["word"] * 300))
+            doc.save(str(docx))
+            bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
+            bib_file.parent.mkdir(parents=True, exist_ok=True)
+            bib_file.write_text("@article{k1, title={Real}, year={2024}}\n", encoding="utf-8")
+            return AgentResult(stop_reason="completed")
+        if stage_name == "review":
+            out_dir = Path(_extract(prompt, r"Write (.+)/PEER_REVIEW\.md"))
+            (out_dir / "PEER_REVIEW.md").write_text("# review")
+            (out_dir / "SUMMARY.md").write_text("# summary")
+            return AgentResult(stop_reason="completed")
+        raise AssertionError(f"unexpected stage {stage_name}")
+
+    monkeypatch.setattr("research_assistant.pipeline.runner._run_stage_agent", fake_agent)
+
+    out_dir = tmp_path / "run_abs"
+    updates = await _collect(run_pipeline("q", "m", tmp_path, out_dir))
+    assert any(u.get("type") == "result" and u["status"] == "success" for u in updates)
+    assert "research_abstract" not in calls
+    assert "research_abstract_assembly" not in calls
+    assert "research_intro" in calls
+
+    saved_plan = json.loads((out_dir / ".ra" / "artifacts" / "plan.json").read_text(encoding="utf-8"))
+    assert [s["name"] for s in saved_plan["sections"]] == ["intro"]
+    assert "Pre-assembly coherence check:" in prompts["assemble"]
+    assert "Sections ready: 1/1" in prompts["assemble"]
+
+    coherence = _check_section_coherence(_parse_plan(json.dumps(saved_plan)), out_dir / "sources")
+    assert "figure numbers referenced in summaries: [1]" in coherence
+    assert "Table numbers referenced in summaries: [1]" in coherence
+
+
+@pytest.mark.asyncio
+async def test_pipeline_runs_figure_gate_and_citation_blame_routing(tmp_path, monkeypatch):
+    import research_assistant.gates as gates_pkg
+    from research_assistant.agent import AgentResult
+    from research_assistant.tools.citation_verify import CitationResult, VerificationReport
+
+    custom_plan = {
+        "paper_title": "Blame & Figure Gate Paper",
+        "paper_type": "research_paper",
+        "venue": "ASCE",
+        "sections": [
+            {"name": "intro", "title": "Introduction", "description": "intro", "estimated_words": 100, "search_queries": ["q"]},
+            {"name": "methods", "title": "Methods", "description": "methods", "estimated_words": 100, "search_queries": ["q"]},
+        ],
+        "figures": [{"name": "fig1", "description": "plot", "type": "plot", "filename": "fig1.png"}],
+        "total_estimated_words": 200,
+        "citation_target": 2,
+    }
+
+    class BlameCitationGate(gates_pkg.CitationGate):
+        async def run(self, context):
+            async def _stub_verify(_p):
+                rep = VerificationReport(total=2, verified=1, unverified=1)
+                rep.results = [
+                    CitationResult(key="real2024", title="Real", status="verified", confidence=0.95, doi="", year=2024, authors="A"),
+                    CitationResult(key="fake2025", title="Bogus Paper", status="unverified", confidence=0.0, doi="", year=2025, authors="B"),
+                ]
+                return rep
+            self._verify_fn = _stub_verify
+            return await super().run(context)
+
+    monkeypatch.setattr(gates_pkg, "CitationGate", BlameCitationGate)
+
+    prompts: dict[str, str] = {}
+
+    async def fake_agent(stage_name, prompt, system_prompt, **kwargs):
+        prompts[stage_name] = prompt
+        if stage_name == "plan":
+            return AgentResult(text_output=json.dumps(custom_plan), stop_reason="completed")
+        if stage_name.startswith("research_"):
+            bib = Path(_extract(prompt, r"Write BibTeX entries to: (.+)"))
+            summary = Path(_extract(prompt, r"Write a summary to: (.+)"))
+            bib.parent.mkdir(parents=True, exist_ok=True)
+            if stage_name == "research_methods":
+                bib.write_text("@article{fake2025, author={B}, title={Bogus Paper}, year={2025}}\n", encoding="utf-8")
+            else:
+                bib.write_text("@article{real2024, author={A}, title={Real}, year={2024}}\n", encoding="utf-8")
+            summary.write_text(f"Summary {stage_name}", encoding="utf-8")
+            return AgentResult(stop_reason="completed")
+        if stage_name.startswith("figure_"):
+            out = Path(_extract(prompt, r"The output file MUST be exactly ([^;]+);"))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"corrupt")  # intentionally invalid PNG to trigger FigureGate
+            return AgentResult(stop_reason="completed")
+        if stage_name == "assemble":
+            docx = Path(_extract(prompt, r"Then create the \.docx at: (.+)"))
+            docx.parent.mkdir(parents=True, exist_ok=True)
+            from docx import Document
+            doc = Document()
+            for s in custom_plan["sections"]:
+                doc.add_heading(s["title"], level=1)
+                doc.add_paragraph(" ".join(["data"] * 120))
+            doc.save(str(docx))
+            bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
+            bib_file.parent.mkdir(parents=True, exist_ok=True)
+            bib_file.write_text(
+                "@article{real2024, title={Real}, year={2024}}\n"
+                "@article{fake2025, title={Bogus Paper}, year={2025}}\n",
+                encoding="utf-8",
+            )
+            return AgentResult(stop_reason="completed")
+        if stage_name.startswith("revision_"):
+            return AgentResult(stop_reason="completed")
+        raise AssertionError(f"unexpected stage {stage_name}")
+
+    monkeypatch.setattr("research_assistant.pipeline.runner._run_stage_agent", fake_agent)
+
+    from research_assistant.pipeline.runner import run_pipeline
+
+    out_dir = tmp_path / "run_blame"
+    updates = await _collect(run_pipeline("q", "m", tmp_path, out_dir, max_revision_rounds=1))
+    res = next(u for u in updates if u.get("type") == "result")
+    assert res["status"] == "failed"
+
+    rev_prompt = prompts["revision_1"]
+    assert "Owner section bib: sources/bib_methods.bib" in rev_prompt
+    assert "UNVERIFIED [fake2025]" in rev_prompt
+    assert "## figures — FAIL" in rev_prompt
+
+    saved_report = json.loads((out_dir / "gates_report.json").read_text(encoding="utf-8"))
+    cit_entry = next(r for r in saved_report["results"] if r["name"] == "citations")
+    assert cit_entry["details"]["blame_routing"] == {"fake2025": ["sources/bib_methods.bib"]}
+    assert any("Owner section bib: sources/bib_methods.bib" in f for f in cit_entry["failures"])
+
+
+@pytest.mark.asyncio
+async def test_pipeline_pause_after_plan_hitl_approval_and_rejection(tmp_path, monkeypatch, gate_stub):
+    from research_assistant.kernel.approval import ApprovalDecision
+    from research_assistant.pipeline.runner import run_pipeline
+
+    calls: list[str] = []
+    monkeypatch.setattr("research_assistant.pipeline.runner._run_stage_agent", _make_fake_agent(calls, {}))
+
+    seen_requests = []
+
+    async def reject_plan(req):
+        seen_requests.append(req)
+        return ApprovalDecision(False, "need more experiments")
+
+    out_reject = tmp_path / "run_reject"
+    updates_reject = await _collect(run_pipeline(
+        "q", "m", tmp_path, out_reject, approver=reject_plan, pause_after_plan=True,
+    ))
+    assert seen_requests and seen_requests[0].tool_name == "plan_approval"
+    assert calls == ["plan"]
+    assert SessionStore(out_reject).state.status == "cancelled"
+    assert any("not approved" in str(u.get("content", "")) for u in updates_reject)
+
+    calls.clear()
+    out_approve = tmp_path / "run_approve"
+    updates_approve = await _collect(run_pipeline(
+        "q", "m", tmp_path, out_approve,
+        approver=lambda _req: ApprovalDecision(True, "looks good"),
+        pause_after_plan=True,
+    ))
+    assert any(u.get("type") == "result" and u["status"] == "success" for u in updates_approve)
+    assert "assemble" in calls
+
+
+def test_stage_model_routing_helpers(monkeypatch):
+    from research_assistant.pipeline import runner
+
+    monkeypatch.delenv("RA_FAST_MODEL", raising=False)
+    monkeypatch.delenv("RA_WRITING_MODEL", raising=False)
+    assert runner._stage_model("plan", "primary-m") == "primary-m"
+    assert runner._stage_model("review", "primary-m") == "primary-m"
+    assert runner._stage_model("assemble", "primary-m") == "primary-m"
+
+    monkeypatch.setenv("RA_FAST_MODEL", "fast-m")
+    monkeypatch.setenv("RA_WRITING_MODEL", "writing-m")
+    assert runner._stage_model("plan", "primary-m") == "fast-m"
+    assert runner._stage_model("review", "primary-m") == "fast-m"
+    assert runner._stage_model("assemble", "primary-m") == "writing-m"
+    assert runner._stage_model("research_intro", "primary-m") == "writing-m"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_pools_and_closes_llm_clients_and_skips_review(tmp_path, monkeypatch, gate_stub):
+    from research_assistant.agent import AgentResult
+    from research_assistant.pipeline import runner
+
+    monkeypatch.setenv("RA_FAST_MODEL", "fast-tier")
+    monkeypatch.setenv("RA_WRITING_MODEL", "write-tier")
+
+    created_clients: list = []
+    closed_clients: list[str] = []
+    stage_models_seen: dict[str, str] = {}
+
+    class _TrackedClient:
+        def __init__(self, model: str):
+            self.model = model
+
+        async def close(self):
+            closed_clients.append(self.model)
+
+    def fake_create_client(**kw):
+        c = _TrackedClient(kw.get("model") or "")
+        created_clients.append(c)
+        return c
+
+    plan_with_fig = {
+        **PLAN_JSON,
+        "figures": [{"name": "fig1", "description": "d", "type": "plot", "filename": "fig1.png"}],
+    }
+
+    async def fake_run_agent(*, prompt, system_prompt, llm_client, tools, config, steer_queue=None):
+        if "You are a planning agent." in system_prompt:
+            stage_models_seen["plan"] = llm_client.model
+            return AgentResult(text_output=json.dumps(plan_with_fig), stop_reason="completed")
+        if "You are a research agent." in system_prompt:
+            stage_models_seen["research"] = llm_client.model
+            bib = Path(_extract(prompt, r"Write BibTeX entries to: (.+)"))
+            summary = Path(_extract(prompt, r"Write a summary to: (.+)"))
+            bib.parent.mkdir(parents=True, exist_ok=True)
+            bib.write_text("@article{real2024, author={A}, title={Real}, journal={J}, year={2024}}\n")
+            summary.write_text("Summary text")
+            return AgentResult(stop_reason="completed")
+        if "You are a figure generation agent." in system_prompt:
+            stage_models_seen["figure"] = llm_client.model
+            out = Path(_extract(prompt, r"The output file MUST be exactly ([^;]+);"))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(_make_minimal_png())
+            return AgentResult(stop_reason="completed")
+        if "Write a complete paper using PaperBuilder" in system_prompt:
+            stage_models_seen["assemble"] = llm_client.model
+            docx = Path(_extract(prompt, r"Then create the \.docx at: (.+)"))
+            docx.parent.mkdir(parents=True, exist_ok=True)
+            from docx import Document
+            doc = Document()
+            for s in PLAN_JSON["sections"]:
+                doc.add_heading(s["title"], level=1)
+                doc.add_paragraph(" ".join(["data"] * 150))
+            doc.save(str(docx))
+            bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
+            bib_file.parent.mkdir(parents=True, exist_ok=True)
+            bib_file.write_text("@article{real2024, title={Real}, year={2024}}\n")
+            return AgentResult(stop_reason="completed")
+        raise AssertionError(f"unexpected stage system prompt: {system_prompt[:60]}")
+
+    monkeypatch.setattr(runner, "create_llm_client", fake_create_client)
+    monkeypatch.setattr(runner, "run_agent", fake_run_agent)
+
+    out_dir = tmp_path / "pooled_run"
+    updates = await _collect(runner.run_pipeline(
+        "q", "primary-m", tmp_path, out_dir, run_review=False,
+    ))
+    assert any(u.get("type") == "result" and u["status"] == "success" for u in updates)
+    assert stage_models_seen["plan"] == "fast-tier"
+    assert stage_models_seen["research"] == "write-tier"
+    assert stage_models_seen["figure"] == "write-tier"
+    assert stage_models_seen["assemble"] == "write-tier"
+    # Only 2 pooled clients created (fast-tier + write-tier), not 1 per stage!
+    assert len(created_clients) == 2
+    assert set(closed_clients) == {"fast-tier", "write-tier"}
+    assert not (out_dir / "PEER_REVIEW.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_run_gates_executes_concurrently(tmp_path, monkeypatch):
+    import asyncio
+
+    import research_assistant.gates as gates_pkg
+    from research_assistant.gates import GateResult
+    from research_assistant.pipeline import runner
+
+    active = 0
+    max_active = 0
+
+    class _ConcurrentGate:
+        def __init__(self, name: str):
+            self.name = name
+
+        async def run(self, _ctx):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            try:
+                await asyncio.sleep(0.05)
+                return GateResult(name=self.name, passed=True)
+            finally:
+                active -= 1
+
+    monkeypatch.setattr(gates_pkg, "CitationGate", lambda *a, **kw: _ConcurrentGate("citations"))
+    monkeypatch.setattr(gates_pkg, "DocGate", lambda *a, **kw: _ConcurrentGate("doc"))
+    monkeypatch.setattr(gates_pkg, "FigureGate", lambda *a, **kw: _ConcurrentGate("figures"))
+
+    plan_with_fig = {
+        **PLAN_JSON,
+        "figures": [{"name": "fig1", "description": "d", "type": "plot", "filename": "fig1.png"}],
+    }
+    calls: list[str] = []
+    inner_fake = _make_fake_agent(calls, {})
+
+    async def fake_with_fig(stage_name, prompt, system_prompt, **kw):
+        if stage_name == "plan":
+            calls.append(stage_name)
+            from research_assistant.agent import AgentResult
+            return AgentResult(text_output=json.dumps(plan_with_fig), stop_reason="completed")
+        return await inner_fake(stage_name, prompt, system_prompt, **kw)
+
+    monkeypatch.setattr(runner, "_run_stage_agent", fake_with_fig)
+
+    updates = await _collect(runner.run_pipeline(
+        "q", "m", tmp_path, tmp_path / "gate_conc", run_review=False,
+    ))
+    assert any(u.get("type") == "result" and u["status"] == "success" for u in updates)
+    assert max_active == 3

@@ -6,7 +6,7 @@ import { commandSuggestions, parseCommand } from "@/lib/commands";
 
 describe("slash 命令下拉建议（方案 4 前端）", () => {
   it("裸 / 列出全部命令", () => {
-    expect(commandSuggestions("/")).toHaveLength(6);
+    expect(commandSuggestions("/")).toHaveLength(7);
   });
 
   it("前缀过滤且大小写不敏感", () => {

@@ -24,9 +24,11 @@ export type EnhanceOutcome =
  * R18 增强提示词：✨ 调模型把粗略指令扩写成结构化提示词，结果回填输入框
  * 由用户确认后再发送——失败保持原文不动。 */
 export function Composer({
+  active = true,
   running,
   disabled,
   focusSignal = 0,
+  draftSyncTick = 0,
   pendingAttachments,
   attaching,
   draftKey,
@@ -35,9 +37,11 @@ export function Composer({
   onRemoveAttachment,
   onEnhance,
 }: {
+  active?: boolean;
   running: boolean;
   disabled?: boolean;
   focusSignal?: number;
+  draftSyncTick?: number;
   pendingAttachments: AttachmentRef[];
   /** 附件上传进行中：发送钮一并禁用（避免消息先于附件引用发出） */
   attaching: boolean;
@@ -72,17 +76,23 @@ export function Composer({
     if (!draftEnabled) return;
     const draft = useSessionStore.getState().getDraft(draftKey ?? null);
     setValue(draft);
-    if (ref.current) ref.current.style.height = "auto";
+    requestAnimationFrame(() => {
+      if (ref.current) {
+        ref.current.style.height = "auto";
+        if (draft) ref.current.style.height = `${Math.min(ref.current.scrollHeight, 176)}px`;
+      }
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey, draftEnabled]);
+  }, [draftKey, draftEnabled, draftSyncTick]);
 
-  // 全局发送事件（Ctrl/Cmd+Enter，useHotkeys 分发）：等价点击发送钮
+  // 全局发送事件（Ctrl/Cmd+Enter，useHotkeys 分发）：等价点击发送钮；仅在视图可见时生效
   const submitRef = useRef<() => void>(() => {});
   useEffect(() => {
+    if (!active) return;
     const onSendEvent = () => submitRef.current();
     window.addEventListener(EVENT_COMPOSER_SEND, onSendEvent);
     return () => window.removeEventListener(EVENT_COMPOSER_SEND, onSendEvent);
-  }, []);
+  }, [active]);
 
   const suggestions = useMemo(
     () => (menuOpen ? commandSuggestions(value) : []),
@@ -166,7 +176,7 @@ export function Composer({
     <div className="px-4 pb-4">
       <div className="mx-auto max-w-3xl">
         <div
-          className={`relative flex items-end gap-2 rounded-2xl border bg-surface p-2 shadow-card transition-colors focus-within:border-accent/50 ${
+          className={`relative flex flex-col rounded-2xl border bg-surface p-2 shadow-card transition-colors focus-within:border-accent/50 ${
             dragOver ? "border-accent bg-accent-tint" : "border-edge"
           }`}
           onDragEnter={(e) => {
@@ -213,13 +223,13 @@ export function Composer({
                     i === activeIdx ? "bg-surface-2" : ""
                   }`}
                 >
-                  <span className="shrink-0 font-mono text-[12.5px] font-medium text-accent-hover dark:text-accent">
+                  <span className="shrink-0 font-mono text-[13px] font-medium text-accent-hover dark:text-accent">
                     /{c.name}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[12px] text-ink-2">
                     {c.description}
                   </span>
-                  <span className="shrink-0 font-mono text-[10.5px] text-ink-3">
+                  <span className="shrink-0 font-mono text-[11px] text-ink-3">
                     {c.usage}
                   </span>
                 </button>
@@ -228,7 +238,7 @@ export function Composer({
           )}
           {/* 待发附件 chips：上传完成即显示，✕ 移除 */}
           {(pendingAttachments.length > 0 || attaching) && (
-            <div className="flex w-full flex-wrap gap-1.5 px-1 pb-1.5">
+            <div className="mb-1.5 flex w-full flex-wrap gap-1.5 border-b border-edge/60 px-1 pb-2">
               {attaching && (
                 <span className="flex items-center gap-1 rounded-lg border border-edge bg-surface-2 px-2 py-0.5 text-[11px] text-ink-3">
                   <span className="h-3 w-3 animate-spin rounded-full border-2 border-ink-3 border-t-transparent" />
@@ -254,137 +264,137 @@ export function Composer({
               ))}
             </div>
           )}
-          <input
-            ref={fileRef}
-            type="file"
-            multiple
-            className="hidden"
-            tabIndex={-1}
-            onChange={(e) => {
-              addFiles(e.target.files);
-              e.target.value = ""; // 允许重复选择同一文件
-            }}
-          />
-          {/* R18 增强提示词：把粗略指令扩写成结构化研究提示词（回填后可改） */}
-          {onEnhance && (
+          <div className="flex items-end gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              className="hidden"
+              tabIndex={-1}
+              onChange={(e) => {
+                addFiles(e.target.files);
+                e.target.value = ""; // 允许重复选择同一文件
+              }}
+            />
+            {/* R18 增强提示词：把粗略指令扩写成结构化研究提示词（回填后可改） */}
+            {onEnhance && (
+              <button
+                type="button"
+                onClick={() => void enhance()}
+                disabled={!value.trim() || disabled || enhancing}
+                aria-label="增强提示词"
+                title="增强提示词：把当前内容扩写成结构化研究指令（结果可再编辑）"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-ink-3 transition-all hover:text-accent disabled:opacity-40"
+              >
+                {enhancing ? (
+                  <span
+                    className="h-4 w-4 animate-spin rounded-full border-2 border-ink-3 border-t-transparent"
+                    aria-hidden
+                  />
+                ) : (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                    strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
+                    <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" />
+                    <path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" />
+                  </svg>
+                )}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void enhance()}
-              disabled={!value.trim() || disabled || enhancing}
-              aria-label="增强提示词"
-              title="增强提示词：把当前内容扩写成结构化研究指令（结果可再编辑）"
+              onClick={() => fileRef.current?.click()}
+              disabled={disabled || attaching}
+              aria-label="添加附件"
+              title="添加附件（也可拖拽或粘贴）"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-ink-3 transition-all hover:text-accent disabled:opacity-40"
             >
-              {enhancing ? (
-                <span
-                  className="h-4 w-4 animate-spin rounded-full border-2 border-ink-3 border-t-transparent"
-                  aria-hidden
-                />
-              ) : (
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-                  strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
-                  <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" />
-                  <path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" />
-                </svg>
-              )}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+              </svg>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            disabled={disabled || attaching}
-            aria-label="添加附件"
-            title="添加附件（也可拖拽或粘贴）"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-ink-3 transition-all hover:text-accent disabled:opacity-40"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
-              <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-            </svg>
-          </button>
-          <textarea
-            ref={ref}
-            value={value}
-            rows={1}
-            placeholder={
-              running ? "agent 运行中——输入以引导下一步…" : "输入消息，与助手讨论…"
-            }
-            className="max-h-44 min-h-[38px] flex-1 resize-none bg-transparent px-2.5 py-2 text-[14px] leading-6 outline-none placeholder:text-ink-3"
-            onChange={(e) => {
-              setValue(e.target.value);
-              if (draftEnabled) useSessionStore.getState().setDraft(draftKey ?? null, e.target.value);
-              if (enhanceError) setEnhanceError("");
-              setMenuOpen(true);
-              setMenuIdx(0);
-              e.target.style.height = "auto";
-              e.target.style.height = `${Math.min(e.target.scrollHeight, 176)}px`;
-            }}
-            onKeyDown={(e) => {
-              if (menuActive) {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setMenuIdx((i) => (i + 1) % suggestions.length);
-                  return;
-                }
-                if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setMenuIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
-                  return;
-                }
-                if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) {
-                  e.preventDefault();
-                  applySuggestion(suggestions[activeIdx]!);
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setMenuOpen(false);
-                  return;
-                }
+            <textarea
+              ref={ref}
+              value={value}
+              rows={1}
+              placeholder={
+                running ? "agent 运行中——输入以引导下一步…" : "输入消息，与助手讨论…"
               }
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-            onPaste={(e) => {
-              // 剪贴板带文件（如截图）→ 转附件；纯文本走默认粘贴
-              const files = Array.from(e.clipboardData?.files ?? []);
-              if (files.length > 0) {
-                e.preventDefault();
-                addFiles(files);
-              }
-            }}
-          />
-          <button
-            type="button"
-            onClick={submit}
-            disabled={!value.trim() || disabled || attaching}
-            aria-label={running ? "发送引导指令" : "发送消息"}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all ${
-              value.trim() && !disabled && !attaching
-                ? "bg-accent text-white hover:bg-accent-hover"
-                : "bg-surface-2 text-ink-3"
-            }`}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
-              <path d="M12 19V5" />
-              <path d="m5 12 7-7 7 7" />
-            </svg>
-          </button>
+              className="max-h-44 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-[14px] leading-6 outline-none placeholder:text-ink-3"
+              onChange={(e) => {
+                setValue(e.target.value);
+                if (draftEnabled) useSessionStore.getState().setDraft(draftKey ?? null, e.target.value);
+                if (enhanceError) setEnhanceError("");
+                setMenuOpen(true);
+                setMenuIdx(0);
+                e.target.style.height = "auto";
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 176)}px`;
+              }}
+              onKeyDown={(e) => {
+                if (menuActive) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setMenuIdx((i) => (i + 1) % suggestions.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setMenuIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                    return;
+                  }
+                  if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) {
+                    e.preventDefault();
+                    applySuggestion(suggestions[activeIdx]!);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setMenuOpen(false);
+                    return;
+                  }
+                }
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+              onPaste={(e) => {
+                // 剪贴板带文件（如截图）→ 转附件；纯文本走默认粘贴
+                const files = Array.from(e.clipboardData?.files ?? []);
+                if (files.length > 0) {
+                  e.preventDefault();
+                  addFiles(files);
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={submit}
+              disabled={!value.trim() || disabled || attaching}
+              aria-label={running ? "发送引导指令" : "发送消息"}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+                value.trim() && !disabled && !attaching
+                  ? "bg-accent text-white hover:bg-accent-hover"
+                  : "bg-surface-2 text-ink-3"
+              }`}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
+                <path d="M12 19V5" />
+                <path d="m5 12 7-7 7 7" />
+              </svg>
+            </button>
+          </div>
         </div>
         <div
-          className={`mt-1.5 text-center text-[11px] ${
-            enhanceError ? "text-danger" : "text-ink-3"
+          className={`mt-1 text-center text-[11px] ${
+            enhanceError ? "text-danger" : "text-ink-3/80"
           }`}
         >
           {enhanceError ||
-            `Enter 发送 · Shift+Enter 换行${
-              running
-                ? " · 运行中的消息将作为引导注入下一步"
-                : " · 输入 / 唤起命令 · 可拖拽/粘贴附件"
-            }`}
+            (running
+              ? "Enter 引导下一步 · Shift+Enter 换行"
+              : "Enter 发送 · / 命令 · 拖拽或粘贴文件")}
         </div>
       </div>
     </div>

@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -39,6 +40,9 @@ class SnapshotMissingError(RuntimeError):
         )
 
 
+_INDEX_LOCK = threading.RLock()
+
+
 class ArtifactVersionStore:
     """Append-only changeset store scoped to one project workspace."""
 
@@ -46,6 +50,9 @@ class ArtifactVersionStore:
         self.workspace = Path(workspace).resolve()
         self.root = self.workspace / ".ra" / "changes"
         self.index_path = self.root / "index.json"
+        # BUG-WEB-14：index.json 的读-改-写必须串行，否则并发 record 会互覆丢记录。
+        # 用类级锁，保证同一进程内不同 store 实例（多会话）也互斥。
+        self._lock = _INDEX_LOCK
 
     def _load(self) -> list[dict[str, Any]]:
         try:
@@ -61,7 +68,8 @@ class ArtifactVersionStore:
         )
 
     def record(
-        self, path: str | Path, before: bytes | None, after: bytes | None, *, tool: str,
+        self, path: str | Path, before: bytes | None, after: bytes | None, *,
+        tool: str, before_unknown: bool = False,
     ) -> dict[str, Any] | None:
         target = safe_resolve(Path(path), self.workspace)
         if before == after:
@@ -82,9 +90,15 @@ class ArtifactVersionStore:
             "size_after": len(after) if after is not None else 0,
             "status": "applied",
         }
-        records = self._load()
-        records.append(record)
-        self._save(records)
+        if before is None and before_unknown:
+            # 变更前内容未知（脚本/外部进程覆写了已有文件）。绝不能声明
+            # ``before_exists=False``——那会让「撤销」变成直接删除用户文件。
+            record["before_unknown"] = True
+            record["before_evicted"] = True
+        with self._lock:
+            records = self._load()
+            records.append(record)
+            self._save(records)
         return record
 
     def list(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -166,6 +180,8 @@ class ArtifactVersionStore:
         for rec in records:
             changed = False
             for side in ("before", "after"):
+                if not rec.get(f"{side}_exists"):
+                    continue
                 if rec.get(f"{side}_evicted"):
                     continue
                 if not (self.root / str(rec.get("id")) / f"{side}.bin").exists():
@@ -214,7 +230,7 @@ class ArtifactVersionStore:
         # 堆出一串完全相同的「新增」记录，把变更页刷成噪音。
         last_hash: dict[str, str | None] = {}
         for rec in self._load():
-            last_hash.setdefault(str(rec.get("path")), rec.get("after_sha256"))
+            last_hash[str(rec.get("path"))] = rec.get("after_sha256")
 
         stats: dict[str, Any] = {
             "recorded": 0, "skipped_oversized": 0, "truncated": False,
@@ -246,7 +262,13 @@ class ArtifactVersionStore:
                 if _sha(data) == last_hash.get(rel):
                     continue        # 内容未变，不重复登记
                 try:
-                    if self.record(resolved, None, data, tool=tool) is not None:
+                    # 该路径此前已被登记过 ⇒ 脚本/外部进程覆写的是「已有文件」，
+                    # 我们没有它的变更前快照，必须标记为未知而不是「新建」，
+                    # 否则前端「撤销」会直接删掉用户原文件。
+                    resolved_existed = rel in last_hash
+                    if self.record(
+                        resolved, None, data, tool=tool, before_unknown=resolved_existed
+                    ) is not None:
                         stats["recorded"] += 1
                         count += 1
                         total += size
@@ -305,7 +327,9 @@ class ArtifactVersionStore:
         #     此时删文件等于销毁用户当前数据，**必须拒绝**。
         #   * 否则 → 这一侧历史上就不存在（新建动作的 before、删除动作的
         #     after），删掉文件才是正确语义。
-        if data is None and bool(record.get(f"{side}_evicted")):
+        if data is None and (
+            bool(record.get(f"{side}_evicted")) or bool(record.get(f"{side}_exists"))
+        ):
             raise SnapshotMissingError(change_id, side)
 
         current = target.read_bytes() if target.is_file() else None

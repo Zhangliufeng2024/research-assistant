@@ -206,9 +206,24 @@ class DesktopBridge:
     非主线程；任何异常一律降级为空串/None 返回，绝不阻塞 UI。
     """
 
+    def __init__(self, notifier=None) -> None:
+        self._notifier = notifier
+
     def ping(self) -> str:
         """连通性探测：前端据此判断原生桥是否已注入。"""
         return "ok"
+
+    def notify(self, title: str, message: str, kind: str = "info") -> bool:
+        """Display a native notification through the resident tray icon."""
+        try:
+            if self._notifier is None:
+                return False
+            self._notifier(str(message)[:250], str(title)[:60])
+            LOG.info("system notification kind=%s title=%s", kind, str(title)[:60])
+            return True
+        except Exception as e:
+            LOG.warning("系统通知失败：%s", e)
+            return False
 
     def select_folder(self, title: str = "") -> str:
         """系统选夹对话框；取消或失败返回空串。选中即更新工作区记忆。"""
@@ -315,10 +330,19 @@ def workspace_arg_error(candidate: str) -> str | None:
     return f"目录不存在：\n{candidate}"
 
 
+def _ensure_stdio() -> None:
+    """Ensure stdout/stderr are non-None under --noconsole Windows GUI launches."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
 def main() -> int:
     # spawn 子进程引导（frozen_exec 的 run_python 派生进程会再次执行本入口，
     # 靠这行走入 multiprocessing bootstrap 而非重启桌面应用）；常规启动是 no-op。
     multiprocessing.freeze_support()
+    _ensure_stdio()
 
     # WebView2 只访问本地回环服务，页面资源全在本地——系统代理对它毫无用处，
     # 反而在某些 PAC/企业代理配置下拦截回环 WebSocket（R9 用户环境排查项）。
@@ -385,7 +409,13 @@ def main() -> int:
 
         port = _free_port()
         server = uvicorn.Server(
-            uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning")
+            uvicorn.Config(
+                create_app(),
+                host="127.0.0.1",
+                port=port,
+                log_level="warning",
+                log_config=None,
+            )
         )
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
@@ -405,15 +435,66 @@ def main() -> int:
         LOG.info("服务就绪 http://127.0.0.1:%d，打开主窗口", port)
 
         # ---- 主线程跑窗口（pywebview 要求主线程）；js_api 暴露原生选夹 ----
-        bridge = DesktopBridge()
-        webview.create_window(
+        window = webview.create_window(
             "研究助手 · Research Assistant",
             f"http://127.0.0.1:{port}",
             width=1440,
             height=900,
             min_size=(1024, 640),
-            js_api=bridge,
+            js_api=None,
         )
+        if window is None:
+            gui_error("研究助手 · 无法创建窗口", f"窗口创建返回空对象，请查看日志了解详情：\n{log_file}")
+            return 1
+        tray = None
+        allow_close = False
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+
+            icon_image = Image.new("RGBA", (64, 64), (28, 99, 242, 255))
+            draw = ImageDraw.Draw(icon_image)
+            draw.ellipse((13, 13, 51, 51), outline="white", width=5)
+            draw.line((23, 42, 32, 22, 42, 42), fill="white", width=5)
+
+            def show_window(icon=None, item=None):
+                window.show()
+                try:
+                    window.restore()
+                except Exception:
+                    pass
+
+            def exit_app(icon=None, item=None):
+                nonlocal allow_close
+                allow_close = True
+                if icon is not None:
+                    icon.stop()
+                window.destroy()
+
+            tray = pystray.Icon(
+                "research-assistant",
+                icon_image,
+                "研究助手",
+                menu=pystray.Menu(
+                    pystray.MenuItem("显示研究助手", show_window, default=True),
+                    pystray.MenuItem("退出", exit_app),
+                ),
+            )
+            tray.run_detached()
+
+            def on_closing():
+                if allow_close:
+                    return True
+                window.hide()
+                tray.notify("研究助手仍在后台运行，任务完成或需要审批时会通知你。", "研究助手")
+                return False
+
+            window.events.closing += on_closing
+            bridge = DesktopBridge(notifier=tray.notify)
+        except Exception as e:
+            LOG.warning("托盘不可用，退化为普通窗口生命周期：%s", e)
+            bridge = DesktopBridge()
+        window.expose(bridge.ping, bridge.select_folder, bridge.notify)
         try:
             webview.start()
             LOG.info("主窗口关闭，退出")
@@ -422,6 +503,11 @@ def main() -> int:
             gui_error("研究助手 · 无法创建窗口", f"{e}\n\n请查看日志了解详情：\n{log_file}")
             return 1
         finally:
+            if tray is not None:
+                try:
+                    tray.stop()
+                except Exception:
+                    pass
             server.should_exit = True
             thread.join(timeout=5)
         return 0

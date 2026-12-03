@@ -1,6 +1,6 @@
 [project]
 name = "research-assistant"
-version = "3.7.3"
+version = "3.7.4"
 description = "Deep research and writing tool - combines AI-driven deep research with well-formatted written outputs. Supports Anthropic and OpenAI-compatible LLM APIs."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,13 +12,22 @@ dependencies = [
     "pypdf>=4.0",
     "openpyxl>=3.1",
     "pandas>=2.0",
+    "matplotlib>=3.8",
     "python-docx>=1.1.0",
     "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
 web = ["fastapi>=0.115.0", "uvicorn[standard]>=0.30.0"]
-desktop = ["pywebview>=5.0"]
+desktop = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pywebview>=5.0",
+    "pystray>=0.19.5",
+    "pillow>=10.0",
+    "playwright>=1.55.0",
+]
+browser = ["playwright>=1.55.0"]
 # PDF→图片转换（.claude/skills/scientific-slides/scripts/pdf_to_images.py）专用
 pdf-images = ["pymupdf>=1.24.0"]
 
@@ -103,11 +112,11 @@ ignore = ["E501"]
 "tests/test_eval.py" = ["E402"]
 
 [tool.mypy]
-# 计划项 3.4：渐进式 mypy。宽松起步——先让 kernel/ 与 llm/ 两个核心包
-# 通过（见下方 overrides 的 strict 约定），其余包后续按包逐步纳入。
+# 全包 mypy 检查：已注解函数与公开接口均要求 0 error，CI 门禁全量运行 `mypy research_assistant`。
 python_version = "3.10"
 ignore_missing_imports = true
 check_untyped_defs = false
+warn_unused_ignores = true
 exclude = ["build", "dist"]
 
 [[tool.mypy.overrides]]

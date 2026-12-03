@@ -1,25 +1,30 @@
 """GUI launcher for Research Assistant — config dialog + web server startup."""
 
 import json
+import multiprocessing
 import os
 import sys
 import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "ResearchAssistant"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
+#: 内置默认值：只提供**标准 OpenAI 兼容**端点，不绑定任何私有网关。
+#: 用户已保存的 config.json 优先（见 load_config 的 {**DEFAULTS, **saved} 合并），
+#: 这里的默认值只在首次运行 / 缺键时兜底。
 DEFAULTS = {
     "LLM_API_KEY": "",
-    "LLM_BASE_URL": "https://apihub.agnes-ai.com/v1",
-    "LLM_MODEL": "agnes-2.0-flash",
+    "LLM_BASE_URL": "https://api.openai.com/v1",
+    "LLM_MODEL": "gpt-4o-mini",
     "LLM_PROVIDER": "OpenAI",
     "IMAGE_API_KEY": "",
-    "IMAGE_BASE_URL": "https://apihub.agnes-ai.com/v1",
-    "IMAGE_MODEL": "agnes-image-2.0-flash",
-    "IMAGE_REVIEW_MODEL": "agnes-2.0-flash",
+    "IMAGE_BASE_URL": "https://api.openai.com/v1",
+    "IMAGE_MODEL": "gpt-image-1",
+    "IMAGE_REVIEW_MODEL": "gpt-4o-mini",
     "PARALLEL_API_KEY": "",
     "SEMANTIC_SCHOLAR_API_KEY": "",
 }
@@ -57,7 +62,7 @@ def show_config_dialog(cfg: dict) -> dict | None:
     import tkinter as tk
     from tkinter import messagebox
 
-    result = [None]
+    result: list[dict[str, str] | None] = [None]
 
     root = tk.Tk()
     root.title("研究助手 — 配置")
@@ -72,11 +77,11 @@ def show_config_dialog(cfg: dict) -> dict | None:
     # Style
     bg = "#fafafa"
     root.configure(bg=bg)
-    label_opts = {"bg": bg, "font": ("Microsoft YaHei UI", 9), "anchor": "w"}
-    entry_opts = {"font": ("Consolas", 9), "relief": "solid", "bd": 1}
-    section_opts = {"bg": bg, "font": ("Microsoft YaHei UI", 9, "bold"), "anchor": "w", "fg": "#2563eb"}
+    label_opts: dict[str, Any] = {"bg": bg, "font": ("Microsoft YaHei UI", 9), "anchor": "w"}
+    entry_opts: dict[str, Any] = {"font": ("Consolas", 9), "relief": "solid", "bd": 1}
+    section_opts: dict[str, Any] = {"bg": bg, "font": ("Microsoft YaHei UI", 9, "bold"), "anchor": "w", "fg": "#2563eb"}
 
-    entries = {}
+    entries: dict[str, tk.Entry] = {}
     row = 0
 
     frame = tk.Frame(root, bg=bg, padx=24, pady=16)
@@ -179,7 +184,11 @@ def show_config_dialog(cfg: dict) -> dict | None:
               font=("Microsoft YaHei UI", 10), bg="#2563eb", fg="white",
               relief="flat", padx=24, pady=6, cursor="hand2").pack()
 
-    root.protocol("WM_DELETE_WINDOW", lambda: (result.__setitem__(0, None), root.destroy()))
+    def on_close() -> None:
+        result[0] = None
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()
 
     return result[0]
@@ -212,6 +221,14 @@ def setup_bundled_skills(work_dir: Path):
             print(f"Warning: Could not copy skills: {e}")
 
 
+def _ensure_stdio() -> None:
+    """Ensure stdout/stderr are non-None under --noconsole Windows GUI launches."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
 def start_server(work_dir: Path):
     """Start the uvicorn server in the foreground."""
     os.chdir(str(work_dir))
@@ -223,10 +240,13 @@ def start_server(work_dir: Path):
         host=HOST,
         port=PORT,
         log_level="info",
+        log_config=None,
     )
 
 
 def main():
+    multiprocessing.freeze_support()
+    _ensure_stdio()
     cfg = load_config()
 
     need_config = not cfg.get("LLM_API_KEY")

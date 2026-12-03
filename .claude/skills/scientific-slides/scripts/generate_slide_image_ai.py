@@ -55,41 +55,13 @@ except ImportError:
 
 
 def _load_env_file():
-    """Load .env file from current directory, parent directories, or package directory."""
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return False
-    
-    # Try current working directory first
-    env_path = Path.cwd() / ".env"
-    if env_path.exists():
-        load_dotenv(dotenv_path=env_path, override=False)
-        return True
-        
-    # Try parent directories (up to 5 levels)
-    cwd = Path.cwd()
-    for _ in range(5):
-        env_path = cwd / ".env"
-        if env_path.exists():
-            load_dotenv(dotenv_path=env_path, override=False)
-            return True
-        cwd = cwd.parent
-        if cwd == cwd.parent:
-            break
-    
-    # Try the package's parent directory
-    script_dir = Path(__file__).resolve().parent
-    for _ in range(5):
-        env_path = script_dir / ".env"
-        if env_path.exists():
-            load_dotenv(dotenv_path=env_path, override=False)
-            return True
-        script_dir = script_dir.parent
-        if script_dir == script_dir.parent:
-            break
-            
-    return False
+    """Load .env file from workspace, script ancestors, or global ResearchAssistant config."""
+    shared_dir = Path(__file__).resolve().parents[2] / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    from skill_runtime import load_skill_env
+
+    return load_skill_env(__file__)
 
 
 class SlideImageGenerator:
@@ -200,9 +172,9 @@ STYLE:
 
         self.verbose = verbose
         self._last_error = None
-        self.base_url = os.environ.get("IMAGE_BASE_URL", "https://openrouter.ai/api/v1")
-        self.image_model = os.getenv("IMAGE_MODEL", "agnes-2.0-flash")
-        self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "agnes-2.0-flash")
+        self.base_url = os.environ.get("IMAGE_BASE_URL", "https://api.openai.com/v1")
+        self.image_model = os.getenv("IMAGE_MODEL", "gpt-image-1")
+        self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "gpt-4o-mini")
         
     def _log(self, message: str):
         """Log message if verbose mode is enabled."""
@@ -711,8 +683,8 @@ Examples:
 Environment:
   IMAGE_API_KEY         API key (required)
   IMAGE_BASE_URL        API base URL (optional)
-  IMAGE_MODEL           Image generation model (default: agnes-2.0-flash)
-  IMAGE_REVIEW_MODEL    Quality review model (default: agnes-2.0-flash)
+  IMAGE_MODEL           Image generation model (default: gpt-image-1)
+  IMAGE_REVIEW_MODEL    Quality review model (default: gpt-4o-mini)
         """
     )
     

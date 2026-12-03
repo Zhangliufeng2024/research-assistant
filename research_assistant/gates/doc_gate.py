@@ -9,13 +9,33 @@ from typing import Any
 from .base import Gate, GateResult
 
 _PLACEHOLDER_RE = re.compile(
-    r"\bTODO\b|PLACEHOLDER|Lorem ipsum|\[citation needed\]|\[INSERT", re.IGNORECASE
+    r"\bTODO\b|PLACEHOLDER|Lorem ipsum|\[citation needed\]|\[INSERT|"
+    r"\[Author Name\]|\[Affiliation\]|\[\?\?[^\]]+\]",
+    re.IGNORECASE,
 )
+_GENERIC_AUTHOR_LINE_RE = re.compile(
+    r"^(?:Author Name|Department of Civil Engineering)$",
+    re.MULTILINE,
+)
+_RAW_MD_BOLD_RE = re.compile(r"\*\*[^*\n]{1,80}\*\*")
+_DOUBLE_CAPTION_RE = re.compile(
+    r"(?:Figure|Fig\.)\s*\d+[\.:]?\s*(?:图|Figure|Fig\.)\s*\d+"
+    r"|(?:Table|Tab\.)\s*\d+[\.:]?\s*(?:表|Table|Tab\.)\s*\d+"
+    r"|图\s*\d+\s*图\s*\d+"
+    r"|表\s*\d+\s*表\s*\d+",
+    re.IGNORECASE,
+)
+_RAW_LATEX_RE = re.compile(
+    r"\\&|\{\\AA\}|\\[\"'`~^]\s*\{?[A-Za-z]\}?|\{\\c\s+[A-Za-z]\}|\band others\."
+)
+_BRACKET_TOKEN_RE = re.compile(r"\[([^\]\n]{1,200})\]")
+_TABLE_REF_NUM_RE = re.compile(r"(?:表|Table)\s*(\d+)")
 _FIGURE_REF_RE = re.compile(r"figures/([\w.\-]+\.(?:png|jpg|jpeg|svg))", re.IGNORECASE)
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 
-def extract_docx_text(docx_path: str | Path) -> str:
-    """Concatenated paragraph text of a .docx file."""
+def _read_docx_stats(docx_path: str | Path) -> tuple[str, int]:
+    """Return concatenated paragraph/table text and number of Word tables."""
     from docx import Document
 
     doc = Document(str(docx_path))
@@ -24,21 +44,33 @@ def extract_docx_text(docx_path: str | Path) -> str:
         for row in table.rows:
             for cell in row.cells:
                 parts.append(cell.text)
-    return "\n".join(parts)
+    return "\n".join(parts), len(doc.tables)
+
+
+def extract_docx_text(docx_path: str | Path) -> str:
+    """Concatenated paragraph text of a .docx file."""
+    text, _ = _read_docx_stats(docx_path)
+    return text
 
 
 def count_words(text: str) -> int:
-    return len(re.findall(r"\S+", text))
+    cjk_count = len(_CJK_CHAR_RE.findall(text))
+    non_cjk = _CJK_CHAR_RE.sub(" ", text)
+    return cjk_count + len(re.findall(r"\S+", non_cjk))
 
 
 class DocGate(Gate):
-    """Check a generated .docx for completeness before finalization.
+    """Check a generated .docx for completeness and publication hygiene.
 
     Blocking checks:
       - file exists and is readable
       - every expected section title appears in the document text
       - figure paths referenced in the text exist on disk
-      - no placeholder markers (TODO / Lorem ipsum / [citation needed] ...)
+      - no placeholder markers (TODO / [Author Name] / [??label] ...)
+      - no unresolved BibTeX citation keys (when ``bib_path`` is provided)
+      - no raw Markdown ``**bold**`` or double-prefixed figure/table captions
+      - no raw LaTeX bibliography artifacts (``\\&``, ``{\\AA}``, ``and others.``)
+      - no referenced table number exceeding actual Word table count
       - word count >= ratio * target_words (when target_words given)
     """
 
@@ -51,12 +83,14 @@ class DocGate(Gate):
         figures_dir: str | Path | None = None,
         target_words: int | None = None,
         min_words_ratio: float = 0.8,
+        bib_path: str | Path | None = None,
     ) -> None:
         self.docx_path = Path(docx_path)
         self.expected_sections = expected_sections or []
         self.figures_dir = Path(figures_dir) if figures_dir else None
         self.target_words = target_words
         self.min_words_ratio = min_words_ratio
+        self.bib_path = Path(bib_path) if bib_path else None
 
     async def run(self, context: dict[str, Any]) -> GateResult:
         failures: list[str] = []
@@ -66,7 +100,7 @@ class DocGate(Gate):
             return self._result(False, [f"document not found: {self.docx_path}"])
 
         try:
-            text = extract_docx_text(self.docx_path)
+            text, table_count = _read_docx_stats(self.docx_path)
         except Exception as e:
             return self._result(False, [f"cannot read document: {e}"])
 
@@ -94,8 +128,8 @@ class DocGate(Gate):
         details["figures_referenced"] = sorted(set(referenced))
         details["figures_missing"] = missing_figs
 
-        # 3. Placeholders
-        placeholders = _PLACEHOLDER_RE.findall(text)
+        # 3. Placeholders & generic author lines
+        placeholders = _PLACEHOLDER_RE.findall(text) + _GENERIC_AUTHOR_LINE_RE.findall(text)
         if placeholders:
             failures.append(
                 f"placeholder text found ({len(placeholders)}x): "
@@ -103,7 +137,59 @@ class DocGate(Gate):
             )
         details["placeholders"] = len(placeholders)
 
-        # 4. Word count
+        # 4. Unresolved BibTeX cite keys in body
+        unresolved_keys: list[str] = []
+        if self.bib_path is not None and self.bib_path.exists():
+            from ..docgen import parse_bibtex
+
+            bib_keys = {r.key.lower(): r.key for r in parse_bibtex(str(self.bib_path)) if r.key}
+            if bib_keys:
+                seen_bad: set[str] = set()
+                for m in _BRACKET_TOKEN_RE.finditer(text):
+                    tokens = [t.strip() for t in re.split(r"[,;]", m.group(1)) if t.strip()]
+                    if tokens and all(t.lower() in bib_keys for t in tokens):
+                        for t in tokens:
+                            orig = bib_keys[t.lower()]
+                            if orig not in seen_bad:
+                                seen_bad.add(orig)
+                                unresolved_keys.append(orig)
+                if unresolved_keys:
+                    sample = ", ".join(unresolved_keys[:10])
+                    failures.append(
+                        f"unresolved BibTeX citation keys ({len(unresolved_keys)}): {sample}"
+                    )
+        details["unresolved_cite_keys"] = unresolved_keys
+
+        # 5. Raw Markdown bold / double-prefixed captions / raw LaTeX artifacts
+        raw_md = _RAW_MD_BOLD_RE.findall(text)
+        if raw_md:
+            failures.append(
+                f"raw Markdown bold syntax leaked ({len(raw_md)}x): {raw_md[:3]}"
+            )
+        dbl_caps = _DOUBLE_CAPTION_RE.findall(text)
+        if dbl_caps:
+            failures.append(
+                f"duplicate figure/table caption prefix ({len(dbl_caps)}x): {dbl_caps[:3]}"
+            )
+        raw_latex = _RAW_LATEX_RE.findall(text)
+        if raw_latex:
+            failures.append(
+                f"raw LaTeX syntax leaked in document ({len(raw_latex)}x): {raw_latex[:5]}"
+            )
+
+        # 6. Table numbering exceeds actual tables
+        if table_count > 0:
+            bad_table_nums = sorted({
+                int(n) for n in _TABLE_REF_NUM_RE.findall(text)
+                if int(n) > table_count and int(n) < 100
+            })
+            if bad_table_nums:
+                failures.append(
+                    f"referenced table number(s) {bad_table_nums} exceed actual Word table count ({table_count})"
+                )
+        details["table_count"] = table_count
+
+        # 7. Word count
         words = count_words(text)
         details["word_count"] = words
         if self.target_words:

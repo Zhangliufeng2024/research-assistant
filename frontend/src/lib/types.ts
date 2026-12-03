@@ -28,6 +28,30 @@ export interface AttachmentRef {
   size?: number;
 }
 
+export interface DynamicWorkerState {
+  id: string;
+  role: string;
+  status: "pending" | "running" | "done" | "failed" | "cancelled";
+  elapsed?: number;
+  summary?: string;
+  error?: string;
+}
+
+export interface DynamicPhaseState {
+  name: string;
+  status: "running" | "done" | "failed";
+}
+
+export interface DynamicWorkflowState {
+  title: string;
+  status: "running" | "done" | "failed" | "cancelled";
+  phases: DynamicPhaseState[];
+  workers: DynamicWorkerState[];
+  logs: string[];
+  elapsed?: number;
+  error?: string;
+}
+
 export interface ToolCard {
   id: string;
   tool: string;
@@ -36,6 +60,7 @@ export interface ToolCard {
   preview: string;
   files: FileRef[];
   t: number;
+  workflow?: DynamicWorkflowState;
 }
 
 export type ChatItem =
@@ -44,6 +69,7 @@ export type ChatItem =
       text: string;
       t: number;
       steer?: boolean;
+      command?: boolean;
       attachments?: AttachmentRef[];
     }
   | {
@@ -80,6 +106,12 @@ export interface PlanProposal {
   deadline: number;
 }
 
+export interface MemoryCandidate {
+  id: string;
+  text: string;
+  tag: "fact" | "preference" | "decision" | "todo";
+}
+
 /** BudgetGuard.snapshot() 帧（含 cost_cap_enforceable 标记）。 */
 export type BudgetSnapshot = Record<string, any>;
 
@@ -94,6 +126,8 @@ export interface ChatState {
   approval: ApprovalInfo | null;
   /** Plan 确认门待决计划（/plan 回合中间态，result 帧清除） */
   plan: PlanProposal | null;
+  /** 回合结束后等待用户确认的自动记忆候选。 */
+  memoryCandidates: MemoryCandidate[];
   budget: BudgetSnapshot | null;
   phase: ChatPhase;
   error: string | null;
@@ -175,6 +209,7 @@ export interface TaskState {
   result: ServerFrame | null;
   error: string | null;
   lastStage: string;
+  dynamicWorkflow?: DynamicWorkflowState | null;
 }
 
 /* ---------- 设置 ---------- */
@@ -225,4 +260,152 @@ export interface WorkspaceInfo {
   name: string;
   output_folder: string | null;
   has_git: boolean;
+}
+
+/* ---------- Idea 一键落地执行（会话 → 任务闭环） ---------- */
+
+export type IdeaWorkflowId =
+  | "single"
+  | "research_sprint"
+  | "data_analysis"
+  | "paper"
+  | "dynamic";
+
+export interface IdeaBrief {
+  title: string;
+  goal: string;
+  workflow_id: IdeaWorkflowId;
+  reason: string;
+  attachments: AttachmentRef[];
+  used_llm?: boolean;
+}
+
+export interface DerivedTaskStep {
+  id: string;
+  title: string;
+  role: string;
+  status: string;
+  depends_on?: string[];
+  error?: string;
+}
+
+export interface DerivedTaskArtifact {
+  name: string;
+  path: string;
+  rel_path: string;
+  size: number;
+  mtime: number;
+}
+
+export interface DerivedTask {
+  id: string;
+  title: string;
+  query: string;
+  mode: string;
+  workflow_id: string;
+  status: string;
+  error?: string | null;
+  created_at: number;
+  updated_at: number;
+  finished_at?: number | null;
+  output_dir_rel?: string | null;
+  steps: DerivedTaskStep[];
+  artifacts: DerivedTaskArtifact[];
+}
+
+export interface DerivedJob {
+  id: string;
+  workflow_id: string;
+  status: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+}
+
+/* ---------- 5 阶段流水线与阶段重跑（Phase 5） ---------- */
+
+export type PipelineStageKey =
+  | "plan"
+  | "research_figures"
+  | "assemble"
+  | "gates"
+  | "finalize";
+
+export type StageStatus =
+  | "pending"
+  | "running"
+  | "done"
+  | "failed"
+  | "skipped"
+  | "partial"
+  | "cancelled";
+
+export interface StageSubTarget {
+  /** 传给后端 rerun_targets 的精确标识（如 research_引言 / figure_fig1.png） */
+  target: string;
+  kind: "section" | "figure";
+  label: string;
+  status: StageStatus;
+  elapsedSeconds?: number;
+  tokens?: number;
+}
+
+export interface StageNodeInfo {
+  key: PipelineStageKey;
+  label: string;
+  description: string;
+  status: StageStatus;
+  elapsedSeconds?: number;
+  tokens?: number;
+  error?: string;
+  subTargets?: StageSubTarget[];
+}
+
+export interface StageRerunRequest {
+  start_from_stage: PipelineStageKey | string;
+  rerun_targets?: string[] | null;
+  instructions?: string | null;
+  stage_instructions?: Record<string, string> | string | null;
+}
+
+export interface StageRerunResponse {
+  ok: boolean;
+  task_id: string;
+  task?: Record<string, unknown>;
+  rerun_from?: string;
+  start_from_stage: string;
+  rerun_targets: string[];
+}
+
+export interface RunEventRecord {
+  ts?: number;
+  kind: string;
+  data?: Record<string, unknown>;
+}
+
+export interface PaperDetailFiles {
+  pdf_final?: string | null;
+  docx_final?: string | null;
+  tex_final?: string | null;
+  pdf_drafts?: string[];
+  docx_drafts?: string[];
+  tex_drafts?: string[];
+  figures?: string[];
+  bibliography?: string | null;
+  data?: string[];
+  sources?: string[];
+}
+
+export interface PaperDetail {
+  name: string;
+  topic: string;
+  date: string;
+  status: string;
+  title: string | null;
+  word_count: number | null;
+  figures_count: number;
+  citations_count: number;
+  files: PaperDetailFiles;
+  summary_content: string;
+  progress_content: string;
 }

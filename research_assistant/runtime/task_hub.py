@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..pipeline.artifacts import normalize_pipeline_stage
 from ..workflows.registry import get_workflow_registry
 from .platform_store import PlatformStore
 
@@ -17,6 +18,25 @@ PAPER_WORKFLOW = [
     step.to_task_step()
     for step in get_workflow_registry().get_workflow("paper").steps
 ]
+
+_PIPELINE_STEP_ORDER: tuple[str, ...] = (
+    "plan", "research", "figures", "assemble", "gates", "finalize",
+)
+_DOWNSTREAM_STEPS: dict[str, tuple[str, ...]] = {
+    "plan": ("research", "figures", "assemble", "gates", "finalize"),
+    "research": ("assemble", "gates", "finalize"),
+    "figures": ("assemble", "gates", "finalize"),
+    "assemble": ("gates", "finalize"),
+    "gates": ("finalize",),
+    "finalize": (),
+}
+_STAGE_TO_RESET_STEPS: dict[str, tuple[str, ...]] = {
+    "plan": ("plan", "research", "figures", "assemble", "gates", "finalize"),
+    "research_figures": ("research", "figures", "assemble", "gates", "finalize"),
+    "assemble": ("assemble", "gates", "finalize"),
+    "gates": ("gates", "finalize"),
+    "finalize": ("finalize",),
+}
 
 
 def _step_for_frame(frame: dict[str, Any]) -> str | None:
@@ -37,23 +57,67 @@ def _step_for_frame(frame: dict[str, Any]) -> str | None:
 
 
 def _advance_steps(store: PlatformStore, conn: Any, task_id: str, current: str) -> None:
-    """Close nodes whose phase is complete when the next phase starts.
+    """Close completed upstream nodes and reopen stale downstream nodes when *current* starts.
 
     连接级操作（P2-2）：conn 由 _persist_frame 的单事务上下文提供，
     避免每个 step 更新各自建连。
     """
-    order = ["plan", "research", "figures", "assemble", "gates", "finalize"]
-    if current not in order:
+    if current not in _PIPELINE_STEP_ORDER:
         return
-    current_index = order.index(current)
+    current_index = _PIPELINE_STEP_ORDER.index(current)
     steps = {s["id"]: s for s in store._list_steps_conn(conn, task_id)}
     # Research and figures are parallel branches and both close at assemble.
-    close_before = {"assemble": {"research", "figures"}, "gates": {"assemble"}, "finalize": {"gates"}}.get(current)
+    close_before = {
+        "assemble": {"research", "figures"},
+        "gates": {"assemble"},
+        "finalize": {"gates"},
+    }.get(current)
     if close_before is None:
-        close_before = set(order[:current_index])
+        close_before = set(_PIPELINE_STEP_ORDER[:current_index])
     for step_id in close_before:
         if steps.get(step_id, {}).get("status") in {"pending", "running"}:
             store._update_step_conn(conn, task_id, step_id, status="done")
+    # Allow reopening done/failed/cancelled steps when rerunning from an intermediate stage.
+    if steps.get(current, {}).get("status") in {"done", "failed", "cancelled"}:
+        store._update_step_conn(conn, task_id, current, status="pending", error="")
+    for step_id in _DOWNSTREAM_STEPS[current]:
+        if steps.get(step_id, {}).get("status") in {"done", "failed", "cancelled", "running"}:
+            store._update_step_conn(conn, task_id, step_id, status="pending", error="")
+
+
+def reset_steps_from(
+    store: PlatformStore,
+    task_id: str,
+    start_from_stage: str,
+) -> list[str]:
+    """Reset *task_id* workflow steps from *start_from_stage* onward back to ``pending``."""
+    raw = str(start_from_stage or "").strip()
+    with store.transaction() as conn:
+        steps = {s["id"]: s for s in store._list_steps_conn(conn, task_id)}
+        try:
+            canonical = normalize_pipeline_stage(raw)
+            target_ids = list(_STAGE_TO_RESET_STEPS[canonical])
+        except ValueError:
+            if raw not in steps:
+                raise
+            descendants = {raw}
+            changed = True
+            while changed:
+                changed = False
+                for step_id, step in steps.items():
+                    if step_id not in descendants and any(
+                        parent in descendants for parent in (step.get("depends_on") or [])
+                    ):
+                        descendants.add(step_id)
+                        changed = True
+            target_ids = [step_id for step_id in steps if step_id in descendants]
+
+        reset_ids: list[str] = []
+        for step_id in target_ids:
+            if step_id in steps:
+                store._update_step_conn(conn, task_id, step_id, status="pending", error="")
+                reset_ids.append(step_id)
+        return reset_ids
 
 
 @dataclass
@@ -61,16 +125,19 @@ class TaskHandle:
     task_id: str
     query: str
     project_id: str
-    #: 工程债（帧级建连合并）：start() 创建线程/回合时即缓存到句柄，
-    #: _drive 逐帧持久化不再 get_task 读 metadata（一帧少一次建连）。
     thread_id: str | None = None
     turn_id: str | None = None
+    #: 该任务写入的产物目录（绝对路径）。阶段重跑用它做「同一目录禁止并发
+    #: 双跑」的互斥判定（BUG-WEB-7）——没有这个字段时 getattr 恒为 None，
+    #: 互斥检查会静默失效。
+    output_dir: str | None = None
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     approvals: asyncio.Queue = field(default_factory=asyncio.Queue)
     steers: asyncio.Queue = field(default_factory=asyncio.Queue)
     subscribers: set[asyncio.Queue] = field(default_factory=set)
     status: str = "queued"
     approval_request_id: str = ""
+    pending_approvals: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
     task: asyncio.Task | None = None
 
 
@@ -94,7 +161,10 @@ class BackgroundTaskHub:
         source_session_id: str | None = None,
     ) -> TaskHandle:
         task_id = uuid.uuid4().hex[:12]
-        handle = TaskHandle(task_id=task_id, query=query, project_id=project_id)
+        handle = TaskHandle(
+            task_id=task_id, query=query, project_id=project_id,
+            output_dir=str(output_dir) if output_dir else None,
+        )
         self.handles[task_id] = handle
         task_metadata = dict(metadata or {})
         self.store.create_task(
@@ -102,32 +172,6 @@ class BackgroundTaskHub:
             output_dir=output_dir, metadata=task_metadata,
             source_session_id=source_session_id,
         )
-        # Every durable task is also a reproducibility run.  Keeping the run id
-        # in task metadata makes task → artifact → evidence navigation possible
-        # without changing the existing task API shape.
-        research_run = self.store.create_research_run(
-            project_id=project_id, task_id=task_id,
-            workflow_id=str(task_metadata.get("workflow_id") or mode),
-            inputs={"query": query, "mode": mode},
-        )
-        self.store.add_provenance_edge(
-            project_id=project_id, from_type="task", from_id=task_id,
-            to_type="research_run", to_id=research_run["id"], relation="executed_as",
-        )
-        # Compatibility bridge: every durable task is represented in the
-        # unified Thread/Turn/Item model as well.  Legacy task APIs remain the
-        # execution source of truth during the migration period.
-        thread = self.store.create_thread(
-            project_id=project_id, title=query[:120], kind="task",
-            source_task_id=task_id, metadata={"workflow_id": task_metadata.get("workflow_id"), "legacy_task_id": task_id},
-        )
-        turn = self.store.create_turn(thread_id=thread["id"], project_id=project_id, user_input=query, metadata={"task_id": task_id})
-        handle.thread_id = thread["id"]
-        handle.turn_id = turn["id"]
-        task_metadata["thread_id"] = thread["id"]
-        task_metadata["turn_id"] = turn["id"]
-        task_metadata["research_run_id"] = research_run["id"]
-        self.store.update_task(task_id, metadata=task_metadata)
         self.store.create_steps(task_id, steps or [])
         handle.task = asyncio.create_task(self._drive(handle, runner_factory))
         return handle
@@ -135,15 +179,18 @@ class BackgroundTaskHub:
     async def _drive(self, handle: TaskHandle, runner_factory: RunnerFactory) -> None:
         handle.status = "running"
         self.store.update_task(handle.task_id, status="running")
-        latest_usage: dict[str, Any] = {}
         try:
             async for frame in runner_factory(handle):
-                if frame.get("type") == "usage" and isinstance(frame.get("budget"), dict):
-                    latest_usage = dict(frame["budget"])
                 if frame.get("type") == "result" and frame.get("status") == "failed":
                     handle.status = "failed"
-                # 工程债：帧级副作用（step 状态/agent_run/thread item/event）
-                # 合并为一次建连一个事务；旧实现一帧最多 4 次建连。
+                    err_msg = str(
+                        frame.get("error")
+                        or "; ".join(str(x) for x in (frame.get("errors") or []))
+                        or ""
+                    ).strip()
+                    if err_msg:
+                        await asyncio.to_thread(self.store.update_task, handle.task_id, error=err_msg)
+                # 帧级副作用（step 状态/agent_run/event）合并为一次建连一个事务。
                 seq = await asyncio.to_thread(self._persist_frame_full, handle, frame)
                 message = {**frame, "seq": seq}
                 for queue in tuple(handle.subscribers):
@@ -167,20 +214,13 @@ class BackgroundTaskHub:
         finally:
             self.store.update_task(handle.task_id, status=handle.status)
             task_record = self.store.get_task(handle.task_id) or {}
-            run_id = (task_record.get("metadata") or {}).get("research_run_id")
-            if run_id:
-                self.store.finish_research_run(
-                    str(run_id), status=handle.status,
-                    outputs={"output_dir": task_record.get("output_dir"), "usage": latest_usage},
-                )
             output_dir = task_record.get("output_dir")
             if output_dir and handle.status in {"complete", "failed"}:
                 # Turn the filesystem result into reviewable, hash-addressed
                 # artifact rows without moving or copying user files.
                 self.store.index_task_artifacts(
                     project_id=handle.project_id, output_dir=str(output_dir),
-                    task_id=handle.task_id, run_id=str(run_id) if run_id else None,
-                    thread_id=str((task_record.get("metadata") or {}).get("thread_id") or "") or None,
+                    task_id=handle.task_id,
                 )
             self.store.create_notification(
                 project_id=handle.project_id,
@@ -189,8 +229,6 @@ class BackgroundTaskHub:
                 message=f"{handle.query[:160]} · 状态：{handle.status}",
                 object_type="task", object_id=handle.task_id,
             )
-            if (task_record.get("metadata") or {}).get("turn_id"):
-                self.store.finish_turn(str(task_record["metadata"]["turn_id"]), status="complete" if handle.status == "complete" else handle.status, error=str(task_record.get("error") or ""))
             if handle.status == "complete":
                 for step in self.store.list_steps(handle.task_id):
                     if step["status"] in {"pending", "running"}:
@@ -256,12 +294,11 @@ class BackgroundTaskHub:
             return self.store._append_event_conn(conn, task_id, frame)
 
     def _persist_frame_full(self, handle: TaskHandle, frame: dict[str, Any]) -> int:
-        """一帧一次建连/一个事务：step 状态 + agent_run + thread item + event。
+        """一帧一次建连/一个事务：step 状态 + agent_run + event。
 
         ``_persist_frame`` 只处理 step + event（供 publish/测试），本方法是
-        _drive 热路径的完整版——把原逐帧分散的 get_task/update_agent_run/
-        append_agent_item/append_event 合并进同一事务。行为与原实现逐分支
-        等价（见 _drive 的旧代码），异常时整体回滚。
+        _drive 热路径的完整版——把 step 更新、agent_run 更新与 append_event
+        合并进同一事务，异常时整体回滚。
         """
         task_id = handle.task_id
         step_id = _step_for_frame(frame)
@@ -296,20 +333,12 @@ class BackgroundTaskHub:
                     status=str(frame.get("status") or "pending"),
                     role=str(frame.get("role") or "") or None,
                 )
-            if ftype != "usage" and handle.thread_id:
-                self.store._append_agent_item_conn(
-                    conn, thread_id=handle.thread_id, project_id=handle.project_id,
-                    turn_id=handle.turn_id, item_type=str(ftype or "event"),
-                    title=str(frame.get("stage") or ftype or ""),
-                    content=frame,
-                    status="error" if ftype == "error" else "complete",
-                )
             return self.store._append_event_conn(conn, task_id, frame)
 
     def subscribe(self, task_id: str, after: int = 0) -> asyncio.Queue | None:
         if self.store.get_task(task_id) is None:
             return None
-        queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
+        queue: asyncio.Queue = asyncio.Queue(maxsize=4096)
         handle = self.handles.get(task_id)
         if handle is not None:
             handle.subscribers.add(queue)
@@ -324,14 +353,33 @@ class BackgroundTaskHub:
         if handle is not None:
             handle.subscribers.discard(queue)
 
-    def stop(self, task_id: str) -> bool:
+    async def _escalate_stop(self, handle: TaskHandle, delay: float) -> None:
+        await asyncio.sleep(max(0.05, delay))
+        if (
+            handle.status == "stopping"
+            and handle.task is not None
+            and not handle.task.done()
+        ):
+            handle.task.cancel()
+
+    def stop(self, task_id: str, *, grace_seconds: float = 3.0) -> bool:
         handle = self.handles.get(task_id)
         if handle is None or handle.status not in {"queued", "running"}:
             return False
         handle.status = "stopping"
         handle.cancel_event.set()
+        for fut in list(handle.pending_approvals.values()):
+            if not fut.done():
+                fut.set_result(False)
+        handle.pending_approvals.clear()
         handle.approvals.put_nowait(None)
         self.store.update_task(task_id, status="stopping")
+        try:
+            asyncio.get_running_loop().create_task(
+                self._escalate_stop(handle, grace_seconds)
+            )
+        except RuntimeError:
+            pass
         return True
 
     def steer(self, task_id: str, message: str) -> bool:
@@ -345,6 +393,22 @@ class BackgroundTaskHub:
         handle = self.handles.get(task_id)
         if handle is None or handle.status not in {"queued", "running"}:
             return False
+        if request_id and request_id in handle.pending_approvals:
+            fut = handle.pending_approvals.pop(request_id)
+            if not fut.done():
+                fut.set_result(bool(approved))
+            self.store.resolve_agent_approval(request_id, handle.project_id, approved=approved, note=note)
+            if handle.approval_request_id == request_id:
+                handle.approval_request_id = ""
+            return True
+        if not request_id and len(handle.pending_approvals) == 1:
+            only_id, fut = handle.pending_approvals.popitem()
+            if not fut.done():
+                fut.set_result(bool(approved))
+            self.store.resolve_agent_approval(only_id, handle.project_id, approved=approved, note=note)
+            if handle.approval_request_id == only_id:
+                handle.approval_request_id = ""
+            return True
         if request_id and request_id != handle.approval_request_id:
             return False
         if request_id:

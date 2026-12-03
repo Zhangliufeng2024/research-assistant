@@ -9,13 +9,24 @@
 import { create } from "zustand";
 import { api } from "@/lib/api";
 import { emptyTask, reduceTask } from "@/lib/protocolTask";
-import type { ConnStatus, ServerFrame, TaskState } from "@/lib/types";
+import type {
+  BudgetSnapshot,
+  ConnStatus,
+  PipelineStageKey,
+  ServerFrame,
+  StageRerunResponse,
+  TaskState,
+} from "@/lib/types";
 import { wsClose, wsConnect, wsSend } from "@/lib/ws";
+import { systemNotify } from "@/lib/desktopNotifications";
 
 export interface StartOptions {
   query: string;
+  title?: string | null;
   multiAgent?: boolean;
   workflowId?: string;
+  sourceSessionId?: string | null;
+  dataFiles?: string[];
   maxCostUsd?: number | null;
   maxWallSeconds?: number | null;
 }
@@ -31,12 +42,23 @@ export interface PaperSummary {
   citations_count: number;
 }
 
+export interface RerunFromStageOptions {
+  taskId?: string | null;
+  resumeRun?: string | null;
+  query?: string | null;
+  startFromStage: PipelineStageKey | string;
+  rerunTargets?: string[] | null;
+  instructions?: string | null;
+}
+
 export interface RunSummary {
   name: string;
   query: string;
   mode: string | null;
   status: string;
   stage: string | null;
+  stages?: Record<string, string>;
+  budget?: BudgetSnapshot | null;
   created_at: number | string;
   updated_at: number | string;
   paper: PaperSummary | null;
@@ -46,9 +68,13 @@ export interface DurableTask {
   id: string;
   query: string;
   mode: string;
+  /** 工作流 id（paper / research_sprint / data_analysis / single / dynamic）。
+   *  后端 /api/tasks 直接返回 tasks 表整行，该字段一直存在，此前后端有、前端类型漏声明。 */
+  workflow_id?: string;
   status: string;
   created_at: number | string;
   updated_at: number | string;
+  output_dir?: string | null;
   /** R17：来源会话 id（对话→任务互链锚点；旧任务为 null/undefined）。 */
   source_session_id?: string | null;
 }
@@ -69,6 +95,41 @@ const ACTIVE_SEQ_KEY = "ra.activeTaskSeq";
  * 「零值覆盖」分支，会把刚存好的续跑水位抹成 0，刷新后从头发全量回放。
  * 只有真正的新启动/续跑才允许把持久化 seq 清零。 */
 let lastAction: "start" | "resume" | "observe" | null = null;
+const MAX_RECONNECT_ATTEMPTS = 6;
+let wantConnected = false;
+let reconnectAttempts = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelReconnect(): void {
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  wantConnected = false;
+}
+
+function giveUpReconnect(): void {
+  useTaskStore.setState({ conn: "closed" });
+}
+
+function scheduleReconnect(): void {
+  if (!wantConnected || reconnectTimer !== null) return;
+  const current = useTaskStore.getState();
+  if (!current.task.taskId || current.task.phase !== "running") return;
+  if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+    giveUpReconnect();
+    return;
+  }
+  const delay = Math.min(800 * 2 ** reconnectAttempts, 8_000);
+  reconnectAttempts += 1;
+  useTaskStore.setState({ conn: "reconnecting" });
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    const state = useTaskStore.getState();
+    if (!wantConnected || !state.task.taskId) return;
+    lastAction = "observe";
+    connectSocket({ observeTaskId: state.task.taskId, observeAfter: state.lastSeq })
+      .catch(() => scheduleReconnect());
+  }, delay);
+}
 
 function loadActive(): { taskId: string | null; lastSeq: number } {
   try {
@@ -95,8 +156,9 @@ function saveActive(taskId: string | null, lastSeq: number): void {
   }
 }
 
-function connectSocket(): Promise<void> {
+function connectSocket(opts: { observeTaskId?: string; observeAfter?: number } = {}): Promise<void> {
   return new Promise((resolve, reject) => {
+    let opened = false;
     wsConnect({
       channel: "task",
       onMessage: (msg: ServerFrame) => {
@@ -112,12 +174,43 @@ function connectSocket(): Promise<void> {
         if (!seq && typeof msg.task_id === "string" && lastAction !== "observe") {
           saveActive(msg.task_id, 0);
         }
+        if (msg.type === "done") {
+          const status = String(msg.status || "complete");
+          void systemNotify(
+            status === "complete" ? "研究任务已完成" : "研究任务需要关注",
+            useTaskStore.getState().task.query || `任务 ${String(msg.task_id || "").slice(0, 8)}`,
+            status,
+          );
+          wantConnected = false;
+          saveActive(null, 0);
+        }
         useTaskStore.setState((s) => ({ task: reduceTask(s.task, msg) }));
       },
       onStatus: (st: ConnStatus) => {
-        useTaskStore.setState({ conn: st });
-        if (st === "open") resolve();
-        else if (st === "error") reject(new Error("task-ws-error"));
+        if (st === "closed" && reconnectTimer !== null) {
+          useTaskStore.setState({ conn: "reconnecting" });
+        } else {
+          useTaskStore.setState({ conn: st });
+        }
+        if (st === "open") {
+          opened = true;
+          wantConnected = true;
+          reconnectAttempts = 0;
+          if (opts.observeTaskId) {
+            wsSend({
+              action: "observe",
+              task_id: opts.observeTaskId,
+              after: opts.observeAfter || 0,
+            }, "task");
+          }
+          resolve();
+        } else if (st === "error") {
+          if (opened) scheduleReconnect();
+          reject(new Error("task-ws-error"));
+        } else if (st === "closed") {
+          if (opened) scheduleReconnect();
+          else reject(new Error("task-ws-closed"));
+        }
       },
     });
   });
@@ -128,6 +221,7 @@ async function launch(
   action: "start" | "resume_task" = "start",
 ): Promise<"ok" | "offline"> {
   try {
+    cancelReconnect();
     await connectSocket();
   } catch {
     useTaskStore.setState({ conn: "error" });
@@ -152,6 +246,8 @@ interface TaskStore {
 
   start(opts: StartOptions): Promise<"ok" | "empty" | "offline">;
   resume(name: string): Promise<"ok" | "offline">;
+  /** 从指定流水线阶段重跑（支持 durable task REST /api/tasks/:id/rerun 与 WS resume_run）。 */
+  rerunFromStage(opts: RerunFromStageOptions): Promise<"ok" | "offline">;
   /** 观察一个后台任务（重连/回放事件）。 */
   observe(taskId: string, after?: number): Promise<"ok" | "offline">;
   /** 从持久化任务记录重新发起一次生成（用于进程重启后的恢复）。 */
@@ -164,6 +260,7 @@ interface TaskStore {
   refreshDurableTasks(): Promise<void>;
   refreshWorkflows(): Promise<void>;
   reset(): void;
+  reconnectNow(): void;
 }
 
 export const useTaskStore = create<TaskStore>()((set, get) => ({
@@ -180,13 +277,18 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   start: async (opts) => {
     const q = opts.query.trim();
     if (!q) return "empty";
+    saveActive(null, 0);
     set({
-      task: { ...emptyTask(), query: q, mode: opts.multiAgent === false ? "single" : "pipeline" },
+      lastSeq: 0,
+      task: { ...emptyTask(), query: opts.title?.trim() || q, mode: opts.multiAgent === false ? "single" : "pipeline" },
     });
     const r = await launch({
       query: q,
+      ...(opts.title?.trim() ? { title: opts.title.trim() } : {}),
       multi_agent: opts.multiAgent !== false,
       workflow_id: opts.workflowId || (opts.multiAgent === false ? "single" : "paper"),
+      ...(opts.sourceSessionId ? { source_session_id: opts.sourceSessionId } : {}),
+      ...(opts.dataFiles?.length ? { data_files: opts.dataFiles } : {}),
       max_cost_usd: opts.maxCostUsd || null,
       max_wall_seconds: opts.maxWallSeconds || null,
     });
@@ -195,17 +297,78 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   },
 
   resume: async (name) => {
-    set({ task: { ...emptyTask(), mode: `resume:${name}`, resumeRun: name } });
+    saveActive(null, 0);
+    set({ lastSeq: 0, task: { ...emptyTask(), mode: `resume:${name}`, resumeRun: name } });
     return launch({ resume_run: name });
   },
 
+  rerunFromStage: async (opts) => {
+    const targets = opts.rerunTargets?.map((s) => s.trim()).filter(Boolean) ?? [];
+    const inst = opts.instructions?.trim() || "";
+    const payload: Record<string, unknown> = {
+      start_from_stage: opts.startFromStage,
+      ...(targets.length > 0 ? { rerun_targets: targets } : {}),
+      ...(inst ? { instructions: inst } : {}),
+    };
+
+    if (opts.taskId) {
+      const res = await api.post<StageRerunResponse>(
+        `/api/tasks/${encodeURIComponent(opts.taskId)}/rerun`,
+        payload,
+      );
+      if (opts.query?.trim()) {
+        set((s) => ({
+          task: {
+            ...s.task,
+            query: opts.query!.trim(),
+            resumeRun: opts.resumeRun ?? s.task.resumeRun,
+          },
+        }));
+      }
+      const observed = await get().observe(res.task_id, 0);
+      if (opts.query?.trim() || opts.resumeRun) {
+        set((s) => ({
+          task: {
+            ...s.task,
+            query: s.task.query || opts.query?.trim() || "",
+            resumeRun: opts.resumeRun ?? s.task.resumeRun,
+          },
+        }));
+      }
+      void get().refreshDurableTasks();
+      void get().refreshRuns().catch(() => {});
+      return observed;
+    }
+
+    if (opts.resumeRun) {
+      saveActive(null, 0);
+      set({
+        lastSeq: 0,
+        task: {
+          ...emptyTask(),
+          query: opts.query?.trim() || "",
+          mode: `resume:${opts.resumeRun}`,
+          resumeRun: opts.resumeRun,
+        },
+      });
+      return launch({
+        resume_run: opts.resumeRun,
+        ...payload,
+      });
+    }
+
+    return "offline";
+  },
+
   observe: async (taskId, after) => {
-    const startSeq = after ?? loadActive().lastSeq ?? 0;
+    const saved = loadActive();
+    const startSeq = after ?? (saved.taskId === taskId ? saved.lastSeq : 0);
     set({ task: { ...emptyTask(), taskId }, lastSeq: startSeq });
     saveActive(taskId, startSeq);
     // R13-E②：观察路径——onMessage 的零值覆盖分支必须跳过
     lastAction = "observe";
     try {
+      cancelReconnect();
       await connectSocket();
     } catch {
       useTaskStore.setState({ conn: "error" });
@@ -219,7 +382,9 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   restart: async (task) => {
     const q = task.query.trim();
     if (!q) return "offline";
+    saveActive(null, 0);
     set({
+      lastSeq: 0,
       task: {
         ...emptyTask(),
         query: q,
@@ -291,7 +456,20 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   },
 
   reset: () => {
+    cancelReconnect();
     wsClose("task");
+    saveActive(null, 0);
     set({ conn: "idle", task: emptyTask(), lastSeq: 0 });
+  },
+
+  reconnectNow: () => {
+    const { task, lastSeq } = get();
+    if (!task.taskId) return;
+    cancelReconnect();
+    reconnectAttempts = 0;
+    lastAction = "observe";
+    set({ conn: "connecting" });
+    connectSocket({ observeTaskId: task.taskId, observeAfter: lastSeq })
+      .catch(() => giveUpReconnect());
   },
 }));

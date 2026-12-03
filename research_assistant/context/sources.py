@@ -3,13 +3,18 @@
 Files (PDF/DOCX/MD/TXT/BibTeX) are parsed into page/paragraph chunks and made
 searchable.  Every chunk carries a stable anchor (file, page, index, hash) so
 agents and the UI can cite exactly where evidence came from.
+
+向量检索：配置 ``RA_EMBEDDING_MODEL`` 时使用 OpenAI-compatible 真实向量，
+未配置或服务不可用时回退到本地确定性哈希向量（128 维），旧库数据仍可检索。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
+import re
 import sqlite3
 import threading
 import time
@@ -18,6 +23,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from ..kernel.embeddings import EmbeddingProvider, embedding_provider_from_env
+
+logger = logging.getLogger(__name__)
 
 
 def _sha(text: str) -> str:
@@ -28,10 +37,19 @@ EMBEDDING_DIMENSIONS = 128
 MAX_VECTOR_CANDIDATES = 8_000
 
 
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
 def _embedding(text: str) -> list[float]:
     """Build a deterministic local lexical embedding without extra packages."""
     vector = [0.0] * EMBEDDING_DIMENSIONS
-    for term in (part.lower() for part in text.split() if part.strip()):
+    tokens = [part.lower() for part in text.split() if part.strip()]
+    for run in _CJK_RE.findall(text):
+        if len(run) == 1:
+            tokens.append(run)
+        else:
+            tokens.extend(run[i : i + 2] for i in range(len(run) - 1))
+    for term in tokens:
         digest = hashlib.sha256(term.encode("utf-8")).digest()
         index = int.from_bytes(digest[:4], "big") % EMBEDDING_DIMENSIONS
         vector[index] += 1.0 if digest[4] & 1 else -1.0
@@ -41,6 +59,127 @@ def _embedding(text: str) -> list[float]:
 
 def _cosine(left: list[float], right: list[float]) -> float:
     return sum(a * b for a, b in zip(left, right, strict=False))
+
+
+#: 模块级惰性 provider 单例；缓存 ``None`` 表示「未配置」同样只探测一次。
+_EMBEDDER_LOCK = threading.Lock()
+_EMBEDDER_CACHE: list[EmbeddingProvider | None] = []
+
+
+def _get_embedder() -> EmbeddingProvider | None:
+    """Return the configured real-vector provider, or ``None`` for offline mode.
+
+    ``embedding_provider_from_env()`` 只在首次调用时执行；初始化异常（缺依赖、
+    配置写错等）按「无 provider」缓存，检索继续走本地哈希向量。
+    """
+    if _EMBEDDER_CACHE:
+        return _EMBEDDER_CACHE[0]
+    with _EMBEDDER_LOCK:
+        if not _EMBEDDER_CACHE:
+            try:
+                _EMBEDDER_CACHE.append(embedding_provider_from_env())
+            except Exception as exc:  # pragma: no cover - 防御性兜底
+                logger.warning("向量 provider 初始化失败，回退本地哈希向量: %s", exc)
+                _EMBEDDER_CACHE.append(None)
+    return _EMBEDDER_CACHE[0]
+
+
+def _reset_embedder_cache() -> None:
+    """Clear the cached provider (tests / 运行期切换 embedding 配置时使用)."""
+    with _EMBEDDER_LOCK:
+        _EMBEDDER_CACHE.clear()
+
+
+def _embed_texts(texts: list[str]) -> list[list[float]]:
+    """批量生成 chunk 向量；provider 不可用或调用失败时整体回退哈希向量。"""
+    items = list(texts)
+    if not items:
+        return []
+    embedder = _get_embedder()
+    if embedder is not None:
+        try:
+            vectors = embedder.embed_many(items)
+            if len(vectors) == len(items) and all(vector for vector in vectors):
+                return [[float(value) for value in vector] for vector in vectors]
+            logger.warning("向量服务返回结果数量不匹配，回退本地哈希向量")
+        except Exception as exc:
+            logger.warning("批量向量生成失败，回退本地哈希向量: %s", exc)
+    return [_embedding(text) for text in items]
+
+
+def _query_vectors(query: str) -> list[list[float]]:
+    """查询向量候选：优先真实向量，同时保留哈希向量兜底补召回。
+
+    旧库里 128 维哈希向量与真实向量维度通常不同，余弦计算前必须校验
+    维度一致，否则会被静默错配。这里返回多个候选，由检索侧按维度匹配。
+    """
+    vectors: list[list[float]] = []
+    embedder = _get_embedder()
+    if embedder is not None:
+        try:
+            vector = embedder.embed(query)
+        except Exception as exc:
+            logger.warning("查询向量生成失败，回退本地哈希向量: %s", exc)
+        else:
+            if vector:
+                vectors.append([float(value) for value in vector])
+    hashed = _embedding(query)
+    if not any(len(vector) == len(hashed) for vector in vectors):
+        vectors.append(hashed)
+    return vectors
+
+
+def _best_semantic_score(vectors: list[list[float]], stored: list[float]) -> float | None:
+    """Pick the best normalized cosine among dimension-compatible query vectors.
+
+    真实 provider 不保证返回单位向量，这里统一归一化，避免向量模长把混合
+    排序的分值抬到失真。
+    """
+    stored_norm = math.sqrt(sum(float(value) ** 2 for value in stored))
+    if not stored_norm:
+        return None
+    scores: list[float] = []
+    for vector in vectors:
+        if len(vector) != len(stored):
+            continue  # 维度不一致 → 跳过该候选，避免余弦错配
+        norm = math.sqrt(sum(value * value for value in vector))
+        if not norm:
+            continue
+        scores.append(_cosine(vector, stored) / (norm * stored_norm))
+    return max(scores) if scores else None
+
+
+def query_terms(text: str, *, max_terms: int = 24) -> list[str]:
+    """切分检索查询：英文按词，中文按 2-gram（单字保留）。
+
+    FTS5 默认分词器不切分中文，``query.split()`` 对整句中文只产出一个
+    token，MATCH 几乎必然零命中；这里把中文串拆成 bigram 提升召回率。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    terms: list[str] = []
+    for word in raw.split():
+        if _CJK_RE.search(word):
+            for run in _CJK_RE.findall(word):
+                if len(run) == 1:
+                    terms.append(run)
+                else:
+                    terms.extend(run[i : i + 2] for i in range(len(run) - 1))
+        else:
+            # 标点/引号切词：'alpha:"beta"' 应产出 alpha、beta 两个词，
+            # 而不是拼成一个必然零命中的 'alphabeta'。
+            for cleaned in re.findall(r"[\w\-.]+", word):
+                if cleaned:
+                    terms.append(cleaned)
+    seen: set[str] = set()
+    unique: list[str] = []
+    for term in terms:
+        key = term.lower()
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(term)
+    return unique[:max_terms]
 
 
 def _chunk_units(units: list[tuple[int | None, str]]) -> list[tuple[int | None, str]]:
@@ -148,25 +287,42 @@ class SourceStore:
             kind = "text"
         chunks = _chunk_units(units)
         source_id = uuid.uuid4().hex
+        source_name = name or path.name
         now = time.time()
+        embeddings = _embed_texts([text for _page, text in chunks])
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN")
+            existing_ids = [
+                str(row[0])
+                for row in conn.execute("SELECT id FROM sources WHERE name = ?", (source_name,)).fetchall()
+            ]
+            for old_id in existing_ids:
+                conn.execute("DELETE FROM source_fts WHERE source_id = ?", (old_id,))
+                conn.execute("DELETE FROM source_chunks WHERE source_id = ?", (old_id,))
+                conn.execute("DELETE FROM sources WHERE id = ?", (old_id,))
             conn.execute(
                 "INSERT INTO sources(id, name, kind, created_at, chunk_count) "
                 "VALUES(?,?,?,?,?)",
-                (source_id, name or path.name, kind, now, len(chunks)),
+                (source_id, source_name, kind, now, len(chunks)),
             )
             for idx, (page, text) in enumerate(chunks):
                 conn.execute(
                     "INSERT INTO source_chunks(source_id, idx, page, text, hash, embedding_json) "
                     "VALUES(?,?,?,?,?,?)",
-                    (source_id, idx, page, text, _sha(text), json.dumps(_embedding(text))),
+                    (
+                        source_id,
+                        idx,
+                        page,
+                        text,
+                        _sha(text),
+                        json.dumps(embeddings[idx] if idx < len(embeddings) else _embedding(text)),
+                    ),
                 )
                 conn.execute(
                     "INSERT INTO source_fts(text, source_id, idx, page) VALUES(?,?,?,?)",
                     (text, source_id, idx, page),
                 )
-        return {"id": source_id, "name": name or path.name, "kind": kind, "chunks": len(chunks)}
+        return {"id": source_id, "name": source_name, "kind": kind, "chunks": len(chunks)}
 
     @staticmethod
     def _extract_pdf(path: Path) -> list[tuple[int | None, str]]:
@@ -185,8 +341,13 @@ class SourceStore:
         import docx
 
         document = docx.Document(str(path))
-        paragraphs = [p.text.strip() for p in document.paragraphs if p.text.strip()]
-        return [(None, "\n".join(paragraphs))] if paragraphs else []
+        blocks = [p.text.strip() for p in document.paragraphs if p.text.strip()]
+        for table in document.tables:
+            for row in table.rows:
+                cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if cells:
+                    blocks.append(" | ".join(cells))
+        return [(None, "\n".join(blocks))] if blocks else []
 
     # ------------------------------------------------------------------ search
 
@@ -200,9 +361,11 @@ class SourceStore:
     ) -> list[dict[str, Any]]:
         """Search with keyword, local semantic, or hybrid ranking.
 
-        The local hashed vector keeps semantic retrieval available offline;
-        deployments can replace the embedding implementation later without
-        changing the stable source-anchor contract.
+        The local hashed vector keeps semantic retrieval available offline; when
+        ``RA_EMBEDDING_MODEL`` is configured the same provider used at ingest time
+        produces the query vector.  Chunks written with a different vector
+        dimensionality are skipped rather than mis-scored, and the hashed query
+        vector stays as a recall fallback for pre-existing 128-d chunks.
         """
         query = (query or "").strip()
         if not query:
@@ -212,12 +375,12 @@ class SourceStore:
             raise ValueError("search mode must be keyword, semantic, or hybrid")
         limit = max(1, min(int(limit), 50))
         lexical_weight = max(0.0, min(1.0, float(lexical_weight)))
-        query_vector = _embedding(query)
+        query_vectors = _query_vectors(query)
         with self._lock, self._connect() as conn:
+            terms = query_terms(query)
             safe_query = " OR ".join(
-                '"' + term.replace('"', '""') + '"'
-                for term in query.split()[:12]
-            )
+                '"' + term.replace('"', '""') + '"' for term in terms[:12]
+            ) or '"' + query.replace('"', '""') + '"'
             try:
                 lexical_rows = conn.execute(
                     """
@@ -246,6 +409,19 @@ class SourceStore:
                     WHERE c.text LIKE ? LIMIT ?""",
                     (query, like, limit),
                 ).fetchall()
+            if not lexical_rows and terms:
+                # 中文整句 LIKE 通常零命中：退化为「任一 bigram 命中」，
+                # 保证中文检索仍有可用召回。
+                clauses = " OR ".join("c.text LIKE ?" for _ in terms[:12])
+                params = [f"%{term}%" for term in terms[:12]]
+                lexical_rows = conn.execute(
+                    "SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page, "
+                    "substr(c.text, 1, 400) AS snip, s.name AS name, "
+                    "s.kind AS kind, c.hash AS hash "
+                    "FROM source_chunks c JOIN sources s ON s.id = c.source_id "
+                    f"WHERE {clauses} LIMIT ?",
+                    (*params, max(limit * 4, 24)),
+                ).fetchall()
             vector_rows = conn.execute(
                 """
                 SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
@@ -269,8 +445,15 @@ class SourceStore:
         for row in vector_rows:
             key = (row["sid"], int(row["cidx"]))
             try:
-                semantic_score = _cosine(query_vector, json.loads(row["embedding"]))
+                stored = json.loads(row["embedding"])
+                if not isinstance(stored, list):
+                    continue
+                semantic_score = _best_semantic_score(query_vectors, stored)
             except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if semantic_score is None:
+                # 维度不一致（例如库里是 128 维哈希向量、当前 provider 返回别的
+                # 维度）时跳过该候选，避免余弦错配；哈希词法召回仍然保留。
                 continue
             item = candidates.setdefault(key, {
                 "anchor": {
@@ -289,11 +472,21 @@ class SourceStore:
             )
         elif mode == "semantic":
             ranked = sorted(
-                candidates.values(), key=lambda item: item.get("semantic_score", -1), reverse=True,
+                (item for item in candidates.values() if item.get("semantic_score", 0) > 0),
+                key=lambda item: item.get("semantic_score", 0),
+                reverse=True,
             )
         else:
             ranked = sorted(
-                candidates.values(),
+                (
+                    item
+                    for item in candidates.values()
+                    if (
+                        lexical_weight * item.get("lexical_score", 0)
+                        + (1 - lexical_weight) * max(0.0, item.get("semantic_score", 0))
+                    )
+                    > 0
+                ),
                 key=lambda item: lexical_weight * item.get("lexical_score", 0)
                 + (1 - lexical_weight) * max(0.0, item.get("semantic_score", 0)),
                 reverse=True,

@@ -13,11 +13,14 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ..core import atomic_write_text
 
 SCHEMA_VERSION = 1
+
+
+_S = TypeVar("_S", bound="SessionStore")
 
 
 @dataclass
@@ -88,7 +91,7 @@ class SessionStore:
         )
 
     @classmethod
-    def create(cls, run_dir: Path, query: str, model: str, mode: str = "pipeline") -> SessionStore:
+    def create(cls: type[_S], run_dir: Path, query: str, model: str, mode: str = "pipeline") -> _S:
         store = cls(run_dir)
         store.state = SessionState(
             session_id=run_dir.name or uuid.uuid4().hex[:12],

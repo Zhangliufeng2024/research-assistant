@@ -7,6 +7,7 @@
  * api / ws 层整体 mock（同 chatStore.test.ts 手法），localStorage 用 Map 替身。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/lib/api";
 import { emptyTask } from "@/lib/protocolTask";
 import type { ServerFrame } from "@/lib/types";
 import { useTaskStore } from "@/stores/taskStore";
@@ -36,11 +37,13 @@ function stubStorage(): Map<string, string> {
 
 /** 捕获 onMessage 并让建连立即 open——模拟服务端推帧的入口。 */
 let deliverFrame: ((msg: ServerFrame) => void) | null = null;
+let deliverStatus: ((status: string) => void) | null = null;
 
 function fakeOpenChannel(): void {
   h.wsConnect.mockImplementation(
     (opts: { onMessage?: (m: ServerFrame) => void; onStatus?: (s: string) => void }) => {
       deliverFrame = opts.onMessage ?? null;
+      deliverStatus = opts.onStatus ?? null;
       opts.onStatus?.("open");
     },
   );
@@ -51,6 +54,7 @@ describe("taskStore（R13-E）", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     deliverFrame = null;
+    deliverStatus = null;
     stubStorage();
     useTaskStore.setState({
       conn: "idle",
@@ -65,6 +69,8 @@ describe("taskStore（R13-E）", () => {
     });
   });
   afterEach(() => {
+    useTaskStore.getState().reset();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -143,6 +149,25 @@ describe("taskStore（R13-E）", () => {
     expect(map.get("ra.activeTaskSeq")).toBe("7");
   });
 
+  it("运行中断线会自动 observe 并从 lastSeq 回放", async () => {
+    vi.useFakeTimers();
+    fakeOpenChannel();
+    await useTaskStore.getState().start({ query: "断线恢复" });
+    deliverFrame!({ type: "connected", task_id: "t-reconnect" });
+    deliverFrame!({ type: "usage", seq: 9, budget: { cost_usd: 0.1 } });
+
+    deliverStatus!("closed");
+    expect(useTaskStore.getState().conn).toBe("reconnecting");
+    expect(useTaskStore.getState().task.phase).toBe("running");
+
+    await vi.advanceTimersByTimeAsync(800);
+    expect(h.wsSend).toHaveBeenCalledWith(
+      { action: "observe", task_id: "t-reconnect", after: 9 },
+      "task",
+    );
+    expect(useTaskStore.getState().conn).toBe("open");
+  });
+
   /* ---- 基本 reduceTask 编排 ---- */
 
   it("start → progress → result 全程驱动任务态", async () => {
@@ -173,5 +198,94 @@ describe("taskStore（R13-E）", () => {
       "task",
     );
     expect(useTaskStore.getState().task.resumeRun).toBe("run_1");
+  });
+
+  it("观察另一任务时不复用上一任务的 stale lastSeq，且能识别已完成终态", async () => {
+    const map = stubStorage();
+    map.set("ra.activeTaskId", "t-prev");
+    map.set("ra.activeTaskSeq", "500");
+    fakeOpenChannel();
+
+    expect(await useTaskStore.getState().observe("t-next")).toBe("ok");
+    expect(h.wsSend).toHaveBeenCalledWith(
+      { action: "observe", task_id: "t-next", after: 0 },
+      "task",
+    );
+
+    deliverFrame!({
+      type: "connected",
+      task_id: "t-next",
+      observing: true,
+      status: "complete",
+    });
+    expect(useTaskStore.getState().task.phase).toBe("done");
+  });
+
+  /* ---- Phase 5：rerunFromStage 与 lastSeq 重置 ---- */
+
+  it("rerunFromStage（taskId 路径）：POST /api/tasks/:id/rerun 并立即 observe 新任务", async () => {
+    fakeOpenChannel();
+    vi.mocked(api.post).mockResolvedValueOnce({
+      ok: true,
+      task_id: "t-rerun-2",
+      rerun_from: "t-old-1",
+      start_from_stage: "assemble",
+      rerun_targets: [],
+    });
+    vi.mocked(api.get).mockResolvedValue([]);
+
+    const res = await useTaskStore.getState().rerunFromStage({
+      taskId: "t-old-1",
+      startFromStage: "assemble",
+      instructions: "加强表3对比",
+    });
+
+    expect(res).toBe("ok");
+    expect(api.post).toHaveBeenCalledWith(
+      "/api/tasks/t-old-1/rerun",
+      {
+        start_from_stage: "assemble",
+        instructions: "加强表3对比",
+      },
+    );
+    expect(h.wsSend).toHaveBeenCalledWith(
+      { action: "observe", task_id: "t-rerun-2", after: 0 },
+      "task",
+    );
+    expect(useTaskStore.getState().task.taskId).toBe("t-rerun-2");
+  });
+
+  it("rerunFromStage（resumeRun WS 路径）：发 start 帧携带 start_from_stage / rerun_targets / instructions", async () => {
+    fakeOpenChannel();
+    const res = await useTaskStore.getState().rerunFromStage({
+      resumeRun: "20261202_paper",
+      startFromStage: "research_figures",
+      rerunTargets: ["figure_fig2.png"],
+      instructions: "调整图2排版",
+    });
+
+    expect(res).toBe("ok");
+    expect(h.wsSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "start",
+        resume_run: "20261202_paper",
+        start_from_stage: "research_figures",
+        rerun_targets: ["figure_fig2.png"],
+        instructions: "调整图2排版",
+      }),
+      "task",
+    );
+    expect(useTaskStore.getState().task.resumeRun).toBe("20261202_paper");
+  });
+
+  it("start 会清空上一任务的 stale lastSeq", async () => {
+    const map = stubStorage();
+    map.set("ra.activeTaskId", "t-old");
+    map.set("ra.activeTaskSeq", "99");
+    useTaskStore.setState({ lastSeq: 99 });
+    fakeOpenChannel();
+
+    await useTaskStore.getState().start({ query: "新主题" });
+    expect(useTaskStore.getState().lastSeq).toBe(0);
   });
 });

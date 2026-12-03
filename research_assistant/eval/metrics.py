@@ -76,11 +76,14 @@ def cost_metrics(run_dir: Path) -> dict[str, Any]:
     except (json.JSONDecodeError, OSError):
         return {"cost_usd": None}
     budget = state.get("budget", {})
-    return {
+    out: dict[str, Any] = {
         "cost_usd": budget.get("cost_usd"),
         "total_tokens": budget.get("total_tokens"),
         "turns": budget.get("turns"),
     }
+    if state.get("status"):
+        out["status"] = str(state["status"])
+    return out
 
 
 def compute_metrics(run_dir: Path) -> dict[str, Any]:
@@ -128,8 +131,8 @@ def check_thresholds(metrics: dict[str, Any], task: dict[str, Any]) -> list[str]
         # missing-section failures here when a gate report exists.
         report = metrics.get("_gates_raw")
         if report is not None:
-            doc = next((r for r in report.get("results", [])
-                        if r.get("name") == "document"), {})
+            doc: dict[str, Any] = next((r for r in report.get("results", [])
+                                        if r.get("name") == "document"), {})
             for f in doc.get("failures", []):
                 if "missing sections" in f:
                     failures.append(f)
