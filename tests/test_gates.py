@@ -51,8 +51,8 @@ class TestCitationGate:
 
     @pytest.mark.asyncio
     async def test_uncertain_counts_toward_pass(self, tmp_path):
-        """Uncertain entries count toward pass_rate; with zero unverified the
-        pass rate is 1.0, so an all-uncertain bib still passes the gate."""
+        """P2 修复：uncertain 计入 pass_rate（details 中 pass_rate=1.0），
+        但通过判定绑定 verification_rate——全 uncertain 的 bib 不再伪装通过。"""
         bib = tmp_path / "refs.bib"
         bib.write_text("@article{a, title={t}}")
         gate = CitationGate(
@@ -60,9 +60,27 @@ class TestCitationGate:
             verify_fn=lambda p: _report("uncertain", "uncertain", "uncertain"),
         )
         result = await gate.run({})
-        assert result.passed
+        # all-uncertain: verification_rate = 0/3 = 0 < 0.90 → fail（尽管 pass_rate = 1.0）
+        assert not result.passed
+        assert any("verification rate" in f and "below required" in f for f in result.failures)
         assert result.details["pass_rate"] == 1.0
         assert result.details["uncertain"] == 3
+
+    @pytest.mark.asyncio
+    async def test_high_uncertain_rate_still_passes_when_verified_enough(self, tmp_path):
+        """对照：verified 占比达标时，少量 uncertain 不阻断通过。"""
+        bib = tmp_path / "refs.bib"
+        bib.write_text("@article{a, title={t}}")
+        gate = CitationGate(
+            bib, min_pass_rate=0.90,
+            verify_fn=lambda p: _report("verified", "verified", "verified", "verified",
+                                        "verified", "verified", "verified", "verified",
+                                        "verified", "uncertain"),
+        )
+        result = await gate.run({})
+        assert result.passed
+        assert result.details["verification_rate"] == 0.9
+        assert result.details["uncertain"] == 1
 
     @pytest.mark.asyncio
     async def test_missing_bib_fails(self, tmp_path):

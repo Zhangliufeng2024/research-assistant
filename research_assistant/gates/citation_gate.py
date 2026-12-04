@@ -13,7 +13,12 @@ class CitationGate(Gate):
 
     Blocking conditions:
       - any ``unverified`` citation, or
-      - pass rate (verified+uncertain)/total below *min_pass_rate*.
+      - verification rate (verified/total) below *min_pass_rate*.
+
+    ``pass_rate`` counts ``uncertain`` as passing and is reported for display
+    only; the threshold is applied to ``verification_rate`` so that
+    ``min_pass_rate`` can actually bind (with ``unverified == 0`` the
+    pass rate is always 1.0, which made the old check a no-op).
 
     The underlying network verification can be stubbed in tests by passing
     ``verify_fn``; production uses
@@ -57,11 +62,11 @@ class CitationGate(Gate):
 
         passed = (
             report.unverified == 0
-            and report.pass_rate >= self.min_pass_rate
+            and report.verification_rate >= self.min_pass_rate
         )
-        if report.unverified == 0 and report.pass_rate < self.min_pass_rate:
+        if report.unverified == 0 and report.verification_rate < self.min_pass_rate:
             failures.append(
-                f"pass rate {report.pass_rate:.0%} below required "
+                f"verification rate {report.verification_rate:.0%} below required "
                 f"{self.min_pass_rate:.0%}"
             )
 
@@ -70,6 +75,7 @@ class CitationGate(Gate):
             "verified": report.verified,
             "uncertain": report.uncertain,
             "unverified": report.unverified,
+            "verification_rate": round(report.verification_rate, 4),
             "pass_rate": round(report.pass_rate, 4),
             "min_pass_rate": self.min_pass_rate,
         }

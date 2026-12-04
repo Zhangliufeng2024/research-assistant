@@ -72,6 +72,7 @@ from ..runtime.stage_rerun import (
 from ..session.store import load_run_state as _load_run_state
 from ..tools.memory_tools import build_memory_extensions, memory_prompt_section
 from ..tools.registry import ToolExtension, ToolRegistry
+from ..workflows.registry import get_workflow_registry
 from .chat_history import router as _chat_history_router
 from .chat_protocol import (
     COMMAND_HELP_TEXT,
@@ -87,6 +88,7 @@ from .chat_protocol import (
     _budget_limits_summary,
     _chat_system_instructions,
     _content_for_llm,
+    _fence_data_files,
     _HistoryClient,
     _image_parts_from_entry,
     _is_network_error,
@@ -487,6 +489,22 @@ async def promote_session_to_task(session_id: str, request: Request):
     goal = str(body.get("prompt") or "").strip()[:MAX_USER_LENGTH]
     custom_title = str(body.get("title") or "").strip()[:120]
     workflow_id = str(body.get("workflow_id") or "single").strip() or "single"
+    if workflow_id != "single":
+        # P1-16：workflow_id 是客户端输入，落库前必须对齐注册表/项目定义。
+        # 旧实现原样写入 job payload，未知 ID 要到派发阶段才暴露（或静默降级）。
+        try:
+            get_workflow_registry().get_workflow(workflow_id)
+        except KeyError:
+            persisted = await asyncio.to_thread(
+                store.list_workflow_definitions,
+                project_id,
+                workflow_id=workflow_id,
+                limit=1,
+            )
+            if not persisted:
+                raise HTTPException(
+                    status_code=422, detail=f"未知工作流: {workflow_id}"
+                ) from None
     if goal:
         query = goal
     else:
@@ -501,9 +519,13 @@ async def promote_session_to_task(session_id: str, request: Request):
         job_payload["title"] = custom_title
     raw_data_files = body.get("data_files")
     if isinstance(raw_data_files, list) and raw_data_files:
-        safe_files = [str(p).strip() for p in raw_data_files[:20] if isinstance(p, str) and str(p).strip()]
-        if safe_files:
-            job_payload["data_files"] = safe_files
+        safe_files = _fence_data_files(_cwd_of(request), raw_data_files, sid=session_id)
+        if not safe_files:
+            raise HTTPException(
+                status_code=400,
+                detail="data_files 路径越界或文件不存在（仅允许本会话 uploads 目录内的文件）",
+            )
+        job_payload["data_files"] = safe_files
     job = await asyncio.to_thread(
         store.enqueue_job,
         project_id=project_id,
@@ -693,7 +715,18 @@ async def get_session_manifest(session_id: str, request: Request):
     cwd = _cwd_of(request)
     state = _load_run_state(run_dir) or {}
     outputs_rel = state.get("outputs_dir")
-    outputs_dir = (cwd / outputs_rel) if outputs_rel else (_outputs_root(cwd) / session_id)
+    if outputs_rel:
+        # run.json 可被篡改：不 fence 的话任意目录都会被扫描、并把
+        # manifest.json 写进去（文件清单泄露 + 越界写）。
+        try:
+            outputs_dir = safe_resolve(cwd / outputs_rel, cwd)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="产物目录越界") from exc
+        # safe_resolve 允许「等于沙箱」——"." 会让整个工作区被当成产物目录。
+        if outputs_dir == cwd.resolve():
+            raise HTTPException(status_code=403, detail="产物目录越界")
+    else:
+        outputs_dir = _outputs_root(cwd) / session_id
     if not outputs_dir.is_dir():
         return {"session_id": session_id, "count": 0, "files": []}
 
@@ -1098,8 +1131,11 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             await _drain()
             await websocket.close()
             return
-        if store.state.outputs_dir != f"outputs/{sid}":
-            store.state.outputs_dir = f"outputs/{sid}"  # 相对 POSIX 口径
+        # 相对 POSIX 口径必须由 _outputs_root 推导：迁移到 .ra/outputs 后
+        # 硬编码 "outputs/<sid>" 会让 manifest/清理扫描指向不存在的旧目录。
+        outputs_rel = Path(os.path.relpath(outputs_abs, cwd)).as_posix()
+        if store.state.outputs_dir != outputs_rel:
+            store.state.outputs_dir = outputs_rel
             store.save()
 
         # ---- 并发连接：踢掉同会话旧 socket --------------------------------
@@ -1424,12 +1460,17 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             LOG.info("回合开始 sid=%s 字数=%d 模型=%s%s",
                      sid, len(text), model_now,
                      " [plan]" if plan_query is not None else "")
-            history_prefix = [_content_for_llm(m) for m in messages[:-1]]
+            # P2 围栏：留档的 attachments 是持久化数据，图片只允许从本会话
+            # uploads 目录读取（与 _validate_attachment_refs 同口径）。
+            uploads_root = _outputs_root(cwd) / sid / "uploads"
+            history_prefix = [
+                _content_for_llm(m, fence_root=uploads_root) for m in messages[:-1]
+            ]
             # 多模态（G-3）：本回合的图片附件作为 image 部件并入本轮上下文。
             # 内核 run_agent 只接收字符串 prompt（user 消息由它自行追加），
             # 因此图片以独立 user 条目挂在 initial_messages 尾部，与紧随的
             # prompt 文本消息在协议适配层合并为一条多部件 user 消息。
-            current_images = _image_parts_from_entry(user_entry)
+            current_images = _image_parts_from_entry(user_entry, fence_root=uploads_root)
             if current_images:
                 history_prefix.append({"role": "user", "content": current_images})
 
@@ -1759,9 +1800,18 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             # 的入箱顺序对回合任务的并发发射是原子的——要么 emit 整段先跑
             # （其 seq 进了快照、由回放补发），要么整段后跑（由直播路由送
             # 达）。绝不出现「半段回放 + 半段直播」交错导致的乱序/重复。
+            # first_seq：环形缓冲还留着的最老 seq。CAP 淘汰后客户端若发现
+            # first_seq > after + 1，说明中间一段历史已被静默丢弃，应提示
+            # 「历史缺失」而不是假装回放完整（P1-13）。
+            first_seq = (
+                int(target.frames[0].get("seq", 0))
+                if target.frames
+                else target.seq + 1
+            )
             _post({
                 "type": "replay_begin",
                 "last_seq": target.seq,
+                "first_seq": first_seq,
                 "status": target.status,
             })
             for frame in list(target.frames):  # 快照迭代：边回放边新增也安全

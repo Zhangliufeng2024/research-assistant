@@ -8,7 +8,7 @@
  */
 import { create } from "zustand";
 import { api } from "@/lib/api";
-import { emptyTask, reduceTask } from "@/lib/protocolTask";
+import { emptyTask, isCompleteStatus, reduceTask } from "@/lib/protocolTask";
 import type {
   BudgetSnapshot,
   ConnStatus,
@@ -177,7 +177,7 @@ function connectSocket(opts: { observeTaskId?: string; observeAfter?: number } =
         if (msg.type === "done") {
           const status = String(msg.status || "complete");
           void systemNotify(
-            status === "complete" ? "研究任务已完成" : "研究任务需要关注",
+            isCompleteStatus(status) ? "研究任务已完成" : "研究任务需要关注",
             useTaskStore.getState().task.query || `任务 ${String(msg.task_id || "").slice(0, 8)}`,
             status,
           );

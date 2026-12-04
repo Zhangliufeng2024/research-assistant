@@ -1,13 +1,37 @@
 """File operation tools: read, write, edit, glob, grep."""
 
 import asyncio
+import codecs
 import os
 import re
 import sys
 from pathlib import Path
 
 from ..constants import BINARY_EXTENSIONS, GLOB_MAX_RESULTS, GREP_MAX_RESULTS
-from ..core import safe_resolve
+from ..core import atomic_write_text, safe_resolve
+
+
+def _read_text_preserving(p: Path) -> tuple[str, str, bytes]:
+    """Read a text file together with the encoding needed to write it back.
+
+    Returns ``(text, encoding, raw_bytes)``. Never uses ``errors="replace"``:
+    silently substituting U+FFFD for undecodable bytes would destroy GBK /
+    GB18030 manuscripts on write-back (P0: edit destroys non-UTF-8 content).
+    BOMs are honoured so UTF-8-SIG / UTF-16 files round-trip byte-identically.
+    """
+    data = p.read_bytes()
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8-sig"), "utf-8-sig", data
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16"), "utf-16", data
+    for encoding in ("utf-8", "gb18030"):
+        try:
+            return data.decode(encoding), encoding, data
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(
+        f"无法识别文件编码（既非 UTF-8 也非 GB18030）: {p}"
+    )
 
 
 def _unquote_path(file_path: str) -> str:
@@ -244,8 +268,9 @@ async def edit_file(
         return f"Error: File does not exist: {file_path}"
 
     try:
-        # errors="replace"：GBK 等存量编码文件可编不可崩（修复 G）
-        text = p.read_text(encoding="utf-8", errors="replace")
+        # 保留原编码（UTF-8 / GB18030 / 带 BOM 的 UTF-16）：任何 replace 兜底
+        # 都会把 GBK 存量文稿的中文永久写成 U+FFFD。
+        text, encoding, _ = _read_text_preserving(p)
     except Exception as e:
         return f"Error reading file: {e}"
 
@@ -257,7 +282,8 @@ async def edit_file(
 
     new_text = text.replace(old_string, new_string, 1)
     try:
-        p.write_text(new_text, encoding="utf-8")
+        # newline="": text 来自 read_bytes 解码，已含字面 \r\n，再翻译会写成 \r\r\n
+        atomic_write_text(p, new_text, encoding=encoding, newline="")
         return f"Successfully edited {file_path}"
     except Exception as e:
         return f"Error writing file: {e}"
@@ -322,8 +348,8 @@ async def apply_patch(
         return "Error: apply_patch requires a non-empty list of patches"
 
     # ---- Pass 1: validate structure + resolve + read with uniqueness check ----
-    # plan: list[(path, orig_bytes, new_text)] on success; (path, error) on failure
-    plan: list[tuple[Path, bytes, str]] = []
+    # plan: list[(path, orig_bytes, new_text, encoding)] on success
+    plan: list[tuple[Path, bytes, str, str]] = []
     by_file: dict[str, list[dict]] = {}
     labels: dict[str, str] = {}
     for i, patch in enumerate(patches):
@@ -362,7 +388,8 @@ async def apply_patch(
         if target is None or not target.exists():
             return f"Error: apply_patch File does not exist: {file_path}"
         try:
-            text = target.read_text(encoding="utf-8", errors="replace")
+            # 保留原编码；raw 快照即原始字节，回滚时逐字节还原。
+            text, encoding, raw = _read_text_preserving(target)
         except Exception as e:
             return f"Error: apply_patch reading {file_path}: {e}"
         new_text = text
@@ -379,13 +406,13 @@ async def apply_patch(
                     f"{count} times; must be unique"
                 )
             new_text = new_text.replace(p["old"], p["new"], 1)
-        plan.append((target, text.encode("utf-8", errors="replace"), new_text))
+        plan.append((target, raw, new_text, encoding))
 
     # ---- Pass 2: all validated — write them all, roll back on partial failure ----
     written: list[tuple[Path, bytes]] = []
-    for target, _orig, new_text in plan:
+    for target, orig_bytes, new_text, encoding in plan:
         try:
-            target.write_text(new_text, encoding="utf-8")
+            atomic_write_text(target, new_text, encoding=encoding, newline="")
         except Exception as e:
             # 原子性契约：任一写入失败即回滚已写文件，不留半应用状态。
             for done_target, orig_bytes in reversed(written):
@@ -394,7 +421,7 @@ async def apply_patch(
                 except Exception:
                     print(f"apply_patch rollback failed: {done_target}", file=sys.stderr)
             return f"Error: apply_patch writing {target}: {e} (batch rolled back)"
-        written.append((target, _orig))
+        written.append((target, orig_bytes))
 
     return f"Successfully applied {sum(len(v) for v in by_file.values())} edit(s) across {len(plan)} file(s)"
 

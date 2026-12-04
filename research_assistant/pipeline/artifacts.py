@@ -186,6 +186,18 @@ class ArtifactStore:
         self._save()
         return entry
 
+    def invalidate(self, *keys: str) -> list[str]:
+        """Drop *keys* from the manifest so a failed stage is re-run, not resumed.
+
+        Files are intentionally left on disk: callers decide whether a partial
+        output should be deleted (a failed research stage must not let the
+        assemble step merge its half-written BibTeX).
+        """
+        removed = [k for k in keys if self._entries.pop(k, None) is not None]
+        if removed:
+            self._save()
+        return removed
+
     def get(self, key: str) -> ArtifactEntry | None:
         return self._entries.get(key)
 

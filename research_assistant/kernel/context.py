@@ -85,12 +85,21 @@ def externalize_tool_result(
         artifacts_dir.mkdir(parents=True, exist_ok=True)
         # 同轮同名工具多次调用不得互相覆盖（审计要求每次产出都可回溯）：
         # 首次落盘沿用旧命名 turn_NNNN_<tool>.txt，碰撞时追加单调递增序号。
+        #
+        # 用 ``"x"`` 独占创建而不是 exists() 后再 write_text()：两个并行工具
+        # 调用（asyncio.gather）之间，exists 检查与写入之间的窗口会让后写者
+        # 静默覆盖先写者的审计产物——TOCTOU。独占创建把「选名 + 落盘」压成
+        # 一个原子动作，碰撞时换下一个序号重试。
         path = artifacts_dir / f"turn_{turn:04d}_{tool_name}.txt"
         seq = 1
-        while path.exists():
-            seq += 1
-            path = artifacts_dir / f"turn_{turn:04d}_{tool_name}_{seq}.txt"
-        path.write_text(result, encoding="utf-8")
+        while True:
+            try:
+                with path.open("x", encoding="utf-8") as fh:
+                    fh.write(result)
+                break
+            except FileExistsError:
+                seq += 1
+                path = artifacts_dir / f"turn_{turn:04d}_{tool_name}_{seq}.txt"
     except OSError:
         return result  # best-effort: never lose a tool result over an IO error
 

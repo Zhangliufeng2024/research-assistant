@@ -59,6 +59,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
   const {
     conn,
     reconnectGaveUp,
+    historyGap,
     chat,
     sessions,
     pendingAttachments,
@@ -77,10 +78,12 @@ export function ChatView({ active = true }: { active?: boolean }) {
     regenerateMessage,
     editAndResend,
     reconnectNow,
+    dismissHistoryGap,
   } = useChatStore(
     useShallow((s) => ({
       conn: s.conn,
       reconnectGaveUp: s.reconnectGaveUp,
+      historyGap: s.historyGap,
       chat: s.chat,
       sessions: s.sessions,
       pendingAttachments: s.pendingAttachments,
@@ -99,6 +102,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
       regenerateMessage: s.regenerateMessage,
       editAndResend: s.editAndResend,
       reconnectNow: s.reconnectNow,
+      dismissHistoryGap: s.dismissHistoryGap,
     })),
   );
 
@@ -585,7 +589,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
         </header>
 
         {/* 横幅区 */}
-        {(configured === false || reconnectBanner || chat.error || shouldShowWaitHint(chat.phase, silentSeconds)) && (
+        {(configured === false || reconnectBanner || historyGap || chat.error || shouldShowWaitHint(chat.phase, silentSeconds)) && (
           <div className="shrink-0 space-y-px">
             {configured === false && (
               <Link
@@ -608,6 +612,20 @@ export function ChatView({ active = true }: { active?: boolean }) {
                     </pre>
                   </details>
                 )}
+              </div>
+            )}
+            {historyGap && (
+              <div className="flex items-center justify-center gap-3 bg-warn/10 px-5 py-2 text-center text-[13px] text-warn">
+                <span>
+                  重连后部分历史帧已被丢弃（缓冲区上限），中间一段对话未能恢复。
+                </span>
+                <button
+                  type="button"
+                  onClick={dismissHistoryGap}
+                  className="shrink-0 rounded-lg border border-warn/40 bg-surface px-2 py-0.5 text-[12px] font-medium text-warn transition-colors hover:bg-surface-2"
+                >
+                  知道了
+                </button>
               </div>
             )}
             {reconnectBanner && (

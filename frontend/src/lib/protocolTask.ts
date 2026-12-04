@@ -119,7 +119,7 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       const t = clone(prev);
       const status = typeof msg.status === "string" ? msg.status : "";
       if (msg.observing && status) {
-        if (status === "complete") {
+        if (isCompleteStatus(status)) {
           t.phase = "done";
           t.timeline = completeTimeline(t.timeline);
         } else if (status === "failed" || status === "interrupted") {
@@ -291,10 +291,19 @@ export const RUN_STATUS_LABEL: Record<string, string> = {
   running: "运行中",
   stopping: "停止中",
   complete: "已完成",
+  // 后端阶段/步骤层事件用 "done"，结果层用 "complete"；两者都展示为已完成。
+  done: "已完成",
   failed: "失败",
   cancelled: "已取消",
   interrupted: "进程中断",
 };
+
+/** 完成态判定：后端结果层写 "complete"、阶段/步骤层写 "done"，
+ * 任何「是否完成」的比较都应走这里，不得只比字面量 "complete"。 */
+export function isCompleteStatus(raw: string | undefined | null): boolean {
+  const s = String(raw ?? "").toLowerCase();
+  return s === "complete" || s === "done";
+}
 
 /** 终态集合：看板/状态带据此判断流转终点。 */
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set([
@@ -508,7 +517,7 @@ export function derivePipelineStages(input: DeriveStagesInput): StageNodeInfo[] 
       if (r === "done" && f === "done") return "done";
       if (r || f) return r || f || "pending";
     }
-    if (runStatus === "complete") return "done";
+    if (isCompleteStatus(runStatus)) return "done";
     if (paperDetail?.status === "success") return "done";
     return "pending";
   };

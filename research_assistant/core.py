@@ -56,17 +56,22 @@ def atomic_write_text(
     content: str,
     *,
     encoding: str = "utf-8",
+    newline: str | None = None,
 ) -> None:
     """Durably replace a text file without exposing a partial JSON/file.
 
     The temporary file is created beside the destination so ``os.replace``
     remains atomic on the same filesystem, including on Windows.
+
+    ``newline`` is passed through to :func:`open`; callers that decoded raw
+    bytes (and therefore already hold ``\\r\\n`` literally) must pass ``""``
+    to avoid translating them a second time.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with open(temporary, "w", encoding=encoding) as handle:
+        with open(temporary, "w", encoding=encoding, newline=newline) as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -255,13 +260,27 @@ def ensure_output_folder(cwd: Path, custom_dir: str | None = None) -> Path:
 
     Args:
         cwd: Current working directory (project root).
-        custom_dir: Optional custom output directory path.
+        custom_dir: Optional custom output directory path. Relative paths are
+            resolved against *cwd*; absolute paths must also stay inside *cwd*.
 
     Returns:
         Path to the output folder.
+
+    Raises:
+        ValueError: If *custom_dir* escapes *cwd* (P2 围栏：此前任意绝对路径
+            都会被 ``mkdir``/复用，promote/API 侧的可控参数因此能指向围栏外）。
     """
+    root = Path(cwd).resolve()
     if custom_dir:
-        output_folder = Path(custom_dir).resolve()
+        candidate = Path(custom_dir)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            output_folder = safe_resolve(candidate, root)
+        except ValueError:
+            raise ValueError(
+                f"输出目录必须位于工作目录内：{custom_dir}（工作目录 {root}）"
+            ) from None
     else:
         output_folder = cwd / "writing_outputs"
 

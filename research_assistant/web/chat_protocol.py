@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import sys
@@ -26,6 +27,8 @@ from ..kernel.budget import BudgetGuard
 from ..llm.base import LLMClient, LLMResponse, OnChunkCallback
 from ..tools.file_ops import _reject_windows_hazard
 from .chat_state import _guess_image_mime, _outputs_root
+
+logger = logging.getLogger(__name__)
 
 MAX_USER_LENGTH = 8_000
 MAX_STEER_LENGTH = 2_000
@@ -285,12 +288,18 @@ def _safe_upload_name(raw: str) -> str:
     return name or "file.bin"
 
 
-def _image_parts_from_entry(entry: dict) -> list[dict]:
+def _image_parts_from_entry(
+    entry: dict, fence_root: Path | None = None
+) -> list[dict]:
     """从历史条目的 attachments 提取图片 → 统一内部表示的 image 部件。
 
     纯函数口径（可不经 WS 直接测）：读 attachments 里 mime 为图片的文件、
     base64 编码；文件缺失 / 超过单图上限 / 非白名单 mime 的条目静默跳过
     （留档的路径清单文本仍在，模型至少知道附件存在）。
+
+    ``fence_root`` 给定时（生产调用方传本会话 uploads 目录），每个路径先经
+    ``safe_resolve`` 围栏，越界条目与缺失文件同样降级跳过——留档的
+    attachments 是持久化数据，不能当作可信输入去读任意文件。
     """
     parts: list[dict] = []
     atts = entry.get("attachments")
@@ -305,8 +314,14 @@ def _image_parts_from_entry(entry: dict) -> list[dict]:
         mime = str(a.get("mime_type") or "") or _guess_image_mime(path)
         if not mime or mime not in _IMAGE_MIME_ALLOW:
             continue
+        target = Path(path)
+        if fence_root is not None:
+            try:
+                target = safe_resolve(target, fence_root)
+            except ValueError:
+                continue  # 越界路径不进模型上下文（与 _validate_attachment_refs 同口径）
         try:
-            data = Path(path).read_bytes()
+            data = target.read_bytes()
         except OSError:
             continue  # 文件已清理/不可读：降级为无图片，不阻塞回合
         if len(data) > VISION_IMAGE_MAX_BYTES:
@@ -417,6 +432,56 @@ def _validate_attachment_refs(cwd: Path, sid: str, raw: Any) -> list[dict] | str
     return out
 
 
+def _fence_data_files(
+    cwd: Path,
+    data_files: Any,
+    *,
+    sid: str | None = None,
+    limit: int = 20,
+) -> list[str]:
+    """把 data_files 收敛到工作区围栏内，返回已解析的绝对路径列表。
+
+    调度器会把这些文件复制进工作区并作为上下文喂给模型——未围栏的绝对
+    路径等于任意文件读取（如 ``~/.ssh/id_rsa``）。围栏口径：
+
+    - 给出 *sid* 时只允许本会话 ``outputs/<sid>/uploads``（promote/附件）；
+    - 否则只允许工作区根 *cwd*（通用调度 payload，与 ws.py 同口径）。
+
+    越界、不存在、重复或非字符串条目一律跳过并记 warning；调用方据返回
+    列表是否为空决定是否拒绝整个请求。
+    """
+    if not isinstance(data_files, list):
+        return []
+    root = _outputs_root(cwd) / sid / "uploads" if sid else cwd
+    checked: list[str] = []
+    seen: set[str] = set()
+    for item in data_files[:limit]:
+        if not isinstance(item, str):
+            continue
+        raw_path = item.strip()
+        if not raw_path:
+            continue
+        candidate = Path(raw_path)
+        # ``anchor`` 而非 ``is_absolute``：Windows 上 "/etc/passwd" 无盘符，
+        # ``is_absolute()`` 为 False，但它指向当前盘根，不能当相对路径拼接。
+        if not candidate.anchor:
+            candidate = root / candidate
+        try:
+            resolved = safe_resolve(candidate, root)
+        except ValueError:
+            logger.warning("拒绝越界 data_file: %s（围栏 %s）", raw_path, root)
+            continue
+        if not resolved.is_file():
+            logger.warning("拒绝不存在的 data_file: %s", raw_path)
+            continue
+        key = os.path.normcase(str(resolved))
+        if key in seen:
+            continue
+        seen.add(key)
+        checked.append(str(resolved))
+    return checked
+
+
 def _save_inline_image(cwd: Path, sid: str, name: str, mime: str, data: bytes) -> dict:
     """内联图片落盘 outputs/<sid>/uploads/ 留档，返回历史附件元数据。"""
     stamp = datetime.now().strftime("%H%M%S_%f")
@@ -502,7 +567,7 @@ def _attachment_text_block(atts: Any) -> str:
     return f"\n\n[本条消息携带的附件]\n{lines}" if lines else ""
 
 
-def _content_for_llm(entry: dict) -> dict:
+def _content_for_llm(entry: dict, fence_root: Path | None = None) -> dict:
     """把历史条目展平为内核可见的 {role, content}：附件以路径清单并入正文。
 
     history.json 存结构化 attachments 字段供 UI 渲染；模型侧只需要知道
@@ -525,7 +590,7 @@ def _content_for_llm(entry: dict) -> dict:
             flat["content"] = (
                 f'{flat["content"]}\n\n[本条消息携带的附件]\n{lines}'
             )
-        image_parts = _image_parts_from_entry(entry)
+        image_parts = _image_parts_from_entry(entry, fence_root=fence_root)
         if image_parts:
             flat["content"] = [
                 {"type": "text", "text": flat["content"]},

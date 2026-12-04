@@ -164,8 +164,20 @@ def _sweep_cold(cwd: Path, store: Any, cfg: JanitorConfig, stats: dict) -> None:
             if events.is_file():
                 _audit(cwd, "gzip", events, f"cold {age:.0f}d")
                 gz_path = child / "events.jsonl.gz"
-                with events.open("rb") as src, gzip.open(gz_path, "wb") as dst:
+                # 不能直接 gzip.open(gz_path, "wb")：会话冷却归档后若重新活跃、
+                # 再次冷却，这里会把上一轮的归档整段截断，历史事件永久丢失。
+                # gzip 允许多个 member 顺序拼接（解压结果即各段串联，读取方
+                # gzip.open 默认按多 member 解压），因此追加为新 member 即可。
+                # 先压到临时文件再追加：压缩中途失败不会污染既有归档。
+                tmp_gz = child / "events.jsonl.gz.tmp"
+                with events.open("rb") as src, gzip.open(tmp_gz, "wb") as dst:
                     shutil.copyfileobj(src, dst)
+                if gz_path.exists():
+                    with tmp_gz.open("rb") as src, gz_path.open("ab") as dst:
+                        shutil.copyfileobj(src, dst)
+                    tmp_gz.unlink()
+                else:
+                    os.replace(tmp_gz, gz_path)
                 events.unlink()
                 stats["gzipped"] += 1
             for out_dir in _outputs_dirs_for(cwd, child.name):

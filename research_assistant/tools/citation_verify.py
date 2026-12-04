@@ -32,7 +32,7 @@ from pathlib import Path
 import httpx
 
 from ..core import safe_resolve
-from ..docgen import parse_bibtex
+from ..docgen import Reference, parse_bibtex
 
 # ---------------------------------------------------------------------------
 # Thresholds and constants
@@ -134,6 +134,44 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+# BibTeX exported from publishers / Google Scholar frequently carries a DOI in
+# URL or LaTeX form (``https://doi.org/10.1016/j...``, ``doi:10...``,
+# ``\url{https://doi.org/...}``).  Quoting that verbatim for Crossref turns
+# ``https:`` into ``https%3A`` and yields a 404 for a perfectly real paper.
+_DOI_URL_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
+_DOI_URL_WRAPPER_RE = re.compile(r"^\\(?:url|href)\s*\{(.*)\}$", re.IGNORECASE)
+
+
+def normalize_doi(raw: str) -> str:
+    """Return the bare DOI (``10.<registrant>/<suffix>``) from common forms.
+
+    Strips ``https://doi.org/`` / ``http://dx.doi.org/`` / ``doi:`` prefixes,
+    ``\\url{...}`` wrappers, surrounding braces, and trailing sentence
+    punctuation.  An empty string is returned for empty input.
+    """
+    doi = (raw or "").strip()
+    if not doi:
+        return ""
+    # Peel wrappers one layer at a time: ``\url{...}``, then ``{...}``, then a
+    # URL prefix -- and a trailing period may sit outside the closing brace
+    # (``{10.1016/...}.``), so repeat until the string stops changing.
+    for _ in range(3):
+        before = doi
+        wrapper = _DOI_URL_WRAPPER_RE.match(doi)
+        if wrapper:
+            doi = wrapper.group(1).strip()
+        doi = _DOI_URL_PREFIX_RE.sub("", doi).strip()
+        doi = doi.strip("{}").strip()
+        doi = doi.rstrip(".,;:")
+        if doi == before:
+            break
+    # Only strip a closing paren when it has no opener: DOIs may legitimately
+    # contain balanced parentheses, but a trailing ")" from prose never does.
+    if doi.endswith(")") and "(" not in doi:
+        doi = doi[:-1].rstrip(".,;:")
+    return doi
+
+
 def _tokenize_for_jaccard(text: str) -> set[str]:
     norm = _normalize(text)
     if not norm:
@@ -228,14 +266,22 @@ async def _crossref_doi(
     expected_year: int = 0,
 ) -> CitationResult | None:
     """Verify a DOI via Crossref /works/{doi}."""
+    doi = normalize_doi(doi)
     if not doi:
         return None
-    encoded_doi = urllib.parse.quote(doi.strip(), safe="/")
+    encoded_doi = urllib.parse.quote(doi, safe="/")
     url = f"https://api.crossref.org/works/{encoded_doi}"
     try:
         resp = await client.get(url, timeout=_HTTP_TIMEOUT)
         if resp.status_code == 200:
-            msg = resp.json().get("message", {})
+            try:
+                payload = resp.json()
+            except ValueError:
+                # 200 + 非 JSON（代理错误页）：本层降级为无结果，继续标题层验证
+                return None
+            msg = payload.get("message") if isinstance(payload, dict) else None
+            if not isinstance(msg, dict):
+                return None
             found_title = (msg.get("title") or [""])[0]
             found_year = _extract_crossref_year(msg)
             year_conflict = bool(
@@ -341,7 +387,12 @@ async def _crossref_title(
         )
         if resp.status_code != 200:
             return None
-        items = resp.json().get("message", {}).get("items", [])
+        try:
+            payload = resp.json()
+        except ValueError:
+            return None
+        message = payload.get("message") if isinstance(payload, dict) else None
+        items = message.get("items", []) if isinstance(message, dict) else []
         best_sim, best_item = 0.0, None
         for item in items:
             candidate = (item.get("title") or [""])[0]
@@ -385,7 +436,11 @@ async def _semantic_scholar_title(
         )
         if resp.status_code != 200:
             return None
-        items = resp.json().get("data", [])
+        try:
+            payload = resp.json()
+        except ValueError:
+            return None
+        items = payload.get("data", []) if isinstance(payload, dict) else []
         best_sim, best_item = 0.0, None
         for item in items:
             sim = _jaccard(title, item.get("title", ""))
@@ -426,7 +481,11 @@ async def _openalex_title(
         )
         if resp.status_code != 200:
             return None
-        items = resp.json().get("results", [])
+        try:
+            payload = resp.json()
+        except ValueError:
+            return None
+        items = payload.get("results", []) if isinstance(payload, dict) else []
         best_sim, best_item = 0.0, None
         for item in items:
             sim = _jaccard(title, item.get("title", "") or "")
@@ -434,8 +493,7 @@ async def _openalex_title(
                 best_sim, best_item = sim, item
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = best_item.get("title", "")
-            raw_doi = best_item.get("doi", "")
-            found_doi = raw_doi.replace("https://doi.org/", "").strip() if raw_doi else ""
+            found_doi = normalize_doi(best_item.get("doi", "") or "")
             confidence = round(best_sim, 3)
             return CitationResult(
                 key="", title=title, doi="", year=0, authors="",
@@ -453,6 +511,36 @@ async def _openalex_title(
 # Per-citation orchestration
 # ---------------------------------------------------------------------------
 
+def _is_doi_404(result: CitationResult | None) -> bool:
+    """True when Crossref answered 404 for the DOI itself."""
+    return bool(
+        result
+        and result.source == "crossref_doi"
+        and result.status == "unverified"
+        and "404" in (result.note or "")
+    )
+
+
+def _merge_doi_404(
+    result: CitationResult, doi_404: CitationResult | None
+) -> CitationResult:
+    """Keep a title-level match but downgrade it when the BibTeX DOI is dead.
+
+    A 404 on the DOI is strong evidence the DOI field is wrong, but not that
+    the paper is fabricated: publishers and Google Scholar export DOI URLs
+    that older code paths quoted verbatim.  The title layers can still prove
+    the paper exists, so surface both facts instead of discarding the match.
+    """
+    if doi_404 is None:
+        return result
+    note = f"BibTeX DOI {doi_404.doi or '(empty)'} not found on Crossref (HTTP 404)"
+    result.note = f"{result.note or ''}; {note} -- title match found, fix the DOI"
+    if result.status == "verified":
+        result.status = "uncertain"
+        result.confidence = min(result.confidence, 0.79)
+    return result
+
+
 async def _verify_one(
     ref,
     client: httpx.AsyncClient,
@@ -463,11 +551,14 @@ async def _verify_one(
     base = CitationResult(
         key=ref.key,
         title=ref.title or "",
-        doi=getattr(ref, "doi", "") or "",
+        doi=normalize_doi(getattr(ref, "doi", "") or ""),
         year=ref.year or 0,
         authors=ref.authors or "",
     )
 
+    # A 404 on the DOI must not short-circuit the title tiers: the paper may
+    # be real while the DOI field is malformed or stale (see _merge_doi_404).
+    doi_404: CitationResult | None = None
     if base.doi:
         result = await _crossref_doi(
             base.doi,
@@ -478,25 +569,30 @@ async def _verify_one(
         )
         if result:
             result.key, result.year, result.authors = base.key, base.year, base.authors
-            return result
+            if not _is_doi_404(result):
+                return result
+            doi_404 = result
 
     if base.title:
         result = await _crossref_title(base.title, base.authors, client)
         if result and result.confidence >= _UNCERTAIN_THRESHOLD:
             result.key, result.year = base.key, base.year
-            return result
+            return _merge_doi_404(result, doi_404)
 
     if base.title:
         result = await _semantic_scholar_title(base.title, ss_api_key, client)
         if result and result.confidence >= _UNCERTAIN_THRESHOLD:
             result.key, result.year, result.authors = base.key, base.year, base.authors
-            return result
+            return _merge_doi_404(result, doi_404)
 
     if base.title:
         result = await _openalex_title(base.title, openalex_email, client)
         if result and result.confidence >= _UNCERTAIN_THRESHOLD:
             result.key, result.year, result.authors = base.key, base.year, base.authors
-            return result
+            return _merge_doi_404(result, doi_404)
+
+    if doi_404 is not None:
+        return doi_404
 
     base.status = "unverified"
     base.note = "Not found on Crossref, Semantic Scholar, or OpenAlex"
@@ -531,7 +627,7 @@ async def _verify_batch(
         if isinstance(outcome, Exception):
             results.append(CitationResult(
                 key=ref.key, title=ref.title or "",
-                doi=getattr(ref, "doi", "") or "",
+                doi=normalize_doi(getattr(ref, "doi", "") or ""),
                 year=ref.year or 0, authors=ref.authors or "",
                 status="unverified", confidence=0.0,
                 note=f"Verification error: {outcome}",
@@ -624,7 +720,7 @@ def _format_report(report: VerificationReport) -> str:
 # ---------------------------------------------------------------------------
 
 def _cache_key(ref) -> str:
-    doi = (getattr(ref, "doi", "") or "").strip().lower()
+    doi = normalize_doi(getattr(ref, "doi", "") or "").lower()
     title = _normalize(ref.title or "")
     return f"doi:{doi}|title:{title}" if doi else f"title:{title}"
 
@@ -633,6 +729,22 @@ def _default_cache_path(bib_path: Path) -> Path:
     # Standard pipeline layout is <run>/references/references.bib.
     run_root = bib_path.parent.parent if bib_path.parent.name == "references" else bib_path.parent
     return run_root / ".ra" / "citation_cache.json"
+
+
+def _cache_entry_fresh(cached: object, now: float) -> bool:
+    """True when *cached* is a dict with a parseable, unexpired ``cached_at``.
+
+    Corrupted cache entries (hand-edited JSON, older schema) must never
+    raise: ``float(None)`` / ``float("x")`` used to escape the surrounding
+    ``try`` and abort the whole verification run (P2).
+    """
+    if not isinstance(cached, dict):
+        return False
+    try:
+        cached_at = float(cached.get("cached_at", 0))
+    except (TypeError, ValueError):
+        return False
+    return now - cached_at <= _CACHE_TTL_SECONDS
 
 
 def _load_cache(path: Path) -> dict:
@@ -681,32 +793,37 @@ async def verify_bibtex_file(
     resolved_cache_path = Path(cache_path) if cache_path else _default_cache_path(bib_path)
     cache = _load_cache(resolved_cache_path)
     now = time.time()
-    results_by_key: dict[str, CitationResult] = {}
-    missing = []
-    for ref in refs:
-        key = _cache_key(ref)
-        cached = cache.get(key)
-        if isinstance(cached, dict) and now - float(cached.get("cached_at", 0)) <= _CACHE_TTL_SECONDS:
+    # Index-keyed (not key-keyed): two BibTeX entries may legitimately share a
+    # citation key after a merge/copy-paste; a dict keyed by ref.key silently
+    # collapsed them and dropped one from the report (P2).
+    results: list[CitationResult | None] = [None] * len(refs)
+    missing: list[tuple[int, Reference]] = []
+    for idx, ref in enumerate(refs):
+        cached = cache.get(_cache_key(ref))
+        if isinstance(cached, dict) and _cache_entry_fresh(cached, now):
             try:
                 result_data = dict(cached.get("result") or {})
                 if result_data.get("status") == "unverified":
-                    missing.append(ref)
+                    missing.append((idx, ref))
                     continue
                 result_data.update({
                     "key": ref.key, "title": ref.title or "",
-                    "doi": getattr(ref, "doi", "") or "",
+                    "doi": normalize_doi(getattr(ref, "doi", "") or ""),
                     "year": ref.year or 0, "authors": ref.authors or "",
                 })
-                results_by_key[ref.key] = CitationResult(**result_data)
+                results[idx] = CitationResult(**result_data)
                 continue
             except (TypeError, ValueError):
                 pass  # 合理降级：缓存条目损坏则放弃命中，走下方重新在线验证
-        missing.append(ref)
+        missing.append((idx, ref))
 
-    fresh = await _verify_batch(missing, ss_api_key, openalex_email) if missing else []
+    fresh = (
+        await _verify_batch([ref for _, ref in missing], ss_api_key, openalex_email)
+        if missing else []
+    )
     cache_dirty = False
-    for ref, result in zip(missing, fresh, strict=False):
-        results_by_key[ref.key] = result
+    for (idx, ref), result in zip(missing, fresh, strict=False):
+        results[idx] = result
         # Do not persist negative (unverified) results so transient network
         # failures or timeouts cannot poison the 30-day cache.
         if result.status != "unverified":
@@ -717,10 +834,18 @@ async def verify_bibtex_file(
             _save_cache(resolved_cache_path, cache)
         except OSError:
             pass  # 尽力而为：验证缓存写失败只影响下次命中，不影响本次结果
-    results = [results_by_key[ref.key] for ref in refs]
+    ordered = [
+        r if r is not None else CitationResult(
+            key=ref.key, title=ref.title or "",
+            doi=normalize_doi(getattr(ref, "doi", "") or ""),
+            year=ref.year or 0, authors=ref.authors or "",
+            note="verification result missing",
+        )
+        for ref, r in zip(refs, results, strict=True)
+    ]
 
     report = VerificationReport(bib_path=str(bib_path), total=len(refs))
-    for r in results:
+    for r in ordered:
         report.results.append(r)
         if r.status == "verified":
             report.verified += 1

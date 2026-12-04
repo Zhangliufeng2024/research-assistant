@@ -59,31 +59,40 @@ class QueueMixin(StoreMixinBase):
             conn.execute("BEGIN IMMEDIATE")
             # A crashed worker's lease is safe to reclaim.  The worker id is
             # stored in payload rather than expanding the public schema.
-            row = conn.execute(
-                "SELECT * FROM job_queue WHERE (status = 'queued' OR (status = 'running' AND lease_until < ?)) AND run_after <= ? ORDER BY priority DESC, created_at LIMIT 1",
-                (now, now),
-            ).fetchone()
-            if row is None:
-                return None
+            #
             # 崩溃毒丸封顶：attempts 只在领取时 +1，硬崩溃（进程消失）走不到
             # fail_job 的终态判断，反复到期回收会让 attempts 无限膨胀并被无限
-            # 重复派发。领取前发现预算已耗尽直接判失败，不再派出。
-            if int(row["attempts"]) >= int(row["max_attempts"]):
+            # 重复派发。这里在领取前淘汰预算已耗尽的候选行，并**继续看下一个
+            # 候选**——旧实现命中毒丸直接 return None，同一 tick 里排在它后面
+            # 的健康作业会被无谓推迟一整个轮询周期。循环上限只是防御性护栏：
+            # 每次迭代都会把一行推进终态，不会空转。
+            claimed = None
+            for _ in range(50):
+                row = conn.execute(
+                    "SELECT * FROM job_queue WHERE (status = 'queued' OR (status = 'running' AND lease_until < ?)) AND run_after <= ? ORDER BY priority DESC, created_at LIMIT 1",
+                    (now, now),
+                ).fetchone()
+                if row is None:
+                    return None
+                if int(row["attempts"]) >= int(row["max_attempts"]):
+                    conn.execute(
+                        "UPDATE job_queue SET status='failed', last_error=?, lease_until=NULL, updated_at=? WHERE id = ?",
+                        ("超过最大尝试次数（疑似 worker 反复崩溃）", now, row["id"]),
+                    )
+                    continue
+                payload = self._json_value(row["payload_json"])
+                effective_lease = max(10.0, float(lease_seconds))
+                payload["_worker_id"] = worker_id
+                # 记录本次领取的租约长度：调度器按 min(lease/3, 60s) 节奏续期。
+                payload["_lease_seconds"] = round(effective_lease, 3)
                 conn.execute(
-                    "UPDATE job_queue SET status='failed', last_error=?, lease_until=NULL, updated_at=? WHERE id = ?",
-                    ("超过最大尝试次数（疑似 worker 反复崩溃）", now, row["id"]),
+                    "UPDATE job_queue SET status='running', attempts=attempts+1, lease_until=?, payload_json=?, updated_at=? WHERE id = ?",
+                    (now + effective_lease, json.dumps(payload, ensure_ascii=False), now, row["id"]),
                 )
+                claimed = conn.execute("SELECT * FROM job_queue WHERE id = ?", (row["id"],)).fetchone()
+                break
+            if claimed is None:
                 return None
-            payload = self._json_value(row["payload_json"])
-            effective_lease = max(10.0, float(lease_seconds))
-            payload["_worker_id"] = worker_id
-            # 记录本次领取的租约长度：调度器按 min(lease/3, 60s) 节奏续期。
-            payload["_lease_seconds"] = round(effective_lease, 3)
-            conn.execute(
-                "UPDATE job_queue SET status='running', attempts=attempts+1, lease_until=?, payload_json=?, updated_at=? WHERE id = ?",
-                (now + effective_lease, json.dumps(payload, ensure_ascii=False), now, row["id"]),
-            )
-            claimed = conn.execute("SELECT * FROM job_queue WHERE id = ?", (row["id"],)).fetchone()
         item = dict(claimed) if claimed else None
         if item is not None:
             item["payload"] = self._json_value(item.pop("payload_json"))
@@ -156,12 +165,18 @@ class QueueMixin(StoreMixinBase):
         return item
 
     def cancel_job(self, job_id: str, *, reason: str = "cancelled") -> dict[str, Any] | None:
-        """Mark a running job as cancelled without scheduling retries."""
+        """Mark a queued or running job as cancelled without scheduling retries.
+
+        排队中的作业也必须能取消：旧实现只更新 ``status='running'``，用户取消
+        一个尚未被领取的作业时调用会“成功返回”但行仍是 queued，下一 tick 照常
+        派发。终态行（complete/failed/cancelled）保持不动，避免把已完成结果
+        改写成取消。
+        """
         now = time.time()
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "UPDATE job_queue SET status='cancelled', lease_until=NULL, last_error=?, updated_at=? WHERE id=? AND status='running'",
+                "UPDATE job_queue SET status='cancelled', lease_until=NULL, last_error=?, updated_at=? WHERE id=? AND status IN ('queued','running')",
                 (str(reason)[:4000], now, str(job_id)),
             )
             row = conn.execute("SELECT * FROM job_queue WHERE id = ?", (str(job_id),)).fetchone()

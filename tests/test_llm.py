@@ -10,6 +10,7 @@ from research_assistant.llm.anthropic import (
     _build_anthropic_messages,
     _convert_tools_to_anthropic,
 )
+from research_assistant.llm.errors import ServerError
 from research_assistant.llm.factory import create_llm_client, detect_provider
 from research_assistant.llm.openai_compat import (
     OpenAICompatClient,
@@ -211,10 +212,12 @@ class TestOpenAICompatClientParse:
         assert resp.tool_calls[0].arguments == {"command": "ls"}
         assert resp.stop_reason == "tool_use"
 
-    def test_empty_choices(self):
+    def test_empty_choices_raises_server_error(self):
+        """P2 修复：空 choices 不是成功响应 → ServerError（可重试），
+        不再静默返回空 content 的假成功。"""
         client = OpenAICompatClient(api_key="test", model="test")
-        resp = client._parse_response({"choices": []})
-        assert resp.content == ""
+        with pytest.raises(ServerError, match="no choices"):
+            client._parse_response({"choices": []})
 
 
 class TestCreateLlmClient:

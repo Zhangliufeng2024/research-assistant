@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { formatRelative } from "@/lib/format";
-import { RUN_STATUS_LABEL } from "@/lib/protocolTask";
+import { isCompleteStatus, RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import type { DerivedJob, DerivedTask, TaskState } from "@/lib/types";
 
 const WF_LABEL: Record<string, string> = {
@@ -21,6 +21,7 @@ const STATUS_DOT: Record<string, string> = {
   running: "bg-warn animate-pulse",
   stopping: "bg-warn animate-pulse",
   complete: "bg-ok",
+  done: "bg-ok",
   failed: "bg-danger",
   cancelled: "bg-ink-3",
   interrupted: "bg-warn",
@@ -268,7 +269,7 @@ export function ChatExecutionPanel({
                 )}
 
                 <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
-                  {effectiveStatus === "complete" && (
+                  {isCompleteStatus(effectiveStatus) && (
                     <button
                       type="button"
                       onClick={() => onBringToChat(activeTask)}

@@ -80,14 +80,20 @@ async def _run_sub_agent(  # noqa: PLR0913
             auto_continue=auto_continue,
             max_continuations=max_continuations,
         )
+        # 透传内核的成功判定：取消 / 预算耗尽 / 轮次上限等不得被当成成功，
+        # 否则编排层会带着半成品继续推进后续阶段。
         return AgentResult(
             agent_id=agent_id,
             agent_role=agent_role,
-            success=True,
+            success=result.success,
             text_output=result.text_output,
             files_written=result.files_written,
+            error=result.error,
             duration_seconds=result.duration_seconds,
             token_usage=result.token_usage,
+            turns=result.turns,
+            stop_reason=result.stop_reason,
+            structured_output=result.structured_output,
         )
     except Exception as e:
         return AgentResult(

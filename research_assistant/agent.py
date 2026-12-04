@@ -69,6 +69,18 @@ class AgentResult:
     structured_output: Any = None
 
 
+#: 这些 stop_reason 表示本轮没有正常跑完（被取消 / 预算耗尽 / 轮次上限 /
+#: 输出被截断 / 检测到死循环），即使没有 schema 错误也不能算成功——
+#: 否则 orchestrator / pipeline 会把半成品当成品继续推进。
+_NON_SUCCESS_STOP_REASONS = frozenset({
+    "cancelled",
+    "budget_exceeded",
+    "max_turns",
+    "max_continuations",
+    "loop_detected",
+})
+
+
 OnTextCallback = Callable[[str], Awaitable[None] | None]
 OnToolCallback = Callable[[str, dict[str, Any], str], Awaitable[None] | None]
 OnToolStartCallback = Callable[[str, dict[str, Any]], Awaitable[None] | None]
@@ -741,7 +753,10 @@ async def run_agent(
             state.schema_error = f"Output schema validation failed: {'; '.join(schema_errors)}"
 
     return AgentResult(
-        success=state.schema_error is None,
+        success=(
+            state.schema_error is None
+            and state.stop_reason not in _NON_SUCCESS_STOP_REASONS
+        ),
         text_output=state.collected_text,
         files_written=state.files_written,
         error=state.schema_error,
@@ -1350,6 +1365,24 @@ async def _execute_tool_batch(
             return True
 
         tc = tool_calls[idx]
+        arg_error = getattr(tc, "argument_error", None)
+        if arg_error:
+            # P1-14：模型下发的参数不是合法 JSON。绝不执行（也跳过
+            # PRE_TOOL_USE——没有可信参数可供策略判断），回一条 tool error
+            # 让模型重发；is_error 由 "Error" 前缀自动置真。
+            await _emit_tool_start(env, state, turn, tc)
+            error_text = (
+                f"Error: tool call {tc.name!r} was NOT executed because its "
+                f"arguments are not valid JSON. Re-send the call with a single "
+                f"well-formed JSON object. Parse error: {arg_error}"
+            )
+            final_text = await _finalize_tool_result(
+                env, state, turn, tc, error_text, 0.0,
+            )
+            await _append_tool_outcome(env, state, tc, final_text)
+            idx += 1
+            continue
+
         if tc.name in _READ_ONLY_BATCH_TOOLS:
             run_end = idx + 1
             while run_end < len(tool_calls) and tool_calls[run_end].name in _READ_ONLY_BATCH_TOOLS:

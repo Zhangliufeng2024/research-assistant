@@ -144,7 +144,13 @@ async def _search_crossref(
     if resp.status_code != 200:
         return [], f"Crossref HTTP {resp.status_code}"
 
-    items = resp.json().get("message", {}).get("items", [])
+    try:
+        payload = resp.json()
+    except ValueError:
+        # 网关/代理常回 200 + HTML 错误页；未守卫的 .json() 会把整次检索打成异常
+        return [], "Crossref returned a non-JSON body"
+    message = payload.get("message") if isinstance(payload, dict) else None
+    items = message.get("items", []) if isinstance(message, dict) else []
     records: list[dict[str, Any]] = []
     for rank, item in enumerate(items):
         if not isinstance(item, dict):
@@ -197,7 +203,11 @@ async def _search_openalex(
     if resp.status_code != 200:
         return [], f"OpenAlex HTTP {resp.status_code}"
 
-    items = resp.json().get("results", [])
+    try:
+        payload = resp.json()
+    except ValueError:
+        return [], "OpenAlex returned a non-JSON body"
+    items = payload.get("results", []) if isinstance(payload, dict) else []
     records: list[dict[str, Any]] = []
     for rank, item in enumerate(items):
         if not isinstance(item, dict):
@@ -411,9 +421,13 @@ async def academic_search(
     if disk_path is not None:
         disk_cache = _load_disk_cache(disk_path)
         entry = disk_cache.get(q_key)
-        if isinstance(entry, dict) and now - float(entry.get("cached_at", 0)) <= _CACHE_TTL_SECONDS:
+        if isinstance(entry, dict):
+            try:
+                fresh = now - float(entry.get("cached_at", 0)) <= _CACHE_TTL_SECONDS
+            except (TypeError, ValueError):
+                fresh = False  # 缓存条目损坏（手改/旧 schema）不得中断检索
             records = entry.get("results")
-            if isinstance(records, list):
+            if fresh and isinstance(records, list):
                 _store_memory_cache(mem_key, records, now)
                 return _format_results(cleaned_query, records, cached=True)
 

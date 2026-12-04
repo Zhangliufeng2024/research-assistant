@@ -18,6 +18,7 @@ import { resolveTaskDockRoot } from "@/lib/artifacts";
 import { formatRelative, sessionTitle } from "@/lib/format";
 import {
   derivePipelineStages,
+  isCompleteStatus,
   RUN_STATUS_LABEL,
   STAGE_LABEL,
 } from "@/lib/protocolTask";
@@ -615,7 +616,7 @@ export function TasksView() {
   const matchesFilter = (title: string, status: string) => {
     if (qLower && !title.toLowerCase().includes(qLower)) return false;
     if (statusFilter === "active") return ["queued", "running", "stopping"].includes(status);
-    if (statusFilter === "done") return status === "complete";
+    if (statusFilter === "done") return isCompleteStatus(status);
     if (statusFilter === "failed") return ["failed", "interrupted", "cancelled"].includes(status);
     return true;
   };

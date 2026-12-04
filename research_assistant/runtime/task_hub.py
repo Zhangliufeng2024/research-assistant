@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -13,6 +14,8 @@ from ..workflows.registry import get_workflow_registry
 from .platform_store import PlatformStore
 
 RunnerFactory = Callable[["TaskHandle"], AsyncIterator[dict[str, Any]]]
+
+logger = logging.getLogger(__name__)
 
 PAPER_WORKFLOW = [
     step.to_task_step()
@@ -212,47 +215,67 @@ class BackgroundTaskHub:
             self.store.update_task(handle.task_id, error=str(exc))
             await self.publish(handle.task_id, {"type": "error", "message": str(exc)})
         finally:
-            self.store.update_task(handle.task_id, status=handle.status)
-            task_record = self.store.get_task(handle.task_id) or {}
-            output_dir = task_record.get("output_dir")
-            if output_dir and handle.status in {"complete", "failed"}:
-                # Turn the filesystem result into reviewable, hash-addressed
-                # artifact rows without moving or copying user files.
-                self.store.index_task_artifacts(
-                    project_id=handle.project_id, output_dir=str(output_dir),
-                    task_id=handle.task_id,
+            # 终态收尾：任何一步失败都不能吞掉下面的 done 帧——前端靠它
+            # 结束等待（旧实现里 index_task_artifacts 抛错就会永远挂起）。
+            try:
+                self.store.update_task(handle.task_id, status=handle.status)
+                task_record = self.store.get_task(handle.task_id) or {}
+                output_dir = task_record.get("output_dir")
+                if output_dir and handle.status in {"complete", "failed"}:
+                    # Turn the filesystem result into reviewable, hash-addressed
+                    # artifact rows without moving or copying user files.
+                    #
+                    # 索引是 rglob+stat+hash 的重 IO：放到工作线程执行，避免
+                    # 大产物目录把事件循环（所有会话的流式输出）卡住数秒。
+                    try:
+                        await asyncio.to_thread(
+                            self.store.index_task_artifacts,
+                            project_id=handle.project_id,
+                            output_dir=str(output_dir),
+                            task_id=handle.task_id,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "任务产物索引失败（终态通知仍会发出）: %s",
+                            handle.task_id,
+                        )
+                self.store.create_notification(
+                    project_id=handle.project_id,
+                    kind="task_complete" if handle.status == "complete" else "task_failed" if handle.status == "failed" else "task_stopped",
+                    title="研究任务已完成" if handle.status == "complete" else "研究任务需要关注",
+                    message=f"{handle.query[:160]} · 状态：{handle.status}",
+                    object_type="task", object_id=handle.task_id,
                 )
-            self.store.create_notification(
-                project_id=handle.project_id,
-                kind="task_complete" if handle.status == "complete" else "task_failed" if handle.status == "failed" else "task_stopped",
-                title="研究任务已完成" if handle.status == "complete" else "研究任务需要关注",
-                message=f"{handle.query[:160]} · 状态：{handle.status}",
-                object_type="task", object_id=handle.task_id,
-            )
-            if handle.status == "complete":
-                for step in self.store.list_steps(handle.task_id):
-                    if step["status"] in {"pending", "running"}:
-                        self.store.update_step(handle.task_id, step["id"], status="done")
-            if handle.status in {"failed", "cancelled"}:
-                for step in self.store.list_steps(handle.task_id):
-                    if step["status"] == "running":
-                        self.store.update_step(handle.task_id, step["id"], status=handle.status)
-            await self.publish(
-                handle.task_id,
-                {"type": "done", "status": handle.status, "task_id": handle.task_id},
-            )
-            # 释放 handle（A+ 阶段 1 / C-1：确定性内存泄漏修复）。
-            #
-            # 位置很关键：必须在**最后一次 publish 之后**。publish 靠
-            # self.handles.get(task_id) 找订阅者，提前摘除会让终端的 done 帧
-            # 发不出去，前端就永远等不到任务结束。
-            #
-            # 终态之后 handle 已无用途：stop/steer/approve 都会先检查
-            # status not in {"queued","running"} 再返回 False；subscribe /
-            # unsubscribe 对 handle is None 有兜底（从 store 回放事件）。
-            # 因此摘除不影响任何既有行为，只是不再让每个已完成任务都常驻
-            # 一份（subscribers set + 两个队列 + Task 引用）。
-            self.handles.pop(handle.task_id, None)
+                if handle.status == "complete":
+                    for step in self.store.list_steps(handle.task_id):
+                        if step["status"] in {"pending", "running"}:
+                            self.store.update_step(handle.task_id, step["id"], status="done")
+                if handle.status in {"failed", "cancelled"}:
+                    for step in self.store.list_steps(handle.task_id):
+                        if step["status"] == "running":
+                            self.store.update_step(handle.task_id, step["id"], status=handle.status)
+            except Exception:
+                logger.exception("任务终态收尾失败: %s", handle.task_id)
+            finally:
+                try:
+                    await self.publish(
+                        handle.task_id,
+                        {"type": "done", "status": handle.status, "task_id": handle.task_id},
+                    )
+                finally:
+                    # 释放 handle（A+ 阶段 1 / C-1：确定性内存泄漏修复）。
+                    #
+                    # 位置很关键：必须在**最后一次 publish 之后**。publish 靠
+                    # self.handles.get(task_id) 找订阅者，提前摘除会让终端的
+                    # done 帧发不出去，前端就永远等不到任务结束。
+                    #
+                    # 终态之后 handle 已无用途：stop/steer/approve 都会先检查
+                    # status not in {"queued","running"} 再返回 False；
+                    # subscribe / unsubscribe 对 handle is None 有兜底（从
+                    # store 回放事件）。因此摘除不影响任何既有行为，只是不再
+                    # 让每个已完成任务都常驻一份（subscribers set + 两个队列
+                    # + Task 引用）。
+                    self.handles.pop(handle.task_id, None)
 
     async def publish(self, task_id: str, frame: dict[str, Any]) -> None:
         seq = await asyncio.to_thread(self._persist_frame, task_id, frame)

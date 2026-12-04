@@ -165,8 +165,9 @@ class TestLegacySubAgentContractInjection:
         async def fake_run_agent(**kwargs):
             captured["system_prompt"] = kwargs["system_prompt"]
             return SimpleNamespace(
-                text_output="", files_written=[], duration_seconds=0.0,
-                token_usage=None,
+                success=True, text_output="", files_written=[],
+                error=None, duration_seconds=0.0, token_usage=None, turns=0,
+                stop_reason="completed", structured_output=None,
             )
 
         class _FakeClient:

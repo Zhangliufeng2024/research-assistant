@@ -341,6 +341,14 @@ _ACCENT_CMD_BRACED_RE = re.compile(r"\\([\"'`^~\.])\s*\{\s*\\?([A-Za-z])\s*\}")
 _ACCENT_CMD_PLAIN_RE = re.compile(r"\\([\"'`^~\.])([A-Za-z])")
 _ACCENT_LETTER_BRACED_RE = re.compile(r"\{\\([cvuH])\s+([A-Za-z])\s*\}")
 _ACCENT_LETTER_CMD_RE = re.compile(r"\\([cvuH])\{\s*([A-Za-z])\s*\}")
+# Formatting/declaration commands carry no content: drop the command, keep the
+# argument. Without this, ``{\em Foo}`` loses its braces and renders literally
+# as ``\emFoo`` in the .docx (P2).
+_FORMATTING_CMD_RE = re.compile(
+    r"\\(?:textit|textbf|textsc|textrm|textsf|texttt|textsuperscript|"
+    r"textsubscript|emph|mathrm|mathit|mathbf|mathsf|mathtt|operatorname|url|"
+    r"it|bf|em|sc|rm|sf|tt)(?=\s|\{)"
+)
 
 
 def _combine_accent(cmd: str, ch: str) -> str:
@@ -358,6 +366,9 @@ def _clean_bibtex_text(text: str, *, is_authors: bool = False) -> str:
     s = text
     for pat, repl in _LATEX_SPECIAL_TOKENS:
         s = pat.sub(repl, s)
+    # 先剥格式命令（``\emph{X}`` → ``{X}``），再走重音/转义/括号清理，
+    # 否则括号被移除后命令名会粘进正文（``\emphX``）。
+    s = _FORMATTING_CMD_RE.sub("", s)
 
     for pat in (
         _ACCENT_BRACED_OUTER_RE,
@@ -971,6 +982,11 @@ class PaperBuilder:
 
             if t.columns > 1:
                 sect_pr = section._sectPr
+                # A w:sectPr may already carry a w:cols child (python-docx creates
+                # one for every section); appending another yields invalid OOXML
+                # with duplicate w:cols. Replace it instead of stacking.
+                for old in sect_pr.findall(qn("w:cols")):
+                    sect_pr.remove(old)
                 cols_elem = sect_pr.makeelement(qn("w:cols"), {
                     qn("w:num"): str(t.columns),
                     qn("w:space"): "720",
@@ -1400,14 +1416,58 @@ class PaperBuilder:
                 run.text = txt
 
         # Fallback if a marker/citation was split across adjacent runs.
-        full = para.text
-        if para.runs and ("{ref:" in full or (self._cite_key_to_num and ("[" in full or "<<" in full))):
+        # Join the *run* texts (not para.text: python-docx includes hyperlink
+        # text there that para.runs cannot address, which would misalign
+        # offsets), then write back only the changed span.
+        runs = para.runs
+        full = "".join(r.text for r in runs)
+        if runs and ("{ref:" in full or (self._cite_key_to_num and ("[" in full or "<<" in full))):
             resolved_full = self._refs.resolve(full) if "{ref:" in full else full
             resolved_full = self._resolve_citations_in_text(resolved_full)
             if resolved_full != full:
-                para.runs[0].text = resolved_full
-                for extra in para.runs[1:]:
-                    extra.text = ""
+                self._rewrite_changed_span(runs, full, resolved_full)
+
+    @staticmethod
+    def _rewrite_changed_span(runs, full: str, resolved: str) -> None:
+        """Write only the changed span of *resolved* back into *runs*.
+
+        The old fallback assigned the whole resolved paragraph to ``runs[0]``
+        and blanked the rest, flattening bold/italic/superscript formatting
+        for the entire paragraph whenever a citation marker straddled a run
+        boundary. Diffing the common prefix/suffix lets us touch only the runs
+        the changed span actually covers, so untouched runs keep both text and
+        formatting.
+        """
+        limit = min(len(full), len(resolved))
+        start = 0
+        while start < limit and full[start] == resolved[start]:
+            start += 1
+        end_full, end_res = len(full), len(resolved)
+        while end_full > start and end_res > start and full[end_full - 1] == resolved[end_res - 1]:
+            end_full -= 1
+            end_res -= 1
+        replacement = resolved[start:end_res]
+
+        inserted = False
+        host_done = False
+        offset = 0
+        for run in runs:
+            txt = run.text
+            run_start = offset
+            run_end = offset + len(txt)
+            offset = run_end
+            if run_end < start or run_start > end_full:
+                continue
+            before = txt[: max(0, start - run_start)]
+            after = txt[min(len(txt), max(0, end_full - run_start)) :]
+            if not host_done and run_start <= start <= run_end:
+                run.text = before + replacement + after
+                host_done = True
+                inserted = True
+            else:
+                run.text = before + after
+        if not inserted and runs:
+            runs[-1].text += replacement
 
     # -- save --
 
@@ -1545,9 +1605,26 @@ def parse_bibtex(bib_path: str) -> list[Reference]:
         return []
 
     try:
-        text = path.read_text(encoding="utf-8")
-    except Exception:
+        raw = path.read_bytes()
+    except OSError:
         return []
+
+    # 解码兜底：UTF-8 失败时尝试 GB18030（中文存量 .bib 常见），最后以
+    # 替换字符兜底——旧实现直接 ``return []``，一个非 UTF-8 字节就静默
+    # 丢掉整份参考文献（P2）。
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings: tuple[str, ...] = ("utf-16", "utf-8-sig", "gb18030")
+    else:
+        encodings = ("utf-8-sig", "gb18030")
+    text: str | None = None
+    for enc in encodings:
+        try:
+            text = raw.decode(enc)
+            break
+        except (UnicodeDecodeError, LookupError):
+            continue
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
 
     refs: list[Reference] = []
     pos = 0

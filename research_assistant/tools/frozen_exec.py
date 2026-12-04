@@ -119,6 +119,15 @@ def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") ->
             sys.stdout, sys.stderr = old_out, old_err
 
 
+def _terminate_child(proc: multiprocessing.process.BaseProcess) -> None:
+    """尽力杀掉子进程；失败只记日志，不掩盖取消/超时本身。"""
+    try:
+        if proc.is_alive():
+            proc.kill()
+    except Exception:  # pragma: no cover - 仅防御 Process 已退出/句柄异常
+        logger.warning("终止执行子进程失败", exc_info=True)
+
+
 async def run_python_inprocess(
     code: str,
     timeout: int = 120,
@@ -154,17 +163,24 @@ async def run_python_inprocess(
         daemon=True)
     proc.start()
 
-    # join 阻塞放进工作线程，避免卡住事件循环；join 自身限时返回
-    await asyncio.to_thread(proc.join, timeout)
-    timed_out = proc.is_alive()
-    if timed_out:
-        proc.kill()
-        await asyncio.to_thread(proc.join, _JOIN_GRACE_S)
-
     try:
-        result = Path(out_path).read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        result = ""
+        try:
+            # join 阻塞放进工作线程，避免卡住事件循环；join 自身限时返回
+            await asyncio.to_thread(proc.join, timeout)
+            timed_out = proc.is_alive()
+            if timed_out:
+                _terminate_child(proc)
+                await asyncio.to_thread(proc.join, _JOIN_GRACE_S)
+        except asyncio.CancelledError:
+            # 与 bash._run_process 对称：子进程是 daemon 且没有内部超时，
+            # 取消时不杀就会继续烧 CPU。临时文件交给下面的 finally 清理。
+            _terminate_child(proc)
+            raise
+
+        try:
+            result = Path(out_path).read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            result = ""
     finally:
         try:
             os.unlink(out_path)

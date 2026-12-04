@@ -190,7 +190,8 @@ async def test_budget_exceeded_stops_gracefully(tmp_path):
     )
     assert result.stop_reason == "budget_exceeded"
     assert "[BUDGET EXCEEDED]" in result.text_output
-    assert result.success  # graceful stop is still a successful run
+    # P0-3：预算耗尽属非成功终止，上层不得据此推进后续阶段
+    assert result.success is False
 
 
 # ---------------------------------------------------------------------------

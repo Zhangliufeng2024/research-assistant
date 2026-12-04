@@ -137,19 +137,23 @@ class ArtifactVersionStore:
         if side not in {"before", "after"}:
             raise ValueError("side must be before or after")
 
-        records = self._load()
-        for rec in records:
-            if rec.get("id") != change_id:
-                continue
-            bin_path = self.root / change_id / f"{side}.bin"
-            existed = bin_path.exists()
-            if existed:
-                bin_path.unlink()
-            if not rec.get(f"{side}_evicted"):
-                rec[f"{side}_evicted"] = True
-                self._save(records)
-            return existed
-        return False
+        # 与 record() 共用同一把类级锁：这里同样是 index.json 的读-改-写，
+        # 不加锁时 janitor 淘汰与并发 record 会互相覆盖索引（丢记录或把刚
+        # 写入的 evicted 标记冲掉）。RLock 可重入，嵌套调用安全。
+        with self._lock:
+            records = self._load()
+            for rec in records:
+                if rec.get("id") != change_id:
+                    continue
+                bin_path = self.root / change_id / f"{side}.bin"
+                existed = bin_path.exists()
+                if existed:
+                    bin_path.unlink()
+                if not rec.get(f"{side}_evicted"):
+                    rec[f"{side}_evicted"] = True
+                    self._save(records)
+                return existed
+            return False
 
     def snapshot_restorable(self, change_id: str, side: str) -> bool:
         """该侧现在是否可以安全恢复（供 UI 决定是否禁用「恢复」按钮）。
@@ -175,23 +179,26 @@ class ArtifactVersionStore:
         Returns:
             被修正的记录条数。幂等，可重复调用。
         """
-        records = self._load()
-        fixed = 0
-        for rec in records:
-            changed = False
-            for side in ("before", "after"):
-                if not rec.get(f"{side}_exists"):
-                    continue
-                if rec.get(f"{side}_evicted"):
-                    continue
-                if not (self.root / str(rec.get("id")) / f"{side}.bin").exists():
-                    rec[f"{side}_evicted"] = True
-                    changed = True
-            if changed:
-                fixed += 1
-        if fixed:
-            self._save(records)
-        return fixed
+        # 启动时调用，可能与正在进行的 record/discard 并发——同样必须持锁，
+        # 否则会把别人刚追加的记录整表写回覆盖掉。
+        with self._lock:
+            records = self._load()
+            fixed = 0
+            for rec in records:
+                changed = False
+                for side in ("before", "after"):
+                    if not rec.get(f"{side}_exists"):
+                        continue
+                    if rec.get(f"{side}_evicted"):
+                        continue
+                    if not (self.root / str(rec.get("id")) / f"{side}.bin").exists():
+                        rec[f"{side}_evicted"] = True
+                        changed = True
+                if changed:
+                    fixed += 1
+            if fixed:
+                self._save(records)
+            return fixed
 
     def record_tree(
         self,

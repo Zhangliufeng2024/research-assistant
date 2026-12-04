@@ -937,10 +937,16 @@ async def _run_pipeline_impl(
             max_continuations=3,
         )
         ok = out_sum.exists() and out_bib.exists() and r.success
-        if out_sum.exists():
+        if ok:
             store.register(summary_key, out_sum, stage="research")
-        if out_bib.exists():
             store.register(bib_key, out_bib, stage="research")
+        else:
+            # 失败产物不得固化：清掉 manifest 条目，并删掉半成品文件。
+            # 否则 assemble 的 sources/bib_*.bib 合并会把半截引用带进终稿，
+            # 而 resume 时 all_valid() 又会把它当成功直接跳过。
+            store.invalidate(summary_key, bib_key)
+            out_sum.unlink(missing_ok=True)
+            out_bib.unlink(missing_ok=True)
         return (s.name, bool(ok), "ok" if ok else (r.error or "files missing"),
                 time.time() - started)
 

@@ -41,7 +41,13 @@ class OpenAIEmbeddingProvider:
             timeout=15.0,
         )
         response.raise_for_status()
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            # 200 + 非 JSON（代理错误页）：给出可诊断的错误，调用方会回退哈希向量
+            raise ValueError(
+                f"embedding endpoint returned a non-JSON body: {response.text[:200]}"
+            ) from exc
         rows = sorted(data["data"], key=lambda item: int(item.get("index", 0)))
         return [[float(value) for value in row["embedding"]] for row in rows]
 

@@ -346,7 +346,14 @@ class AnthropicClient(LLMClient):
         if resp.status_code != 200:
             raise classify_response(resp.status_code, dict(resp.headers), resp.text)
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            # 200 + 非 JSON（代理/网关错误页）：按可重试服务端故障上报，
+            # 不让 json 解码异常裸奔出重试层
+            raise ServerError(
+                f"Non-JSON response body (HTTP 200): {resp.text[:300]}"
+            ) from exc
         return self._parse_response(data)
 
     async def _chat_streaming(

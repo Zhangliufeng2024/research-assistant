@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
+from collections.abc import Iterator
 
 from ..kernel.events import AgentEvent, HookVerdict
 
@@ -134,13 +136,102 @@ _EXEC_ARG_KEYS = {
 }
 
 
+#: 递归强删（rm -r/-R 且 -f）可命中的系统根：拦其本身及以下任意深度。
+_RM_SYSTEM_ROOTS = (
+    "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev",
+    "/proc", "/sys", "/root", "/run", "/media", "/mnt", "/opt", "/srv",
+)
+#: 按 shell 命令分隔符切段：只在同一段内判定 rm 的参数集合。
+_SHELL_SEGMENT_RE = re.compile(r"&&|\|\||[;|\n]")
+#: 段首（可带 sudo）的 rm 命令词。
+_RM_HEAD_RE = re.compile(r"^\s*(?:sudo\s+)?rm\b", re.IGNORECASE)
+
+
+def _is_dangerous_rm_target(target: str) -> bool:
+    """``rm -rf`` 的目标是否属于不可逆破坏面（根/家目录/系统目录）。"""
+    t = target.strip().strip("'\"")
+    if not t:
+        return False
+    lowered = t.lower()
+    if lowered in ("/", "/*", "~", "~/*", "$home", "${home}"):
+        return True
+    if lowered.startswith("$home") or lowered.startswith("${home}"):
+        return True
+    if not t.startswith("/"):
+        return False
+    t = t.rstrip("/*") or "/"
+    if t == "/":
+        return True
+    for root in _RM_SYSTEM_ROOTS:
+        if t == root or t.startswith(root + "/"):
+            return True
+    # /home 与 /var 只拦顶层及下一层（深层可能是用户自己的构建产物/缓存）。
+    parts = t.split("/")
+    return len(parts) <= 3 and parts[1] in ("home", "var")
+
+
+def _dangerous_rm(text: str) -> bool:
+    """按 **token 集合** 判定 ``rm`` 的递归强删，而不是依赖标志同 token。
+
+    旧正则要求 ``r`` 与 ``f`` 出现在同一个 ``-rf`` 里，``rm -r -f /``、
+    ``rm --recursive --force /`` 因此漏网。这里逐段解析命令词与参数：
+    只要同时出现 recursive（``-r/-R/--recursive``）与 force
+    （``-f/--force``），且目标落在破坏面内，即视为危险。
+    """
+    for segment in _SHELL_SEGMENT_RE.split(text):
+        if not _RM_HEAD_RE.search(segment):
+            continue
+        try:
+            tokens = shlex.split(segment, posix=True)
+        except ValueError:
+            tokens = segment.split()
+        while tokens and tokens[0].lower() == "sudo":
+            tokens.pop(0)
+        if not tokens or tokens[0].lower() != "rm":
+            continue
+        recursive = force = False
+        targets: list[str] = []
+        for tok in tokens[1:]:
+            if tok == "--":
+                continue
+            if tok.startswith("--"):
+                name = tok[2:].split("=", 1)[0].lower()
+                if name in ("recursive", "dir"):
+                    recursive = True
+                elif name == "force":
+                    force = True
+            elif tok.startswith("-") and len(tok) > 1:
+                flags = tok[1:]
+                if "r" in flags or "R" in flags:
+                    recursive = True
+                if "f" in flags:
+                    force = True
+            else:
+                targets.append(tok)
+        if recursive and force and any(_is_dangerous_rm_target(t) for t in targets):
+            return True
+    return False
+
+
+def _iter_strings(value: object) -> Iterator[str]:
+    """递归取出 dict/list 中所有字符串（MCP 参数常有多层嵌套）。"""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_strings(item)
+
+
 def _scan_text(tool_name: str, arguments: dict) -> str:
     """取出待匹配的文本；返回空串表示该工具不在检查面内。
 
     - bash / run_python：取 command / code；
     - 只读与已知非执行工具：不检查（返回空串）；
-    - **其余一律视为可执行面**（MCP 扩展等未知工具）：拼接全部字符串参数。
-      这是 P1-1 的关键扩围——旧实现用白名单把未知工具完全排除在外，
+    - **其余一律视为可执行面**（MCP 扩展等未知工具）：递归拼接全部字符串
+      参数。这是 P1-1 的关键扩围——旧实现用白名单把未知工具完全排除在外，
       接入 MCP 服务器后任意远端工具调用都不受任何拦截。
     """
     keys = _EXEC_ARG_KEYS.get(tool_name)
@@ -152,13 +243,7 @@ def _scan_text(tool_name: str, arguments: dict) -> str:
         return ""
     if tool_name in _READ_ONLY_TOOLS or tool_name in _KNOWN_NON_EXEC_TOOLS:
         return ""
-    parts: list[str] = []
-    for value in arguments.values():
-        if isinstance(value, str):
-            parts.append(value)
-        elif isinstance(value, (list, tuple)):
-            parts.extend(str(item) for item in value if isinstance(item, str))
-    return "\n".join(parts)
+    return "\n".join(s for s in _iter_strings(arguments) if s)
 
 
 class PermissionPolicy:
@@ -180,6 +265,15 @@ class PermissionPolicy:
         text = _scan_text(tool_name, arguments)
         if not text:
             return HookVerdict()
+        # 标志可拆散的 rm 变体（-r -f / --recursive --force）由 token 判定兜底。
+        if _dangerous_rm(text):
+            return HookVerdict(
+                allowed=False,
+                reason=(
+                    "matches dangerous-operation pattern "
+                    f"`rm with recursive+force on a system path` (policy={self.mode})"
+                ),
+            )
         for pattern in self._patterns:
             if pattern.search(text):
                 return HookVerdict(

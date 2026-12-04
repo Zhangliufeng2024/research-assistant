@@ -237,7 +237,7 @@ export function StatusStrip({ task }: { task: TaskState }) {
 
 const BOARD_COLUMNS: Array<{ key: string; label: string; statuses: string[]; tone: string }> = [
   { key: "active", label: "进行中", statuses: ["queued", "running", "stopping"], tone: "border-warn/50" },
-  { key: "complete", label: "已完成", statuses: ["complete"], tone: "border-ok/50" },
+  { key: "complete", label: "已完成", statuses: ["complete", "done"], tone: "border-ok/50" },
   { key: "failed", label: "失败/中断", statuses: ["failed", "interrupted"], tone: "border-danger/50" },
   { key: "cancelled", label: "已取消", statuses: ["cancelled"], tone: "border-edge" },
 ];

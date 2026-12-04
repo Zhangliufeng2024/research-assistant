@@ -21,6 +21,7 @@ from typing import Any
 
 from ..config import get_fast_model, get_writing_model, resolve_model
 from ..constants import truncate_tool_output
+from ..core import safe_resolve
 from ..tools.registry import ToolRegistry
 from .primitives import WorkflowContext, run_typed_agent
 
@@ -60,6 +61,273 @@ _FORBIDDEN_NAMES: frozenset[str] = frozenset({
 })
 
 
+#: 属性访问黑名单：即使拿到事件循环 / 模块对象，也不允许通过属性名触达
+#: 子进程、网络监听与线程池。``_SafeAsyncio`` 本身已不暴露这些方法，
+#: 这里是第二道防线（防止脚本通过 ``loop`` 或其它对象绕回）。
+_FORBIDDEN_ATTRS: frozenset[str] = frozenset({
+    "create_subprocess_exec",
+    "create_subprocess_shell",
+    "start_server",
+    "open_connection",
+    "open_unix_connection",
+    "create_connection",
+    "create_datagram_endpoint",
+    "sock_connect",
+    "sock_sendto",
+    "run_in_executor",
+    "to_thread",
+    "run_coroutine_threadsafe",
+    "run_until_complete",
+    "get_running_loop",
+    "get_event_loop",
+    "new_event_loop",
+    "system",
+    "popen",
+})
+
+
+class _SafeAsyncio:
+    """Restricted ``asyncio`` surface exposed to dynamic workflow scripts.
+
+    Only scheduling primitives needed by ``parallel`` / ``pipeline`` scripts
+    are available. In particular there is **no** subprocess, socket, thread
+    pool or loop-creation API — and because :func:`_restricted_import`
+    returns this facade for ``import asyncio``, a script cannot recover the
+    real module through ``__import__``.
+    """
+
+    CancelledError = asyncio.CancelledError
+    TimeoutError = asyncio.TimeoutError
+    Event = asyncio.Event
+    Lock = asyncio.Lock
+    Semaphore = asyncio.Semaphore
+    Queue = asyncio.Queue
+    sleep = staticmethod(asyncio.sleep)
+    gather = staticmethod(asyncio.gather)
+    wait_for = staticmethod(asyncio.wait_for)
+    wait = staticmethod(asyncio.wait)
+    shield = staticmethod(asyncio.shield)
+    create_task = staticmethod(asyncio.create_task)
+
+
+_SAFE_ASYNCIO = _SafeAsyncio()
+
+
+class _FencedPath:
+    """``pathlib.Path`` stand-in confined to the workflow's work directories.
+
+    Every filesystem operation first resolves the target with
+    :func:`~research_assistant.core.safe_resolve` against ``roots`` and
+    raises ``ValueError`` when it escapes. Relative paths are anchored to
+    the first root (the workflow ``work_dir``) instead of the process cwd,
+    so a script cannot read or write outside the run's workspace.
+    """
+
+    __slots__ = ("_path", "_roots")
+
+    # 显式标注：``Path(*raw)`` 的 Any 参数会让 mypy 无法推断属性类型
+    _path: Path
+    _roots: tuple[Path, ...]
+
+    def __init__(self, *parts: Any, roots: tuple[Path, ...] = ()) -> None:
+        raw: list[Any] = []
+        for part in parts:
+            raw.append(part._path if isinstance(part, _FencedPath) else part)
+        self._path = Path(*raw) if raw else Path()
+        self._roots = tuple(roots) or (Path.cwd().resolve(),)
+
+    # -- internals ---------------------------------------------------------
+
+    def _fence(self, target: Path | None = None) -> Path:
+        candidate = self._path if target is None else target
+        # ``anchor`` 而非 ``is_absolute``：Windows 上 "/etc/passwd" 没有盘符，
+        # ``is_absolute()`` 为 False，但它指向当前盘根目录，绝不能当相对路径拼接。
+        if not candidate.anchor:
+            candidate = self._roots[0] / candidate
+        for root in self._roots:
+            try:
+                return safe_resolve(candidate, root)
+            except ValueError:
+                continue
+        raise ValueError(f"安全校验拒绝：路径越界 '{candidate}'")
+
+    def _wrap(self, path: Path) -> _FencedPath:
+        return _FencedPath(path, roots=self._roots)
+
+    def _dest(self, other: Any) -> Path:
+        target = other._path if isinstance(other, _FencedPath) else Path(other)
+        return target if target.anchor else self._path.parent / target
+
+    # -- path algebra (returns fenced instances) ---------------------------
+
+    def __truediv__(self, other: Any) -> _FencedPath:
+        other_path = other._path if isinstance(other, _FencedPath) else other
+        return self._wrap(self._path / other_path)
+
+    def joinpath(self, *others: Any) -> _FencedPath:
+        result = self._path
+        for other in others:
+            result = result / (other._path if isinstance(other, _FencedPath) else other)
+        return self._wrap(result)
+
+    def with_name(self, name: str) -> _FencedPath:
+        return self._wrap(self._path.with_name(name))
+
+    def with_stem(self, stem: str) -> _FencedPath:
+        return self._wrap(self._path.with_stem(stem))
+
+    def with_suffix(self, suffix: str) -> _FencedPath:
+        return self._wrap(self._path.with_suffix(suffix))
+
+    def resolve(self) -> _FencedPath:
+        return self._wrap(self._fence())
+
+    def absolute(self) -> _FencedPath:
+        return self._wrap(self._fence())
+
+    def expanduser(self) -> _FencedPath:
+        return self._wrap(self._fence(self._path.expanduser()))
+
+    @property
+    def parent(self) -> _FencedPath:
+        return self._wrap(self._path.parent)
+
+    @property
+    def parents(self) -> tuple[_FencedPath, ...]:
+        return tuple(self._wrap(p) for p in self._path.parents)
+
+    @property
+    def name(self) -> str:
+        return self._path.name
+
+    @property
+    def stem(self) -> str:
+        return self._path.stem
+
+    @property
+    def suffix(self) -> str:
+        return self._path.suffix
+
+    @property
+    def suffixes(self) -> list[str]:
+        return self._path.suffixes
+
+    @property
+    def parts(self) -> tuple[str, ...]:
+        return self._path.parts
+
+    @property
+    def anchor(self) -> str:
+        return self._path.anchor
+
+    def as_posix(self) -> str:
+        return self._path.as_posix()
+
+    def __str__(self) -> str:
+        return str(self._path)
+
+    def __repr__(self) -> str:
+        return f"_FencedPath({str(self._path)!r})"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _FencedPath) and self._path == other._path
+
+    def __hash__(self) -> int:
+        return hash(self._path)
+
+    # -- read-only inspection ---------------------------------------------
+
+    def exists(self, **kwargs: Any) -> bool:
+        return self._fence().exists(**kwargs)
+
+    def is_file(self, **kwargs: Any) -> bool:
+        return self._fence().is_file(**kwargs)
+
+    def is_dir(self, **kwargs: Any) -> bool:
+        return self._fence().is_dir(**kwargs)
+
+    def is_symlink(self) -> bool:
+        return self._fence().is_symlink()
+
+    def stat(self, **kwargs: Any) -> Any:
+        return self._fence().stat(**kwargs)
+
+    def lstat(self) -> Any:
+        return self._fence().lstat()
+
+    def read_text(self, encoding: str | None = None, errors: str | None = None) -> str:
+        return self._fence().read_text(encoding=encoding, errors=errors)
+
+    def read_bytes(self) -> bytes:
+        return self._fence().read_bytes()
+
+    def iterdir(self) -> Iterable[_FencedPath]:
+        for child in self._fence().iterdir():
+            yield self._wrap(child)
+
+    def glob(self, pattern: str, **kwargs: Any) -> Iterable[_FencedPath]:
+        for child in self._fence().glob(pattern, **kwargs):
+            yield self._wrap(child)
+
+    def rglob(self, pattern: str, **kwargs: Any) -> Iterable[_FencedPath]:
+        for child in self._fence().rglob(pattern, **kwargs):
+            yield self._wrap(child)
+
+    # -- writes (fenced on both ends) -------------------------------------
+
+    def write_text(
+        self,
+        data: str,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> int:
+        return self._fence().write_text(
+            data, encoding=encoding, errors=errors, newline=newline,
+        )
+
+    def write_bytes(self, data: bytes) -> int:
+        return self._fence().write_bytes(data)
+
+    def open(
+        self,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> Any:
+        return self._fence().open(
+            mode, buffering=buffering, encoding=encoding, errors=errors, newline=newline,
+        )
+
+    def touch(self, mode: int = 0o666, exist_ok: bool = True) -> None:
+        self._fence().touch(mode=mode, exist_ok=exist_ok)
+
+    def mkdir(
+        self,
+        mode: int = 0o777,
+        parents: bool = False,
+        exist_ok: bool = False,
+    ) -> None:
+        self._fence().mkdir(mode=mode, parents=parents, exist_ok=exist_ok)
+
+    def unlink(self, missing_ok: bool = False) -> None:
+        self._fence().unlink(missing_ok=missing_ok)
+
+    def rmdir(self) -> None:
+        self._fence().rmdir()
+
+    def rename(self, target: Any) -> _FencedPath:
+        return self._wrap(self._fence().rename(self._fence(self._dest(target))))
+
+    def replace(self, target: Any) -> _FencedPath:
+        return self._wrap(self._fence().replace(self._fence(self._dest(target))))
+
+    def samefile(self, other_path: Any) -> bool:
+        return self._fence().samefile(self._fence(self._dest(other_path)))
+
+
 def _restricted_import(
     name: str,
     globals: dict[str, Any] | None = None,
@@ -72,6 +340,13 @@ def _restricted_import(
     top_module = str(name).split(".", 1)[0]
     if top_module not in _ALLOWED_IMPORT_MODULES:
         raise ImportError(f"安全校验拒绝：禁止导入非白名单模块 '{name}'")
+    if top_module == "asyncio":
+        # 返回受限 facade，而不是真实模块：否则脚本可以用
+        # ``__import__("asyncio").create_subprocess_shell(...)`` 绕开
+        # namespace 里被替换掉的 ``asyncio``。
+        if name != "asyncio":
+            raise ImportError("安全校验拒绝：禁止导入 asyncio 子模块")
+        return _SAFE_ASYNCIO
     return __import__(name, globals, locals, fromlist, level)
 
 
@@ -195,6 +470,10 @@ def _validate_workflow_ast(script: str) -> None:
             if node.attr.startswith("__"):
                 raise ValueError(
                     f"安全校验拒绝：禁止访问双下划线属性 '{node.attr}'（第 {node.lineno} 行）"
+                )
+            if node.attr in _FORBIDDEN_ATTRS:
+                raise ValueError(
+                    f"安全校验拒绝：禁止调用危险属性 '{node.attr}'（第 {node.lineno} 行）"
                 )
         elif isinstance(node, ast.Name):
             if node.id in _FORBIDDEN_NAMES or node.id.startswith("__"):
@@ -721,9 +1000,25 @@ async def execute_dynamic_workflow(
             budget_snapshot=ctx.budget.snapshot() if ctx.budget else {},
         )
 
+    # 沙箱围栏根目录：work_dir 优先，output_dir 若在外部则一并放行。
+    _fence_roots: list[Path] = []
+    for _root in (Path(ctx.work_dir).resolve(),
+                  Path(ctx.output_dir or ctx.work_dir).resolve()):
+        if _root not in _fence_roots:
+            _fence_roots.append(_root)
+    fence_roots = tuple(_fence_roots)
+    fenced_work_dir = _FencedPath(fence_roots[0], roots=fence_roots)
+    fenced_output_dir = _FencedPath(fence_roots[-1], roots=fence_roots)
+
+    def _script_path(*parts: Any) -> _FencedPath:
+        """``Path`` replacement: relative paths anchor to ``work_dir``."""
+        if not parts:
+            return fenced_work_dir
+        return _FencedPath(*parts, roots=fence_roots)
+
     safe_ctx = _SafeWorkflowContextView(
-        work_dir=ctx.work_dir,
-        output_dir=ctx.output_dir or ctx.work_dir,
+        work_dir=fenced_work_dir,  # type: ignore[arg-type]
+        output_dir=fenced_output_dir,  # type: ignore[arg-type]
         model=ctx.model,
         max_concurrency=eff_concurrency,
     )
@@ -733,17 +1028,17 @@ async def execute_dynamic_workflow(
         "__name__": "__dynamic_workflow__",
         "args": dict(args or {}),
         "ctx": safe_ctx,
-        "work_dir": ctx.work_dir,
-        "output_dir": ctx.output_dir or ctx.work_dir,
+        "work_dir": fenced_work_dir,
+        "output_dir": fenced_output_dir,
         "phase": phase,
         "agent": agent,
         "parallel": parallel,
         "pipeline": pipeline,
         "log": log,
         "print": log,
-        "asyncio": asyncio,
+        "asyncio": _SAFE_ASYNCIO,
         "json": json,
-        "Path": Path,
+        "Path": _script_path,
     }
 
     async def _exec_script() -> Any:

@@ -246,7 +246,14 @@ class OpenAICompatClient(LLMClient):
         if resp.status_code != 200:
             raise classify_response(resp.status_code, dict(resp.headers), resp.text)
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            # 200 + 非 JSON（代理/网关错误页）：按可重试服务端故障上报，
+            # 不让 json 解码异常裸奔出重试层
+            raise ServerError(
+                f"Non-JSON response body (HTTP 200): {resp.text[:300]}"
+            ) from exc
         return self._parse_response(data)
 
     async def _chat_streaming(
@@ -398,7 +405,12 @@ class OpenAICompatClient(LLMClient):
                             await result
 
                 for tc_delta in delta.get("tool_calls", []):
-                    idx = tc_delta.get("index", 0)
+                    # P1-14：部分兼容端点会显式下发 "index": null，此时
+                    # get("index", 0) 仍返回 None，后续 sorted() 混合 None/int
+                    # 直接 TypeError。None（或任何非 int）按第 0 个调用归并。
+                    idx = tc_delta.get("index")
+                    if not isinstance(idx, int):
+                        idx = 0
                     if idx not in tool_calls_by_index:
                         tool_calls_by_index[idx] = {
                             "id": tc_delta.get("id", str(uuid.uuid4())),
@@ -422,17 +434,31 @@ class OpenAICompatClient(LLMClient):
         tool_calls: list[ToolCall] = []
         for idx in sorted(tool_calls_by_index):
             tc = tool_calls_by_index[idx]
+            arg_error: str | None = None
             try:
                 args = json.loads(tc["arguments"]) if tc["arguments"] else {}
-            except json.JSONDecodeError:
-                args = {"raw": tc["arguments"]}
+            except json.JSONDecodeError as exc:
+                # P1-14：坏 JSON 绝不能包成 {"raw": ...} 送进工具（bash /
+                # run_python 拿到垃圾参数后果严重）。留空参数并标记错误，
+                # 由 agent 层回一条 tool error 让模型重发。
+                LOG.warning(
+                    "OpenAI stream tool_call %r arguments are not valid JSON: %s",
+                    tc["name"], exc,
+                )
+                arg_error = (
+                    f"{exc.msg} at char {exc.pos}: {tc['arguments'][:800]}"
+                )
+                args = {}
             if not isinstance(args, dict):
                 LOG.warning(
                     "OpenAI stream tool_call %r arguments decoded to %s instead of dict; wrapping",
                     tc["name"], type(args).__name__,
                 )
                 args = {"_raw": args} if args is not None else {}
-            tool_calls.append(ToolCall(id=tc["id"], name=tc["name"], arguments=args))
+            tool_calls.append(ToolCall(
+                id=tc["id"], name=tc["name"], arguments=args,
+                argument_error=arg_error,
+            ))
 
         return LLMResponse(
             content=content_text,
@@ -444,7 +470,13 @@ class OpenAICompatClient(LLMClient):
     def _parse_response(self, data: dict) -> LLMResponse:
         choices = data.get("choices", [])
         if not choices:
-            return LLMResponse(content="", stop_reason="end_turn")
+            # 空 choices 不是合法成功响应：上游代理/兼容端点偶发返回
+            # ``{"choices": []}``，若当作 end_turn 成功会把空回复固化进
+            # 论文正文。抛可重试的 ServerError，交给统一重试层处理。
+            raise ServerError(
+                "LLM endpoint returned no choices: "
+                + json.dumps(data, ensure_ascii=False)[:300]
+            )
 
         choice = choices[0]
         message = choice.get("message", {})
@@ -455,10 +487,19 @@ class OpenAICompatClient(LLMClient):
         for tc in message.get("tool_calls", []):
             func = tc.get("function", {})
             args_raw = func.get("arguments", "{}")
+            arg_error: str | None = None
             try:
                 args = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
-            except json.JSONDecodeError:
-                args = {"raw": args_raw}
+            except json.JSONDecodeError as exc:
+                # 与流式路径同口径（P1-14）：坏 JSON 标记错误、不执行。
+                LOG.warning(
+                    "OpenAI tool_call %r arguments are not valid JSON: %s",
+                    func.get("name", ""), exc,
+                )
+                arg_error = (
+                    f"{exc.msg} at char {exc.pos}: {str(args_raw)[:800]}"
+                )
+                args = {}
             if not isinstance(args, dict):
                 LOG.warning(
                     "OpenAI tool_call %r arguments decoded to %s instead of dict; wrapping",
@@ -469,6 +510,7 @@ class OpenAICompatClient(LLMClient):
                 id=tc.get("id", str(uuid.uuid4())),
                 name=func.get("name", ""),
                 arguments=args,
+                argument_error=arg_error,
             ))
 
         finish_reason = choice.get("finish_reason", "stop")

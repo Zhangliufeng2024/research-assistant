@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { isCompleteStatus } from "@/lib/protocolTask";
 import { toast } from "@/stores/toastStore";
 
 type AnalysisRun = {
@@ -123,7 +124,7 @@ export function AnalysisRunsView() {
               <div className="flex items-center gap-2">
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    run.status === "complete" ? "bg-ok" : run.status === "failed" ? "bg-danger" : "bg-warn"
+                    isCompleteStatus(run.status) ? "bg-ok" : run.status === "failed" ? "bg-danger" : "bg-warn"
                   }`}
                 />
                 <span className="text-xs font-medium">{run.status}</span>

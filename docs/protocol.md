@@ -379,7 +379,8 @@ messages PATCH）在回合运行中一律 409——附件上传不受此限。
 
 **帧序号 seq（R16）**：回合帧——`text` / `tool_card` / `approval_request` / `usage` /
 回合终态的 `error` / `result`——经 `_TurnHandle.next_seq()` 注入自增 `seq` 并登记进环形
-缓冲（`FRAME_RING_CAP=4000`，超限丢最旧：丢的只是最老的 usage 快照，不影响语义完整性；
+缓冲（`FRAME_RING_CAP=4000`，超限丢最旧——被淘汰的帧可能是正文/工具卡而非仅 usage，
+故回放未必完整，`replay_begin` 以 `first_seq` 告知客户端缺失边界，见 §10.3 表；
 缓冲是 attach 回放的唯一来源）。`seq` **会话内单调**：新建回合句柄时从上一回合句柄
 续接计数，不得归零——前端游标与 `attach{after}` 过滤以会话内递增为前提（每回合清零会让
 重连后错过的帧被旧游标永久滤掉）。连接级帧**无** `seq`：`connected`、`replay_begin` /
@@ -398,7 +399,7 @@ messages PATCH）在回合运行中一律 409——附件上传不受此限。
 | `memory_candidate_resolved` | `id`, `saved`, `memory_id?`, `scope?` | `memory_decision` 的即时回执；前端按 id 移除候选 |
 | `result` | `stop_reason`, `turns`, `seq` | 一轮结束。stop_reason 枚举同 AgentResult（completed/cancelled/budget_exceeded/max_turns/max_continuations）；回合异常收场时为合成的 `"error"`。stop_reason=cancelled/error 时流式文本是残缺回答（与落盘 partial 标记同口径） |
 | `error` | `message`[, `seq`][, `traceback`] | 校验失败/配置错误（如缺 API key）为连接级即时帧、无 seq；回合失败的错误帧经发射路径带 seq，网络类错误自动附排查指引文案。**R17 起回合失败帧附可选 `traceback`（截尾 4000 字符）**：L0 只展示 message，堆栈供「调试」档（L2）渲染 |
-| `replay_begin` | `last_seq`, `status` | attach 应答头（无 seq）：缓冲内最新 seq 与目标回合当前状态（running\|complete\|failed\|cancelled） |
+| `replay_begin` | `last_seq`, `first_seq`, `status` | attach 应答头（无 seq）：缓冲内最新 seq、环形缓冲仍保留的最老 seq 与目标回合当前状态（running\|complete\|failed\|cancelled）。**P1-13 起带 `first_seq`**：若 `first_seq > after + 1`，说明中间的帧已被 `FRAME_RING_CAP` 淘汰，客户端应提示「历史缺失」而不是当作完整回放 |
 | （原帧原样补发） | 各回合帧 | 缓冲中 `seq > after` 的帧逐帧补发（快照迭代，边回放边新增安全） |
 | `replay_end` | `status`, `last_seq` | 回放结束（无 seq）；status=running 时客户端恢复「思考中」态 |
 | `replay_empty` | — | 无可回放回合（既无活动回合也无刚结束句柄）：客户端回落 REST 历史渲染 |
@@ -435,7 +436,7 @@ messages PATCH）在回合运行中一律 409——附件上传不受此限。
   │        先置位 cancel_event 协作停止（内核在安全点正常落盘 partial 文本）→ 再等
   │        ORPHAN_HARD_CANCEL_S=30s 仍未结束才 task.cancel() 硬取消兜底
   │── 重连 GET ?session=<id> ─────────▶ connected 后：
-  │── {"action":"attach","after":N} ──▶ replay_begin{last_seq,status}
+  │── {"action":"attach","after":N} ──▶ replay_begin{last_seq,first_seq,status}
   │◀── 缓冲中 seq>N 的帧逐帧补发         attach 接管观察、撤销孤儿看门狗
   │◀── {"replay_end",status,last_seq}
 ```

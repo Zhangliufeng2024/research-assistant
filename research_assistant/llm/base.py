@@ -16,10 +16,17 @@ OnChunkCallback = Callable[[str], Awaitable[None] | None]
 
 @dataclass
 class ToolCall:
-    """A tool invocation from the LLM."""
+    """A tool invocation from the LLM.
+
+    ``argument_error`` is set when the provider emitted arguments that are not
+    valid JSON (P1-14).  In that case ``arguments`` is an empty dict and the
+    execution layer must NOT call the tool: it should return the error to the
+    model so it can re-send a well-formed call.
+    """
     id: str
     name: str
     arguments: dict[str, Any]
+    argument_error: str | None = None
 
 
 @dataclass

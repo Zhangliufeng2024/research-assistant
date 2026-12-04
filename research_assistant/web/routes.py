@@ -43,6 +43,7 @@ from ..utils import (
     scan_paper_directory,
 )
 from ..workflows import get_workflow_registry
+from .chat_protocol import _fence_data_files
 
 router = APIRouter()
 
@@ -123,8 +124,12 @@ _ARTIFACT_TEXT_EXTENSIONS = {
 }
 
 
-def _safe_scheduler_payload(value: object) -> dict:
-    """Keep queue payloads declarative and prevent credentials being persisted."""
+def _safe_scheduler_payload(value: object, *, cwd: Path) -> dict:
+    """Keep queue payloads declarative and prevent credentials being persisted.
+
+    ``data_files`` 必须显式传入工作区根 *cwd*：调度器会把它们复制进工作区并
+    作为上下文喂给模型，未围栏的绝对路径等于任意文件读取。
+    """
     if not isinstance(value, dict):
         return {}
     result: dict = {}
@@ -133,8 +138,9 @@ def _safe_scheduler_payload(value: object) -> dict:
         if item is None:
             continue
         if key == "data_files":
-            if isinstance(item, list):
-                result[key] = [str(path)[:500] for path in item[:100] if str(path).strip()]
+            fenced = _fence_data_files(cwd, item, limit=100)
+            if fenced:
+                result[key] = fenced
             continue
         if key in {"max_cost_usd", "max_wall_seconds"}:
             try:
@@ -149,6 +155,11 @@ def _safe_scheduler_payload(value: object) -> dict:
             continue
         result[key] = str(item)[:4000]
     return result
+
+
+def _workspace_root(request: Request) -> Path:
+    """data_files 围栏根：与 ws.py 同口径，取工作区根目录。"""
+    return Path(str(request.app.state.cwd)).resolve()
 
 
 def _paper_summary(paper_dir: Path) -> dict:
@@ -1097,7 +1108,7 @@ async def rerun_task_step(task_id: str, step_id: str, request: Request):
     payload = _safe_scheduler_payload({
         "query": task.get("query"), "output_dir": task.get("output_dir"),
         "rerun_step": step_id,
-    })
+    }, cwd=_workspace_root(request))
     job = await asyncio.to_thread(
         store.enqueue_job, project_id=project_id, workflow_id=workflow_id,
         payload=payload, max_attempts=3,
@@ -1952,7 +1963,7 @@ async def create_scheduler_trigger(request: Request):
         raise HTTPException(status_code=422, detail="workflow_id 不能为空")
     store, project_id = _research_store(request)
     try:
-        return await asyncio.to_thread(store.create_workflow_trigger, project_id=project_id, workflow_id=workflow_id, interval_seconds=float(body.get("interval_seconds") or 0), payload=_safe_scheduler_payload(body.get("payload")), next_run=body.get("next_run"))
+        return await asyncio.to_thread(store.create_workflow_trigger, project_id=project_id, workflow_id=workflow_id, interval_seconds=float(body.get("interval_seconds") or 0), payload=_safe_scheduler_payload(body.get("payload"), cwd=_workspace_root(request)), next_run=body.get("next_run"))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -2108,7 +2119,7 @@ async def enqueue_scheduler_job(request: Request):
             )
             if not persisted:
                 raise HTTPException(status_code=422, detail=f"未知工作流: {workflow_id}") from None
-    return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=workflow_id, payload=_safe_scheduler_payload(body.get("payload")), max_attempts=body.get("max_attempts") or 3, run_after=body.get("run_after"), priority=body.get("priority") or 0, estimated_seconds=body.get("estimated_seconds"), resource_key=str(body.get("resource_key") or ""))
+    return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=workflow_id, payload=_safe_scheduler_payload(body.get("payload"), cwd=_workspace_root(request)), max_attempts=body.get("max_attempts") or 3, run_after=body.get("run_after"), priority=body.get("priority") or 0, estimated_seconds=body.get("estimated_seconds"), resource_key=str(body.get("resource_key") or ""))
 
 
 @router.post("/scheduler/jobs/{job_id}/retry")
@@ -2120,7 +2131,7 @@ async def retry_scheduler_job(job_id: str, request: Request):
         raise HTTPException(status_code=404, detail="队列任务不存在")
     # Resetting a terminal job creates an auditable new attempt while keeping
     # the original row's history in ``last_error``.
-    return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=str(job["workflow_id"]), payload=_safe_scheduler_payload(job.get("payload")), max_attempts=int(job.get("max_attempts") or 3))
+    return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=str(job["workflow_id"]), payload=_safe_scheduler_payload(job.get("payload"), cwd=_workspace_root(request)), max_attempts=int(job.get("max_attempts") or 3))
 
 
 @router.post("/research/provenance")
@@ -2301,11 +2312,10 @@ async def get_run_events(
 
 @router.get("/papers/{paper_name}")
 async def get_paper(paper_name: str, request: Request):
-    output_folder = request.app.state.output_folder
-    paper_dir = output_folder / paper_name
+    output_folder = Path(request.app.state.output_folder)
 
     try:
-        safe_resolve(paper_dir, output_folder)
+        paper_dir = _safe_run_dir(output_folder, paper_name)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="路径不合法") from exc
 
@@ -2351,11 +2361,10 @@ async def get_paper(paper_name: str, request: Request):
 
 @router.get("/papers/{paper_name}/files/{file_path:path}")
 async def serve_file(paper_name: str, file_path: str, request: Request):
-    output_folder = request.app.state.output_folder
-    paper_dir = output_folder / paper_name
+    output_folder = Path(request.app.state.output_folder)
 
     try:
-        safe_resolve(paper_dir, output_folder)
+        paper_dir = _safe_run_dir(output_folder, paper_name)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="路径不合法") from exc
 
@@ -2440,11 +2449,10 @@ async def export_paper(paper_name: str, request: Request):
 
 @router.delete("/papers/{paper_name}")
 async def delete_paper(paper_name: str, request: Request):
-    output_folder = request.app.state.output_folder
-    paper_dir = output_folder / paper_name
+    output_folder = Path(request.app.state.output_folder)
 
     try:
-        safe_resolve(paper_dir, output_folder)
+        paper_dir = _safe_run_dir(output_folder, paper_name)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="路径不合法") from exc
 

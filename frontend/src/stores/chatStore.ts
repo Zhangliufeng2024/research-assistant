@@ -76,6 +76,8 @@ export interface PromoteOptions {
 interface ChatStore {
   conn: ConnStatus;
   reconnectGaveUp: boolean;
+  /** P1-13：重连回放时环形缓冲已淘汰中间一段历史（first_seq > after+1）。 */
+  historyGap: boolean;
   chat: ChatState;
   sessions: SessionSummary[];
   sessionsLoading: boolean;
@@ -122,6 +124,8 @@ interface ChatStore {
   promoteSession(id: string, opts?: string | PromoteOptions): Promise<string | null>;
   /** 手动重连（R16）：自动重连放弃后的恢复入口，从 lastSeq 续播。 */
   reconnectNow(): void;
+  /** 关闭「历史缺失」提示横幅（P1-13）。 */
+  dismissHistoryGap(): void;
 }
 
 /* ---- 流式增量合帧（R14-S）：至多每 ~50ms 批量写入一次 store ────────────
@@ -238,6 +242,17 @@ function connectSocket(
         // 回放/直播帧统一推进 seq 游标（attach 的 after 参数取自这里）
         if (typeof msg.seq === "number" && msg.seq > lastSeq) {
           lastSeq = msg.seq;
+        }
+        // P1-13：环形缓冲 CAP 淘汰后回放只从 first_seq 开始。first_seq 比
+        // 续传点之后的第一帧（after+1）还大，说明中间一段已静默丢弃——
+        // 提示「历史缺失」，而不是当作完整回放。
+        if (
+          msg.type === "replay_begin" &&
+          opts.attachAfter !== undefined &&
+          typeof msg.first_seq === "number" &&
+          msg.first_seq > opts.attachAfter + 1
+        ) {
+          useChatStore.setState({ historyGap: true });
         }
         // R14-S 合帧：仅运行中的纯文本增量进缓冲；其余帧是关键节点，
         // 先冲刷保序再即时归约（非文本状态变更不受节流影响）。
@@ -371,6 +386,7 @@ async function truncateHistory(
 export const useChatStore = create<ChatStore>()((set, get) => ({
   conn: "idle",
   reconnectGaveUp: false,
+  historyGap: false,
   chat: emptyChat(),
   sessions: [],
   sessionsLoading: false,
@@ -701,6 +717,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     set({
       conn: "idle",
       reconnectGaveUp: false,
+      historyGap: false,
       chat: emptyChat(),
       pendingAttachments: [],
       attaching: false,
@@ -724,6 +741,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     set({
       conn: "connecting",
       reconnectGaveUp: false,
+      historyGap: false,
       chat: { ...emptyChat(), sessionId: id, items },
       pendingAttachments: [],
       attaching: false,
@@ -785,6 +803,10 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     connectSocket(`session=${encodeURIComponent(sid)}`, {
       attachAfter: lastSeq,
     }).catch(() => giveUpReconnect());
+  },
+
+  dismissHistoryGap: () => {
+    set({ historyGap: false });
   },
 }));
 

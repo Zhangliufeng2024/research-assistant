@@ -253,6 +253,7 @@ class FigureGate(Gate):
         min_bytes: int = 64,
         inspect_fn: Callable[[Path], Any] | None = None,
         severity: str = "blocking",
+        allow_empty: bool = False,
     ) -> None:
         self.figures_dir = Path(figures_dir)
         self.expected_figures = (
@@ -265,6 +266,11 @@ class FigureGate(Gate):
         self.min_bytes = min_bytes
         self.inspect_fn = inspect_fn
         self.severity = severity
+        # P1-15：未配置 expected_figures 且目录里一张图都没有时，旧实现
+        # 会以"零目标、零失败"静默通过——正文引用 Figure 2 却实际 0 图也
+        # 全绿。默认按失败处理（severity 决定阻断还是告警）；确实允许无
+        # 图的调用方（如纯文本报告）显式传 allow_empty=True 放行。
+        self.allow_empty = allow_empty
 
     def _resolve_targets(self) -> list[Path]:
         if self.expected_figures is not None:
@@ -287,6 +293,18 @@ class FigureGate(Gate):
         dimensions: dict[str, list[int]] = {}
         inspected: list[str] = []
         inspection_errors: dict[str, str] = {}
+
+        # P1-15：没有期望清单也没有任何图片文件时，不能静默通过。
+        # expected_figures 为显式空列表表示调用方声明"本文不需要图"，放行。
+        if (
+            not targets
+            and self.expected_figures is None
+            and not self.allow_empty
+        ):
+            failures.append(
+                f"no figures found in {self.figures_dir} and no expected_figures "
+                "configured (pass allow_empty=True to permit a figure-free document)"
+            )
 
         for fig_path in targets:
             label = fig_path.name
@@ -351,6 +369,7 @@ class FigureGate(Gate):
             "checked": len(targets),
             "missing": missing,
             "dimensions": dimensions,
+            "allow_empty": self.allow_empty,
         }
         if self.inspect_fn is not None:
             details["inspected"] = inspected

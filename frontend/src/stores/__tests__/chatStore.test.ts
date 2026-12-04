@@ -336,3 +336,63 @@ describe("P0-3 放弃重连必须让相位落地（「永远思考中」残留�
     ]);
   });
 });
+
+/* ---------- P1-13 回放缺口提示 ---------- */
+describe("chatStore 回放缺口（P1-13）：first_seq 晚于续传点即提示历史缺失", () => {
+  /** 最近一次 wsConnect 捕获的 onMessage（模拟服务端推帧）。 */
+  let onMsg: ((msg: Record<string, unknown>) => void) | null;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // newSession 同时清掉模块级 lastSeq 游标与重连定时器，保证用例互不串扰
+    useChatStore.getState().newSession();
+    useChatStore.setState((s) => ({
+      chat: { ...s.chat, sessionId: "s-gap", phase: "running" },
+    }));
+    onMsg = null;
+    h.wsConnected.mockReturnValue(false);
+    h.wsSend.mockReturnValue(true);
+    h.wsConnect.mockImplementation(
+      (opts: { onStatus?: (s: string) => void; onMessage?: (m: Record<string, unknown>) => void }) => {
+        onMsg = opts.onMessage ?? null;
+        opts.onStatus?.("open");
+      },
+    );
+  });
+
+  /** 建连 → 用带 seq 的帧把游标推进到 1000 → 再重连（attach after=1000）。 */
+  function reconnectAt1000(): void {
+    useChatStore.getState().reconnectNow();
+    onMsg?.({ type: "text", delta: "旧帧", seq: 1000 });
+    useChatStore.getState().reconnectNow();
+  }
+
+  it("first_seq > after+1 → historyGap 置真；dismiss 可关闭", () => {
+    reconnectAt1000();
+    onMsg?.({ type: "replay_begin", last_seq: 2500, first_seq: 2000, status: "running" });
+
+    expect(useChatStore.getState().historyGap).toBe(true);
+
+    useChatStore.getState().dismissHistoryGap();
+    expect(useChatStore.getState().historyGap).toBe(false);
+    useChatStore.getState().newSession();
+  });
+
+  it("first_seq == after+1（紧邻、无缺口）→ 不提示", () => {
+    reconnectAt1000();
+    onMsg?.({ type: "replay_begin", last_seq: 1500, first_seq: 1001, status: "running" });
+
+    expect(useChatStore.getState().historyGap).toBe(false);
+    useChatStore.getState().newSession();
+  });
+
+  it("冷连接（send 建连，无 attach 游标）收到 replay_begin 不误报", async () => {
+    // 首条消息建连路径不带 attachAfter；服务端不应回放，但即便收到也不能提示。
+    useChatStore.setState({ chat: { ...emptyChat(), sessionId: "s-cold", phase: "idle" } });
+    expect(await useChatStore.getState().send("你好")).toBe("ok");
+    onMsg?.({ type: "replay_begin", last_seq: 10, first_seq: 9, status: "running" });
+
+    expect(useChatStore.getState().historyGap).toBe(false);
+    useChatStore.getState().newSession();
+  });
+});

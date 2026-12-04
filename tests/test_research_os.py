@@ -273,6 +273,7 @@ def test_scheduler_payload_drops_credentials(tmp_path):
     project = store.ensure_project(tmp_path)
     app.state.platform_store = store
     app.state.project = project
+    app.state.cwd = tmp_path  # data_files 围栏根（生产由 app.py 设置）
     app.state.output_folder = tmp_path / "writing_outputs"
     app.state.active_tasks = {}
     response = TestClient(app).post("/api/scheduler/jobs", json={
@@ -369,6 +370,7 @@ def test_task_step_rerun_enqueues_auditable_job(tmp_path):
     store.update_task(task["id"], status="complete")
     app.state.platform_store = store
     app.state.project = project
+    app.state.cwd = tmp_path  # data_files 围栏根（生产由 app.py 设置）
     app.state.output_folder = tmp_path / "writing_outputs"
     app.state.active_tasks = {}
     response = TestClient(app).post("/api/tasks/task-rerun/steps/scope/rerun")

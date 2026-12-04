@@ -178,15 +178,16 @@ class DocGate(Gate):
             )
 
         # 6. Table numbering exceeds actual tables
-        if table_count > 0:
-            bad_table_nums = sorted({
-                int(n) for n in _TABLE_REF_NUM_RE.findall(text)
-                if int(n) > table_count and int(n) < 100
-            })
-            if bad_table_nums:
-                failures.append(
-                    f"referenced table number(s) {bad_table_nums} exceed actual Word table count ({table_count})"
-                )
+        # P1-15：不得以 table_count > 0 为前提——正文写"Table 1"而文档
+        # 实际 0 张表时，旧实现整段跳过校验，Gate 全绿放行。
+        bad_table_nums = sorted({
+            int(n) for n in _TABLE_REF_NUM_RE.findall(text)
+            if int(n) > table_count and int(n) < 100
+        })
+        if bad_table_nums:
+            failures.append(
+                f"referenced table number(s) {bad_table_nums} exceed actual Word table count ({table_count})"
+            )
         details["table_count"] = table_count
 
         # 7. Word count
