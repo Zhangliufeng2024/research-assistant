@@ -92,6 +92,7 @@ def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") ->
     os.environ.update(cleaned)
     os.environ.setdefault("MPLBACKEND", "Agg")  # 无头：savefig 可用，show 不阻塞
     os.chdir(cwd)
+    exit_code = 0
     with open(out_path, "w", encoding="utf-8") as fh:
         old_out, old_err = sys.stdout, sys.stderr
         sys.stdout = fh
@@ -107,16 +108,23 @@ def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") ->
             }
             try:
                 exec(compile(code, "_ra_exec.py", "exec"), globs)  # noqa: S102
-            except SystemExit as e:  # 用户脚本 sys.exit：按正常退出汇报
+            except SystemExit as e:  # 用户脚本 sys.exit：汇报退出码并透传非零状态
                 print(f"(exit: {e.code})")
+                if isinstance(e.code, int):
+                    exit_code = int(e.code)
+                elif e.code:
+                    exit_code = 1
             except BaseException:
                 traceback.print_exc(file=sys.stderr)
+                exit_code = 1
         finally:
             try:
                 fh.flush()
             except Exception:
                 pass  # 尽力而为：输出重定向恢复前的最后一次冲刷，失败不掩盖用户脚本结果
             sys.stdout, sys.stderr = old_out, old_err
+    if exit_code:
+        sys.exit(exit_code)
 
 
 def _terminate_child(proc: multiprocessing.process.BaseProcess) -> None:
@@ -195,9 +203,8 @@ async def run_python_inprocess(
             "seconds (process terminated)"
         ).strip()
     elif proc.exitcode not in (0, None):
-        # 修复 E：_child_main 捕获了脚本异常，正常路径 exitcode 恒为 0；
-        # 非 0 只可能是子进程级故障（os._exit / native 崩溃 / 内存耗尽），
-        # 此时输出可能为空或不完整，必须显式回报而不是静默成功。
-        result = f"{result}\n\n[执行器] 子进程异常退出，exitcode={proc.exitcode}".strip()
+        # 修复 E：非 0 退出码必须显式回报，并以 `Exit code:` 开头对齐 display/analysis_capture 约定
+        body = f"{result}\n\n[执行器] 子进程异常退出，exitcode={proc.exitcode}".strip()
+        result = f"Exit code: {proc.exitcode}\n{body}"
     result = truncate_tool_output(result)
     return result or "(no output)"

@@ -108,7 +108,7 @@ export function FirstRunWizard() {
                 <kbd className="rounded border border-edge px-1.5 py-0.5 font-mono text-[11px]">
                   Ctrl K
                 </kbd>{" "}
-                即可直达线程、任务、资料与产物。
+                即可直达对话、任务、资料与产物。
               </p>
             </div>
           </div>

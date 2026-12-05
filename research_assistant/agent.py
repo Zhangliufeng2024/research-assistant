@@ -1385,7 +1385,11 @@ async def _execute_tool_batch(
 
         if tc.name in _READ_ONLY_BATCH_TOOLS:
             run_end = idx + 1
-            while run_end < len(tool_calls) and tool_calls[run_end].name in _READ_ONLY_BATCH_TOOLS:
+            while (
+                run_end < len(tool_calls)
+                and tool_calls[run_end].name in _READ_ONLY_BATCH_TOOLS
+                and not getattr(tool_calls[run_end], "argument_error", None)
+            ):
                 run_end += 1
             if run_end - idx >= 2:
                 pre_pairs: list[tuple[Any, Any]] = []

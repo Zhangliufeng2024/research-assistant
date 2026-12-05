@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ..pipeline.artifacts import normalize_pipeline_stage
@@ -212,8 +214,15 @@ class BackgroundTaskHub:
             raise
         except Exception as exc:
             handle.status = "failed"
-            self.store.update_task(handle.task_id, error=str(exc))
-            await self.publish(handle.task_id, {"type": "error", "message": str(exc)})
+            logger.exception("后台任务 %s 执行失败", handle.task_id)
+            try:
+                self.store.update_task(handle.task_id, error=str(exc))
+            except Exception:
+                logger.warning("记录任务失败状态到 SQLite 失败: %s", handle.task_id, exc_info=True)
+            try:
+                await self.publish(handle.task_id, {"type": "error", "message": str(exc)})
+            except Exception:
+                logger.warning("持久化或推送任务错误帧失败: %s", handle.task_id, exc_info=True)
         finally:
             # 终态收尾：任何一步失败都不能吞掉下面的 done 帧——前端靠它
             # 结束等待（旧实现里 index_task_artifacts 抛错就会永远挂起）。
@@ -262,6 +271,8 @@ class BackgroundTaskHub:
                         handle.task_id,
                         {"type": "done", "status": handle.status, "task_id": handle.task_id},
                     )
+                except Exception:
+                    logger.warning("持久化或推送任务结束帧失败: %s", handle.task_id, exc_info=True)
                 finally:
                     # 释放 handle（A+ 阶段 1 / C-1：确定性内存泄漏修复）。
                     #
@@ -442,3 +453,21 @@ class BackgroundTaskHub:
 
     def live_task(self, task_id: str) -> TaskHandle | None:
         return self.handles.get(task_id)
+
+    def has_active_output_dir(self, output_dir: Path | str) -> str | None:
+        """Return the task_id of a live task targeting *output_dir*, if any."""
+        if not output_dir:
+            return None
+        target = os.path.normcase(str(Path(output_dir).resolve()))
+        for handle in list(self.handles.values()):
+            other_dir = getattr(handle, "output_dir", None)
+            if not other_dir:
+                continue
+            if getattr(handle, "status", None) not in {"queued", "running", "stopping"}:
+                continue
+            task = getattr(handle, "task", None)
+            if task is not None and task.done():
+                continue
+            if os.path.normcase(str(Path(other_dir).resolve())) == target:
+                return handle.task_id
+        return None

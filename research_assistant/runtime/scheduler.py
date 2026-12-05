@@ -96,6 +96,16 @@ class DurableScheduler:
             if self._active:
                 await asyncio.gather(*self._active, return_exceptions=True)
             self._active.clear()
+            loop = asyncio.get_running_loop()
+            detached = [
+                task for task in list(_DETACHED_TASKS)
+                if not task.done() and task.get_loop() is loop
+            ]
+            for task in detached:
+                task.cancel()
+            if detached:
+                await asyncio.gather(*detached, return_exceptions=True)
+            _prune_detached()
         else:
             self._park_active()
 
@@ -228,11 +238,18 @@ class DurableScheduler:
             done, _pending = await asyncio.wait(
                 {runner, lost_watcher}, return_when=asyncio.FIRST_COMPLETED,
             )
-            if runner not in done:
+            if runner not in done or lease_lost.is_set():
                 # 失去租约：取消本地执行并直接返回 —— 作业所有权已易主，
                 # 绝不把旧结果写回队列（complete/fail 均不调用）。
-                runner.cancel()
+                if not runner.done():
+                    runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
+                return
+            if runner.cancelled():
+                if hasattr(self.store, "cancel_job"):
+                    await asyncio.to_thread(
+                        self.store.cancel_job, job["id"], reason="后台任务已取消",
+                    )
                 return
             exc = runner.exception()
             if exc is not None:
@@ -240,6 +257,9 @@ class DurableScheduler:
             else:
                 await asyncio.to_thread(self.store.complete_job, job["id"])
         finally:
+            if runner is not None and not runner.done():
+                runner.cancel()
+                await asyncio.gather(runner, return_exceptions=True)
             for task in (lost_watcher, lease_renewer):
                 task.cancel()
             await asyncio.gather(lost_watcher, lease_renewer, return_exceptions=True)

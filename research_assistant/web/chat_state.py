@@ -83,11 +83,99 @@ def _is_tombstoned(cwd: Path | str, session_id: str) -> bool:
     return _TOMBSTONES.has_scoped(_workspace_key(cwd), session_id)
 
 
+class _ScopedSessionDict(dict):
+    """按工作区隔离的会话运行时映射（兼容裸 session_id 索引与存在性检查）。
+
+    规范键为 ``(normcase(resolved_cwd), session_id)``，确保工作区 A 与 B 的
+    同名会话互不串台；同时兼容已有单测直接以裸 ``session_id`` 字符串读写/清理。
+    """
+
+    @staticmethod
+    def _scoped_key(ws_key: str | None, sid: str) -> tuple[str, str] | str:
+        return (ws_key, sid) if ws_key else sid
+
+    def get_scoped(self, ws_key: str | None, sid: str, default: Any = None) -> Any:
+        key = self._scoped_key(ws_key, sid)
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        return default
+
+    def set_scoped(self, ws_key: str | None, sid: str, value: Any) -> None:
+        super().__setitem__(self._scoped_key(ws_key, sid), value)
+
+    def pop_scoped(self, ws_key: str | None, sid: str, *args: Any) -> Any:
+        key = self._scoped_key(ws_key, sid)
+        if super().__contains__(key):
+            return super().pop(key)
+        if args:
+            return args[0]
+        raise KeyError(key)
+
+    def setdefault_scoped(self, ws_key: str | None, sid: str, default: Any = None) -> Any:
+        key = self._scoped_key(ws_key, sid)
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        super().__setitem__(key, default)
+        return default
+
+    def has_scoped(self, ws_key: str | None, sid: str) -> bool:
+        return super().__contains__(self._scoped_key(ws_key, sid))
+
+    def _find_by_sid(self, sid: str) -> tuple[bool, Any]:
+        for k, v in super().items():
+            if isinstance(k, tuple) and len(k) == 2 and k[1] == sid:
+                return True, v
+        return False, None
+
+    def __contains__(self, item: object) -> bool:
+        if super().__contains__(item):
+            return True
+        if isinstance(item, str):
+            found, _ = self._find_by_sid(item)
+            return found
+        return False
+
+    def __getitem__(self, item: Any) -> Any:
+        if super().__contains__(item):
+            return super().__getitem__(item)
+        if isinstance(item, str):
+            found, val = self._find_by_sid(item)
+            if found:
+                return val
+        raise KeyError(item)
+
+    def get(self, item: Any, default: Any = None) -> Any:
+        if super().__contains__(item):
+            return super().__getitem__(item)
+        if isinstance(item, str):
+            found, val = self._find_by_sid(item)
+            if found:
+                return val
+        return default
+
+    def pop(self, item: Any, *args: Any) -> Any:
+        if super().__contains__(item):
+            return super().pop(item)
+        if isinstance(item, str):
+            matching = [
+                k for k in list(super().keys())
+                if isinstance(k, tuple) and len(k) == 2 and k[1] == item
+            ]
+            if matching:
+                val = super().pop(matching[0])
+                for k in matching[1:]:
+                    super().pop(k, None)
+                return val
+        if args:
+            return args[0]
+        raise KeyError(item)
+
+
 _TOMBSTONES: _TombstoneSet = _TombstoneSet()
-_LIVE: dict[str, Any] = {}
-_SINKS: dict[str, Any] = {}
-_SESSIONS: dict[str, dict] = {}
-_ACTIVE: dict[str, Any] = {}
+_LIVE: _ScopedSessionDict = _ScopedSessionDict()
+_SINKS: _ScopedSessionDict = _ScopedSessionDict()
+_SESSIONS: _ScopedSessionDict = _ScopedSessionDict()
+_ACTIVE: _ScopedSessionDict = _ScopedSessionDict()
 
 _IMAGE_MIME_BY_EXT = {
     ".png": "image/png",

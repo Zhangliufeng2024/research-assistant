@@ -89,7 +89,6 @@ from .chat_protocol import (
     _chat_system_instructions,
     _content_for_llm,
     _fence_data_files,
-    _HistoryClient,
     _image_parts_from_entry,
     _is_network_error,
     _jsonable_arguments,
@@ -109,11 +108,12 @@ from .chat_state import (
     _LIVE,
     _SESSIONS,
     _SINKS,
-    _TOMBSTONES,
+    _TOMBSTONES,  # noqa: F401 — 测试经 chat_mod 读取的兼容再导出
     DELETE_SETTLE_TIMEOUT_S,
     SessionStore,
     _add_tombstone,
     _cwd_of,
+    _discard_tombstone,
     _is_tombstoned,
     _new_session_dir,
     _outputs_root,
@@ -124,6 +124,7 @@ from .chat_state import (
     _sweep_zero_turn_sessions,
     _TurnHandle,
     _valid_session_id,
+    _workspace_key,
     _write_history,
 )
 
@@ -133,6 +134,65 @@ router = APIRouter()
 LOG = logging.getLogger("ra.web.chat")
 rest_router.include_router(_chat_history_router)
 PLAN_DECISION_TIMEOUT_S = 600.0
+_SKILL_MAX_CHARS = 8000
+
+
+def _is_safe_skill_name(name: str) -> bool:
+    """Validate that a skill name is a single safe path segment without traversal."""
+    if not name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or ".." in name or ":" in name or "\x00" in name:
+        return False
+    return Path(name).name == name
+
+
+def _package_skills_root() -> Path:
+    """Locate the package-bundled ``.claude/skills`` directory."""
+    package_dir = Path(__file__).resolve().parent.parent
+    if not (package_dir / ".claude").exists():
+        package_dir = package_dir.parent
+    return package_dir / ".claude" / "skills"
+
+
+def _resolve_skill_markdown(skill_name: str, cwd: Path) -> tuple[Path | None, str]:
+    """Resolve ``SKILL.md`` from workspace or package fallback and cap its length."""
+    if not _is_safe_skill_name(skill_name):
+        return None, ""
+    for root in (cwd / ".claude" / "skills", _package_skills_root()):
+        try:
+            candidate = safe_resolve(root / skill_name / "SKILL.md", root)
+        except ValueError:
+            continue
+        if candidate.is_file():
+            content = candidate.read_text(encoding="utf-8", errors="replace").strip()
+            if len(content) > _SKILL_MAX_CHARS:
+                content = content[:_SKILL_MAX_CHARS] + "\n...[已截断至 8000 字符]"
+            return candidate, content
+    return None, ""
+
+
+def _format_pending_context_entry(kind: str, value: str, cwd: Path) -> str:
+    """Format a queued ``/role`` or ``/skill`` command for turn-start system injection."""
+    if kind == "role":
+        try:
+            role = get_workflow_registry().get_role(value)
+        except KeyError:
+            return (
+                f"- 角色设定：{value}（未在工作流角色注册表中找到该角色，"
+                "按通用助手并参考该角色名执行）"
+            )
+        return f"- 角色设定：{value}（{role.title}）\n{role.system_prompt}"
+
+    if not _is_safe_skill_name(value):
+        return f"- 技能注入：{value}（无效技能名称，已拒绝加载）"
+    skill_path, skill_text = _resolve_skill_markdown(value, cwd)
+    if skill_path is not None:
+        return f"- 技能注入：{value}（已加载 {skill_path}）\n{skill_text}"
+    return (
+        f"- 技能注入：{value}（未找到对应技能文件 "
+        f".claude/skills/{value}/SKILL.md，按通用能力参考技能名执行）"
+    )
+
 @rest_router.post("/chat/sessions")
 async def create_session(request: Request):
     """新建会话目录（run.json mode="chat" + 空 history.json），返回名片。"""
@@ -801,21 +861,22 @@ async def delete_session(session_id: str, request: Request):
     # 墓碑先行：本语句与下方 rmtree 之间无 await（事件循环不会插入其他
     # 协程的写回），「先标后删」不给迟到写回任何复活窗口。
     _add_tombstone(cwd, session_id)
+    ws_key = _workspace_key(cwd)
 
-    live = _LIVE.get(session_id)
+    live = _LIVE.get_scoped(ws_key, session_id)
     if live is not None:
         try:
             await live.close(code=4002, reason="会话已被删除")
         except Exception:
             pass  # 尽力而为：socket 多半已断，关闭失败不影响删除主流程
 
-    handle = _ACTIVE.get(session_id)
+    handle = _ACTIVE.get_scoped(ws_key, session_id)
     if handle is not None:
         handle.cancel_event.set()
         await _settle_active_turn(handle)
     # 会话级运行时一并出清：预算账本与帧缓冲随目录一起消亡。
-    _ACTIVE.pop(session_id, None)
-    _SESSIONS.pop(session_id, None)
+    _ACTIVE.pop_scoped(ws_key, session_id, None)
+    _SESSIONS.pop_scoped(ws_key, session_id, None)
 
     shutil.rmtree(run_dir, ignore_errors=True)
     # R12 P2 双轨制：产物目录 1:1 归会话所有，显式删除时一并清掉
@@ -858,14 +919,17 @@ async def rename_session(session_id: str, request: Request):
     if _is_tombstoned(cwd, session_id):
         raise HTTPException(status_code=404, detail="会话不存在")
 
-    store = SessionStore(run_dir)
-    state = store.state.to_dict()
-    state["query"] = title  # 其余字段（含 created_at/updated_at）原样保留
-    atomic_write_text(
-        run_dir / SessionStore.RUN_FILE,
-        json.dumps(state, indent=2, ensure_ascii=False),
-    )
-    store.log_event("session_rename", {"title": title})
+    def _do_rename() -> None:
+        store = SessionStore(run_dir)
+        state = store.state.to_dict()
+        state["query"] = title  # 其余字段（含 created_at/updated_at）原样保留
+        atomic_write_text(
+            run_dir / SessionStore.RUN_FILE,
+            json.dumps(state, indent=2, ensure_ascii=False),
+        )
+        store.log_event("session_rename", {"title": title})
+
+    await asyncio.to_thread(_do_rename)
     return {"ok": True, "id": session_id, "title": title}
 _NETWORK_HINT = (
     "——无法连接模型端点。请检查：① Base URL 是否正确（设置页「测试连接」可验证）；"
@@ -874,18 +938,21 @@ _NETWORK_HINT = (
 )
 ORPHAN_GRACE_S = max(30.0, float(os.getenv("RA_CHAT_ORPHAN_GRACE_SECONDS", "900")))
 ORPHAN_HARD_CANCEL_S = 30.0
-def _has_active_turn(sid: str) -> bool:
+def _has_active_turn(sid: str, cwd: Path | str | None = None) -> bool:
     """sid 是否已有**未结束**的活动回合。
 
     A+ 阶段 1 / C-4 的判定核心。独立成模块级函数有两个理由：一是
     ``_start_turn`` 里要复用主循环的同款判据，避免两处各写一份而漂移；
     二是它可被测——原先内联在协程里，只能靠构造竞态才能覆盖。
     """
-    handle = _ACTIVE.get(sid)
+    ws_key = _workspace_key(cwd) if cwd is not None else None
+    handle = _ACTIVE.get_scoped(ws_key, sid)
     if handle is None:
         return False
     return not (handle.task is not None and handle.task.done())
-def _register_connection(sid: str, websocket: Any, sink: Any) -> Any:
+def _register_connection(
+    sid: str, websocket: Any, sink: Any, cwd: Path | str | None = None,
+) -> Any:
     """原子接管 sid 的连接登记，返回被替换掉的旧 socket（无则 None）。
 
     A+ 阶段 1 / C-3：本函数内**不得出现任何 await**。
@@ -897,9 +964,10 @@ def _register_connection(sid: str, websocket: Any, sink: Any) -> Any:
     现在「读 previous + 同步占位」在无 await 段内一次完成，关闭旧连接交由
     调用方用后台任务处理（见 ``_close_quietly``）。
     """
-    previous = _LIVE.get(sid)
-    _LIVE[sid] = websocket
-    _SINKS[sid] = sink
+    ws_key = _workspace_key(cwd) if cwd is not None else None
+    previous = _LIVE.get_scoped(ws_key, sid)
+    _LIVE.set_scoped(ws_key, sid, websocket)
+    _SINKS.set_scoped(ws_key, sid, sink)
     return previous
 async def _close_quietly(sock: Any, *, code: int, reason: str) -> None:
     """后台关闭一条 WebSocket，吞掉一切异常。
@@ -914,7 +982,9 @@ async def _close_quietly(sock: Any, *, code: int, reason: str) -> None:
         raise
     except Exception:
         LOG.debug("关闭被替换的旧连接失败", exc_info=True)
-async def _orphan_reap(sid: str, handle: _TurnHandle) -> None:
+async def _orphan_reap(
+    sid: str, handle: _TurnHandle, ws_key: str | None = None,
+) -> None:
     """孤儿回合看门狗：最后一个观察者离开满 ORPHAN_GRACE_S 后收尸。
 
     先协作停止（内核在安全点响应 cancel_event 并正常落盘 partial 文本），
@@ -923,7 +993,7 @@ async def _orphan_reap(sid: str, handle: _TurnHandle) -> None:
     """
     try:
         await asyncio.sleep(ORPHAN_GRACE_S)
-        if _ACTIVE.get(sid) is not handle:
+        if _ACTIVE.get_scoped(ws_key, sid) is not handle:
             return
         LOG.info("孤儿回合宽限到期，协作停止 sid=%s", sid)
         handle.cancel_event.set()
@@ -965,6 +1035,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
     #: 因信箱满而丢弃的帧数（仅本连接，用于日志；不回写帧对象）。
     outbox_dropped: list[int] = [0]
     sid = ""
+    ws_key: str | None = None
     #: 本连接在 _SINKS 里的登记凭证（finally 按引用比对注销）。
     #:
     #: 必须**只绑定一次**并全程复用同一对象：``outbox.put_nowait`` 每次属性
@@ -1032,7 +1103,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         帧留在环形缓冲等 attach 回放。
         """
         stamped = handle.next_seq(frame)
-        sink = _SINKS.get(sid)
+        sink = _SINKS.get_scoped(ws_key, sid)
         if sink is not None:
             sink(stamped)
 
@@ -1044,13 +1115,12 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         handle.observers = max(0, handle.observers - 1)
         if (
             handle.observers == 0
-            and sid in _ACTIVE
-            and _ACTIVE.get(sid) is handle
+            and _ACTIVE.get_scoped(ws_key, sid) is handle
             and handle.orphan_task is None
             and not handle.task.done()
         ):
             handle.orphan_task = asyncio.get_running_loop().create_task(
-                _orphan_reap(sid, handle)
+                _orphan_reap(sid, handle, ws_key=ws_key)
             )
 
     def _observe(handle: _TurnHandle) -> None:
@@ -1078,6 +1148,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
 
     try:
         cwd = _cwd_of(websocket)
+        ws_key = _workspace_key(cwd)
         root = _sessions_root(cwd)
 
         # ---- 定位或新建会话目录 ------------------------------------------
@@ -1100,7 +1171,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 return
             # 显式以旧名字重连 = 新化身接管（与 _new_session_dir 同一口径）：
             # 解除墓碑，否则本会话的一切落盘都会被拦截成幽灵。
-            _TOMBSTONES.discard(candidate)
+            _discard_tombstone(cwd, candidate)
         else:
             run_dir = _new_session_dir(root, "")
         sid = run_dir.name
@@ -1152,7 +1223,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         # 原子段**内，把真正需要 await 的 close 挪出去用后台任务做。
         # 传 sink_fn（本连接一次性绑定的方法对象）而不是现场取
         # outbox.put_nowait——后者是新对象，finally 的 `is` 比对会失配。
-        previous = _register_connection(sid, websocket, sink_fn)
+        previous = _register_connection(sid, websocket, sink_fn, cwd=cwd)
         if previous is not None and previous is not websocket:
             # 被踢连接在自己的 finally 里释放观察者名额——若它正观察着活动
             # 回合且无新连接接替，孤儿看门狗会在那里武装。
@@ -1161,7 +1232,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             )
 
         # ---- 会话级运行时：预算跨重连持续累计 ------------------------------
-        rt = _SESSIONS.setdefault(sid, {})
+        rt = _SESSIONS.setdefault_scoped(ws_key, sid, {})
         budget = rt.get("budget")
         if budget is None:
             # 连接期确定初始计价模型，每轮开始前跟随实际配置重新计价——
@@ -1261,7 +1332,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         from ..workflows.primitives import WorkflowContext
 
         def _workflow_ctx_factory() -> WorkflowContext:
-            active_handle = _ACTIVE.get(sid)
+            active_handle = _ACTIVE.get_scoped(ws_key, sid)
             active_model = rt.get("model_override") or resolve_model(None)
             return WorkflowContext(
                 work_dir=cwd,
@@ -1333,7 +1404,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             # read-modify-write 而丢更新。此处是**第二道防线**：本函数从
             # 入口到写入 _ACTIVE 之间没有 await，所以这个检查是原子的。
             # 正常路径永远不会触发（调用方已把在途消息转成 steer）。
-            if _has_active_turn(sid):
+            if _has_active_turn(sid, cwd=cwd):
                 LOG.warning(
                     "拒绝并发回合：sid=%s 已有活动回合（调用方应先走 steer 路径）", sid
                 )
@@ -1453,7 +1524,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             pending_ctx = rt.pop("pending_context", [])
             if pending_ctx:
                 lines = "\n".join(
-                    f"- {'角色设定' if kind == 'role' else '技能注入'}：{value}"
+                    _format_pending_context_entry(kind, value, cwd)
                     for kind, value in pending_ctx
                 )
                 system_now += f"\n\n## 本回合 slash 命令追加上下文\n{lines}"
@@ -1475,10 +1546,8 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 history_prefix.append({"role": "user", "content": current_images})
 
             async def _invoke(user_prompt: str):
-                # 每轮实时构建客户端：设置页保存即刻生效；历史由包装层前置
-                # 进本轮首个请求（_HistoryClient），内核仍从单条 user 起步。
-                llm_client = _HistoryClient(build_llm_client(model=model_now))
-                llm_client.set_prefix([])
+                # 每轮实时构建客户端：设置页保存即刻生效；历史通过 initial_messages 注入。
+                llm_client = build_llm_client(model=model_now)
                 # G-6 执行链路 tracing：RA_TRACE_DIR 设置时每次 run 写
                 # trace-<ts>.jsonl；未设置返回 None、不注册任何 handler。
                 run_hooks = HookBus()
@@ -1536,7 +1605,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 条目落盘——它是本轮 /plan 请求的真实回复。
                 """
                 plan_text = ""
-                llm_client = _HistoryClient(build_llm_client(model=model_now))
+                llm_client = build_llm_client(model=model_now)
                 # G-6：planner 回合同样按 env 开关挂 tracing（独立 run 独立文件）
                 plan_hooks = HookBus()
                 plan_tracer = maybe_attach_tracing(plan_hooks)
@@ -1730,8 +1799,8 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
 
             def _cleanup_turn() -> None:
                 """回合收尾清理：活动表/任务注册项。幂等，硬取消路径同样覆盖。"""
-                if _ACTIVE.get(sid) is handle:
-                    _ACTIVE.pop(sid, None)
+                if _ACTIVE.get_scoped(ws_key, sid) is handle:
+                    _ACTIVE.pop_scoped(ws_key, sid, None)
                 tasks_reg = getattr(websocket.app.state, "active_tasks", None)
                 if isinstance(tasks_reg, dict):
                     reg = tasks_reg.get(f"chat:{sid}")
@@ -1750,7 +1819,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
 
             handle.task = asyncio.ensure_future(_turn_main_wrapped())
             tools_tasks.add(handle.task)
-            _ACTIVE[sid] = handle
+            _ACTIVE.set_scoped(ws_key, sid, handle)
             rt["last"] = handle
             tasks_reg = getattr(websocket.app.state, "active_tasks", None)
             if isinstance(tasks_reg, dict):  # 注册到任务表：REST stop 可达 +
@@ -1777,7 +1846,10 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             except (TypeError, ValueError):
                 after = 0
             after = max(0, after)
-            target = _ACTIVE.get(sid) or (_SESSIONS.get(sid) or {}).get("last")
+            target = (
+                _ACTIVE.get_scoped(ws_key, sid)
+                or (_SESSIONS.get_scoped(ws_key, sid) or {}).get("last")
+            )
             if target is None:
                 await _send({"type": "replay_empty"})
                 return
@@ -1859,6 +1931,9 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 if not parts:
                     await _send({"type": "error",
                                  "message": f"用法：/{name} <名称>（下一回合生效）"})
+                elif name == "skill" and not _is_safe_skill_name(parts[0]):
+                    await _send({"type": "error",
+                                 "message": "无效技能名称：仅允许单个安全目录名（禁止包含 /、\\ 或 ..）。"})
                 else:
                     rt.setdefault("pending_context", []).append((name, parts[0]))
                     await _send({"type": "command", "command": name,
@@ -1893,22 +1968,26 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         async def _dispatch(msg: dict) -> None:
             """处理非 user 动作：审批回执 / Plan 裁决 / steer / stop / attach / 命令。"""
             action = msg.get("action")
-            handle = _ACTIVE.get(sid)
+            handle = _ACTIVE.get_scoped(ws_key, sid)
             if action == "approval":
                 if handle is None:
                     return  # 无活动回合：迟到回执无处可去，忽略
                 ask_id = str(msg.get("id") or "")
-                if ask_id and ask_id == handle.ask_state["current"]:
+                if not ask_id:
+                    return
+                was_current = ask_id == handle.ask_state.get("current")
+                if was_current:
                     handle.ask_state["current"] = ""
-                    approved = bool(msg.get("approved"))
-                    # BUG-WEB-1：优先唤醒按 request_id 精确匹配的 waiter，
-                    # 只有队列兜底路径（无 request_id）才落到共享队列。
-                    waiter = handle.approval_waiters.pop(ask_id, None)
-                    if waiter is not None and not waiter.done():
-                        waiter.set_result(approved)
-                    else:
-                        # QueueApprover 按字符串真值判定："true" 在 _YES 集内
-                        handle.approvals.put_nowait(str(approved).lower())
+                approved = bool(msg.get("approved"))
+                # P1-2：多子代理并发问询时 ask_state["current"] 会被后到请求覆盖，
+                # 必须直接按 ask_id 唤醒 approval_waiters；仅当无 waiter 且匹配
+                # current 时才回落共享队列（避免迟到/未知 id 的回执串道）。
+                waiter = handle.approval_waiters.pop(ask_id, None)
+                if waiter is not None and not waiter.done():
+                    waiter.set_result(approved)
+                elif waiter is None and was_current:
+                    # QueueApprover 按字符串真值判定："true" 在 _YES 集内
+                    handle.approvals.put_nowait(str(approved).lower())
                 # 迟到 / 未知 id 的回执直接忽略：避免残留答案自动应答下一次问询
             elif action == "steer":
                 message = str(msg.get("message") or "").strip()
@@ -1994,7 +2073,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                         }
                     )
                 else:
-                    active = _ACTIVE.get(sid)
+                    active = _ACTIVE.get_scoped(ws_key, sid)
                     # 收尾窗口守卫：result 帧在 _turn_main 的 finally（含最长
                     # 0.5s 的 feeder 等待）之前就到了客户端，客户端立刻追问
                     # 时 _ACTIVE 可能还挂着已结束的旧句柄——此刻转 steer 等于
@@ -2045,10 +2124,10 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         ws_closed = True
         for h in list(watching):
             _release(h)
-        if sid and _LIVE.get(sid) is websocket:
-            _LIVE.pop(sid, None)
-        if sink_fn is not None and _SINKS.get(sid) is sink_fn:
-            _SINKS.pop(sid, None)
+        if sid and _LIVE.get_scoped(ws_key, sid) is websocket:
+            _LIVE.pop_scoped(ws_key, sid, None)
+        if sink_fn is not None and _SINKS.get_scoped(ws_key, sid) is sink_fn:
+            _SINKS.pop_scoped(ws_key, sid, None)
         pump_task.cancel()
         try:
             await pump_task

@@ -11,8 +11,18 @@ import type { ConnStatus, ServerFrame, WsChannel } from "./types";
 import { apiToken } from "./apiToken";
 
 const PATHS: Record<WsChannel, string> = { task: "/ws/generate", chat: "/ws/chat" };
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000;
 
 const socks = new Map<WsChannel, WebSocket>();
+const heartbeatTimers = new Map<WsChannel, ReturnType<typeof setTimeout>>();
+
+function clearHeartbeat(channel: WsChannel): void {
+  const timer = heartbeatTimers.get(channel);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    heartbeatTimers.delete(channel);
+  }
+}
 
 export function wsConnected(channel: WsChannel = "task"): boolean {
   const s = socks.get(channel);
@@ -33,6 +43,7 @@ export function wsClose(channel?: WsChannel): void {
     for (const ch of [...socks.keys()]) wsClose(ch);
     return;
   }
+  clearHeartbeat(channel);
   const s = socks.get(channel);
   if (s) {
     // BUG-FE-3：关闭旧 socket 前清空回调，杜绝旧连接迟到帧污染新会话与 lastSeq；
@@ -57,11 +68,13 @@ export function wsConnect({
   query = "",
   onMessage,
   onStatus,
+  heartbeatTimeoutMs = DEFAULT_HEARTBEAT_TIMEOUT_MS,
 }: {
   channel?: WsChannel;
   query?: string;
   onMessage?: (msg: ServerFrame) => void;
   onStatus?: (status: ConnStatus) => void;
+  heartbeatTimeoutMs?: number;
 }): WebSocket {
   wsClose(channel);
   // P1-3：浏览器 API 无法给 WebSocket 设自定义请求头，token 只能走查询串。
@@ -80,13 +93,38 @@ export function wsConnect({
   // 前端则表现为「永久思考中」或「无法建立与服务端的连接」）。
   socks.set(channel, sock);
 
+  const resetHeartbeat = () => {
+    clearHeartbeat(channel);
+    if (
+      typeof window === "undefined" ||
+      !Number.isFinite(heartbeatTimeoutMs) ||
+      heartbeatTimeoutMs <= 0
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      heartbeatTimers.delete(channel);
+      if (socks.get(channel) !== sock) return;
+      if (sock.readyState === WebSocket.OPEN) {
+        try {
+          sock.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, heartbeatTimeoutMs);
+    heartbeatTimers.set(channel, timer);
+  };
+
   sock.onopen = () => {
     if (socks.get(channel) !== sock) return;
     opened = true;
+    resetHeartbeat();
     onStatus?.("open");
   };
   sock.onmessage = (ev) => {
     if (socks.get(channel) !== sock) return;
+    resetHeartbeat();
     let msg: ServerFrame;
     try {
       msg = JSON.parse(ev.data);
@@ -104,6 +142,7 @@ export function wsConnect({
   };
   sock.onclose = () => {
     if (socks.get(channel) !== sock) return;
+    clearHeartbeat(channel);
     // 身份守卫：仅当表里仍是本 socket 才清除——重连竞态下旧 socket 的
     // onclose 迟到触发时，不能误删已接任的新连接。
     socks.delete(channel);

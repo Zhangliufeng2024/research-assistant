@@ -456,11 +456,10 @@ class TestWsChatTurn:
 
         # 内核配置：本轮首个请求 = 既往归约历史 + 新用户消息
         llm = captured["llm_client"]
-        assert llm.prefix == []
         assert [m["content"] for m in captured["config"].initial_messages] == [
             "第一问", "你好，完成",
         ]
-        first_call = llm._inner.calls[0]  # 真实请求打在内层 client 上
+        first_call = llm.calls[0]
         assert [m["content"] for m in first_call] == [
             "第一问", "你好，完成", "第二问"]
 

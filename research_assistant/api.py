@@ -24,7 +24,6 @@ from .core import (
     setup_claude_skills,
 )
 from .models import IdeaSpec, PaperFiles, PaperMetadata, PaperResult, ProgressUpdate, TextUpdate
-from .orchestrator import run_orchestrated_generation
 from .retry import (
     ContextLimitError,
     get_heartbeat_timeout,
@@ -118,6 +117,7 @@ async def generate_paper(
     start_from_stage: str | None = None,
     rerun_targets: list[str] | None = None,
     stage_instructions: dict[str, str] | str | None = None,
+    source_store: Any | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Generate a scientific document asynchronously with progress updates.
 
@@ -203,8 +203,9 @@ async def generate_paper(
 
     # Multi-agent mode
     if multi_agent:
-        if use_pipeline is None:
-            use_pipeline = os.environ.get("RA_PIPELINE", "true").lower() in ("true", "1", "yes")
+        # ``use_pipeline`` is kept for backward-compatible signature only;
+        # multi-agent mode always runs ``run_pipeline()``.
+        _ = use_pipeline
 
         data_context = ""
         if data_file_paths:
@@ -219,77 +220,50 @@ async def generate_paper(
                 ).to_dict()
 
         yield ProgressUpdate(
-            message=f"Multi-agent mode ({'pipeline' if use_pipeline else 'orchestrator'}): "
-                    f"model {model}",
+            message=f"Multi-agent mode (pipeline): model {model}",
             stage="initialization",
             details={"mode": "multi_agent", "model": model},
         ).to_dict()
 
         latest_budget: dict[str, Any] | None = None
-        if use_pipeline:
-            from .kernel.events import HookBus
-            from .pipeline.runner import run_pipeline
+        from .kernel.events import HookBus
+        from .pipeline.runner import run_pipeline
 
-            async for update in run_pipeline(
-                query=query,
-                model=model,
-                work_dir=work_dir,
-                output_dir=paper_output_dir,
-                api_key=api_key,
-                base_url=base_url,
-                provider=provider,
-                cancel_event=cancel_event,
-                hooks=HookBus(),
-                budget_limits=budget_limits,
-                approver=approver,
-                steer_queue=steer_queue,  # B4: 中途转向透传给各阶段子代理
-                project_instructions=project_instructions,
-                retrieval_block=retrieval_block,
-                data_context=data_context,
-                idea_spec=idea_spec,
-                start_from_stage=start_from_stage,
-                rerun_targets=rerun_targets,
-                stage_instructions=stage_instructions,
-            ):
-                if update.get("type") == "usage" and isinstance(update.get("budget"), dict):
-                    latest_budget = update["budget"]
-                if update.get("type") == "result" and track_token_usage and latest_budget:
-                    if "token_usage" not in update:
-                        from .models import TokenUsage
-                        update["token_usage"] = TokenUsage(
-                            input_tokens=int(latest_budget.get("input_tokens") or 0),
-                            output_tokens=int(latest_budget.get("output_tokens") or 0),
-                            cache_creation_input_tokens=int(latest_budget.get("cache_creation_tokens") or 0),
-                            cache_read_input_tokens=int(latest_budget.get("cache_read_tokens") or 0),
-                            model=str(latest_budget.get("model") or model),
-                        ).to_dict()
-                yield update
-            return
-        else:
-            # legacy orchestrator：不接 steer/usage 流（仅 pipeline 与单代理支持）。
-            async for update in run_orchestrated_generation(
-                query=query,
-                model=model,
-                work_dir=work_dir,
-                output_dir=paper_output_dir,
-                api_key=api_key,
-                base_url=base_url,
-                provider=provider,
-            ):
-                yield update
-
-        file_info = scan_paper_directory(paper_output_dir)
-        result = _build_paper_result(paper_output_dir, file_info)
-        if track_token_usage and latest_budget:
-            from .models import TokenUsage
-            result.token_usage = TokenUsage(
-                input_tokens=int(latest_budget.get("input_tokens") or 0),
-                output_tokens=int(latest_budget.get("output_tokens") or 0),
-                cache_creation_input_tokens=int(latest_budget.get("cache_creation_tokens") or 0),
-                cache_read_input_tokens=int(latest_budget.get("cache_read_tokens") or 0),
-                model=str(latest_budget.get("model") or model),
-            )
-        yield result.to_dict()
+        async for update in run_pipeline(
+            query=query,
+            model=model,
+            work_dir=work_dir,
+            output_dir=paper_output_dir,
+            api_key=api_key,
+            base_url=base_url,
+            provider=provider,
+            cancel_event=cancel_event,
+            hooks=HookBus(),
+            budget_limits=budget_limits,
+            approver=approver,
+            steer_queue=steer_queue,  # B4: 中途转向透传给各阶段子代理
+            project_instructions=project_instructions,
+            retrieval_block=retrieval_block,
+            data_context=data_context,
+            idea_spec=idea_spec,
+            start_from_stage=start_from_stage,
+            rerun_targets=rerun_targets,
+            stage_instructions=stage_instructions,
+            source_store=source_store,
+        ):
+            if update.get("type") == "usage" and isinstance(update.get("budget"), dict):
+                latest_budget = update["budget"]
+            if update.get("type") == "result" and track_token_usage and latest_budget:
+                if "token_usage" not in update:
+                    from .models import TokenUsage
+                    update["token_usage"] = TokenUsage(
+                        input_tokens=int(latest_budget.get("input_tokens") or 0),
+                        output_tokens=int(latest_budget.get("output_tokens") or 0),
+                        cache_creation_input_tokens=int(latest_budget.get("cache_creation_tokens") or 0),
+                        cache_read_input_tokens=int(latest_budget.get("cache_read_tokens") or 0),
+                        model=str(latest_budget.get("model") or model),
+                    ).to_dict()
+            yield update
         return
 
     # Single-agent mode

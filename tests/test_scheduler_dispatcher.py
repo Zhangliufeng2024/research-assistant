@@ -61,7 +61,7 @@ def test_resource_backpressure_defers_without_consuming_attempt(tmp_path):
     assert claimed and claimed["attempts"] == 1
     deferred = store.defer_job(job["id"], delay=0.25, reason="provider busy")
     assert deferred and deferred["status"] == "queued"
-    assert deferred["attempts"] == 1
+    assert deferred["attempts"] == 0
     assert deferred["last_error"] == "provider busy"
 
 

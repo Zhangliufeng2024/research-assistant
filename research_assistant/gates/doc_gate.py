@@ -29,7 +29,7 @@ _RAW_LATEX_RE = re.compile(
     r"\\&|\{\\AA\}|\\[\"'`~^]\s*\{?[A-Za-z]\}?|\{\\c\s+[A-Za-z]\}|\band others\."
 )
 _BRACKET_TOKEN_RE = re.compile(r"\[([^\]\n]{1,200})\]")
-_TABLE_REF_NUM_RE = re.compile(r"(?:表|Table)\s*(\d+)")
+_TABLE_REF_NUM_RE = re.compile(r"(?:(?<!图)表|\bTable)\s*(\d+)")
 _FIGURE_REF_RE = re.compile(r"figures/([\w.\-]+\.(?:png|jpg|jpeg|svg))", re.IGNORECASE)
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 

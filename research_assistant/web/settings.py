@@ -30,6 +30,7 @@ workspace.py 同一惯例）。测试通过覆写 ``app.state.env_file`` 指向�
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -185,6 +186,8 @@ def _normalize_extended(key: str, raw) -> str:
             num = float(text)
         except ValueError:
             raise ValueError(f"{key} 必须是数字") from None
+        if not math.isfinite(num):
+            raise ValueError(f"{key} 必须是有限数字")
         if spec.get("int"):
             if not float(num).is_integer():
                 raise ValueError(spec["error"])

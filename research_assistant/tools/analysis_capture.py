@@ -29,8 +29,8 @@ _LOG = logging.getLogger(__name__)
 #: 留存脚本目录名（相对执行 cwd）。
 SCRIPTS_DIRNAME = "scripts"
 
-#: 与 ``display._is_error`` 同口径的成功判定前缀。
-_ERROR_PREFIXES = ("Error", "Exit code: ")
+#: 与 ``display._is_error`` 同口径的成功判定前缀（含 frozen_exec 异常退出标记）。
+_ERROR_PREFIXES = ("Error", "Exit code: ", "[执行器] 子进程异常退出")
 
 
 def _code_sha256(code: str) -> str:
@@ -114,5 +114,8 @@ def record_analysis_run(
 
 
 def execution_succeeded(result: str) -> bool:
-    """与 ``display._is_error`` 同口径：``Error…`` / ``Exit code: …`` 即失败。"""
-    return not str(result).startswith(_ERROR_PREFIXES)
+    """与 ``display._is_error`` 同口径：``Error…`` / ``Exit code: …`` / 异常退出即失败。"""
+    text = str(result)
+    if text.startswith(_ERROR_PREFIXES):
+        return False
+    return "[执行器] 子进程异常退出" not in text

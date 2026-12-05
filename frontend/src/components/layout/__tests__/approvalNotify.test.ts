@@ -17,10 +17,12 @@ describe("isOnSourcePage（审批来源 → 页面归属）", () => {
     expect(isOnSourcePage("/settings", "chat")).toBe(false);
   });
 
-  it("task 来源：任务中心聚合组三页均算在场", () => {
+  it("task 来源：仅渲染 ApprovalCard 的任务工作台路由算在场", () => {
+    expect(isOnSourcePage("/runs", "task")).toBe(true);
     expect(isOnSourcePage("/tasks", "task")).toBe(true);
-    expect(isOnSourcePage("/scheduler", "task")).toBe(true);
-    expect(isOnSourcePage("/analysis", "task")).toBe(true);
+    expect(isOnSourcePage("/scheduler", "task")).toBe(false);
+    expect(isOnSourcePage("/analysis", "task")).toBe(false);
+    expect(isOnSourcePage("/tasks/board", "task")).toBe(false);
     expect(isOnSourcePage("/chat", "task")).toBe(false);
     expect(isOnSourcePage("/papers", "task")).toBe(false);
   });
@@ -35,7 +37,9 @@ describe("shouldNotifyApproval（不在对应页面才提醒）", () => {
     expect(shouldNotifyApproval("/settings", "chat")).toBe(true);
     expect(shouldNotifyApproval("/chat", "chat")).toBe(false);
     expect(shouldNotifyApproval("/research", "task")).toBe(true);
-    expect(shouldNotifyApproval("/analysis", "task")).toBe(false);
+    expect(shouldNotifyApproval("/analysis", "task")).toBe(true);
+    expect(shouldNotifyApproval("/runs", "task")).toBe(false);
+    expect(shouldNotifyApproval("/tasks", "task")).toBe(false);
   });
 });
 

@@ -17,8 +17,15 @@ type AnalysisRun = {
   finished_at?: number | null;
 };
 
+type ResearchClaim = {
+  id: string;
+  text: string;
+  status?: string;
+};
+
 export function AnalysisRunsView() {
   const [runs, setRuns] = useState<AnalysisRun[]>([]);
+  const [claims, setClaims] = useState<ResearchClaim[]>([]);
   const [selected, setSelected] = useState<AnalysisRun | null>(null);
   const [compareWith, setCompareWith] = useState("");
   const [comparison, setComparison] = useState<Record<string, unknown> | null>(null);
@@ -27,10 +34,20 @@ export function AnalysisRunsView() {
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
-    const items = await api.get<AnalysisRun[]>("/api/analysis/runs");
+    const [items, claimItems] = await Promise.all([
+      api.get<AnalysisRun[]>("/api/analysis/runs"),
+      api.get<ResearchClaim[]>("/api/research/claims").catch(() => [] as ResearchClaim[]),
+    ]);
     setRuns(items);
+    setClaims(Array.isArray(claimItems) ? claimItems : []);
     setSelected((current) => items.find((item) => item.id === current?.id) || items[0] || null);
   }, []);
+
+  const selectedId = selected?.id ?? null;
+  useEffect(() => {
+    setCompareWith("");
+    setComparison(null);
+  }, [selectedId]);
 
   useEffect(() => {
     let active = true;
@@ -55,7 +72,7 @@ export function AnalysisRunsView() {
     : [];
 
   async function compare() {
-    if (!selected || !compareWith) return;
+    if (!selected || !compareWith || compareWith === selected.id) return;
     setBusy(true);
     try {
       const diff = await api.get<Record<string, unknown>>(
@@ -115,6 +132,7 @@ export function AnalysisRunsView() {
               type="button"
               onClick={() => {
                 setSelected(run);
+                setCompareWith("");
                 setComparison(null);
               }}
               className={`w-full rounded-xl border p-3 text-left ${
@@ -176,7 +194,7 @@ export function AnalysisRunsView() {
                 </select>
                 <button
                   type="button"
-                  disabled={busy || !compareWith}
+                  disabled={busy || !compareWith || compareWith === selected.id}
                   onClick={() => void compare()}
                   className="rounded-lg border border-edge px-3 py-2 text-xs disabled:opacity-50"
                 >
@@ -213,12 +231,21 @@ export function AnalysisRunsView() {
             <section className="mt-4 rounded-xl border border-edge bg-surface p-4">
               <h3 className="text-sm font-semibold">挂接主张证据</h3>
               <div className="mt-2 flex gap-2">
-                <input
+                <select
+                  aria-label="选择要挂接的主张"
                   value={claimId}
                   onChange={(e) => setClaimId(e.target.value)}
-                  placeholder="主张 ID"
                   className="min-w-0 flex-1 rounded-lg border border-edge bg-canvas px-3 py-2 text-xs"
-                />
+                >
+                  <option value="">
+                    {claims.length === 0 ? "暂无可选主张（请先在研究工作台创建主张）" : "选择主张…"}
+                  </option>
+                  {claims.map((claim) => (
+                    <option key={claim.id} value={claim.id}>
+                      {claim.text || claim.id.slice(0, 8)}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   disabled={busy || !claimId.trim()}

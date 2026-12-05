@@ -7,14 +7,15 @@
 import type { ApprovalSource } from "@/lib/types";
 import { isPathWithin } from "./navModel";
 
-/** 各审批来源对应的页面归属：chat → 会话；task → 任务中心聚合组页面。 */
-const SOURCE_PAGE_PREFIXES: Record<ApprovalSource, readonly string[]> = {
-  chat: ["/", "/chat"],
-  task: ["/runs", "/tasks", "/scheduler", "/analysis"],
-};
+/** 各审批来源对应的页面归属：chat → 会话；task → 仅渲染 ApprovalCard 的任务工作台路由。 */
+const CHAT_PAGE_PREFIXES: readonly string[] = ["/", "/chat"];
+const TASK_APPROVAL_EXACT_ROUTES = new Set(["/runs", "/tasks"]);
 
 export function isOnSourcePage(pathname: string, source: ApprovalSource): boolean {
-  return isPathWithin(pathname, SOURCE_PAGE_PREFIXES[source]);
+  if (source === "chat") {
+    return isPathWithin(pathname, CHAT_PAGE_PREFIXES);
+  }
+  return TASK_APPROVAL_EXACT_ROUTES.has(pathname);
 }
 
 /** 是否应当弹 toast：新审批到达时用户不在对应页面。 */

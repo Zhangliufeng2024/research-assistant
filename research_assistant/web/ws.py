@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -184,6 +185,20 @@ def _parse_start(websocket: WebSocket, msg: dict) -> dict:
     }
 
 
+def _has_active_output_dir(hub: Any, output_dir: str | Path) -> bool:
+    """Return True if *hub* already has a live task writing into *output_dir*."""
+    has_active_fn = getattr(hub, "has_active_output_dir", None)
+    if callable(has_active_fn) and has_active_fn(str(output_dir)):
+        return True
+    norm_target = os.path.normcase(str(Path(output_dir).resolve()))
+    for other in list((getattr(hub, "handles", None) or {}).values()):
+        if getattr(other, "status", None) in {"queued", "running", "stopping"}:
+            other_dir = getattr(other, "output_dir", None)
+            if other_dir and os.path.normcase(str(Path(other_dir).resolve())) == norm_target:
+                return True
+    return False
+
+
 @router.websocket("/ws/generate")
 async def ws_generate(websocket: WebSocket):
     """Create or observe work; disconnecting only removes the observer."""
@@ -193,13 +208,23 @@ async def ws_generate(websocket: WebSocket):
         # Test harnesses and embedders that construct a bare FastAPI app do not
         # run the normal lifespan.  Install the same runtime lazily there.
         from ..runtime import BackgroundTaskHub, PlatformStore
-        root = Path(getattr(websocket.app.state, "cwd", Path.cwd()))
+        root = Path(getattr(websocket.app.state, "cwd", None) or Path.cwd())
         store = PlatformStore(root / ".ra" / "platform.sqlite3")
         websocket.app.state.platform_store = store
         websocket.app.state.project = store.ensure_project(root)
         websocket.app.state.task_hub = BackgroundTaskHub(store)
         websocket.app.state.active_tasks = getattr(websocket.app.state, "active_tasks", {})
     hub = websocket.app.state.task_hub
+    app_cwd = Path(getattr(websocket.app.state, "cwd", None) or Path.cwd())
+    app_platform_store = getattr(websocket.app.state, "platform_store", None)
+    app_project = getattr(websocket.app.state, "project", None) or {}
+    app_project_id = (
+        app_project.get("id")
+        if isinstance(app_project, dict)
+        else getattr(app_project, "id", None)
+    )
+    app_source_store = getattr(websocket.app.state, "source_store", None)
+    app_active_tasks = getattr(websocket.app.state, "active_tasks", None)
     task_id = ""
     event_queue: asyncio.Queue | None = None
     pump: asyncio.Task | None = None
@@ -208,10 +233,12 @@ async def ws_generate(websocket: WebSocket):
         action = msg.get("action")
         if action == "observe":
             task_id = str(msg.get("task_id") or "").strip()
-            task_record = websocket.app.state.platform_store.get_task(task_id)
+            if app_platform_store is None:
+                raise ValueError("任务不存在")
+            task_record = app_platform_store.get_task(task_id)
             if (
                 task_record is None
-                or task_record.get("project_id") != websocket.app.state.project["id"]
+                or task_record.get("project_id") != app_project_id
             ):
                 raise ValueError("任务不存在")
             event_queue = hub.subscribe(task_id, after=int(msg.get("after") or 0))
@@ -265,10 +292,14 @@ async def ws_generate(websocket: WebSocket):
                 except KeyError as exc:
                     from ..runtime.scheduler_dispatcher import _persisted_workflow
 
-                    persisted_workflow = _persisted_workflow(
-                        websocket.app.state.platform_store,
-                        websocket.app.state.project["id"],
-                        workflow_id,
+                    persisted_workflow = (
+                        _persisted_workflow(
+                            app_platform_store,
+                            app_project_id,
+                            workflow_id,
+                        )
+                        if app_platform_store is not None and isinstance(app_project_id, str) and app_project_id
+                        else None
                     )
                     if persisted_workflow is None:
                         raise ValueError(str(exc)) from exc
@@ -276,7 +307,7 @@ async def ws_generate(websocket: WebSocket):
             else:
                 workflow = None
                 workflow_id = "single"
-            cwd = Path(websocket.app.state.cwd)
+            cwd = app_cwd
             raw_source_sid = str(msg.get("source_session_id") or "").strip()
             source_session_id: str | None = None
             if raw_source_sid:
@@ -305,6 +336,10 @@ async def ws_generate(websocket: WebSocket):
                     safe_data_files = checked_files
             if output_dir is None:
                 output_dir = str(_allocate_output_dir(cwd, task_title or query))
+            if output_dir and _has_active_output_dir(hub, output_dir):
+                raise RuntimeError(
+                    "该论文输出目录已有正在运行的任务，请先停止后再启动"
+                )
             budget_limits = _merge_budget_limits(msg)
 
             async def _runner(handle):
@@ -322,10 +357,12 @@ async def ws_generate(websocket: WebSocket):
                     handle.approvals, timeout=120.0, on_request=_push_approval,
                     waiters=handle.pending_approvals,
                 )
-                source_store = getattr(websocket.app.state, "source_store", None)
                 retrieval_block = (
-                    await asyncio.to_thread(source_store.export_context_block, query.split()[:6])
-                    if source_store is not None else ""
+                    await asyncio.to_thread(
+                        app_source_store.export_context_block,
+                        [query.strip()] if query.strip() else [],
+                    )
+                    if app_source_store is not None else ""
                 )
                 prior_block = await asyncio.to_thread(
                     _stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
@@ -337,7 +374,12 @@ async def ws_generate(websocket: WebSocket):
                         else prior_block
                     )
                 project_instructions = str(
-                    websocket.app.state.project.get("instructions") or ""
+                    (
+                        app_project.get("instructions")
+                        if isinstance(app_project, dict)
+                        else getattr(app_project, "instructions", "")
+                    )
+                    or ""
                 )
                 if workflow_id == "paper":
                     generation = generate_paper(
@@ -352,6 +394,7 @@ async def ws_generate(websocket: WebSocket):
                         start_from_stage=start_from_stage,
                         rerun_targets=rerun_targets,
                         stage_instructions=stage_instructions,
+                        source_store=app_source_store,
                     )
                 elif workflow_id == "single":
                     generation = generate_paper(
@@ -363,6 +406,7 @@ async def ws_generate(websocket: WebSocket):
                         output_dir=output_dir,
                         project_instructions=project_instructions,
                         retrieval_block=retrieval_block,
+                        source_store=app_source_store,
                     )
                 else:
                     generation = run_registered_workflow(
@@ -385,7 +429,8 @@ async def ws_generate(websocket: WebSocket):
                         yield update
                 finally:
                     await generation.aclose()
-                    websocket.app.state.active_tasks.pop(handle.task_id, None)
+                    if isinstance(app_active_tasks, dict):
+                        app_active_tasks.pop(handle.task_id, None)
 
             start_meta: dict[str, Any] = {
                 "resume_run": resume_name or None,
@@ -401,7 +446,7 @@ async def ws_generate(websocket: WebSocket):
             if task_title:
                 start_meta["title"] = task_title
             handle = hub.start(
-                project_id=websocket.app.state.project["id"], query=query,
+                project_id=app_project_id, query=query,
                 mode=("pipeline" if workflow_id == "paper" else f"workflow:{workflow_id}")
                 if multi_agent else "single",
                 runner_factory=_runner, output_dir=output_dir,
@@ -413,11 +458,12 @@ async def ws_generate(websocket: WebSocket):
                 source_session_id=source_session_id,
             )
             task_id = handle.task_id
-            websocket.app.state.active_tasks[task_id] = {
-                "status": "running", "query": query[:100],
-                "cancel_event": handle.cancel_event,
-                "approvals": handle.approvals, "steers": handle.steers,
-            }
+            if isinstance(app_active_tasks, dict):
+                app_active_tasks[task_id] = {
+                    "status": "running", "query": query[:100],
+                    "cancel_event": handle.cancel_event,
+                    "approvals": handle.approvals, "steers": handle.steers,
+                }
             event_queue = hub.subscribe(task_id)
             await websocket.send_json({
                 "type": "connected", "task_id": task_id,

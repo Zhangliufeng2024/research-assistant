@@ -48,6 +48,8 @@ export interface PinnedScrollCore {
   handleContentGrew(el: ScrollSurface, grewMessages: number): void;
   /** 回到底部并恢复跟随、清零未读。behavior 默认 smooth（pill 场景）。 */
   pinToBottom(el: ScrollSurface, behavior?: ScrollBehavior): void;
+  /** 恢复已保存滚动锚点：同步 prevTop 并退出贴底态，防止下一次 rAF 误判为仍贴底。 */
+  restorePosition(top: number): void;
   /** 重置为跟随态并瞬时跳底（会话切换 / 历史恢复）。 */
   reset(el: ScrollSurface): void;
   /** 状态变化订阅（pinned / missedCount 变化才通知）；返回注销函数。 */
@@ -134,6 +136,12 @@ export function createPinnedScrollCore(opts?: {
       jumpToBottom(el, behavior);
     },
 
+    restorePosition: (top) => {
+      prevTop = top;
+      setPinned(false);
+      setMissed(0);
+    },
+
     reset: (el) => {
       setPinned(true);
       setMissed(0);
@@ -167,6 +175,15 @@ export interface PinnedScrollBinding {
   missedCount: number;
   /** 平滑滚回底部、恢复跟随、清零未读。 */
   scrollToBottom(): void;
+  /** 通知状态机已恢复到指定锚点位置（退出贴底跟随并更新方向基准）。 */
+  restorePosition(top: number): void;
+}
+
+const restoreRegistry = new WeakMap<object, (top: number) => void>();
+
+/** 当调用方未显式传入回调时，按滚动容器元素通知对应的 usePinnedScroll 实例。 */
+export function notifyPinnedScrollRestore(el: object, top: number): void {
+  restoreRegistry.get(el)?.(top);
 }
 
 export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding {
@@ -186,10 +203,18 @@ export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding 
     [core],
   );
 
+  const restorePosition = useCallback(
+    (top: number) => {
+      core.restorePosition(top);
+    },
+    [core],
+  );
+
   // passive 滚动监听 + rAF 节流：onscroll 只排帧，量测与推进都在 rAF 内
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    restoreRegistry.set(el, restorePosition);
     let raf = 0;
     let scheduled = false;
     const onScroll = () => {
@@ -203,10 +228,11 @@ export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding 
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      restoreRegistry.delete(el);
       el.removeEventListener("scroll", onScroll);
       if (raf !== 0) cancelAnimationFrame(raf);
     };
-  }, [core]);
+  }, [core, restorePosition]);
 
   // 内容更新：贴底→跟随跳底；未贴底→按消息增量累计未读
   const prevMessageCount = useRef(opts.messageCount);
@@ -237,5 +263,6 @@ export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding 
     pinned: snapshot.pinned,
     missedCount: snapshot.missedCount,
     scrollToBottom,
+    restorePosition,
   };
 }

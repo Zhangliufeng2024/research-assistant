@@ -14,14 +14,19 @@ import { useLocation } from "react-router-dom";
 import { findGroupLayout } from "./navModel";
 import { GroupTabs } from "./GroupTabs";
 
+/** 自带独立分栏滚动（h-full）的工作台路由；其余流式子页使用 min-h-full 以随 main 滚动并保持 GroupTabs sticky。 */
+const PANE_VIEW_ROUTES = new Set(["/runs", "/tasks", "/analysis"]);
+
 export function GroupShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const layout = findGroupLayout(pathname);
 
   if (!layout) return <>{children}</>;
 
+  const isPaneView = PANE_VIEW_ROUTES.has(pathname);
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className={isPaneView ? "flex h-full min-h-0 flex-col" : "flex min-h-full flex-col"}>
       <GroupTabs layout={layout} />
       <div className="min-h-0 flex-1">{children}</div>
     </div>

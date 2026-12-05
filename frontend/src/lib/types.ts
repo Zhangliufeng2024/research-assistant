@@ -12,8 +12,194 @@ export type ConnStatus =
 
 export type WsChannel = "task" | "chat";
 
-/** 服务端 WS 帧：字段按帧型动态，保持宽松（与后端 json 帧一一对应）。 */
-export type ServerFrame = Record<string, any>;
+/** 已知服务端 WS 帧联合类型（覆盖 chat / generate / dynamicWorkflow 全量帧）。 */
+export type KnownServerFrame =
+  | {
+      type: "connected";
+      session_id?: string;
+      outputs_dir?: string;
+      task_id?: string;
+      status?: string;
+      observing?: boolean;
+      seq?: number;
+    }
+  | {
+      type: "text";
+      delta?: string;
+      content?: string;
+      channel?: "thought" | "plan";
+      seq?: number;
+    }
+  | {
+      type: "delta";
+      delta?: string;
+      content?: string;
+      channel?: "thought" | "plan";
+      seq?: number;
+    }
+  | {
+      type: "thought";
+      delta?: string;
+      content?: string;
+      seq?: number;
+    }
+  | {
+      type: "plan";
+      delta?: string;
+      content?: string;
+      plan?: string;
+      seq?: number;
+    }
+  | {
+      type: "tool_start";
+      id?: string;
+      tool?: string;
+      arguments?: Record<string, unknown>;
+      seq?: number;
+    }
+  | {
+      type: "tool_use";
+      id?: string;
+      tool?: string;
+      arguments?: Record<string, unknown>;
+      status?: string;
+      result_preview?: string;
+      files?: FileRef[];
+      seq?: number;
+    }
+  | {
+      type: "tool_card";
+      id?: string;
+      tool?: string;
+      arguments?: Record<string, unknown>;
+      status?: string;
+      result_preview?: string;
+      files?: FileRef[];
+      seq?: number;
+    }
+  | {
+      type: "approval_request";
+      id?: string;
+      tool?: string;
+      summary?: string;
+      agent_id?: string;
+      role?: string;
+      seq?: number;
+    }
+  | {
+      type: "plan_proposal";
+      id?: string;
+      plan?: string;
+      seq?: number;
+    }
+  | {
+      type: "usage";
+      budget?: BudgetSnapshot | null;
+      seq?: number;
+    }
+  | {
+      type: "progress";
+      stage?: string;
+      message?: string;
+      details?: Record<string, unknown>;
+      seq?: number;
+    }
+  | {
+      type: "result";
+      status?: string;
+      stop_reason?: string;
+      turns?: number;
+      metadata?: Record<string, unknown>;
+      paper_name?: string;
+      errors?: string[];
+      error?: string;
+      seq?: number;
+    }
+  | {
+      type: "done";
+      status?: string;
+      task_id?: string;
+      seq?: number;
+    }
+  | {
+      type: "error";
+      message?: string;
+      traceback?: string;
+      reset_phase?: boolean;
+      seq?: number;
+    }
+  | {
+      type: "command";
+      raw?: string;
+      message?: string;
+      seq?: number;
+    }
+  | { type: "ping"; ts?: number; seq?: number }
+  | { type: "heartbeat"; ts?: number; seq?: number }
+  | {
+      type: "dynamic_workflow";
+      workflow?: DynamicWorkflowState;
+      event?: Record<string, unknown>;
+      seq?: number;
+    }
+  | {
+      type: "workflow_event";
+      id?: string;
+      event?: ServerFrame;
+      seq?: number;
+    }
+  | {
+      type: "memory_candidates";
+      candidates?: MemoryCandidate[];
+      seq?: number;
+    }
+  | {
+      type: "memory_candidate_resolved";
+      id?: string;
+      saved?: boolean;
+      seq?: number;
+    }
+  | {
+      type: "replay_begin";
+      status?: string;
+      first_seq?: number;
+      last_seq?: number;
+      seq?: number;
+    }
+  | { type: "history_gap"; first_seq?: number; after?: number; seq?: number }
+  | { type: "replay_end"; last_seq?: number; seq?: number }
+  | { type: "steer"; message?: string; seq?: number }
+  | { type: "steer_ok"; seq?: number }
+  | {
+      type: "workflow_meta";
+      title?: string;
+      status?: "running" | "done" | "failed" | "cancelled";
+      elapsed?: number;
+      error?: string;
+      seq?: number;
+    }
+  | {
+      type: "phase";
+      phase?: string;
+      status?: "running" | "done" | "failed";
+      seq?: number;
+    }
+  | {
+      type: "agent_status";
+      agent_id?: string;
+      role?: string;
+      status?: "pending" | "running" | "done" | "failed" | "cancelled";
+      elapsed?: number;
+      summary?: string;
+      error?: string;
+      seq?: number;
+    }
+  | { type: "workflow_log"; message?: string; seq?: number };
+
+/** 服务端 WS 帧：已知帧结构化联合 + 未知扩展帧兜底。 */
+export type ServerFrame =
+  | KnownServerFrame
+  | { type: string; [key: string]: unknown };
 
 export interface FileRef {
   path: string;
@@ -124,6 +310,8 @@ export interface ChatState {
   items: ChatItem[];
   cards: Record<string, ToolCard>;
   approval: ApprovalInfo | null;
+  /** 待审批队列（按到达先后排队；approval 始终与 approvals[0] ?? null 同步） */
+  approvals?: ApprovalInfo[];
   /** Plan 确认门待决计划（/plan 回合中间态，result 帧清除） */
   plan: PlanProposal | null;
   /** 回合结束后等待用户确认的自动记忆候选。 */
@@ -206,6 +394,8 @@ export interface TaskState {
   activity: ActivityEntry[];
   budget: BudgetSnapshot | null;
   approval: ApprovalInfo | null;
+  /** 待审批队列（按到达先后排队；approval 始终与 approvals[0] ?? null 同步） */
+  approvals?: ApprovalInfo[];
   result: ServerFrame | null;
   error: string | null;
   lastStage: string;

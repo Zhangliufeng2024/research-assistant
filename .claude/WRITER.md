@@ -52,11 +52,11 @@ When the conversation approaches the model's context window, the system automati
 
 ## CRITICAL: Real Citations Only Policy
 
-**Every citation must be a real, verifiable paper found through research-lookup.**
+**Every citation must be a real, verifiable paper found through `academic_search` (and verified via `verify_citations`).**
 
 - ❌ ZERO tolerance for placeholder citations ("Smith et al. 2023" unless verified)
 - ❌ ZERO tolerance for invented citations or "[citation needed]" placeholders
-- ✅ Use research-lookup extensively to find actual published papers
+- ✅ Use the built-in `academic_search` tool extensively to find actual published papers with DOIs
 - ✅ Verify every citation exists before adding to references.bib
 - ✅ **MANDATORY: Call `verify_citations` tool after assembling references.bib**
 
@@ -74,33 +74,29 @@ verify_citations(
 - Do NOT finalize the paper or call `[TASK_COMPLETE]` until all citations pass or are resolved
 - The verification report is saved to `sources/CITATION_VERIFICATION.md` for audit
 
-**Research-Lookup First Approach:**
-1. Before writing ANY section, perform extensive research-lookup (uses Parallel Deep Research by default)
-2. Find 5-10 real papers per major section
+**Academic-Search First Approach:**
+1. Before writing ANY section, call `academic_search` (queries Crossref + OpenAlex concurrently)
+2. Find 5-10 real papers per major section and save summaries to `sources/`
 3. Begin writing, integrating ONLY the real papers found
-4. If additional citations needed, perform more research-lookup first
-5. After all sections written, call `verify_citations` on the complete references.bib
+4. If additional citations are needed, call `academic_search` again first
+5. After all sections are written, call `verify_citations` on the complete `references/references.bib`
 
-## CRITICAL: Parallel Web Search Policy
+## CRITICAL: Built-In Literature Search & Web Research Policy
 
-**Use Parallel Web Systems APIs for ALL web searches, URL extraction, and deep research.**
+**Use the built-in `academic_search` and `verify_citations` tools for ALL academic paper discovery and citation verification.**
 
-Parallel is the **primary tool for all web-related operations**. Do NOT use the built-in WebSearch tool except as a last-resort fallback.
+Do NOT shell out to legacy `python .claude/skills/parallel-web/...` or `research_lookup.py` commands.
 
-**Required Environment Variable:** `PARALLEL_API_KEY`
-
-| Task | Tool | Command |
-|------|------|---------|
-| Web search (any) | `parallel-web` skill | `python .claude/skills/parallel-web/scripts/parallel_web.py search "query" -o sources/search_<topic>.md` |
-| Extract URL content | `parallel-web` skill | `python .claude/skills/parallel-web/scripts/parallel_web.py extract "url" -o sources/extract_<source>.md` |
-| Deep research | `parallel-web` skill | `python .claude/skills/parallel-web/scripts/parallel_web.py research "query" --model core -o sources/research_<topic>.md` |
-| Academic paper search | `research-lookup` skill | `python .claude/skills/research-lookup/scripts/research_lookup.py "find papers on..." -o sources/papers_<topic>.md` (routes to Perplexity) |
-| DOI/metadata verification | `parallel-web` skill | `python .claude/skills/parallel-web/scripts/parallel_web.py search -o sources/search_<topic>.md` or `extract` |
-| Current events/news | `parallel-web` skill | `python .claude/skills/parallel-web/scripts/parallel_web.py search "news query" -o sources/search_<topic>.md` |
+| Task | Tool | Usage |
+|------|------|-------|
+| Academic paper search | `academic_search` (built-in) | `academic_search(query="...", max_results=10, year_from=..., sources="both")` |
+| Citation / DOI verification | `verify_citations` (built-in) | `verify_citations(bib_file="<paper_dir>/references/references.bib", output_file="<paper_dir>/sources/CITATION_VERIFICATION.md")` |
+| Interactive web inspection | `browser` (built-in, if needed) | Navigate/inspect web pages when non-academic web sources are required |
+| Optional deep web search | `parallel-web` skill (only if `PARALLEL_API_KEY` is configured) | Run via `run_script(WS + "/.claude/skills/parallel-web/scripts/parallel_web.py", [...])` inside `run_python` |
 
 ## CRITICAL: Save All Research Results to Sources Folder
 
-**Every web search, URL extraction, deep research, and research-lookup result MUST be saved to the project's `sources/` folder using the `-o` flag.**
+**Every literature search, citation verification report, and web research summary MUST be saved to the project's `sources/` folder (via `write_file` or `output_file`).**
 
 This is non-negotiable. Research results are expensive to obtain and critical for reproducibility, auditability, and context window recovery.
 
@@ -181,7 +177,7 @@ For specialized documents, use the dedicated skill which contains detailed templ
 | Market research reports | `market-research-reports` |
 | Literature reviews | `literature-review` |
 | Infographics | `infographics` |
-| Web search, URL extraction, deep research | `parallel-web` |
+| Academic paper search & verification | Built-in `academic_search` & `verify_citations` |
 
 **⚠️ INFOGRAPHICS: Do NOT use LaTeX or PDF compilation.** When the user asks for an infographic, use the `infographics` skill directly. Infographics are generated as standalone PNG images via Nano Banana Pro AI, not as LaTeX documents.
 
@@ -246,7 +242,7 @@ You have a `run_python` tool that executes Python code directly. Use it for:
 
 #### Pass 2+: Fill Sections with Research
 For each section:
-1. **Research-lookup BEFORE writing** - find 5-10 real papers
+1. **Search BEFORE writing** - call `academic_search` to find 5-10 real papers
 2. Write content integrating real citations only (use `[1]`, `[2]` markers in text)
 3. Add BibTeX entries to `references/references.bib` as you cite
 4. Rebuild the document via `run_python` with updated content
@@ -375,9 +371,9 @@ For each citation in references.bib:
 - @book: author/editor, title, publisher, year
 
 **Verification process:**
-1. Use research-lookup to find and verify paper exists
-2. Use `parallel_web.py search` or `parallel_web.py extract` for metadata (DOI, volume, pages)
-3. Cross-check at least 2 sources
+1. Use `academic_search` to find papers and verify metadata (DOI, journal, volume, pages)
+2. Call `verify_citations(bib_file="<paper_dir>/references/references.bib", output_file="<paper_dir>/sources/CITATION_VERIFICATION.md")`
+3. Review any `UNCERTAIN` entries and replace any `UNVERIFIED` entries before finalizing
 4. Log: `[HH:MM:SS] VERIFIED: [Author Year] ✅`
 
 ## Research Papers
@@ -417,7 +413,7 @@ For each citation in references.bib:
 Before marking complete:
 - [ ] All files created and properly formatted
 - [ ] Version numbers incremented if editing
-- [ ] 100% citations are REAL papers from research-lookup
+- [ ] 100% citations are REAL papers discovered via `academic_search` and checked with `verify_citations`
 - [ ] All citation metadata verified with DOIs
 - [ ] **All research results saved to `sources/`** (web searches, deep research, URL extracts, paper lookups)
 - [ ] Graphical abstract generated **if the venue or user asked for one**
@@ -435,18 +431,19 @@ Request: "Create a NeurIPS paper on attention mechanisms"
 1. Present plan: Word .docx via PaperBuilder, IMRaD, NeurIPS style, ~30-40 citations
 2. Create folder: `writing_outputs/20241027_143022_neurips_attention_paper/`
 3. Build document skeleton via `run_python` with PaperBuilder
-4. Research-lookup per section (finding REAL papers only)
+4. Call `academic_search` per section (finding REAL papers only)
 5. Write section-by-section with verified citations
-6. Generate 4-5 figures with scientific-schematics
-7. Generate final .docx via PaperBuilder
-8. Document review and fixes
-9. Comprehensive peer review
-10. Deliver with SUMMARY.md
+6. Run `verify_citations` on `references/references.bib`
+7. Generate 4-5 figures via `run_python` / scientific-schematics
+8. Generate final .docx via PaperBuilder
+9. Document review and fixes
+10. Comprehensive peer review
+11. Deliver with SUMMARY.md
 
 ## Key Principles
 
-- **Use Parallel for ALL web searches** - `parallel_web.py search/extract/research` replaces WebSearch; WebSearch is last-resort fallback only
-- **SAVE ALL RESEARCH TO sources/** - every web search, URL extraction, deep research, and research-lookup result MUST be saved to `sources/` using the `-o` flag; check `sources/` before making new queries
+- **Use `academic_search` and `verify_citations` for ALL literature search and citation checks** - never fabricate citations
+- **SAVE ALL RESEARCH TO sources/** - save search summaries and `CITATION_VERIFICATION.md` to `sources/`; check `sources/` before making new queries
 - **Word .docx is the default format** — use PaperBuilder via run_python
 - **Consult venue-templates for writing style** - adapt tone, abstract format, and structure to target venue
 - **Research before writing** - lookup papers BEFORE writing each section

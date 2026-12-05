@@ -216,6 +216,7 @@ describe("核心视图鉴权与交互回归锁", () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/analysis/runs") return jsonResponse([runItem]);
+      if (url === "/api/research/claims") return jsonResponse([{ id: "claim-9", text: "主张 9" }]);
       if (url.endsWith("/rerun")) return jsonResponse({ detail: "脚本执行异常" }, 500);
       if (url.endsWith("/evidence")) return jsonResponse({ ok: true });
       return jsonResponse({});
@@ -229,10 +230,11 @@ describe("核心视图鉴权与交互回归锁", () => {
       expect(useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("脚本执行异常"))).toBe(true),
     );
 
-    const claimInput = screen.getByPlaceholderText("主张 ID") as HTMLInputElement;
-    fireEvent.change(claimInput, { target: { value: "claim-9" } });
+    const claimSelect = (await screen.findByLabelText("选择要挂接的主张")) as HTMLSelectElement;
+    await waitFor(() => expect(screen.getByRole("option", { name: "主张 9" })).toBeTruthy());
+    fireEvent.change(claimSelect, { target: { value: "claim-9" } });
     fireEvent.click(screen.getByRole("button", { name: "挂接" }));
-    await waitFor(() => expect(claimInput.value).toBe(""));
+    await waitFor(() => expect(claimSelect.value).toBe(""));
     expect(screen.getByText("分析结果已挂接到主张证据")).toBeTruthy();
   });
 

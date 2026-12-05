@@ -91,53 +91,50 @@ def stage_prior_chat_sources(
         return ""
     cwd_path = Path(cwd)
     src_dir = _resolve_prior_sources_dir(cwd_path, source_session_id)
-    if src_dir is None:
-        return ""
-
     dst_dir = Path(output_dir) / "sources" / "prior_chat"
-    candidates = sorted(
-        (
-            p
-            for p in src_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in _ALLOWED_SUFFIXES and p.name != "INDEX.md"
-        ),
-        key=_safe_mtime,
-        reverse=True,
-    )
 
     entries: list[str] = []
-    for src in candidates[:_MAX_PRIOR_CHAT_FILES]:
-        rel = src.relative_to(src_dir)
-        dst = dst_dir / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if not dst.exists():
+    if src_dir is not None:
+        candidates = sorted(
+            (
+                p
+                for p in src_dir.rglob("*")
+                if p.is_file() and p.suffix.lower() in _ALLOWED_SUFFIXES and p.name != "INDEX.md"
+            ),
+            key=_safe_mtime,
+            reverse=True,
+        )
+        for src in candidates[:_MAX_PRIOR_CHAT_FILES]:
+            rel = src.relative_to(src_dir)
+            dst = dst_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.exists():
+                try:
+                    shutil.copy2(src, dst)
+                except OSError:
+                    continue
             try:
-                shutil.copy2(src, dst)
+                size_kb = dst.stat().st_size / 1024.0
             except OSError:
                 continue
-        try:
-            size_kb = dst.stat().st_size / 1024.0
-        except OSError:
-            continue
-        preview = _extract_source_preview(dst)
-        rel_posix = rel.as_posix()
-        entry = f"- `sources/prior_chat/{rel_posix}` ({size_kb:.1f} KB)"
-        if preview:
-            entry += f" — {preview}"
-        entries.append(entry)
+            preview = _extract_source_preview(dst)
+            rel_posix = rel.as_posix()
+            entry = f"- `sources/prior_chat/{rel_posix}` ({size_kb:.1f} KB)"
+            if preview:
+                entry += f" — {preview}"
+            entries.append(entry)
 
-    # 对话期上传的 PDF/CSV/DOCX 等附件同样带入任务
+    # 对话期上传的 PDF/CSV/DOCX 等附件同样带入任务（即使 sources/ 不存在也要检查）
     uploads_root = dst_dir / "uploads"
     _stage_chat_uploads(cwd_path, source_session_id, dst_dir)
-
-    if not entries and not uploads_root.is_dir():
-        return ""
 
     upload_entries = (
         sorted(uploads_root.rglob("*"), key=_safe_mtime, reverse=True)
         if uploads_root.is_dir()
         else []
     )
+    if not entries and not upload_entries:
+        return ""
     for up in upload_entries:
         if not up.is_file():
             continue

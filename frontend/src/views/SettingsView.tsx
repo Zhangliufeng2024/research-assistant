@@ -173,8 +173,11 @@ export function SettingsView() {
   const [instructions, setInstructions] = useState("");
   const [instrStatus, setInstrStatus] = useState("");
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
 
   const loadAll = useCallback(() => {
+    setLoadError(null);
     Promise.allSettled([api.get<StatusInfo>("/api/status"), api.get<ExtendedSettings>("/api/settings")])
       .then(([r1, r2]) => {
         if (r1.status === "fulfilled") setSys(r1.value);
@@ -199,8 +202,25 @@ export function SettingsView() {
           setFirstByteTimeout(fmt(c.ra_llm_first_byte_timeout));
           setApprovalMode(c.ra_approval_mode || "off");
           setPermissionMode(c.ra_permission_mode || "deny_dangerous");
+          setLoadError(null);
+        } else {
+          const reason = r2.reason;
+          const msg = reason instanceof Error ? reason.message : String(reason || "无法加载当前配置");
+          setLoadError(msg || "无法加载当前配置");
         }
       });
+  }, []);
+
+  const refreshStatusOnly = useCallback(async () => {
+    setStatusBusy(true);
+    try {
+      const next = await api.get<StatusInfo>("/api/status");
+      setSys(next);
+    } catch (e) {
+      toast.error(`刷新运行状态失败：${(e as Error).message}`);
+    } finally {
+      setStatusBusy(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -302,6 +322,7 @@ export function SettingsView() {
   }
 
   async function save() {
+    if (loadError !== null) return;
     if (cfg?.configured) {
       setConfirmOverwrite(true);
       return;
@@ -351,6 +372,22 @@ export function SettingsView() {
       {/* 内容区 */}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto max-w-3xl space-y-5">
+          {loadError && (
+            <div
+              role="alert"
+              data-testid="settings-load-error"
+              className="flex items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-[13px] text-danger"
+            >
+              <span>配置加载失败：{loadError}（已禁用保存以防空表单覆盖现有配置）</span>
+              <button
+                type="button"
+                onClick={loadAll}
+                className="shrink-0 rounded-lg border border-danger/40 bg-surface px-3 py-1 text-[12px] font-medium text-danger transition-colors hover:bg-surface-2"
+              >
+                重试
+              </button>
+            </div>
+          )}
           {tab === "models" && (
             <>
               <Card title="主模型接入">
@@ -648,10 +685,11 @@ export function SettingsView() {
           {tab === "status" ? (
             <button
               type="button"
-              onClick={loadAll}
-              className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-surface-2"
+              onClick={() => void refreshStatusOnly()}
+              disabled={statusBusy}
+              className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-50"
             >
-              刷新状态
+              {statusBusy ? "刷新中…" : "刷新状态"}
             </button>
           ) : tab === "instructions" ? (
             <button
@@ -666,7 +704,7 @@ export function SettingsView() {
             <button
               type="button"
               onClick={() => void save()}
-              disabled={busy !== ""}
+              disabled={busy !== "" || loadError !== null}
               className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
             >
               {busy === "save" ? "保存中…" : "保存配置"}

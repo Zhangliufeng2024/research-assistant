@@ -161,18 +161,6 @@ def test_schematic_defaults_and_payload(no_throttle, monkeypatch):
     assert out == PNG_BYTES
 
 
-# ---------------------------------------------------------------- launcher.py
-def test_launcher_builtin_defaults():
-    from research_assistant.launcher import DEFAULTS
-
-    # 内置默认值必须是标准 OpenAI 兼容端点，不绑定任何私有网关（RA-CORE-15）
-    assert DEFAULTS["LLM_BASE_URL"] == "https://api.openai.com/v1"
-    assert DEFAULTS["IMAGE_BASE_URL"] == "https://api.openai.com/v1"
-    assert DEFAULTS["IMAGE_MODEL"] == "gpt-image-1"
-    assert DEFAULTS["IMAGE_REVIEW_MODEL"] == "gpt-4o-mini"
-    assert "agnes" not in DEFAULTS["IMAGE_MODEL"].lower()
-
-
 # ------------------------------------------------- Batch 3.1 skill runtime
 def test_generate_schematic_runs_ai_inprocess_without_subprocess(monkeypatch, tmp_path):
     schematic_wrapper = REPO / ".claude" / "skills" / "scientific-schematics" / "scripts" / "generate_schematic.py"

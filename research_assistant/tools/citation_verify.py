@@ -68,12 +68,15 @@ def _shared_client() -> httpx.AsyncClient:
 
 
 async def close_shared_clients() -> None:
-    """Close citation HTTP pools owned by the current process."""
-    clients = list(_SHARED_CLIENTS.values())
-    _SHARED_CLIENTS.clear()
-    for client in clients:
-        if not client.is_closed:
-            await client.aclose()
+    """Close citation HTTP pools owned by the current loop and prune closed loops."""
+    current_loop = asyncio.get_running_loop()
+    for loop, client in list(_SHARED_CLIENTS.items()):
+        if loop is current_loop:
+            _SHARED_CLIENTS.pop(loop, None)
+            if not client.is_closed:
+                await client.aclose()
+        elif loop.is_closed():
+            _SHARED_CLIENTS.pop(loop, None)
 
 
 # ---------------------------------------------------------------------------
@@ -233,29 +236,118 @@ def _extract_crossref_year(msg: dict) -> int:
     return 0
 
 
-def _authors_conflict(expected_authors: str, crossref_authors: list) -> bool:
+def _year_conflict(expected_year: int, found_year: int) -> bool:
+    """Return True when both years are present and differ by more than 1 year."""
+    return bool(expected_year and found_year and abs(expected_year - found_year) > 1)
+
+
+def _safe_int_year(val: object) -> int:
+    """Best-effort integer year extraction from API JSON payloads."""
+    if val is None or isinstance(val, bool):
+        return 0
+    try:
+        return int(str(val).strip())
+    except ValueError:
+        return 0
+
+
+def _extract_candidate_author_name(author: dict) -> tuple[str, bool]:
+    """Return ``(raw_name, is_family_only)`` from a Crossref/S2/OpenAlex author dict."""
+    family = str(author.get("family") or "").strip()
+    if family:
+        return family, True
+    nested = author.get("author")
+    if isinstance(nested, dict):
+        display = str(nested.get("display_name") or nested.get("name") or "").strip()
+        if display:
+            return display, False
+    raw = str(author.get("display_name") or author.get("name") or "").strip()
+    return raw, False
+
+
+def _candidate_surname_token(raw: str) -> str:
+    """Extract normalized surname token from ``'Alice Smith'`` or ``'Smith, Alice'``."""
+    if "," in raw:
+        tokens = _normalize(raw.split(",", 1)[0]).split()
+        return tokens[-1] if tokens else ""
+    tokens = _normalize(raw).split()
+    return tokens[-1] if tokens else ""
+
+
+def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
     """Return True when both sides have authors and no surname/name overlaps."""
     norm_expected = _normalize(expected_authors)
-    if not norm_expected or not isinstance(crossref_authors, list) or not crossref_authors:
+    if not norm_expected or not isinstance(candidate_authors, list) or not candidate_authors:
         return False
     expected_tokens = set(norm_expected.split())
-    candidate_names: list[str] = []
-    for author in crossref_authors:
+    candidates: list[tuple[str, str, bool]] = []
+    for author in candidate_authors:
         if not isinstance(author, dict):
             continue
-        raw = str(author.get("family") or author.get("name") or "").strip()
+        raw, is_family_only = _extract_candidate_author_name(author)
         norm_name = _normalize(raw)
         if norm_name:
-            candidate_names.append(norm_name)
-    if not candidate_names:
+            candidates.append((raw, norm_name, is_family_only))
+    if not candidates:
         return False
-    for name in candidate_names:
-        if _CJK_RUN_RE.search(name) or " " in name:
+    for raw, name, is_family_only in candidates:
+        if _CJK_RUN_RE.search(name):
             if name in norm_expected:
                 return False
+        elif " " in name:
+            if name in norm_expected:
+                return False
+            if not is_family_only:
+                surname = _candidate_surname_token(raw)
+                if surname and surname in expected_tokens:
+                    return False
         elif name in expected_tokens:
             return False
     return True
+
+
+def _metadata_discrepancies(
+    expected_authors: str,
+    candidate_authors: list,
+    expected_year: int,
+    found_year: int,
+) -> tuple[bool, bool, str]:
+    """Return ``(year_conflict, author_conflict, discrepancy_suffix)``."""
+    year_conflict = _year_conflict(expected_year, found_year)
+    author_conflict = _authors_conflict(expected_authors, candidate_authors)
+    discrepancies: list[str] = []
+    if year_conflict:
+        discrepancies.append(f"year mismatch: expected {expected_year}, found {found_year}")
+    if author_conflict:
+        discrepancies.append("author mismatch")
+    suffix = f"; {', '.join(discrepancies)}" if discrepancies else ""
+    return year_conflict, author_conflict, suffix
+
+
+def _apply_title_match_conflicts(
+    base_confidence: float,
+    base_note: str,
+    expected_authors: str,
+    candidate_authors: list,
+    expected_year: int,
+    found_year: int,
+) -> tuple[str, float, str]:
+    """Downgrade status/confidence and append discrepancy details on metadata conflicts."""
+    status = _classify(base_confidence)
+    confidence = base_confidence
+    year_conflict, author_conflict, suffix = _metadata_discrepancies(
+        expected_authors, candidate_authors, expected_year, found_year,
+    )
+    if year_conflict or author_conflict:
+        if status == "verified":
+            status = "uncertain"
+        if author_conflict and year_conflict:
+            confidence = min(confidence, 0.60)
+        elif author_conflict:
+            confidence = min(confidence, 0.72)
+        elif year_conflict:
+            confidence = min(confidence, 0.75)
+    return status, round(confidence, 3), f"{base_note}{suffix}"
 
 
 async def _crossref_doi(
@@ -284,17 +376,9 @@ async def _crossref_doi(
                 return None
             found_title = (msg.get("title") or [""])[0]
             found_year = _extract_crossref_year(msg)
-            year_conflict = bool(
-                expected_year and found_year and abs(expected_year - found_year) > 1
+            year_conflict, author_conflict, discrepancy_suffix = _metadata_discrepancies(
+                expected_authors, msg.get("author") or [], expected_year, found_year,
             )
-            author_conflict = _authors_conflict(expected_authors, msg.get("author") or [])
-
-            discrepancies: list[str] = []
-            if year_conflict:
-                discrepancies.append(f"year mismatch: expected {expected_year}, found {found_year}")
-            if author_conflict:
-                discrepancies.append("author mismatch")
-            discrepancy_suffix = f"; {', '.join(discrepancies)}" if discrepancies else ""
 
             if expected_title:
                 if not found_title:
@@ -315,7 +399,11 @@ async def _crossref_doi(
                         source="crossref_doi",
                         note=f"DOI_MISMATCH: DOI resolves to '{found_title}' (sim={sim:.2f})",
                     )
-                if sim >= _DOI_TITLE_VERIFIED_THRESHOLD and not year_conflict:
+                if (
+                    sim >= _DOI_TITLE_VERIFIED_THRESHOLD
+                    and not year_conflict
+                    and not author_conflict
+                ):
                     confidence = round(min(1.0, 0.80 + (sim - 0.65) * (0.20 / 0.35)), 3)
                     status = "verified"
                 else:
@@ -325,6 +413,8 @@ async def _crossref_doi(
                         confidence = round(0.55 + (sim - 0.45), 3)
                     if author_conflict and year_conflict:
                         confidence = min(confidence, 0.60)
+                    elif author_conflict:
+                        confidence = min(confidence, 0.72)
                     status = "uncertain"
                 return CitationResult(
                     key="", title=expected_title, doi=doi, year=expected_year,
@@ -334,9 +424,14 @@ async def _crossref_doi(
                     note=f"DOI resolved on Crossref (title similarity {sim:.2f}){discrepancy_suffix}",
                 )
 
-            if year_conflict:
+            if year_conflict or author_conflict:
                 status = "uncertain"
-                confidence = 0.60 if author_conflict else 0.65
+                if author_conflict and year_conflict:
+                    confidence = 0.60
+                elif author_conflict:
+                    confidence = min(0.85, 0.72)
+                else:
+                    confidence = 0.65
             else:
                 status = "verified"
                 confidence = 0.85
@@ -364,7 +459,10 @@ async def _crossref_doi(
 # ---------------------------------------------------------------------------
 
 async def _crossref_title(
-    title: str, authors: str, client: httpx.AsyncClient
+    title: str,
+    authors: str,
+    client: httpx.AsyncClient,
+    expected_year: int = 0,
 ) -> CitationResult | None:
     """Search Crossref by bibliographic query."""
     if not title:
@@ -378,7 +476,7 @@ async def _crossref_title(
     params = {
         "query.bibliographic": query,
         "rows": "5",
-        "select": "DOI,title,author,published-print,published-online",
+        "select": "DOI,title,author,issued,published-print,published-online",
         "mailto": "citation-verify@research-assistant.local",
     }
     try:
@@ -402,13 +500,20 @@ async def _crossref_title(
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = (best_item.get("title") or [""])[0]
             found_doi = best_item.get("DOI", "")
-            confidence = round(best_sim, 3)
+            found_year = _extract_crossref_year(best_item)
+            status, confidence, note = _apply_title_match_conflicts(
+                round(best_sim, 3),
+                f"Title match on Crossref (similarity {best_sim:.2f})",
+                authors,
+                best_item.get("author") or [],
+                expected_year,
+                found_year,
+            )
             return CitationResult(
-                key="", title=title, doi="", year=0, authors=authors,
-                status=_classify(confidence), confidence=confidence,
+                key="", title=title, doi="", year=expected_year, authors=authors,
+                status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
-                source="crossref_title",
-                note=f"Title match on Crossref (similarity {best_sim:.2f})",
+                source="crossref_title", note=note,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
@@ -420,12 +525,16 @@ async def _crossref_title(
 # ---------------------------------------------------------------------------
 
 async def _semantic_scholar_title(
-    title: str, ss_api_key: str, client: httpx.AsyncClient
+    title: str,
+    ss_api_key: str,
+    client: httpx.AsyncClient,
+    expected_authors: str = "",
+    expected_year: int = 0,
 ) -> CitationResult | None:
     """Search Semantic Scholar by title."""
     if not title:
         return None
-    params = {"query": title, "fields": "title,externalIds", "limit": "5"}
+    params = {"query": title, "fields": "title,externalIds,authors,year", "limit": "5"}
     headers: dict[str, str] = {}
     if ss_api_key:
         headers["x-api-key"] = ss_api_key
@@ -449,13 +558,20 @@ async def _semantic_scholar_title(
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = best_item.get("title", "")
             found_doi = (best_item.get("externalIds") or {}).get("DOI", "")
-            confidence = round(best_sim, 3)
+            found_year = _safe_int_year(best_item.get("year"))
+            status, confidence, note = _apply_title_match_conflicts(
+                round(best_sim, 3),
+                f"Title match on Semantic Scholar (similarity {best_sim:.2f})",
+                expected_authors,
+                best_item.get("authors") or [],
+                expected_year,
+                found_year,
+            )
             return CitationResult(
-                key="", title=title, doi="", year=0, authors="",
-                status=_classify(confidence), confidence=confidence,
+                key="", title=title, doi="", year=expected_year, authors=expected_authors,
+                status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
-                source="semantic_scholar",
-                note=f"Title match on Semantic Scholar (similarity {best_sim:.2f})",
+                source="semantic_scholar", note=note,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
@@ -467,12 +583,20 @@ async def _semantic_scholar_title(
 # ---------------------------------------------------------------------------
 
 async def _openalex_title(
-    title: str, email: str, client: httpx.AsyncClient
+    title: str,
+    email: str,
+    client: httpx.AsyncClient,
+    expected_authors: str = "",
+    expected_year: int = 0,
 ) -> CitationResult | None:
     """Search OpenAlex by title."""
     if not title:
         return None
-    params: dict[str, str] = {"search": title, "per_page": "5", "select": "title,doi"}
+    params: dict[str, str] = {
+        "search": title,
+        "per_page": "5",
+        "select": "title,doi,authorships,publication_year",
+    }
     if email:
         params["mailto"] = email
     try:
@@ -494,13 +618,20 @@ async def _openalex_title(
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = best_item.get("title", "")
             found_doi = normalize_doi(best_item.get("doi", "") or "")
-            confidence = round(best_sim, 3)
+            found_year = _safe_int_year(best_item.get("publication_year"))
+            status, confidence, note = _apply_title_match_conflicts(
+                round(best_sim, 3),
+                f"Title match on OpenAlex (similarity {best_sim:.2f})",
+                expected_authors,
+                best_item.get("authorships") or [],
+                expected_year,
+                found_year,
+            )
             return CitationResult(
-                key="", title=title, doi="", year=0, authors="",
-                status=_classify(confidence), confidence=confidence,
+                key="", title=title, doi="", year=expected_year, authors=expected_authors,
+                status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
-                source="openalex",
-                note=f"Title match on OpenAlex (similarity {best_sim:.2f})",
+                source="openalex", note=note,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：来源链最后一层，失败即按 unverified 处理
@@ -574,19 +705,33 @@ async def _verify_one(
             doi_404 = result
 
     if base.title:
-        result = await _crossref_title(base.title, base.authors, client)
-        if result and result.confidence >= _UNCERTAIN_THRESHOLD:
-            result.key, result.year = base.key, base.year
-            return _merge_doi_404(result, doi_404)
-
-    if base.title:
-        result = await _semantic_scholar_title(base.title, ss_api_key, client)
+        result = await _crossref_title(
+            base.title, base.authors, client, expected_year=base.year,
+        )
         if result and result.confidence >= _UNCERTAIN_THRESHOLD:
             result.key, result.year, result.authors = base.key, base.year, base.authors
             return _merge_doi_404(result, doi_404)
 
     if base.title:
-        result = await _openalex_title(base.title, openalex_email, client)
+        result = await _semantic_scholar_title(
+            base.title,
+            ss_api_key,
+            client,
+            expected_authors=base.authors,
+            expected_year=base.year,
+        )
+        if result and result.confidence >= _UNCERTAIN_THRESHOLD:
+            result.key, result.year, result.authors = base.key, base.year, base.authors
+            return _merge_doi_404(result, doi_404)
+
+    if base.title:
+        result = await _openalex_title(
+            base.title,
+            openalex_email,
+            client,
+            expected_authors=base.authors,
+            expected_year=base.year,
+        )
         if result and result.confidence >= _UNCERTAIN_THRESHOLD:
             result.key, result.year, result.authors = base.key, base.year, base.authors
             return _merge_doi_404(result, doi_404)
@@ -722,7 +867,10 @@ def _format_report(report: VerificationReport) -> str:
 def _cache_key(ref) -> str:
     doi = normalize_doi(getattr(ref, "doi", "") or "").lower()
     title = _normalize(ref.title or "")
-    return f"doi:{doi}|title:{title}" if doi else f"title:{title}"
+    year = _safe_int_year(getattr(ref, "year", 0))
+    authors = _normalize(str(getattr(ref, "authors", "") or ""))
+    base = f"doi:{doi}|title:{title}" if doi else f"title:{title}"
+    return f"{base}|year:{year}|authors:{authors}"
 
 
 def _default_cache_path(bib_path: Path) -> Path:

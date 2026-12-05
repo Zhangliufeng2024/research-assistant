@@ -13,6 +13,7 @@ Two strategies keep long runs inside the model's context window:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,6 +84,7 @@ def externalize_tool_result(
 
     try:
         artifacts_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(tool_name))[:64] or "tool"
         # 同轮同名工具多次调用不得互相覆盖（审计要求每次产出都可回溯）：
         # 首次落盘沿用旧命名 turn_NNNN_<tool>.txt，碰撞时追加单调递增序号。
         #
@@ -90,7 +92,7 @@ def externalize_tool_result(
         # 调用（asyncio.gather）之间，exists 检查与写入之间的窗口会让后写者
         # 静默覆盖先写者的审计产物——TOCTOU。独占创建把「选名 + 落盘」压成
         # 一个原子动作，碰撞时换下一个序号重试。
-        path = artifacts_dir / f"turn_{turn:04d}_{tool_name}.txt"
+        path = artifacts_dir / f"turn_{turn:04d}_{safe_name}.txt"
         seq = 1
         while True:
             try:
@@ -99,7 +101,7 @@ def externalize_tool_result(
                 break
             except FileExistsError:
                 seq += 1
-                path = artifacts_dir / f"turn_{turn:04d}_{tool_name}_{seq}.txt"
+                path = artifacts_dir / f"turn_{turn:04d}_{safe_name}_{seq}.txt"
     except OSError:
         return result  # best-effort: never lose a tool result over an IO error
 

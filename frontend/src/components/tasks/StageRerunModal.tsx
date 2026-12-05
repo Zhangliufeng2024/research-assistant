@@ -87,6 +87,14 @@ export function StageRerunModal({
           instructions: payload.instructions,
         });
         if (res === "offline") {
+          if (taskId) {
+            toast.info(
+              `已在后台启动从「${STAGE_LABEL[stage]}」的重跑，但实时连接暂不可用，请稍后在列表查看进展`,
+            );
+            onSubmitted?.();
+            onClose();
+            return;
+          }
           throw new Error("无法建立与服务端的连接");
         }
       }

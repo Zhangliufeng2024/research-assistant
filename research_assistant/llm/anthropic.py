@@ -16,6 +16,7 @@ from ..constants import (
     HTTP_CONNECT_TIMEOUT_SECONDS,
     HTTP_TIMEOUT_SECONDS,
 )
+from ..kernel.model_registry import normalize_model_name
 from ..models import TokenUsage
 from .base import LLMClient, LLMResponse, OnChunkCallback, ToolCall
 from .errors import (
@@ -55,23 +56,40 @@ def _apply_cache_control(body: dict[str, Any]) -> None:
     always safe to enable.
     """
     if body.get("tools"):
-        body["tools"][-1] = {**body["tools"][-1], "cache_control": _CACHE_CONTROL}
+        tools_list = [dict(t) if isinstance(t, dict) else t for t in body["tools"]]
+        if isinstance(tools_list[-1], dict):
+            tools_list[-1] = {**tools_list[-1], "cache_control": _CACHE_CONTROL}
+        body["tools"] = tools_list
 
     system = body.get("system")
     if isinstance(system, str):
-        body["system"] = [{"type": "text", "text": system, "cache_control": _CACHE_CONTROL}]
+        if system:
+            body["system"] = [{"type": "text", "text": system, "cache_control": _CACHE_CONTROL}]
     elif isinstance(system, list) and system:
-        system[-1] = {**system[-1], "cache_control": _CACHE_CONTROL}
+        system_list = [dict(b) if isinstance(b, dict) else b for b in system]
+        if isinstance(system_list[-1], dict):
+            system_list[-1] = {**system_list[-1], "cache_control": _CACHE_CONTROL}
+        body["system"] = system_list
 
     messages = body.get("messages") or []
     if messages:
-        content = messages[-1].get("content")
+        messages_copy = list(messages)
+        last_msg = dict(messages_copy[-1])
+        content = last_msg.get("content")
         if isinstance(content, str):
-            messages[-1]["content"] = [
-                {"type": "text", "text": content, "cache_control": _CACHE_CONTROL}
-            ]
+            if content:
+                last_msg["content"] = [
+                    {"type": "text", "text": content, "cache_control": _CACHE_CONTROL}
+                ]
+                messages_copy[-1] = last_msg
+                body["messages"] = messages_copy
         elif isinstance(content, list) and content:
-            content[-1] = {**content[-1], "cache_control": _CACHE_CONTROL}
+            content_copy = [dict(b) if isinstance(b, dict) else b for b in content]
+            if isinstance(content_copy[-1], dict):
+                content_copy[-1] = {**content_copy[-1], "cache_control": _CACHE_CONTROL}
+            last_msg["content"] = content_copy
+            messages_copy[-1] = last_msg
+            body["messages"] = messages_copy
 
 
 def caching_enabled() -> bool:
@@ -115,7 +133,7 @@ def supports_sampling_params(model: str) -> bool:
     让一个今天还能正常工作的 provider/模型因为守卫而失效。非 Claude 模型、
     无法识别的自定义 ID 一律返回 ``True``（保持既有行为）。
     """
-    m = (model or "").strip().lower()
+    m = normalize_model_name(model)
     if not m.startswith("claude-"):
         return True
     if _NO_SAMPLING_MYTHOS_PREVIEW.match(m):
@@ -198,7 +216,10 @@ def _build_anthropic_messages(messages: list[dict]) -> list[dict]:
             if result and result[-1]["role"] == "user":
                 existing = result[-1]["content"]
                 if isinstance(existing, str):
-                    result[-1]["content"] = [{"type": "text", "text": existing}, tool_result]
+                    if existing:
+                        result[-1]["content"] = [{"type": "text", "text": existing}, tool_result]
+                    else:
+                        result[-1]["content"] = [tool_result]
                 elif isinstance(existing, list):
                     existing.append(tool_result)
                 else:
@@ -208,7 +229,10 @@ def _build_anthropic_messages(messages: list[dict]) -> list[dict]:
             continue
 
         if role == "assistant" and isinstance(content, list):
-            result.append({"role": "assistant", "content": content})
+            result.append({
+                "role": "assistant",
+                "content": [dict(b) if isinstance(b, dict) else b for b in content],
+            })
             continue
 
         if role == "assistant" and msg.get("tool_calls"):
@@ -255,14 +279,19 @@ def _build_anthropic_messages(messages: list[dict]) -> list[dict]:
         ):
             prev = result[-1]["content"]
             prev_parts = (
-                [{"type": "text", "text": prev}] if isinstance(prev, str) else list(prev)
+                [{"type": "text", "text": prev}]
+                if isinstance(prev, str) and prev
+                else ([] if isinstance(prev, str) else [dict(p) if isinstance(p, dict) else p for p in prev])
             )
             new_parts = (
                 [{"type": "text", "text": converted}]
-                if isinstance(converted, str)
-                else list(converted)
+                if isinstance(converted, str) and converted
+                else ([] if isinstance(converted, str) else list(converted))
             )
-            merged = [*prev_parts, *[p for p in new_parts if p.get("text") != "" or p.get("type") != "text"]]
+            merged = [
+                p for p in (*prev_parts, *new_parts)
+                if not (isinstance(p, dict) and p.get("type") == "text" and not p.get("text"))
+            ]
             result[-1]["content"] = merged
             continue
 
@@ -397,7 +426,7 @@ class AnthropicClient(LLMClient):
                 etype = event.get("type", "")
 
                 if etype == "message_start":
-                    msg_usage = event.get("message", {}).get("usage", {})
+                    msg_usage = (event.get("message") or {}).get("usage") or {}
                     usage.input_tokens = msg_usage.get("input_tokens", 0)
                     # 缓存计量（缺陷 E）：与非流式 _parse_response 的字段对齐，
                     # 否则流式调用在预算/成本口径里丢掉 cache 读写字量。
@@ -411,7 +440,7 @@ class AnthropicClient(LLMClient):
                     # 中途 overloaded_error）——旧实现落入 continue，半截文
                     # 被当成完整成功。这里显式抛类型化 LLMError，让上层重试
                     # 链接管（已发布的半截文由 agent 的重试语义标注处理）。
-                    payload = event.get("error", {}) or {}
+                    payload = event.get("error") or {}
                     error_type = str(payload.get("type", ""))
                     message = str(payload.get("message", "")) or json.dumps(
                         event, ensure_ascii=False)
@@ -422,17 +451,17 @@ class AnthropicClient(LLMClient):
                     )
 
                 elif etype == "content_block_start":
-                    block = event.get("content_block", {})
+                    block = event.get("content_block") or {}
                     if block.get("type") == "tool_use":
                         in_tool_block = True
-                        current_tool_id = block.get("id", str(uuid.uuid4()))
+                        current_tool_id = block.get("id") or str(uuid.uuid4())
                         current_tool_name = block.get("name", "")
                         current_tool_json = ""
                     else:
                         in_tool_block = False
 
                 elif etype == "content_block_delta":
-                    delta = event.get("delta", {})
+                    delta = event.get("delta") or {}
                     if delta.get("type") == "text_delta":
                         text = delta.get("text", "")
                         if text:
@@ -454,10 +483,16 @@ class AnthropicClient(LLMClient):
 
                 elif etype == "content_block_stop":
                     if in_tool_block:
+                        arg_error: str | None = None
                         try:
                             args = json.loads(current_tool_json) if current_tool_json else {}
-                        except json.JSONDecodeError:
-                            args = {"raw": current_tool_json}
+                        except json.JSONDecodeError as e:
+                            LOG.warning(
+                                "Anthropic stream tool_use %r input is not valid JSON: %s",
+                                current_tool_name, e,
+                            )
+                            arg_error = str(e)
+                            args = {}
                         if not isinstance(args, dict):
                             LOG.warning(
                                 "Anthropic stream tool_use %r input decoded to %s instead of dict; wrapping",
@@ -468,15 +503,16 @@ class AnthropicClient(LLMClient):
                             id=current_tool_id,
                             name=current_tool_name,
                             arguments=args,
+                            argument_error=arg_error,
                         ))
                         in_tool_block = False
 
                 elif etype == "message_delta":
-                    delta = event.get("delta", {})
+                    delta = event.get("delta") or {}
                     raw_stop = delta.get("stop_reason", "")
                     if raw_stop:
                         stop_reason = ANTHROPIC_STOP_REASON_MAP.get(raw_stop, raw_stop)
-                    msg_usage = event.get("usage", {})
+                    msg_usage = event.get("usage") or {}
                     usage.output_tokens = msg_usage.get("output_tokens", 0)
 
         return LLMResponse(
@@ -490,9 +526,11 @@ class AnthropicClient(LLMClient):
         content_text = ""
         tool_calls: list[ToolCall] = []
 
-        for block in data.get("content", []):
+        for block in (data.get("content") or []):
+            if not isinstance(block, dict):
+                continue
             if block.get("type") == "text":
-                content_text += block.get("text", "")
+                content_text += block.get("text") or ""
             elif block.get("type") == "tool_use":
                 raw_input = block.get("input", {})
                 if not isinstance(raw_input, dict):
@@ -502,15 +540,15 @@ class AnthropicClient(LLMClient):
                     )
                     raw_input = {"_raw": raw_input} if raw_input is not None else {}
                 tool_calls.append(ToolCall(
-                    id=block.get("id", str(uuid.uuid4())),
-                    name=block.get("name", ""),
+                    id=block.get("id") or str(uuid.uuid4()),
+                    name=block.get("name") or "",
                     arguments=raw_input,
                 ))
 
-        raw_stop = data.get("stop_reason", "end_turn")
+        raw_stop = data.get("stop_reason") or "end_turn"
         stop_reason = ANTHROPIC_STOP_REASON_MAP.get(raw_stop, raw_stop)
 
-        usage_data = data.get("usage", {})
+        usage_data = data.get("usage") or {}
         usage = TokenUsage(
             input_tokens=usage_data.get("input_tokens", 0),
             output_tokens=usage_data.get("output_tokens", 0),

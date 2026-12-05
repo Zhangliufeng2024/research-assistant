@@ -239,7 +239,7 @@ def get_workflow_registry() -> WorkflowRegistry:
     registry.register_role(AgentRole(
         "coordinator", "动态编排协调 Agent", "你是科研动态工作流编排专家，善于通过 run_workflow 调度多 Agent 并行与流水线执行。",
         model_tier="default",
-        max_total_tokens=80_000, max_turns=25,
+        max_total_tokens=240_000, max_turns=80,
         tool_allowlist=(),
     ))
     registry.register_workflow(WorkflowDefinition(

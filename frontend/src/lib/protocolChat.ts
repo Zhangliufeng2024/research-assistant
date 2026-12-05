@@ -8,7 +8,9 @@
  */
 import { reduceDynamicWorkflow } from "./dynamicWorkflow";
 import type {
+  ApprovalInfo,
   AttachmentRef,
+  BudgetSnapshot,
   ChatItem,
   ChatPhase,
   ChatState,
@@ -31,6 +33,7 @@ export function emptyChat(): ChatState {
     items: [],
     cards: {},
     approval: null,
+    approvals: [],
     plan: null,
     memoryCandidates: [],
     budget: null,
@@ -80,9 +83,14 @@ export function applyUserMessage(
 }
 
 export function applyApprovalResponse(prev: ChatState): ChatState {
-  if (!prev.approval) return prev;
+  if (!prev.approval && !(prev.approvals && prev.approvals.length)) return prev;
   const c = clone(prev);
-  c.approval = null;
+  const targetId = prev.approval?.id;
+  const queue = (prev.approvals ?? []).filter((a, idx) =>
+    targetId ? a.id !== targetId : idx > 0,
+  );
+  c.approvals = queue;
+  c.approval = queue[0] ?? null;
   return c;
 }
 
@@ -136,55 +144,65 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
     case "connected": {
       // R12 B4：outputs_dir 是 dock 的权威源（REST 列表在工作区切换后会把
       // dock 错接到另一工作区的同名目录）。旧服务端/空串归 null。
+      const sessionId = typeof msg.session_id === "string" ? msg.session_id : "";
       const dir =
         typeof msg.outputs_dir === "string" && msg.outputs_dir
           ? msg.outputs_dir
           : null;
       if (
-        !msg.session_id ||
-        (msg.session_id === prev.sessionId && dir === prev.outputsDir)
+        !sessionId ||
+        (sessionId === prev.sessionId && dir === prev.outputsDir)
       ) {
         return prev;
       }
       const c = clone(prev);
-      c.sessionId = msg.session_id;
+      c.sessionId = sessionId;
       c.outputsDir = dir;
       return c;
     }
 
     case "text": {
-      if (!msg.delta) return prev;
+      const delta = typeof msg.delta === "string" ? msg.delta : "";
+      if (!delta) return prev;
       const channel =
         msg.channel === "thought" || msg.channel === "plan"
-          ? (msg.channel as "thought" | "plan")
+          ? msg.channel
           : undefined;
       const c = clone(prev);
-      c.items = appendDelta(c.items, msg.delta, channel);
+      c.items = appendDelta(c.items, delta, channel);
       return c;
     }
 
     case "tool_card": {
-      if (!msg.id) return prev;
+      const id = typeof msg.id === "string" ? msg.id : "";
+      if (!id) return prev;
       const c = clone(prev);
-      const old = c.cards[msg.id];
+      const old = c.cards[id];
+      const tool = typeof msg.tool === "string" ? msg.tool : "";
+      const args =
+        msg.arguments && typeof msg.arguments === "object"
+          ? (msg.arguments as Record<string, unknown>)
+          : {};
+      const status = typeof msg.status === "string" ? msg.status : "";
+      const preview =
+        typeof msg.result_preview === "string" ? msg.result_preview : undefined;
       if (!old) {
         const card: ToolCard = {
-          id: msg.id,
-          tool: msg.tool || "",
-          args: msg.arguments || {},
-          status: msg.status || "running",
-          preview: msg.result_preview || "",
+          id,
+          tool,
+          args,
+          status: status || "running",
+          preview: preview ?? "",
           files: mergeFiles([], msg.files),
           t: Date.now(),
         };
-        c.cards[msg.id] = card;
-        c.items.push({ kind: "tool", ref: msg.id, t: Date.now() });
+        c.cards[id] = card;
+        c.items.push({ kind: "tool", ref: id, t: Date.now() });
       } else {
-        c.cards[msg.id] = {
+        c.cards[id] = {
           ...old,
-          status: msg.status || old.status,
-          preview:
-            msg.result_preview !== undefined ? msg.result_preview : old.preview,
+          status: status || old.status,
+          preview: preview !== undefined ? preview : old.preview,
           files: mergeFiles(old.files, msg.files),
         };
       }
@@ -195,7 +213,8 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       const ev = msg.event;
       if (!ev || typeof ev !== "object") return prev;
       const c = clone(prev);
-      let targetId = typeof msg.id === "string" && c.cards[msg.id] ? msg.id : "";
+      const msgId = typeof msg.id === "string" ? msg.id : "";
+      let targetId = msgId && c.cards[msgId] ? msgId : "";
       if (!targetId) {
         // Prefer active running run_workflow card, fallback to latest run_workflow card.
         for (let i = c.items.length - 1; i >= 0; i -= 1) {
@@ -215,28 +234,36 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       const prevCard = c.cards[targetId];
       c.cards[targetId] = {
         ...prevCard,
-        workflow: reduceDynamicWorkflow(prevCard.workflow, ev),
+        workflow: reduceDynamicWorkflow(prevCard.workflow, ev as ServerFrame),
       };
       return c;
     }
 
     case "usage": {
-      if (!msg.budget) return prev;
+      if (!msg.budget || typeof msg.budget !== "object") return prev;
       const c = clone(prev);
-      c.budget = msg.budget;
+      c.budget = msg.budget as BudgetSnapshot;
       return c;
     }
 
     case "approval_request": {
+      if (typeof msg.id !== "string" || !msg.id) return prev;
       const c = clone(prev);
-      c.approval = {
+      const entry: ApprovalInfo = {
         id: msg.id,
-        tool: msg.tool || "",
-        summary: msg.summary || "",
-        agentId: msg.agent_id || "",
-        role: msg.role || "",
+        tool: typeof msg.tool === "string" ? msg.tool : "",
+        summary: typeof msg.summary === "string" ? msg.summary : "",
+        agentId: typeof msg.agent_id === "string" ? msg.agent_id : "",
+        role: typeof msg.role === "string" ? msg.role : "",
         deadline: Date.now() + APPROVAL_TIMEOUT_S * 1000,
       };
+      const base = prev.approvals ?? (prev.approval ? [prev.approval] : []);
+      const idx = base.findIndex((a) => a.id === entry.id);
+      const queue = idx >= 0
+        ? base.map((a, i) => (i === idx ? entry : a))
+        : [...base, entry];
+      c.approvals = queue;
+      c.approval = queue[0] ?? null;
       return c;
     }
 
@@ -257,10 +284,11 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       // 方案 1：/plan 回合的待决计划。计划全文已在 text 帧里直播过，
       // 卡片再完整呈现一次供确认；deadline 只用于本地置灰，超时裁决
       // 由服务端做出（按 deny 收场并发 result 帧）。
-      if (!msg.id) return prev;
+      const id = typeof msg.id === "string" ? msg.id : "";
+      if (!id) return prev;
       const c = clone(prev);
       c.plan = {
-        id: msg.id,
+        id,
         plan: typeof msg.plan === "string" ? msg.plan : "",
         deadline: Date.now() + PLAN_DECISION_TIMEOUT_S * 1000,
       };
@@ -288,14 +316,14 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       // 后端口径：result 是唯一收尾帧。stop_reason=error 时终态就是出错——
       // 若无条件置 done，工具条会亮绿点「已完成」而红色出错横幅同时挂着，
       // 「终态是谁」前后端互相打架（对抗性审查抓出）。
-      const failed = String(msg.stop_reason || "") === "error";
+      const stop = typeof msg.stop_reason === "string" ? msg.stop_reason : "";
+      const failed = stop === "error";
       c.phase = failed ? "error" : "done";
       c.finishedAt = Date.now();
-      c.stopReason = msg.stop_reason || c.stopReason;
+      c.stopReason = stop || c.stopReason;
       if (typeof msg.turns === "number") c.turns = msg.turns;
       // 5 类非正常中止的流式文本是残缺回答：标记末条正文气泡（跳过 thought/plan
       // 渠道，与 history.json 落盘的 partial 标记同口径），视图据此提示续问。
-      const stop = String(msg.stop_reason || "");
       if (
         stop === "cancelled" ||
         stop === "error" ||
@@ -314,6 +342,7 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
         }
       }
       c.approval = null;
+      c.approvals = [];
       c.plan = null; // Plan 门随回合终态一并收场（拒绝/超时/批准执行完）
       return c;
     }
@@ -336,13 +365,17 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       // （空消息/附件异常/空 /plan 等）服务端带 reset_phase:true 且无后续
       // result，必须恢复 phase 以免卡死在 running。
       const c = clone(prev);
-      c.error = msg.message || "未知错误";
+      c.error = typeof msg.message === "string" && msg.message ? msg.message : "未知错误";
       // R17：可选 traceback 字段（L2 调试档展示堆栈；旧服务端无此字段归 null）
       c.errorTrace = typeof msg.traceback === "string" ? msg.traceback : null;
       c.approval = null;
-      if (msg.reset_phase && prev.phase === "running") {
-        c.phase = "error";
-        c.finishedAt = Date.now();
+      c.approvals = [];
+      if (msg.reset_phase) {
+        c.plan = null;
+        if (prev.phase === "running") {
+          c.phase = "error";
+          c.finishedAt = Date.now();
+        }
       }
       return c;
     }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { commandSuggestions, type CommandDef } from "@/lib/commands";
 import type { AttachmentRef } from "@/lib/types";
 import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
-import { useSessionStore } from "@/stores/sessionStore";
+import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
 
 /** 发送结果串（与 chatStore.send 对齐）；undefined 视同成功。 */
 type SendResult = "ok" | "empty" | "offline" | void;
@@ -72,9 +72,26 @@ export function Composer({
 
   // ---- 每会话草稿（阶段 4）：draftKey 变化 = 切换会话 → 恢复该会话草稿。
   // 会话区常驻后 Composer 不再重挂，恢复完全依赖这里。
+  const prevDraftKeyRef = useRef<string | null | undefined>(draftKey);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
   useEffect(() => {
+    const prevKey = prevDraftKeyRef.current;
+    prevDraftKeyRef.current = draftKey;
     if (!draftEnabled) return;
-    const draft = useSessionStore.getState().getDraft(draftKey ?? null);
+    const store = useSessionStore.getState();
+    const draft = store.getDraft(draftKey ?? null);
+    const promotedFromNew =
+      prevKey === NEW_DRAFT_KEY &&
+      typeof draftKey === "string" &&
+      draftKey !== "" &&
+      draftKey !== NEW_DRAFT_KEY;
+    if (promotedFromNew && !draft && valueRef.current.trim().length > 0) {
+      store.setDraft(draftKey, valueRef.current);
+      store.clearDraft(NEW_DRAFT_KEY);
+      return;
+    }
     setValue(draft);
     requestAnimationFrame(() => {
       if (ref.current) {

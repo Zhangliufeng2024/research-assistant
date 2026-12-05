@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { api } from "@/lib/api";
-import { formatRelative } from "@/lib/format";
 import { toast } from "@/stores/toastStore";
 import { ArtifactReviewView } from "./ArtifactReviewView";
 import { ChangesView } from "./ChangesView";
@@ -17,7 +16,6 @@ export type LibraryTabKey =
   | "changes"
   | "evidence";
 
-type Thread = { id: string; title: string; status: string; kind: string; updated_at: number };
 type TaskItem = { id: string; query: string; status: string; updated_at: number };
 type ApprovalItem = {
   id: string;
@@ -37,7 +35,6 @@ type ProjectHomeData = {
     stale_evidence?: number;
     claims: { total: number; supported: number; uncovered: number; conflicted?: number };
   };
-  threads: Thread[];
   tasks: TaskItem[];
   usage: {
     summary: { cost_usd: number; total_tokens: number; turns: number; runs: number; seconds: number };
@@ -294,14 +291,10 @@ function LibraryOverviewPanel({
       </section>
 
       {/* 精简指标与近期活动 */}
-      <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-xl border border-edge bg-surface p-3.5">
           <div className="text-[11px] text-ink-3">运行中任务</div>
           <div className="mt-1 text-xl font-semibold text-ink">{runningCount}</div>
-        </div>
-        <div className="rounded-xl border border-edge bg-surface p-3.5">
-          <div className="text-[11px] text-ink-3">研究线程</div>
-          <div className="mt-1 text-xl font-semibold text-ink">{home.threads.length}</div>
         </div>
         <div className="rounded-xl border border-edge bg-surface p-3.5">
           <div className="text-[11px] text-ink-3">累计花费</div>
@@ -349,37 +342,6 @@ function LibraryOverviewPanel({
           </div>
         </section>
       )}
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="rounded-2xl border border-edge bg-surface p-4 shadow-card">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-sm font-semibold">研究线程</h3>
-            <span className="text-[11px] text-ink-3">由 Agent 任务自动记录</span>
-          </div>
-          {home.threads.length === 0 ? (
-            <p className="py-4 text-center text-xs text-ink-3">暂无研究线程</p>
-          ) : (
-            <div className="space-y-2">
-              {home.threads.slice(0, 5).map((thread) => (
-                <div
-                  key={thread.id}
-                  className="flex items-center gap-2.5 rounded-xl border border-edge/70 px-3 py-2"
-                >
-                  <span className="rounded bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent">
-                    {thread.kind}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
-                    {thread.title || "未命名线程"}
-                  </span>
-                  <span className="shrink-0 text-[11px] text-ink-3">
-                    {formatRelative(thread.updated_at)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
     </div>
   );
 }

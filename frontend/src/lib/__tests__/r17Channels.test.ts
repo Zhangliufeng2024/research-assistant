@@ -1,8 +1,7 @@
 /* R17 思考链分级单测：channel 归约（thought/plan 不与正文合并）、
- * error traceback 透传、Scheduler 间隔人性化描述。 */
+ * error traceback 透传。 */
 import { describe, expect, it } from "vitest";
 import { emptyChat, reduceChat } from "@/lib/protocolChat";
-import { describeInterval } from "@/views/SchedulerView";
 
 describe("reduceChat · channel 分级", () => {
   it("thought channel 增量进独立气泡，不并入正文", () => {
@@ -57,16 +56,5 @@ describe("reduceChat · channel 分级", () => {
     st = reduceChat(st, { type: "text", delta: "想", channel: "thought" });
     st = reduceChat(st, { type: "result", stop_reason: "completed", turns: 1 });
     expect(st.phase).toBe("done");
-  });
-});
-
-describe("describeInterval", () => {
-  it("秒/分钟/小时/天的人性化描述", () => {
-    expect(describeInterval(60)).toBe("每 60 秒");
-    expect(describeInterval(600)).toBe("每 10 分钟");
-    expect(describeInterval(3600)).toBe("每 1 小时");
-    expect(describeInterval(7200)).toBe("每 2 小时");
-    expect(describeInterval(86400)).toBe("每 1 天");
-    expect(describeInterval(5400)).toBe("每 1.5 小时");
   });
 });

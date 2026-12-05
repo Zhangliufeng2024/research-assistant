@@ -74,7 +74,7 @@ export const COMMAND_CATALOG: CommandDef[] = [
     name: "plan",
     kind: "plan",
     description: "要求助手先输出计划方案并等待确认再执行（对应方案 1 Plan 门）",
-    usage: "/plan",
+    usage: "/plan <请求内容>",
   },
   {
     name: "rerun",
@@ -190,8 +190,9 @@ export function parseCommand(text: string): ParsedCommand {
       return { raw, name, kind: "rerun", args };
     }
     case "plan":
+      return { raw, name, kind: "plan", args: rest ? { rest } : {} };
     case "help":
-      return { raw, name, kind: cat.kind, args: {} };
+      return { raw, name, kind: "help", args: {} };
     default:
       return { raw, name, kind: "unknown", args: {}, error: "unhandled command" };
   }

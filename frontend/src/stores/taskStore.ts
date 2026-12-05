@@ -89,6 +89,12 @@ export interface WorkflowSummary {
 
 const ACTIVE_TASK_KEY = "ra.activeTaskId";
 const ACTIVE_SEQ_KEY = "ra.activeTaskSeq";
+const PERSIST_INTERVAL_MS = 2000;
+const PERSIST_FRAME_STEP = 25;
+
+let persistedTaskId: string | null = null;
+let persistedSeq = 0;
+let lastPersistAt = 0;
 
 /** 最近一次通道动作（R13-E②）：区分 start/resume 与 observe。
  * connected 握手帧带 task_id 却不带 seq——observe 路径若命中
@@ -107,7 +113,13 @@ function cancelReconnect(): void {
 }
 
 function giveUpReconnect(): void {
-  useTaskStore.setState({ conn: "closed" });
+  useTaskStore.setState((s) => ({
+    conn: "closed",
+    task:
+      s.task.phase === "running"
+        ? { ...s.task, phase: "error" }
+        : s.task,
+  }));
 }
 
 function scheduleReconnect(): void {
@@ -142,15 +154,29 @@ function loadActive(): { taskId: string | null; lastSeq: number } {
   }
 }
 
-function saveActive(taskId: string | null, lastSeq: number): void {
+function saveActive(taskId: string | null, lastSeq: number, force = false): void {
   try {
-    if (taskId) {
-      localStorage.setItem(ACTIVE_TASK_KEY, taskId);
-      localStorage.setItem(ACTIVE_SEQ_KEY, String(lastSeq));
-    } else {
+    if (!taskId) {
       localStorage.removeItem(ACTIVE_TASK_KEY);
       localStorage.removeItem(ACTIVE_SEQ_KEY);
+      persistedTaskId = null;
+      persistedSeq = 0;
+      lastPersistAt = 0;
+      return;
     }
+    const now = Date.now();
+    const taskChanged = taskId !== persistedTaskId;
+    const firstNonZeroSeq = persistedSeq === 0 && lastSeq > 0;
+    const frameDue = lastSeq - persistedSeq >= PERSIST_FRAME_STEP;
+    const timeDue = now - lastPersistAt >= PERSIST_INTERVAL_MS;
+    if (!force && !taskChanged && !firstNonZeroSeq && !frameDue && !timeDue) {
+      return;
+    }
+    localStorage.setItem(ACTIVE_TASK_KEY, taskId);
+    localStorage.setItem(ACTIVE_SEQ_KEY, String(lastSeq));
+    persistedTaskId = taskId;
+    persistedSeq = lastSeq;
+    lastPersistAt = now;
   } catch {
     /* 隐私模式等场景忽略 */
   }
@@ -167,11 +193,13 @@ function connectSocket(opts: { observeTaskId?: string; observeAfter?: number } =
           const cur = useTaskStore.getState();
           if (seq > (cur.lastSeq ?? 0)) {
             useTaskStore.setState({ lastSeq: seq });
-            if (cur.task.taskId) saveActive(cur.task.taskId, seq);
+            if (cur.task.taskId && msg.type !== "done") {
+              saveActive(cur.task.taskId, seq);
+            }
           }
         }
         // R13-E②：observe 的握手/回放帧不做零值覆盖（见 lastAction 注释）
-        if (!seq && typeof msg.task_id === "string" && lastAction !== "observe") {
+        if (!seq && "task_id" in msg && typeof msg.task_id === "string" && lastAction !== "observe") {
           saveActive(msg.task_id, 0);
         }
         if (msg.type === "done") {
@@ -182,7 +210,7 @@ function connectSocket(opts: { observeTaskId?: string; observeAfter?: number } =
             status,
           );
           wantConnected = false;
-          saveActive(null, 0);
+          saveActive(null, 0, true);
         }
         useTaskStore.setState((s) => ({ task: reduceTask(s.task, msg) }));
       },
@@ -396,13 +424,30 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
 
   respondApproval: (ok) => {
     // R13-E①：无待审时早退——旧实现会发出 id:undefined 的空帧并误清状态
-    const approval = get().task.approval;
+    const currentTask = get().task;
+    const approval = currentTask.approval ?? currentTask.approvals?.[0] ?? null;
     if (!approval) return;
     // R13-C：后端 120s 超时已自动 deny 且不发清除帧，过期回执不再发送
     if (Date.now() >= approval.deadline) return;
     // 先发后清（对齐 chatStore）：发送失败保留卡片可重试
     if (!wsSend({ action: "approval", id: approval.id, approved: ok }, "task")) return;
-    set((s) => ({ task: { ...s.task, approval: null } }));
+    set((s) => {
+      if (Array.isArray(s.task.approvals)) {
+        const idx = s.task.approvals.findIndex((item) => item.id === approval.id);
+        const next =
+          idx >= 0
+            ? [...s.task.approvals.slice(0, idx), ...s.task.approvals.slice(idx + 1)]
+            : s.task.approvals.slice(1);
+        return {
+          task: {
+            ...s.task,
+            approvals: next,
+            approval: next[0] ?? null,
+          },
+        };
+      }
+      return { task: { ...s.task, approval: null } };
+    });
   },
 
   steer: (text) => {

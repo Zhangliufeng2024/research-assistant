@@ -48,12 +48,15 @@ def _shared_client() -> httpx.AsyncClient:
 
 
 async def close_shared_clients() -> None:
-    """Close academic-search HTTP pools owned by the current process."""
-    clients = list(_SHARED_CLIENTS.values())
-    _SHARED_CLIENTS.clear()
-    for client in clients:
-        if not client.is_closed:
-            await client.aclose()
+    """Close academic-search HTTP pools owned by the current loop and prune closed loops."""
+    current_loop = asyncio.get_running_loop()
+    for loop, client in list(_SHARED_CLIENTS.items()):
+        if loop is current_loop:
+            _SHARED_CLIENTS.pop(loop, None)
+            if not client.is_closed:
+                await client.aclose()
+        elif loop.is_closed():
+            _SHARED_CLIENTS.pop(loop, None)
 
 
 def clear_cache() -> None:

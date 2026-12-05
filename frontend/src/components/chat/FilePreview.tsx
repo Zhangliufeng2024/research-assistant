@@ -7,7 +7,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
 const TEXT_OR_DOCX_EXT =
   /\.(txt|md|markdown|rst|py|js|mjs|cjs|ts|tsx|jsx|json|csv|tsv|bib|log|yaml|yml|tex|html|htm|css|scss|xml|toml|ini|cfg|conf|sh|bat|ps1|sql|docx)$/i;
 
-type TextPayload = { kind: "text"; content: string; truncated: boolean; size: number };
+type TextPayload = { kind: "text" | "markdown"; content: string; truncated: boolean; size: number };
 
 /** 判断路径是否走文本 JSON 预览通道（与后端 _TEXT_EXTENSIONS + .docx + 无扩展名一致）。 */
 function isTextPreviewPath(p: string): boolean {
@@ -110,8 +110,10 @@ export function FilePreview({ paths }: { paths: string[] }) {
       )}
       {!error && isTextLike && payload && (
         <>
-          {path.endsWith(".md") || path.endsWith(".markdown") ? (
-            <Markdown>{payload.content}</Markdown>
+          {payload.kind === "markdown" || /\.(md|markdown)$/i.test(path) ? (
+            <div className="max-w-none overflow-auto">
+              <Markdown>{payload.content}</Markdown>
+            </div>
           ) : (
             <pre className="whitespace-pre-wrap font-mono text-[13px] leading-6">
               {payload.content}

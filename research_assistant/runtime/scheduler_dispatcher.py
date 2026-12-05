@@ -8,6 +8,9 @@ stopping a scheduled or background run.
 from __future__ import annotations
 
 import asyncio
+import inspect
+import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,39 @@ from .approval_push import push_platform_approval
 from .output_alloc import allocate_output_dir as _allocate_output_dir
 from .platform_store import PlatformStore
 from .task_hub import BackgroundTaskHub
+
+logger = logging.getLogger(__name__)
+
+
+def _fence_data_files(cwd: Path, data_files: Any, *, limit: int = 100) -> list[str] | None:
+    """Validate and resolve payload ``data_files`` inside workspace *cwd*."""
+    if not isinstance(data_files, list):
+        return None
+    checked: list[str] = []
+    seen: set[str] = set()
+    for item in data_files[:limit]:
+        if not isinstance(item, str):
+            continue
+        raw_path = item.strip()
+        if not raw_path:
+            continue
+        candidate = Path(raw_path)
+        if not candidate.anchor:
+            candidate = cwd / candidate
+        try:
+            resolved = safe_resolve(candidate, cwd)
+        except ValueError:
+            logger.warning("拒绝越界 data_file: %s（围栏 %s）", raw_path, cwd)
+            continue
+        if not resolved.is_file():
+            logger.warning("拒绝不存在的 data_file: %s", raw_path)
+            continue
+        key = os.path.normcase(str(resolved))
+        if key in seen:
+            continue
+        seen.add(key)
+        checked.append(str(resolved))
+    return checked or None
 
 
 def _safe_output_dir(cwd: Path, value: object) -> Path | None:
@@ -117,6 +153,10 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
         output_dir = _safe_output_dir(cwd, payload.get("output_dir"))
         if output_dir is None:
             output_dir = _allocate_output_dir(cwd, query)
+        if hasattr(hub, "has_active_output_dir") and hub.has_active_output_dir(output_dir):
+            raise RuntimeError(
+                "该论文输出目录已有正在运行的任务，请先停止后再启动新任务"
+            )
         rerun_step = str(payload.get("rerun_step") or "").strip()
         if rerun_step:
             if workflow is None or workflow_id in {"single", "paper"}:
@@ -165,7 +205,8 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
             retrieval_block = ""
             if source_store is not None:
                 retrieval_block = await asyncio.to_thread(
-                    source_store.export_context_block, query.split()[:6],
+                    source_store.export_context_block,
+                    [query.strip()] if query.strip() else [],
                 )
             prior_block = await asyncio.to_thread(
                 stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
@@ -178,8 +219,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                 )
             live_project = await asyncio.to_thread(store.ensure_project, cwd)
             instructions = str((live_project or project).get("instructions") or "")
-            raw_data_files = payload.get("data_files")
-            data_files = raw_data_files if isinstance(raw_data_files, list) else None
+            data_files = _fence_data_files(cwd, payload.get("data_files"))
             if workflow_id == "paper":
                 generation = generate_paper(
                     query=query, cwd=str(cwd), model=payload.get("model"),
@@ -192,6 +232,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                     start_from_stage=payload.get("start_from_stage"),
                     rerun_targets=payload.get("rerun_targets"),
                     stage_instructions=payload.get("stage_instructions"),
+                    source_store=source_store,
                 )
             elif workflow_id == "single":
                 generation = generate_paper(
@@ -202,6 +243,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                     approver=approver, track_token_usage=True, steer_queue=handle.steers,
                     output_dir=str(output_dir), project_instructions=instructions,
                     retrieval_block=retrieval_block,
+                    source_store=source_store,
                 )
             else:
                 generation = run_registered_workflow(
@@ -234,9 +276,15 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
             steps=[step.to_task_step() for step in workflow.steps] if workflow is not None else [],
             source_session_id=source_session_id,
         )
-        await asyncio.to_thread(store.attach_job_task, str(job["id"]), handle.task_id)
-        if handle.task is not None:
-            await handle.task
+        try:
+            await asyncio.to_thread(store.attach_job_task, str(job["id"]), handle.task_id)
+            if handle.task is not None:
+                await handle.task
+        except asyncio.CancelledError:
+            stop_result = hub.stop(handle.task_id)
+            if inspect.isawaitable(stop_result):
+                await stop_result
+            raise
         if handle.status == "cancelled":
             await asyncio.to_thread(
                 store.cancel_job,

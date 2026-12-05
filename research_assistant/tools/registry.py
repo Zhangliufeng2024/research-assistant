@@ -487,7 +487,7 @@ class SnapshotStats:
     truncated: bool = False
     #: 因单文件过大或累计超字节上限而被跳过的文件数
     oversized_skipped: int = 0
-    #: 按名排除的执行中间脚本（_ra_exec_*.py）——有意排除，不算「漏网」
+    #: 按名排除的执行中间脚本（_ra_exec_*.py / scripts/analysis_*.py）——有意排除，不算「漏网」
     exec_scripts_skipped: int = 0
 
     @property
@@ -505,6 +505,17 @@ class SnapshotStats:
             cap_mb = _EXEC_SNAPSHOT_MAX_BYTES // (1024 * 1024)
             parts.append(f"{self.oversized_skipped} 个文件因超过 {cap_mb}MB 上限被跳过")
         return f"（注意：{'；'.join(parts)}，这些文件未纳入版本跟踪，无法恢复）"
+
+
+def _is_internal_exec_script(path: Path) -> bool:
+    """Return True for internal runner or analysis-capture scripts excluded from snapshots."""
+    if path.name.startswith("_ra_exec_"):
+        return True
+    return (
+        path.parent.name == "scripts"
+        and path.name.startswith("analysis_")
+        and path.suffix == ".py"
+    )
 
 
 def _snapshot_exec_outputs(
@@ -545,7 +556,7 @@ def _snapshot_exec_outputs(
                 resolved = safe_resolve(path, workspace)
                 if not resolved.is_file():
                     continue
-                if resolved.name.startswith("_ra_exec_"):
+                if _is_internal_exec_script(resolved):
                     exec_scripts_skipped += 1
                     continue
                 size = resolved.stat().st_size
@@ -789,7 +800,7 @@ class ToolRegistry:
             # 派发外层先把代码落到 <cwd>/scripts/，复现才有真实文件可依。
             # 留存是旁路：失败只记 warning，绝不阻断执行。
             captured_script: Path | None = None
-            if name == "run_python" and self.artifact_store is not None:
+            if name == "run_python" and self.artifact_store is not None and self.analysis_project_id:
                 try:
                     captured_script = await asyncio.to_thread(
                         persist_analysis_script, str(arguments.get("code", "")), cwd,
@@ -885,7 +896,7 @@ class ToolRegistry:
         if name in _RESEARCH_LEDGER_TOOLS:
             arguments["workspace"] = self.work_dir
         # write_anchor 只能由 registry 配置决定：模型传入的一律丢弃
-        if name == "write_file":
+        if name in ("read_file", "edit_file", "write_file"):
             arguments.pop("write_anchor", None)
         # 修复 G：read/edit/write 同一 anchor 口径，双轨一致
         if self.write_anchor is not None and name in (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { useShallow } from "zustand/react/shallow";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Markdown } from "@/components/Markdown";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
@@ -49,6 +50,141 @@ interface SelectionState {
 interface ParsedPlan {
   sections: string[];
   figures: Array<{ name: string; filename?: string }>;
+}
+
+interface SchedulerJob {
+  id: string;
+  workflow_id: string;
+  status: string;
+  attempts?: number;
+  max_attempts?: number;
+  last_error?: string | null;
+  created_at?: number;
+  task_id?: string | null;
+  payload?: { query?: string } | null;
+}
+
+interface NormalizedGateItem {
+  key: string;
+  label: string;
+  passed: boolean;
+  severity: string;
+  failures: string[];
+  details?: Record<string, unknown>;
+}
+
+interface NormalizedGatesReport {
+  passed: boolean;
+  revisionRound: number;
+  results: NormalizedGateItem[];
+}
+
+function canonicalGateKey(rawName: string): string {
+  const s = rawName.trim().toLowerCase();
+  if (s === "citation" || s === "citations") return "citation";
+  if (s === "doc" || s === "document") return "doc";
+  if (s === "figure" || s === "figures") return "figure";
+  return s || rawName;
+}
+
+function gateDisplayLabel(key: string): string {
+  if (key === "citation") return "citation · 引文核验";
+  if (key === "doc") return "doc · 文档规范";
+  if (key === "figure") return "figure · 图表质量";
+  return key;
+}
+
+function normalizeGateEntry(rawName: string, entry: Record<string, unknown>): NormalizedGateItem {
+  const key = canonicalGateKey(rawName);
+  const failures = Array.isArray(entry.failures)
+    ? entry.failures.filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+    : [];
+  const details =
+    entry.details && typeof entry.details === "object" && !Array.isArray(entry.details)
+      ? (entry.details as Record<string, unknown>)
+      : undefined;
+  return {
+    key,
+    label: gateDisplayLabel(key),
+    passed: Boolean(entry.passed),
+    severity: typeof entry.severity === "string" ? entry.severity : "blocking",
+    failures,
+    details,
+  };
+}
+
+function normalizeGatesReport(raw: unknown): NormalizedGatesReport | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const results: NormalizedGateItem[] = [];
+
+  if (Array.isArray(obj.results)) {
+    for (const item of obj.results) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const rawName = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (!rawName) continue;
+      results.push(normalizeGateEntry(rawName, rec));
+    }
+  } else {
+    const gateMap =
+      obj.gates && typeof obj.gates === "object" && !Array.isArray(obj.gates)
+        ? (obj.gates as Record<string, unknown>)
+        : obj;
+    for (const [k, v] of Object.entries(gateMap)) {
+      if (!/^(citations?|doc|document|figures?|latex)$/i.test(k)) continue;
+      if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+      results.push(normalizeGateEntry(k, v as Record<string, unknown>));
+    }
+  }
+
+  if (results.length === 0) return null;
+  const passed =
+    typeof obj.passed === "boolean"
+      ? obj.passed
+      : results.every((r) => r.passed || r.severity !== "blocking");
+  const revisionRound = typeof obj.revision_round === "number" ? obj.revision_round : 0;
+  return { passed, revisionRound, results };
+}
+
+function extractCitationBlameTargets(
+  report: NormalizedGatesReport | null,
+  availableSubTargets: Array<{ target: string; kind: string }>,
+): string[] | null {
+  if (!report) return null;
+  const citationGate = report.results.find((g) => g.key === "citation" && !g.passed);
+  if (!citationGate?.details) return null;
+  const blameRouting = citationGate.details.blame_routing;
+  if (!blameRouting || typeof blameRouting !== "object" || Array.isArray(blameRouting)) {
+    return null;
+  }
+  const availableSections = new Set(
+    availableSubTargets.filter((s) => s.kind === "section").map((s) => s.target),
+  );
+  const targets = new Set<string>();
+  for (const files of Object.values(blameRouting as Record<string, unknown>)) {
+    if (!Array.isArray(files)) continue;
+    for (const f of files) {
+      if (typeof f !== "string") continue;
+      const m = /bib_([^/\\]+)\.bib$/i.exec(f.trim());
+      if (!m?.[1]) continue;
+      const candidate = `research_${m[1]}`;
+      if (availableSections.size === 0 || availableSections.has(candidate)) {
+        targets.add(candidate);
+      }
+    }
+  }
+  return targets.size > 0 ? Array.from(targets) : null;
+}
+
+function summarizeCitationVerification(md: string): string {
+  const lines = md
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#") && !/^[-|:=]+$/.test(l));
+  if (lines.length === 0) return "";
+  const first = lines[0]!;
+  return first.length > 100 ? `${first.slice(0, 100)}…` : first;
 }
 
 const RUN_BADGE: Record<string, string> = {
@@ -145,12 +281,14 @@ function FigureCard({
   dockRoot,
   relPath,
   canRerun,
+  showRerun = true,
   onPreview,
   onRerunFigure,
 }: {
   dockRoot: string;
   relPath: string;
   canRerun: boolean;
+  showRerun?: boolean;
   onPreview: (fullPath: string) => void;
   onRerunFigure: (fileName: string) => void;
 }) {
@@ -184,17 +322,141 @@ function FigureCard({
         <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-2" title={fileName}>
           {fileName}
         </span>
-        <button
-          type="button"
-          disabled={!canRerun}
-          onClick={() => onRerunFigure(fileName)}
-          title={canRerun ? `仅重制图表「${fileName}」` : "运行中暂不可重跑"}
-          className="shrink-0 rounded border border-edge px-1.5 py-0.5 text-[11px] text-ink-2 transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          重制
-        </button>
+        {showRerun && (
+          <button
+            type="button"
+            disabled={!canRerun}
+            onClick={() => onRerunFigure(fileName)}
+            title={canRerun ? `仅重制图表「${fileName}」` : "运行中暂不可重跑"}
+            className="shrink-0 rounded border border-edge px-1.5 py-0.5 text-[11px] text-ink-2 transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            重制
+          </button>
+        )}
       </div>
     </div>
+  );
+}
+
+/* ---------- 折叠后台任务队列抽屉 ---------- */
+
+function SchedulerQueueDrawer({
+  open,
+  onToggle,
+  jobs,
+  retryingJobId,
+  onRetry,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  jobs: SchedulerJob[];
+  retryingJobId: string | null;
+  onRetry: (jobId: string) => void;
+}) {
+  const queuedCount = jobs.filter((j) => j.status === "queued").length;
+  const runningCount = jobs.filter((j) => j.status === "running").length;
+  const failedCount = jobs.filter((j) => j.status === "failed").length;
+
+  return (
+    <section
+      data-testid="scheduler-queue-drawer"
+      className="shrink-0 border-t border-edge bg-surface"
+    >
+      <div className="flex flex-wrap items-center gap-2 px-5 py-2">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="flex items-center gap-1.5 text-[12px] font-semibold text-ink hover:text-accent"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`}
+            aria-hidden
+          >
+            <path d="m18 15-6-6-6 6" />
+          </svg>
+          <span>后台任务队列 ({jobs.length})</span>
+        </button>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="rounded-md bg-surface-2 px-2 py-0.5 text-ink-2">
+            排队 {queuedCount}
+          </span>
+          <span
+            className={`rounded-md px-2 py-0.5 ${
+              runningCount > 0 ? "bg-warn/10 font-medium text-warn" : "bg-surface-2 text-ink-2"
+            }`}
+          >
+            运行 {runningCount}
+          </span>
+          <span
+            className={`rounded-md px-2 py-0.5 ${
+              failedCount > 0 ? "bg-danger/10 font-medium text-danger" : "bg-surface-2 text-ink-2"
+            }`}
+          >
+            失败 {failedCount}
+          </span>
+        </div>
+      </div>
+
+      {open && (
+        <div className="max-h-56 space-y-2 overflow-y-auto border-t border-edge/60 bg-canvas px-5 py-3">
+          {jobs.length === 0 ? (
+            <div className="py-3 text-center text-xs text-ink-3">暂无后台队列任务</div>
+          ) : (
+            jobs.map((job) => {
+              const querySnippet = job.payload?.query?.trim();
+              const isFailed = job.status === "failed";
+              return (
+                <div
+                  key={job.id}
+                  className="rounded-xl border border-edge bg-surface px-3 py-2 text-[12px]"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] font-semibold text-ink">
+                      {job.workflow_id}
+                    </span>
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                        RUN_BADGE[job.status] || "bg-surface-2 text-ink-2"
+                      }`}
+                    >
+                      {RUN_STATUS_LABEL[job.status] || job.status}
+                    </span>
+                    {querySnippet && (
+                      <span className="min-w-0 flex-1 truncate text-[11px] text-ink-2" title={querySnippet}>
+                        {querySnippet}
+                      </span>
+                    )}
+                    {isFailed && (
+                      <button
+                        type="button"
+                        disabled={retryingJobId === job.id}
+                        onClick={() => onRetry(job.id)}
+                        className="ml-auto shrink-0 rounded-lg border border-danger/40 bg-danger/10 px-2.5 py-0.5 text-[11px] font-medium text-danger transition-colors hover:bg-danger/20 disabled:opacity-50"
+                      >
+                        {retryingJobId === job.id ? "重试中…" : "重试"}
+                      </button>
+                    )}
+                  </div>
+                  {job.last_error && (
+                    <div className="mt-1 break-words text-[11px] text-danger">
+                      {job.last_error}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -359,7 +621,28 @@ export function TasksView() {
     observe,
     restart,
     reconnectNow,
-  } = useTaskStore();
+  } = useTaskStore(
+    useShallow((s) => ({
+      conn: s.conn,
+      task: s.task,
+      runs: s.runs,
+      runsLoading: s.runsLoading,
+      start: s.start,
+      resume: s.resume,
+      respondApproval: s.respondApproval,
+      steer: s.steer,
+      stop: s.stop,
+      refreshRuns: s.refreshRuns,
+      durableTasks: s.durableTasks,
+      refreshDurableTasks: s.refreshDurableTasks,
+      workflows: s.workflows,
+      workflowsLoading: s.workflowsLoading,
+      refreshWorkflows: s.refreshWorkflows,
+      observe: s.observe,
+      restart: s.restart,
+      reconnectNow: s.reconnectNow,
+    })),
+  );
 
   const [query, setQuery] = useState("");
   const [multiAgent, setMultiAgent] = useState(true);
@@ -372,6 +655,7 @@ export function TasksView() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
 
   const [confirmStop, setConfirmStop] = useState(false);
@@ -387,6 +671,19 @@ export function TasksView() {
   const [runEvents, setRunEvents] = useState<RunEventRecord[]>([]);
   const [taskEvents, setTaskEvents] = useState<RunEventRecord[]>([]);
   const [planData, setPlanData] = useState<ParsedPlan | null>(null);
+  const [gatesReport, setGatesReport] = useState<NormalizedGatesReport | null>(null);
+  const [citationReport, setCitationReport] = useState<string | null>(null);
+  const [schedulerJobs, setSchedulerJobs] = useState<SchedulerJob[]>([]);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const schedulerInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [rerunModal, setRerunModal] = useState<{
     open: boolean;
@@ -413,13 +710,39 @@ export function TasksView() {
 
   const running = task.phase === "running";
 
+  const fetchSchedulerJobs = useCallback(async () => {
+    if (schedulerInFlightRef.current) return;
+    schedulerInFlightRef.current = true;
+    try {
+      const res = await api.get<SchedulerJob[]>("/api/scheduler/jobs");
+      if (!mountedRef.current) return;
+      setSchedulerJobs(Array.isArray(res) ? res : []);
+    } catch {
+      /* 后台队列查询失败或未在测试中 mock 时静默忽略 */
+    } finally {
+      schedulerInFlightRef.current = false;
+    }
+  }, []);
+
   // 初始加载
   useEffect(() => {
     document.title = "研究助手 · 任务";
     refreshRuns().catch(() => {});
     refreshDurableTasks().catch(() => {});
     refreshWorkflows().catch(() => {});
-  }, [refreshRuns, refreshDurableTasks, refreshWorkflows]);
+    void fetchSchedulerJobs();
+  }, [refreshRuns, refreshDurableTasks, refreshWorkflows, fetchSchedulerJobs]);
+
+  // 展开后台任务队列时，每 5s 轮询一次（带 hidden 与 in-flight 守卫）
+  useEffect(() => {
+    if (!queueOpen) return;
+    void fetchSchedulerJobs();
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void fetchSchedulerJobs();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [queueOpen, fetchSchedulerJobs]);
 
   useEffect(() => {
     if (workflows.length > 0 && !workflows.some((item) => item.id === workflowId)) {
@@ -447,21 +770,34 @@ export function TasksView() {
     [durableTasks, task.taskId],
   );
 
-  // 初始化或跟踪默认选中项：若 liveTask 正在运行或刚切换到新 taskId，自动同步选区
+  // 初始化或跟踪默认选中项：若 liveTask 正在运行或刚切换到新 taskId，自动同步选区并刷新持久化列表
   const prevLiveTaskIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (task.taskId && task.taskId !== prevLiveTaskIdRef.current) {
+      prevLiveTaskIdRef.current = task.taskId;
       const matched = durableTasks.find((t) => t.id === task.taskId);
       const rn = runNameFromOutputDir(matched?.output_dir) ?? task.resumeRun ?? null;
       setSelection({ taskId: task.taskId, runName: rn });
-      prevLiveTaskIdRef.current = task.taskId;
+      refreshDurableTasks().catch(() => {});
+    } else if (!task.taskId) {
+      prevLiveTaskIdRef.current = null;
     }
-  }, [task.taskId, task.resumeRun, durableTasks]);
+  }, [task.taskId, task.resumeRun, durableTasks, refreshDurableTasks]);
 
   useEffect(() => {
     setSelection((cur) => {
       if (cur.runName && runs.some((r) => r.name === cur.runName)) return cur;
-      if (cur.taskId && durableTasks.some((t) => t.id === cur.taskId)) return cur;
+      if (cur.taskId && durableTasks.some((t) => t.id === cur.taskId)) {
+        const matched = durableTasks.find((t) => t.id === cur.taskId);
+        const nextRun = runNameFromOutputDir(matched?.output_dir);
+        if (!cur.runName && nextRun) {
+          return { taskId: cur.taskId, runName: nextRun };
+        }
+        return cur;
+      }
+      if (cur.taskId && cur.taskId === task.taskId) {
+        return cur;
+      }
       if (liveDurableTask) {
         return {
           taskId: liveDurableTask.id,
@@ -482,7 +818,7 @@ export function TasksView() {
       }
       return cur;
     });
-  }, [runs, durableTasks, liveDurableTask]);
+  }, [runs, durableTasks, liveDurableTask, task.taskId]);
 
   const selectedRunSummary = useMemo(
     () => (selection.runName ? runs.find((r) => r.name === selection.runName) ?? null : null),
@@ -668,6 +1004,62 @@ export function TasksView() {
   // 旧运行（无 workflow_id）按论文流水线处理，保持向后兼容。
   const isPaperWorkflow = selectedWorkflowId === "paper" || selectedWorkflowId === "";
 
+  // 论文运行选中时拉取 gates_report.json 与 sources/CITATION_VERIFICATION.md
+  useEffect(() => {
+    let alive = true;
+    if (!isPaperWorkflow || !dockRoot) {
+      setGatesReport(null);
+      setCitationReport(null);
+      return;
+    }
+    const gatesPath = `${dockRoot}/gates_report.json`;
+    const citationPath = `${dockRoot}/sources/CITATION_VERIFICATION.md`;
+
+    api
+      .get<{ kind?: string; content?: string } | Record<string, unknown>>(
+        `/api/workspace/file?path=${encodeURIComponent(gatesPath)}`,
+      )
+      .then((res) => {
+        if (!alive) return;
+        let parsed: unknown = null;
+        if (res && typeof res === "object" && "content" in res && typeof res.content === "string") {
+          try {
+            parsed = JSON.parse(res.content);
+          } catch {
+            parsed = null;
+          }
+        } else {
+          parsed = res;
+        }
+        setGatesReport(normalizeGatesReport(parsed));
+      })
+      .catch(() => {
+        if (alive) setGatesReport(null);
+      });
+
+    api
+      .get<{ kind?: string; content?: string } | string>(
+        `/api/workspace/file?path=${encodeURIComponent(citationPath)}`,
+      )
+      .then((res) => {
+        if (!alive) return;
+        const text =
+          typeof res === "string"
+            ? res
+            : res && typeof res === "object" && typeof res.content === "string"
+              ? res.content
+              : "";
+        setCitationReport(text.trim() ? text : null);
+      })
+      .catch(() => {
+        if (alive) setCitationReport(null);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [isPaperWorkflow, dockRoot, dockRefreshKey]);
+
   // 动态编排面板的历史回放：live 会话直接用实时状态；历史运行则从已回放的
   // taskEvents 重建（刷新/切换后仍能看到拓扑与各节点状态）。
   const dynamicWorkflowView = useMemo(() => {
@@ -775,6 +1167,19 @@ export function TasksView() {
     } finally {
       setStopBusy(false);
       setConfirmStop(false);
+    }
+  }
+
+  async function retrySchedulerJob(jobId: string) {
+    setRetryingJobId(jobId);
+    try {
+      await api.post(`/api/scheduler/jobs/${encodeURIComponent(jobId)}/retry`);
+      toast.success("已重新加入后台任务队列");
+      await fetchSchedulerJobs();
+    } catch (e) {
+      toast.error(`重试失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setRetryingJobId((cur) => (cur === jobId ? null : cur));
     }
   }
 
@@ -1181,7 +1586,7 @@ export function TasksView() {
                 </button>
               )}
 
-              {effectiveRunName && !isSelectedRunning && !running && (
+              {isPaperWorkflow && effectiveRunName && !isSelectedRunning && !running && (
                 <button
                   type="button"
                   onClick={() =>
@@ -1336,7 +1741,9 @@ export function TasksView() {
                     <h2 className="text-[14px] font-semibold text-ink">
                       图表画廊 ({paperDetail!.files.figures!.length})
                     </h2>
-                    <span className="text-[11px] text-ink-3">点击放大预览，或定向重制单张图表</span>
+                    <span className="text-[11px] text-ink-3">
+                      {isPaperWorkflow ? "点击放大预览，或定向重制单张图表" : "点击放大预览"}
+                    </span>
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {paperDetail!.files.figures!.map((figRel) => (
@@ -1345,6 +1752,7 @@ export function TasksView() {
                         dockRoot={dockRoot}
                         relPath={figRel}
                         canRerun={canRerun}
+                        showRerun={isPaperWorkflow}
                         onPreview={setPreviewPath}
                         onRerunFigure={(fileName) =>
                           setRerunModal({
@@ -1359,21 +1767,131 @@ export function TasksView() {
                 </section>
               )}
 
-              {/* 3. 质量门控结果 */}
-              <section className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-[14px] font-semibold text-ink">质量门控结果</h2>
-                  {canRerun && (
-                    <button
-                      type="button"
-                      onClick={() => setRerunModal({ open: true, stage: "gates", targets: null })}
-                      className="text-[12px] font-medium text-accent hover:underline"
-                    >
-                      重跑质量门控 →
-                    </button>
+              {/* 3. 质量门控与引文核验结果 */}
+              <section
+                data-testid="quality-gates-panel"
+                className="rounded-2xl border border-edge bg-surface p-5 shadow-card"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[14px] font-semibold text-ink">质量门控结果</h2>
+                    {isPaperWorkflow && gatesReport && (
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                          gatesReport.passed
+                            ? "bg-ok/10 text-ok"
+                            : "bg-danger/10 text-danger"
+                        }`}
+                      >
+                        {gatesReport.passed ? "全部通过" : "存在未通过项"}
+                      </span>
+                    )}
+                    {isPaperWorkflow && gatesReport && gatesReport.revisionRound > 0 && (
+                      <span className="text-[11px] text-ink-3">
+                        第 {gatesReport.revisionRound} 轮修订
+                      </span>
+                    )}
+                  </div>
+                  {isPaperWorkflow && canRerun && (
+                    <div className="flex items-center gap-2.5">
+                      {gatesReport && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const citationFailed = gatesReport.results.some(
+                              (g) => g.key === "citation" && !g.passed,
+                            );
+                            const blameTargets = citationFailed
+                              ? extractCitationBlameTargets(gatesReport, rfSubTargets)
+                              : null;
+                            setRerunModal({
+                              open: true,
+                              stage: citationFailed ? "research_figures" : "gates",
+                              targets: blameTargets,
+                            });
+                          }}
+                          className="rounded-lg border border-accent/40 bg-accent-tint/50 px-2.5 py-1 text-[12px] font-medium text-accent-hover transition-colors hover:bg-accent-tint dark:text-accent"
+                        >
+                          定向重跑修复
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setRerunModal({ open: true, stage: "gates", targets: null })}
+                        className="text-[12px] font-medium text-accent hover:underline"
+                      >
+                        重跑质量门控 →
+                      </button>
+                    </div>
                   )}
                 </div>
-                {gateHighlights.length === 0 ? (
+
+                {isPaperWorkflow && gatesReport ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      {gatesReport.results.map((g) => (
+                        <span
+                          key={g.key}
+                          data-testid={`gate-pill-${g.key}`}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium ${
+                            g.passed
+                              ? "border-ok/35 bg-ok/10 text-ok"
+                              : "border-danger/35 bg-danger/10 text-danger"
+                          }`}
+                        >
+                          <span>{g.label}</span>
+                          <span>{g.passed ? "通过" : "未通过"}</span>
+                        </span>
+                      ))}
+                    </div>
+
+                    {(() => {
+                      const failedItems = gatesReport.results.filter((g) => !g.passed);
+                      if (failedItems.length === 0) return null;
+                      return (
+                        <div className="rounded-xl border border-danger/30 bg-danger/5 p-3">
+                          <div className="mb-1.5 text-[12px] font-semibold text-danger">
+                            未通过原因
+                          </div>
+                          <ul className="list-disc space-y-1 pl-4 text-[12px] text-ink">
+                            {failedItems.flatMap((g) =>
+                              g.failures.length > 0
+                                ? g.failures.map((reason, idx) => (
+                                    <li key={`${g.key}-${idx}`}>
+                                      <span className="font-medium text-danger">[{g.key}]</span>{" "}
+                                      {reason}
+                                    </li>
+                                  ))
+                                : [
+                                    <li key={`${g.key}-fallback`}>
+                                      <span className="font-medium text-danger">[{g.key}]</span>{" "}
+                                      {g.label}未通过检查
+                                    </li>,
+                                  ],
+                            )}
+                          </ul>
+                        </div>
+                      );
+                    })()}
+
+                    {citationReport && (
+                      <details className="rounded-xl border border-edge bg-canvas px-3 py-2">
+                        <summary className="cursor-pointer select-none text-[12px] font-medium text-ink-2 hover:text-ink">
+                          引文核验明细（CITATION_VERIFICATION.md）
+                          {(() => {
+                            const snippet = summarizeCitationVerification(citationReport);
+                            return snippet ? (
+                              <span className="ml-2 font-normal text-ink-3">{snippet}</span>
+                            ) : null;
+                          })()}
+                        </summary>
+                        <div className="mt-2 max-h-60 overflow-y-auto border-t border-edge/60 pt-2 text-[12px]">
+                          <Markdown>{citationReport}</Markdown>
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                ) : gateHighlights.length === 0 ? (
                   <p className="text-[12px] text-ink-3">尚未运行质量门控检查。</p>
                 ) : (
                   <div className="grid gap-2 sm:grid-cols-2">
@@ -1435,6 +1953,15 @@ export function TasksView() {
           </div>
         )}
 
+        {/* 可折叠的后台任务队列抽屉 */}
+        <SchedulerQueueDrawer
+          open={queueOpen}
+          onToggle={() => setQueueOpen((v) => !v)}
+          jobs={schedulerJobs}
+          retryingJobId={retryingJobId}
+          onRetry={(jobId) => void retrySchedulerJob(jobId)}
+        />
+
         {/* 可折叠、可按级别与阶段筛选的日志抽屉 */}
         <LogDrawer
           open={logsOpen}
@@ -1494,7 +2021,7 @@ export function TasksView() {
       )}
 
       <StageRerunModal
-        open={rerunModal.open}
+        open={isPaperWorkflow && rerunModal.open}
         stage={rerunModal.stage}
         initialTargets={rerunModal.targets}
         availableSubTargets={rfSubTargets}

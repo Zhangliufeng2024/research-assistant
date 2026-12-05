@@ -8,6 +8,65 @@
 import { apiToken } from "./apiToken";
 import type { StageRerunRequest, StageRerunResponse } from "./types";
 
+export interface ApiRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+/** HTTP 非 2xx 错误：保留状态码与原始 detail，便于调用方区分 4xx/5xx 并呈现可读校验信息。 */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+
+  constructor(status: number, message: string, detail?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+function formatApiDetail(detail: unknown): string {
+  if (typeof detail === "string") return detail.trim();
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object") {
+          const obj = item as { loc?: unknown; msg?: unknown; message?: unknown };
+          const loc = Array.isArray(obj.loc) ? obj.loc.map(String).join(".") : "";
+          const msg =
+            typeof obj.msg === "string"
+              ? obj.msg.trim()
+              : typeof obj.message === "string"
+                ? obj.message.trim()
+                : "";
+          if (loc && msg) return `${loc}: ${msg}`;
+          if (msg) return msg;
+          try {
+            return JSON.stringify(item);
+          } catch {
+            return "";
+          }
+        }
+        return item == null ? "" : String(item);
+      })
+      .filter(Boolean);
+    return parts.join("; ");
+  }
+  if (detail && typeof detail === "object") {
+    const obj = detail as { msg?: unknown; message?: unknown };
+    if (typeof obj.message === "string" && obj.message.trim()) return obj.message.trim();
+    if (typeof obj.msg === "string" && obj.msg.trim()) return obj.msg.trim();
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
 export async function authedFetch(
   url: string,
   opts: RequestInit = {},
@@ -30,13 +89,16 @@ export async function authedFetch(
   try {
     const res = await fetch(url, { ...opts, headers, signal: ctrl.signal });
     if (!res.ok) {
-      let detail = "";
+      let rawDetail: unknown = undefined;
+      let message = "";
       try {
-        detail = ((await res.json()) as { detail?: string })?.detail || "";
+        const body = (await res.json()) as { detail?: unknown; message?: unknown };
+        rawDetail = body?.detail !== undefined ? body.detail : body?.message;
+        message = formatApiDetail(rawDetail);
       } catch {
         /* 非 JSON 错误体 */
       }
-      throw new Error(detail || `HTTP ${res.status}`);
+      throw new ApiError(res.status, message || `HTTP ${res.status}`, rawDetail);
     }
     return res;
   } finally {
@@ -72,7 +134,8 @@ function filenameFromDisposition(header: string | null, fallback: string): strin
 }
 
 export const api = {
-  get: <T>(url: string) => request<T>(url),
+  get: <T>(url: string, opts?: ApiRequestOptions) =>
+    request<T>(url, opts?.signal ? { signal: opts.signal } : {}, opts?.timeoutMs),
   /** timeoutMs 可选：默认 15s 不足以覆盖较慢的一次性生成（如提示词增强
    * 后端 45s），调用方按需放宽；与 upload 的尾部可选超时同风格。 */
   post: <T>(url: string, body?: unknown, timeoutMs?: number) =>
@@ -85,19 +148,34 @@ export const api = {
       },
       timeoutMs,
     ),
-  put: <T>(url: string, body?: unknown) =>
-    request<T>(url, {
-      method: "PUT",
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    }),
-  patch: <T>(url: string, body?: unknown) =>
-    request<T>(url, {
-      method: "PATCH",
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    }),
-  del: <T>(url: string) => request<T>(url, { method: "DELETE" }),
+  put: <T>(url: string, body?: unknown, opts?: ApiRequestOptions) =>
+    request<T>(
+      url,
+      {
+        method: "PUT",
+        headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      },
+      opts?.timeoutMs,
+    ),
+  patch: <T>(url: string, body?: unknown, opts?: ApiRequestOptions) =>
+    request<T>(
+      url,
+      {
+        method: "PATCH",
+        headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      },
+      opts?.timeoutMs,
+    ),
+  del: <T>(url: string, opts?: ApiRequestOptions) =>
+    request<T>(
+      url,
+      { method: "DELETE", ...(opts?.signal ? { signal: opts.signal } : {}) },
+      opts?.timeoutMs,
+    ),
   /** multipart 上传（R16 附件）：不可手设 Content-Type——边界由浏览器生成。
    * 超时放宽：附件可能远大于 JSON 负载。 */
   upload: <T>(url: string, form: FormData, timeoutMs = 120_000) =>

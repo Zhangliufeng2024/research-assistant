@@ -395,7 +395,10 @@ def _clean_bibtex_text(text: str, *, is_authors: bool = False) -> str:
 # -- author name parsing (APA / GB/T 7714) ---------------------------------
 
 _AUTHOR_AND_RE = re.compile(r"\s+and\s+", re.IGNORECASE)
-_ET_AL_RE = re.compile(r"\s*(?:,|;|&)?\s*\b(?:et\s+al\.?|others)\s*$", re.IGNORECASE)
+_ET_AL_RE = re.compile(
+    r"(?:\s*(?:,|;|&)?\s*\b(?:et\s+al\.?|others)|\s*[，,]?\s*等)\s*$",
+    re.IGNORECASE,
+)
 _PAGE_RANGE_RE = re.compile(r"(\d)\s*[-–—]\s*(\d)")
 
 #: GB/T 7714-2015 document type codes (§4.2), keyed by BibTeX entry type.
@@ -454,19 +457,32 @@ def _split_author_names(authors: str) -> tuple[list[str], bool]:
         chunks = [text]
     else:
         parts = [p.strip() for p in text.split(",") if p.strip()]
-        if len(parts) == 2 and not _looks_like_given_name(parts[1]):
-            # "First Last, Second Other" — two names written given-first.
+        if len(parts) == 1:
             chunks = parts
-        elif len(parts) <= 2:
-            chunks = [text]
+        elif len(parts) == 2:
+            chunks = [text] if _is_single_last_first(parts[0], parts[1]) else parts
+        elif (
+            len(parts) % 2 == 0
+            and not any(_CJK_TITLE_RE.search(p) for p in parts)
+            and all(
+                _is_single_last_first(parts[i], parts[i + 1])
+                for i in range(0, len(parts), 2)
+            )
+        ):
+            chunks = [f"{parts[i]}, {parts[i + 1]}" for i in range(0, len(parts), 2)]
         else:
-            chunks = []
-            idx = 0
-            while idx + 1 < len(parts):
-                chunks.append(f"{parts[idx]}, {parts[idx + 1]}")
-                idx += 2
-            chunks.extend(parts[idx:])
+            chunks = parts
     return [c.strip() for c in chunks if c.strip()], has_et_al
+
+
+def _is_single_last_first(family: str, given: str) -> bool:
+    """True when *family*, *given* plausibly form one ``Last, First`` author."""
+    if _CJK_TITLE_RE.search(family) or _CJK_TITLE_RE.search(given):
+        return False
+    if _looks_like_given_name(given):
+        return True
+    # "Smith, John Paul": 1-token ASCII family name followed by multi-word given name.
+    return " " not in family and family.isascii() and len(given.split()) <= 3
 
 
 def _looks_like_given_name(part: str) -> bool:
@@ -718,24 +734,28 @@ class Reference:
             return self.format_gbt7714(number)
         return self.format_ieee(number)
 
-    def format_apa(self, number: int | None = None) -> str:
-        """Deprecated alias for :meth:`format_apa_year` (RA-CORE-16)."""
-        return self.format_apa_year(number)
 
+def _format_apa_intext(ref: Reference) -> str:
+    """Render an APA 7 in-text citation label such as ``'Smith, 2024'``."""
+    names, has_et_al = _split_author_names(ref.authors)
+    surnames: list[str] = []
+    for raw in names:
+        family, given = _parse_author_name(raw)
+        surname = family or given
+        if surname:
+            surnames.append(surname)
 
-# ---------------------------------------------------------------------------
-# Helper
-# ---------------------------------------------------------------------------
+    year_str = str(ref.year) if ref.year else "n.d."
+    if not surnames:
+        label = "佚名" if _CJK_TITLE_RE.search(ref.title or "") else "Anon."
+        return f"{label}, {year_str}"
 
-def _set_cell_shading(cell, color: str) -> None:
-    """Set background shading on a table cell."""
-    shading = cell._element.get_or_add_tcPr()
-    shd = shading.makeelement(qn("w:shd"), {
-        qn("w:val"): "clear",
-        qn("w:color"): "auto",
-        qn("w:fill"): color,
-    })
-    shading.append(shd)
+    is_zh = any(_CJK_TITLE_RE.search(s) for s in surnames)
+    if has_et_al or len(surnames) >= 3:
+        return f"{surnames[0]}等, {year_str}" if is_zh else f"{surnames[0]} et al., {year_str}"
+    if len(surnames) == 2:
+        return f"{surnames[0]} & {surnames[1]}, {year_str}"
+    return f"{surnames[0]}, {year_str}"
 
 
 _CJK_TITLE_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -745,6 +765,9 @@ _TAB_CAP_PREFIX_RE = re.compile(r"^(?:Table|Tab\.?|表)\s*\d+(?:\.\d+)?\s*[\.:�
 _ANGLE_CITE_RE = re.compile(r"<<([^>\n]{1,200})>>")
 _BRACKET_CITE_RE = re.compile(r"\[([^\]\n]{1,200})\]")
 _ADJACENT_NUM_CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]\s*\[(\d+(?:\s*,\s*\d+)*)\]")
+_ADJACENT_APA_CITE_RE = re.compile(
+    r"\(([^()\n]+,\s*(?:\d{4}|n\.d\.))\)\s*\(([^()\n]+,\s*(?:\d{4}|n\.d\.))\)"
+)
 
 
 def _is_cjk(text: str) -> bool:
@@ -868,6 +891,7 @@ class PaperBuilder:
         self._section_counters: list[int] = [0, 0, 0]  # level 1, 2, 3
         self._refs = CrossReferenceManager()
         self._cite_key_to_num: dict[str, int] = {}
+        self._cite_key_to_apa: dict[str, str] = {}
         self._setup_styles()
         self._add_title_block(title, authors, affiliation)
         if abstract:
@@ -1296,6 +1320,9 @@ class PaperBuilder:
         for i, ref in enumerate(references, 1):
             self._cite_key_to_num[ref.key] = i
             self._cite_key_to_num[ref.key.lower()] = i
+            apa_label = _format_apa_intext(ref)
+            self._cite_key_to_apa[ref.key] = apa_label
+            self._cite_key_to_apa[ref.key.lower()] = apa_label
             if style == "apa":
                 text = ref.format_apa_year()
             elif style == "gbt":
@@ -1325,6 +1352,7 @@ class PaperBuilder:
         seen_title_year: dict[tuple[str, int], int] = {}
         deduped: list[Reference] = []
         aliases: dict[str, int] = {}
+        apa_aliases: dict[str, str] = {}
         for ref in refs:
             norm_doi = ref.doi.strip().lower()
             norm_title = re.sub(
@@ -1339,6 +1367,9 @@ class PaperBuilder:
             if matched_num is not None:
                 aliases[ref.key] = matched_num
                 aliases[ref.key.lower()] = matched_num
+                apa_label = _format_apa_intext(deduped[matched_num - 1])
+                apa_aliases[ref.key] = apa_label
+                apa_aliases[ref.key.lower()] = apa_label
                 continue
 
             deduped.append(ref)
@@ -1350,6 +1381,7 @@ class PaperBuilder:
 
         self.add_references(deduped)
         self._cite_key_to_num.update(aliases)
+        self._cite_key_to_apa.update(apa_aliases)
 
     # -- cross-reference & citation resolution --
 
@@ -1369,14 +1401,37 @@ class PaperBuilder:
                 nums.append(num)
         return nums
 
+    def _lookup_apa_tokens(self, inner: str) -> list[str] | None:
+        """Return deduplicated APA in-text labels if *inner* consists solely of known cite keys."""
+        if not self._cite_key_to_apa:
+            return None
+        tokens = [t.strip() for t in re.split(r"[,;]", inner) if t.strip()]
+        if not tokens:
+            return None
+        labels: list[str] = []
+        for tok in tokens:
+            label = self._cite_key_to_apa.get(tok) or self._cite_key_to_apa.get(tok.lower())
+            if label is None:
+                return None
+            if label not in labels:
+                labels.append(label)
+        return labels
+
     def _resolve_citations_in_text(self, text: str) -> str:
-        if not self._cite_key_to_num:
+        is_apa = _reference_style_for(self._template_key) == "apa" and bool(self._cite_key_to_apa)
+        if not self._cite_key_to_num and not is_apa:
             return text
         resolved_any = False
 
         def _repl(m: re.Match[str]) -> str:
             nonlocal resolved_any
-            nums = self._lookup_cite_tokens(m.group(1))
+            inner = m.group(1)
+            if is_apa:
+                labels = self._lookup_apa_tokens(inner)
+                if labels is not None:
+                    resolved_any = True
+                    return f"({'; '.join(labels)})"
+            nums = self._lookup_cite_tokens(inner)
             if nums is None:
                 return m.group(0)
             resolved_any = True
@@ -1385,14 +1440,24 @@ class PaperBuilder:
         out = _ANGLE_CITE_RE.sub(_repl, text)
         out = _BRACKET_CITE_RE.sub(_repl, out)
         if resolved_any:
-            # Merge adjacent [n1][n2] produced by consecutive cite-key resolutions.
+            # Merge adjacent citations produced by consecutive cite-key resolutions.
             prev = None
             while prev != out:
                 prev = out
-                def _merge_adj(m: re.Match[str]) -> str:
-                    nums = sorted({int(x.strip()) for x in (m.group(1) + "," + m.group(2)).split(",")})
-                    return f"[{', '.join(str(n) for n in nums)}]"
-                out = _ADJACENT_NUM_CITE_RE.sub(_merge_adj, out)
+                if is_apa:
+                    def _merge_adj_apa(m: re.Match[str]) -> str:
+                        parts: list[str] = []
+                        for item in (m.group(1) + "; " + m.group(2)).split("; "):
+                            item = item.strip()
+                            if item and item not in parts:
+                                parts.append(item)
+                        return f"({'; '.join(parts)})"
+                    out = _ADJACENT_APA_CITE_RE.sub(_merge_adj_apa, out)
+                else:
+                    def _merge_adj(m: re.Match[str]) -> str:
+                        nums = sorted({int(x.strip()) for x in (m.group(1) + "," + m.group(2)).split(",")})
+                        return f"[{', '.join(str(n) for n in nums)}]"
+                    out = _ADJACENT_NUM_CITE_RE.sub(_merge_adj, out)
         return out
 
     def _resolve_all_references(self) -> None:
@@ -1406,11 +1471,12 @@ class PaperBuilder:
                         self._resolve_paragraph(para)
 
     def _resolve_paragraph(self, para) -> None:
+        has_cites = bool(self._cite_key_to_num or self._cite_key_to_apa)
         for run in para.runs:
             txt = run.text
             if "{ref:" in txt:
                 txt = self._refs.resolve(txt)
-            if self._cite_key_to_num and ("[" in txt or "<<" in txt):
+            if has_cites and ("[" in txt or "<<" in txt):
                 txt = self._resolve_citations_in_text(txt)
             if txt != run.text:
                 run.text = txt
@@ -1421,7 +1487,7 @@ class PaperBuilder:
         # offsets), then write back only the changed span.
         runs = para.runs
         full = "".join(r.text for r in runs)
-        if runs and ("{ref:" in full or (self._cite_key_to_num and ("[" in full or "<<" in full))):
+        if runs and ("{ref:" in full or (has_cites and ("[" in full or "<<" in full))):
             resolved_full = self._refs.resolve(full) if "{ref:" in full else full
             resolved_full = self._resolve_citations_in_text(resolved_full)
             if resolved_full != full:
@@ -1680,139 +1746,3 @@ def parse_bibtex(bib_path: str) -> list[Reference]:
         ))
 
     return refs
-
-
-# ---------------------------------------------------------------------------
-# LaTeX export (optional side path — not used by the default pipeline)
-# ---------------------------------------------------------------------------
-
-# Characters that must be escaped to keep generated text compilable.
-_LATEX_ESCAPES = {
-    "\\": r"\textbackslash{}",
-    "&": r"\&",
-    "%": r"\%",
-    "$": r"\$",
-    "#": r"\#",
-    "_": r"\_",
-    "{": r"\{",
-    "}": r"\}",
-    "~": r"\textasciitilde{}",
-    "^": r"\textasciicircum{}",
-}
-_LATEX_ESCAPE_RE = re.compile("|".join(re.escape(c) for c in _LATEX_ESCAPES))
-
-# Control sequences that come from the user's own LaTeX (\cite{...}, figures,
-# emphasis) and must survive escaping so the output still cites and links.
-_LATEX_PASSTHROUGH_RE = re.compile(
-    r"\\(?:cite|citep|citet|ref|eqref|label|includegraphics|textbf|textit|emph|url)\*?"
-    r"(?:\[[^\]]*\])?(?:\{[^{}]*\})*"
-)
-
-
-def _escape_latex(text: str) -> str:
-    r"""Escape LaTeX specials (``& % $ # _ { } ~ ^ \``) in plain text.
-
-    Known citation/reference/figure/emphasis control sequences are preserved
-    verbatim so an exported document keeps working ``\cite`` and
-    ``\includegraphics`` markup.
-    """
-    preserved: list[str] = []
-
-    def _stash(match: re.Match[str]) -> str:
-        preserved.append(match.group(0))
-        return f"\x00{len(preserved) - 1}\x00"
-
-    stashed = _LATEX_PASSTHROUGH_RE.sub(_stash, text)
-    escaped = _LATEX_ESCAPE_RE.sub(lambda m: _LATEX_ESCAPES[m.group(0)], stashed)
-    for idx, original in enumerate(preserved):
-        escaped = escaped.replace(f"\x00{idx}\x00", original)
-    return escaped
-
-
-def _latex_paragraphs(body: str) -> str:
-    """Render section body text as escaped LaTeX paragraphs."""
-    blocks = [b.strip() for b in re.split(r"\n\s*\n", body) if b.strip()]
-    if not blocks:
-        return ""
-    return "\n\n".join(_escape_latex(b) for b in blocks)
-
-
-def _latex_section_heading(title: str) -> str:
-    escaped = _escape_latex(title)
-    return rf"\section{{{escaped}}}"
-
-
-def export_latex(
-    paper_sections: dict[str, str],
-    *,
-    title: str,
-    authors: list[str] | None,
-    abstract: str,
-    bib_path: str | None,
-    out_tex: str | Path,
-    out_bib: str | Path | None = None,
-) -> Path:
-    """Write a minimal compilable ``article`` document plus its bibliography.
-
-    Sections are emitted in ``paper_sections`` order.  When *bib_path* points
-    at an existing file it is copied to *out_bib* (default:
-    ``references.bib`` next to *out_tex*) and referenced via
-    ``\\bibliography{references}`` with the ``plainnat`` style.
-
-    Returns the path of the generated ``.tex`` file.
-    """
-    import shutil
-
-    tex_path = Path(out_tex)
-    tex_path.parent.mkdir(parents=True, exist_ok=True)
-    bib_target = Path(out_bib) if out_bib is not None else tex_path.parent / "references.bib"
-
-    lines: list[str] = [
-        r"\documentclass[11pt]{article}",
-        r"\usepackage{graphicx}",
-        r"\usepackage{booktabs}",
-        r"\usepackage{natbib}",
-        r"\usepackage[T1]{fontenc}",
-        r"\usepackage[utf8]{inputenc}",
-        "",
-        rf"\title{{{_escape_latex(title)}}}",
-    ]
-    if authors:
-        author_tex = r" \and ".join(_escape_latex(a) for a in authors)
-        lines.append(rf"\author{{{author_tex}}}")
-    else:
-        lines.append(r"\author{}")
-    lines += ["", r"\begin{document}", r"\maketitle", ""]
-
-    if abstract:
-        lines += [
-            r"\begin{abstract}",
-            _latex_paragraphs(abstract),
-            r"\end{abstract}",
-            "",
-        ]
-
-    for section_title, body in paper_sections.items():
-        lines.append(_latex_section_heading(section_title))
-        body_tex = _latex_paragraphs(body or "")
-        if body_tex:
-            lines += ["", body_tex]
-        lines.append("")
-
-    if bib_path is not None:
-        source = Path(bib_path)
-        if source.is_file():
-            if source.resolve() != bib_target.resolve():
-                bib_target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, bib_target)
-        else:
-            lines += [rf"% WARNING: bibliography not found: {_escape_latex(str(source))}", ""]
-        lines += [
-            rf"\bibliography{{{bib_target.stem}}}",
-            r"\bibliographystyle{plainnat}",
-            "",
-        ]
-
-    lines.append(r"\end{document}")
-    tex_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return tex_path

@@ -99,15 +99,12 @@ describe("isNavActive（3 工作面侧栏激活态）", () => {
   });
 });
 
-describe("findGroupLayout（主工作面无冗余 tab 条，仅二级兼容路由提供返回条）", () => {
+describe("findGroupLayout（主工作面无冗余 tab 条，仅任务工作面提供切换条）", () => {
   it("任务二级页面提供返回 /runs 的辅助导航", () => {
     const layout = findGroupLayout("/scheduler");
     expect(layout?.key).toBe("task-secondary");
     expect(layout?.tabs.map((t) => t.to)).toEqual([
       "/runs",
-      "/tasks/board",
-      "/scheduler",
-      "/tasks/history",
       "/analysis",
     ]);
   });
@@ -117,16 +114,12 @@ describe("findGroupLayout（主工作面无冗余 tab 条，仅二级兼容路�
     expect(findGroupLayout("/threads/t-abc")).toBeNull();
   });
 
-  it("任务工作面与 4 个二级页共用同一 tab 栏（B-2：入口可发现）", () => {
-    // /runs 必须自带 tab 栏，否则 4 个二级页无任何可视化入口
-    for (const p of ["/runs", "/tasks", "/scheduler", "/analysis"]) {
+  it("任务工作面与精简后的二级页共用同一 tab 栏（运行工作台 / 分析运行）", () => {
+    for (const p of ["/runs", "/tasks", "/scheduler", "/analysis", "/notifications"]) {
       const layout = findGroupLayout(p);
       expect(layout?.key).toBe("task-secondary");
       expect(layout?.tabs.map((tab) => tab.to)).toEqual([
         "/runs",
-        "/tasks/board",
-        "/scheduler",
-        "/tasks/history",
         "/analysis",
       ]);
     }

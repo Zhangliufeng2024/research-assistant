@@ -40,8 +40,8 @@ ENV PYTHONPATH=/app
 
 # --- 非 root 用户 ---
 RUN useradd -r -m -u 1000 appuser \
-    && mkdir -p /app/workspace \
-    && chown -R appuser:appuser /app
+    && mkdir -p /app/workspace /home/appuser/.research-assistant \
+    && chown -R appuser:appuser /app /home/appuser/.research-assistant
 USER appuser
 
 # 工作区根 = cwd（lifespan 以 cwd 建 .ra/、writing_outputs/、outputs/）
@@ -53,7 +53,7 @@ ENV RA_EXTRA_ORIGINS="" \
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD curl -sf http://127.0.0.1:8000/api/status >/dev/null || exit 1
+    CMD curl -sf http://127.0.0.1:8000/healthz >/dev/null || exit 1
 
 CMD ["python", "-m", "uvicorn", "research_assistant.web.app:create_app", \
      "--factory", "--host", "0.0.0.0", "--port", "8000", "--log-level", "info"]

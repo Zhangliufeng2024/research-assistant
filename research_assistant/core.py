@@ -356,7 +356,17 @@ def get_data_files(cwd: Path, data_files: list[str] | None = None) -> list[Path]
         List of Path objects for data files.
     """
     if data_files:
-        return [Path(f).resolve() for f in data_files]
+        resolved_files: list[Path] = []
+        for raw in data_files:
+            p = Path(raw)
+            candidate = p if p.is_absolute() else cwd / p
+            try:
+                resolved = safe_resolve(candidate, cwd)
+            except ValueError:
+                continue
+            if resolved.is_file():
+                resolved_files.append(resolved)
+        return resolved_files
 
     data_folder = cwd / "data"
     if not data_folder.exists():

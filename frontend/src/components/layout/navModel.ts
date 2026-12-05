@@ -91,15 +91,11 @@ interface GroupLayoutRule {
 }
 
 /**
- * 仅在访问独立二级审计页（/tasks/board、/tasks/history、/scheduler、/analysis）
- * 时提供返回主工作面（/runs 或 /library）的轻量导航条；
- * 主工作面（/runs、/tasks、/library 等）自带单行紧凑顶栏或页内 Tab，不叠双层导航条。
+ * 任务工作面与分析运行之间的辅助导航条（兼容 /tasks、/scheduler、/notifications 等成员路径）；
+ * 其余主工作面（/、/library 等）不叠双层导航条。
  */
 const RUN_TABS: readonly GroupTabDef[] = [
   { to: "/runs", label: "运行工作台", end: true },
-  { to: "/tasks/board", label: "看板" },
-  { to: "/scheduler", label: "队列与定时" },
-  { to: "/tasks/history", label: "历史检索" },
   { to: "/analysis", label: "分析运行" },
 ];
 

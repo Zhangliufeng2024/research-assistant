@@ -198,7 +198,7 @@ class QueueMixin(StoreMixinBase):
             # 事务在写回后立即读回时撞上并发提交。
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "UPDATE job_queue SET status='queued', lease_until=NULL, last_error=?, run_after=?, updated_at=? WHERE id=? AND status='running'",
+                "UPDATE job_queue SET status='queued', attempts=MAX(0, attempts - 1), lease_until=NULL, last_error=?, run_after=?, updated_at=? WHERE id=? AND status='running'",
                 (str(reason)[:4000], now + max(0.25, float(delay)), now, str(job_id)),
             )
             row = conn.execute("SELECT * FROM job_queue WHERE id = ?", (str(job_id),)).fetchone()

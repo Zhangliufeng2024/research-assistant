@@ -1,7 +1,7 @@
 """会话协议纯函数层（工程债拆分，2026-08-31）。
 
 从 ``web/chat.py`` 抽出：附件校验/落盘、产物路径提取、slash 命令解析、
-Plan 门指令、系统指令拼接、_HistoryClient 与出站信箱背压。全部为无 FastAPI
+Plan 门指令、系统指令拼接与出站信箱背压。全部为无 FastAPI
 依赖的纯逻辑；聊天运行时与 REST CRUD 仍在 chat.py，经本模块共享函数。
 """
 
@@ -24,7 +24,6 @@ from ..core import (
     safe_resolve,
 )
 from ..kernel.budget import BudgetGuard
-from ..llm.base import LLMClient, LLMResponse, OnChunkCallback
 from ..tools.file_ops import _reject_windows_hazard
 from .chat_state import _guess_image_mime, _outputs_root
 
@@ -599,66 +598,9 @@ def _content_for_llm(entry: dict, fence_root: Path | None = None) -> dict:
     return flat
 
 
-class _HistoryClient(LLMClient):
-    """LLM client 包装层：把 history.json 的归约历史前置进本轮首个请求。
-
-    内核 ``run_agent`` 每次都从全新 ``messages=[user prompt]`` 起步，没有
-    初始历史参数（内核缺口见回报）。多轮连续对话由本包装完成：当检测到
-    「本轮首条请求」的形态（messages 恰为单条 user 消息）时，把前缀历史
-    拼接在最前。用形状判断而非一次性标志，是为了让首条请求的重试
-    （_llm_call_with_retry）也能同样展开；同轮后续调用消息数必然 >1，
-    不受影响。预算/用量按真实（含历史的）请求计量，无失真。
-    """
-
-    def __init__(self, inner: LLMClient) -> None:
-        super().__init__()
-        self._inner = inner
-        self._prefix: list[dict] = []
-
-    @property
-    def model(self) -> str:
-        return getattr(self._inner, "model", "")
-
-    @property
-    def prefix(self) -> list[dict]:
-        return self._prefix
-
-    def set_prefix(self, messages: list[dict]) -> None:
-        """每轮开始前设置要注入的既往对话（不含刚追加的用户消息）。"""
-        self._prefix = list(messages)
-
-    async def chat(  # noqa: D102 — 形参与 LLMClient.chat 保持一致
-        self,
-        messages: list[dict],
-        *,
-        system: str = "",
-        tools: list[dict] | None = None,
-        temperature: float = 0.7,
-        max_tokens: int = 16384,
-        on_chunk: OnChunkCallback | None = None,
-        on_activity: Any | None = None,
-        on_thought: OnChunkCallback | None = None,
-    ) -> LLMResponse:
-        if self._prefix and len(messages) == 1 and messages[0].get("role") == "user":
-            messages = [*self._prefix, *messages]
-        return await self._inner.chat(
-            messages,
-            system=system,
-            tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            on_chunk=on_chunk,
-            on_activity=on_activity,
-            on_thought=on_thought,
-        )
-
-    async def close(self) -> None:
-        await self._inner.close()
-
-
 OUTBOX_MAXSIZE = _outbox_maxsize()
 
-ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper")
+ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "dynamic")
 
 IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
 现在准备将其交给自动化执行引擎去落地。请根据对话内容提炼一份结构化的可执行方案，
@@ -666,14 +608,15 @@ IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用�
 {
   "title": "不超过24字的简洁任务标题",
   "goal": "可直接交给 Agent 执行的清晰指令（150-350字，包含具体目标、关键数据/方法、交付产物）",
-  "workflow_id": "single | research_sprint | data_analysis | paper",
+  "workflow_id": "single | research_sprint | data_analysis | paper | dynamic",
   "reason": "不超过25字的推荐执行引擎理由"
 }
 工作流选择原则：
 - single：快速生成一段分析脚本、方案文档、报告或图表，一步直出；
 - research_sprint：需要多角度调研、澄清研究问题、汇总文献证据并给行动计划；
 - data_analysis：涉及数据文件统计、建模、显著性检验或图表绘制与解读；
-- paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）。"""
+- paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）；
+- dynamic：需要运行时动态编排多 Agent 并行或流水线协同的复杂跨阶段科研任务。"""
 
 
 def collect_session_attachments(messages: list[dict]) -> list[dict[str, Any]]:

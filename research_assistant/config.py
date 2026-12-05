@@ -211,19 +211,6 @@ resolve_fast_model = get_fast_model
 resolve_writing_model = get_writing_model
 
 
-def feature_flag(name: str, default: bool = False) -> bool:
-    """统一 feature flag 读取（R17 重构灰度用）。
-
-    环境变量命名 ``RA_FF_<NAME>``（name 传大写短名即可，如 ``"CHAT_TASK_LINK"``
-    → ``RA_FF_CHAT_TASK_LINK``）。值 ``1/true/yes/on`` 视为开启；未设置时
-    返回 ``default``。所有破坏性/行为变化型重构都必须挂 flag，先灰度后默认。
-    """
-    raw = os.getenv(f"RA_FF_{name.upper()}")
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
 def build_llm_client(
     model: str | None = None,
     api_key: str | None = None,

@@ -19,11 +19,14 @@ function objectLink(objectType: string | null | undefined, objectId: string | nu
   if (kind.includes("analysis")) {
     return "/analysis";
   }
-  if (kind.includes("thread")) {
-    return `/threads/${encodeURIComponent(objectId)}`;
-  }
-  if (kind.includes("task") || kind.includes("job") || kind.includes("run") || kind.includes("approval")) {
-    return "/tasks";
+  if (
+    kind.includes("thread") ||
+    kind.includes("task") ||
+    kind.includes("job") ||
+    kind.includes("run") ||
+    kind.includes("approval")
+  ) {
+    return "/runs";
   }
   return null;
 }

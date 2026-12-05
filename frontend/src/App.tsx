@@ -29,15 +29,6 @@ const TasksView = lazy(() => import("@/views/TasksView").then((m) => ({ default:
 const LibraryView = lazy(() =>
   import("@/views/LibraryView").then((m) => ({ default: m.LibraryView })),
 );
-const TaskBoardView = lazy(() =>
-  import("@/views/TaskBoardView").then((m) => ({ default: m.TaskBoardView })),
-);
-const TaskHistoryView = lazy(() =>
-  import("@/views/TaskHistoryView").then((m) => ({ default: m.TaskHistoryView })),
-);
-const SchedulerView = lazy(() =>
-  import("@/views/SchedulerView").then((m) => ({ default: m.SchedulerView })),
-);
 const AnalysisRunsView = lazy(() =>
   import("@/views/AnalysisRunsView").then((m) => ({ default: m.AnalysisRunsView })),
 );
@@ -90,9 +81,9 @@ function MainContent({ hidden }: { hidden: boolean }) {
               <Route path="/chat/*" element={null} />
               <Route path="/runs" element={<TasksView />} />
               <Route path="/tasks" element={<TasksView />} />
-              <Route path="/tasks/board" element={<TaskBoardView />} />
-              <Route path="/tasks/history" element={<TaskHistoryView />} />
-              <Route path="/scheduler" element={<SchedulerView />} />
+              <Route path="/tasks/board" element={<Navigate to="/runs" replace />} />
+              <Route path="/tasks/history" element={<Navigate to="/runs" replace />} />
+              <Route path="/scheduler" element={<Navigate to="/runs" replace />} />
               <Route path="/analysis" element={<AnalysisRunsView />} />
               <Route path="/library" element={<LibraryView />} />
               <Route path="/overview" element={<LibraryView defaultTab="overview" />} />
@@ -114,6 +105,7 @@ function MainContent({ hidden }: { hidden: boolean }) {
               <Route path="/threads/*" element={<Navigate to="/runs" replace />} />
               <Route path="/notifications" element={<NotificationsView />} />
               <Route path="/settings" element={<SettingsView />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
         </ErrorBoundary>

@@ -7,7 +7,6 @@ import { Link } from "react-router-dom";
 import { api } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 import { RUN_STATUS_LABEL } from "@/lib/protocolTask";
-import type { TaskState } from "@/lib/types";
 import type { DurableTask } from "@/stores/taskStore";
 
 /* ---------- 来源会话回链（对话↔任务互链） ---------- */
@@ -164,71 +163,6 @@ export function RunSearchPanel({
           </button>
         </div>
       )}
-    </div>
-  );
-}
-
-/* ---------- 状态带（任务状态机显式化） ---------- */
-
-const STATUS_STRIP_NODES = [
-  { key: "queued", label: "排队" },
-  { key: "running", label: "运行" },
-  { key: "awaiting_approval", label: "待批准" },
-  { key: "terminal", label: "终态" },
-] as const;
-
-export function StatusStrip({ task }: { task: TaskState }) {
-  const currentIdx =
-    task.phase === "idle"
-      ? -1
-      : task.approval
-        ? 2
-        : task.phase === "running"
-          ? 1
-          : 3;
-  const terminalTone =
-    task.phase === "done"
-      ? "border-ok bg-ok/15 text-ok"
-      : task.phase === "error" || task.phase === "failed" || task.phase === "cancelled"
-        ? "border-danger bg-danger/15 text-danger"
-        : "border-edge text-ink-3";
-  const terminalLabel =
-    task.phase === "done"
-      ? "完成"
-      : task.phase === "cancelled"
-        ? "已取消"
-        : task.phase === "error" || task.phase === "failed"
-          ? "失败"
-          : "终态";
-  return (
-    <div className="flex items-center gap-1" aria-label="任务状态机">
-      {STATUS_STRIP_NODES.map((node, i) => {
-        const reached = currentIdx >= i;
-        const isCurrent = currentIdx === i;
-        const label = node.key === "terminal" ? terminalLabel : node.label;
-        const tone =
-          node.key === "terminal" && isCurrent
-            ? terminalTone
-            : isCurrent
-              ? "border-accent bg-accent/15 text-accent"
-              : reached
-                ? "border-ok/60 bg-ok/10 text-ok"
-                : "border-edge text-ink-3";
-        return (
-          <div key={node.key} className="flex items-center gap-1">
-            {i > 0 && (
-              <span className={`h-px w-3 ${reached ? "bg-ok/60" : "bg-edge"}`} />
-            )}
-            <span
-              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${tone} ${
-                node.key === "awaiting_approval" && isCurrent ? "animate-pulse" : ""
-              }`}
-            >
-              {label}
-            </span>
-          </div>
-        );
-      })}
     </div>
   );
 }

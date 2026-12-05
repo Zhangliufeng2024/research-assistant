@@ -165,7 +165,10 @@ def start_paper_stage_rerun(
             waiters=handle.pending_approvals,
         )
         retrieval_block = (
-            await asyncio.to_thread(source_store.export_context_block, query.split()[:6])
+            await asyncio.to_thread(
+                source_store.export_context_block,
+                [query.strip()] if query.strip() else [],
+            )
             if source_store is not None
             else ""
         )
@@ -197,6 +200,7 @@ def start_paper_stage_rerun(
             start_from_stage=canonical_stage,
             rerun_targets=rerun_targets,
             stage_instructions=stage_instructions,
+            source_store=source_store,
         )
         try:
             async for update in generation:

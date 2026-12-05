@@ -94,8 +94,11 @@ async def read_file(
     if p.is_dir():
         return f"Error: Path is a directory, not a file: {file_path}"
 
+    if p.suffix.lower() in BINARY_EXTENSIONS:
+        return f"Error reading file: binary file '{p.suffix}' is not supported"
+
     try:
-        text = p.read_text(encoding="utf-8", errors="replace")
+        text, _, _ = _read_text_preserving(p)
     except Exception as e:
         return f"Error reading file: {e}"
 
@@ -138,21 +141,22 @@ def _reject_windows_hazard(file_path: str) -> str | None:
     """
     clean = _unquote_path(file_path)
     raw = Path(clean)
-    name = raw.name
-    if _WINDOWS_RESERVED_RE.fullmatch(name):
-        return (
-            f"Error: '{name}' 是 Windows 保留设备名，无法作为普通文件写入"
-            "（内容会被设备吞掉导致静默丢失）。请换一个文件名。"
-        )
+    for part in raw.parts:
+        if _WINDOWS_RESERVED_RE.fullmatch(part):
+            return (
+                f"Error: '{part}' 是 Windows 保留设备名，无法作为普通文件写入"
+                "（内容会被设备吞掉导致静默丢失）。请换一个文件名。"
+            )
     if ":" in clean:
         normalized = clean.replace("\\", "/")
         head = normalized.split("/", 1)[0]
         # 仅允许首段出现一次盘符冒号（D:\... / D:/...）；其余位置或数量的
-        # 冒号均为 ADS 形态。
+        # 冒号均为 ADS 形态（或驱动器相对路径 C:foo.txt / 非法前缀 1:stream）。
         colon_ok = (
-            len(head) >= 2
+            len(head) == 2
+            and head[0].isascii()
+            and head[0].isalpha()
             and head[1] == ":"
-            and head.count(":") == 1
             and normalized.count(":") == 1
         )
         if not colon_ok:

@@ -1,4 +1,4 @@
-"""R17 重构后端测试：feature flag / 会话目录命名 / platform_store v11 /
+"""R17 重构后端测试：会话目录命名 / platform_store v11 /
 会话标志与互链 REST / 触发器管理 / 历史运行检索。
 
 chat REST 部分沿用 test_chat_api.py 的裸 app 模式（不 import app.py），
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from research_assistant.config import feature_flag, generate_session_dir_name
+from research_assistant.config import generate_session_dir_name
 from research_assistant.runtime.platform_store import PlatformStore
 
 fastapi = pytest.importorskip("fastapi")
@@ -20,30 +20,6 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from research_assistant.web.chat import router as chat_router  # noqa: E402
-
-# ---------------------------------------------------------------------------
-# feature flag
-# ---------------------------------------------------------------------------
-
-
-class TestFeatureFlag:
-    def test_default_when_unset(self, monkeypatch):
-        monkeypatch.delenv("RA_FF_DEMO", raising=False)
-        assert feature_flag("DEMO") is False
-        assert feature_flag("DEMO", default=True) is True
-
-    def test_truthy_and_falsy_values(self, monkeypatch):
-        for value in ("1", "true", "YES", "on"):
-            monkeypatch.setenv("RA_FF_DEMO", value)
-            assert feature_flag("DEMO") is True
-        for value in ("0", "false", "no", "off", ""):
-            monkeypatch.setenv("RA_FF_DEMO", value)
-            assert feature_flag("DEMO", default=True) is False
-
-    def test_name_uppercased(self, monkeypatch):
-        monkeypatch.setenv("RA_FF_CHAT_TASK_LINK", "1")
-        assert feature_flag("chat_task_link") is True
-
 
 # ---------------------------------------------------------------------------
 # 会话目录命名（R17 任务 1.7）

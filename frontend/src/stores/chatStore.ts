@@ -15,6 +15,7 @@
  * 避免打开应用即产生空会话目录。
  */
 import { create } from "zustand";
+import * as apiMod from "@/lib/api";
 import { api } from "@/lib/api";
 import {
   applyApprovalResponse,
@@ -40,6 +41,7 @@ import {
 } from "@/lib/messageOps";
 import { isCommand, parseCommand } from "@/lib/commands";
 import { wsClose, wsConnect, wsConnected, wsSend } from "@/lib/ws";
+import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
 
 const MAX_USER_LENGTH = 8_000;
 const MAX_STEER_LENGTH = 2_000;
@@ -64,6 +66,11 @@ let lastSeq = 0;
  * state/wsClose 会把新会话刚建好的连接掐掉、聊天流错挂。递增序号，
  * 每次 await 后仍是最新的才允许落位，否则静默放弃。 */
 let openToken = 0;
+
+/** 草稿态（sessionId=null）首条发送的并发锁：防止连点在 POST/建连期间
+ * 触发第二次 send 被误判为 steer 或重复创建空会话目录。 */
+let draftSendInFlight = false;
+let draftSendToken = 0;
 
 export interface PromoteOptions {
   prompt?: string;
@@ -258,6 +265,7 @@ function connectSocket(
         // 先冲刷保序再即时归约（非文本状态变更不受节流影响）。
         if (
           msg.type === "text" &&
+          typeof msg.delta === "string" &&
           msg.delta &&
           useChatStore.getState().chat.phase === "running"
         ) {
@@ -331,6 +339,28 @@ function discardJustCreated(sid: string): void {
   }));
 }
 
+function isHttp4xx(err: unknown): boolean {
+  if (Object.prototype.hasOwnProperty.call(apiMod, "ApiError")) {
+    const ApiErrorCtor = (
+      apiMod as { ApiError?: new (...args: never[]) => Error & { status: number } }
+    ).ApiError;
+    if (typeof ApiErrorCtor === "function" && err instanceof ApiErrorCtor) {
+      return err.status >= 400 && err.status < 500;
+    }
+  }
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "status" in err &&
+    typeof (err as { status: unknown }).status === "number"
+  ) {
+    const status = (err as { status: number }).status;
+    return status >= 400 && status < 500;
+  }
+  const msgText = err instanceof Error ? err.message : String(err);
+  return /^HTTP 4/.test(msgText);
+}
+
 /* ---- R16 真替换：把某条本地用户气泡映射到 history.json 的物理下标 ----
  * 本地 items 与历史不是一一对应：steer 气泡、工具卡、流式文本都不落史；
  * 史里只有 [user, assistant] 交替对（全路径持久化保证每个 user 条目都有
@@ -360,8 +390,7 @@ async function locateUserHistoryIndex(
     const histIdx = userIdxs[k];
     return histIdx === undefined ? null : histIdx;
   } catch (err) {
-    const msgText = err instanceof Error ? err.message : String(err);
-    if (/^HTTP 4/.test(msgText)) return null; // 404 已删等
+    if (isHttp4xx(err)) return null; // 404 已删等
     return "error";
   }
 }
@@ -377,8 +406,7 @@ async function truncateHistory(
     });
     return "ok";
   } catch (err) {
-    const msgText = err instanceof Error ? err.message : String(err);
-    if (/^HTTP 4/.test(msgText)) return null;
+    if (isHttp4xx(err)) return null;
     return "error";
   }
 }
@@ -396,6 +424,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
   send: async (text, opts) => {
     const v = text.trim();
     if (!v) return "empty";
+    if (draftSendInFlight) return "offline";
     const running = get().chat.phase === "running";
     // R14-S：乐观上屏前先冲刷缓冲——否则缓冲中的助手文本会在这条用户气泡
     // 之后才落位（appendDelta 会另起新气泡），时间序错乱
@@ -418,111 +447,127 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
       }));
       return "ok";
     }
-    // R16：随消息发送的附件引用（steer 场景不消费，留待下一轮）。
-    // 真替换重发显式传原消息的附件（含空数组＝明确不带）；普通发送取
-    // 输入框暂存。?? 只对 nullish 生效——空数组不会被暂存 chips 顶替。
-    const atts = running || commandSend
-      ? []
-      : (opts?.attachments ?? get().pendingAttachments);
-    // 乐观上屏（非 slash 命令：命令不占回合，由服务端 command 帧统一渲染）
-    let optimisticItem: ChatItem | null = null;
-    if (!commandSend) {
-      set((s) => {
-        const next = applyUserMessage(s.chat, v, atts);
-        optimisticItem = next.items[next.items.length - 1] ?? null;
-        return { chat: next };
-      });
-    }
-    // 连接失败兜底（R9）：乐观置位的 running 必须复位，否则界面永远「思考中」
-    const failOffline = () =>
-      set((s) => ({
-        chat: commandSend
-          ? {
-              ...s.chat,
-              error: "无法建立与服务端的连接——请重启应用；若反复出现请把日志发给开发者",
-            }
-          : applySendFailure(
-              s.chat,
-              "无法建立与服务端的连接——请重启应用；若反复出现请把日志发给开发者",
-            ),
-      }));
-
-    if (running) {
-      if (!wsSend({ action: "steer", message: v.slice(0, MAX_STEER_LENGTH) }, "chat")) {
-        // BUG-FE-8：steer 未发出时回滚刚乐观插入的用户气泡，避免假象留屏。
-        if (optimisticItem) {
-          const target = optimisticItem;
-          set((s) => {
-            const idx = s.chat.items.lastIndexOf(target);
-            if (idx === -1) return s;
-            const items = s.chat.items.slice();
-            items.splice(idx, 1);
-            return { chat: { ...s.chat, items } };
-          });
-        }
-        // R16 语义重写：断线不终止回合——服务端继续跑到终态并落盘。
-        // phase 必须保持 running（真实状态）：打成 error 既与契约矛盾，
-        // 又会掩盖「正在自动重连/未能自动恢复」横幅和手动重连入口；
-        // 重连成功 attach 回放自会补齐进度。这里只负责把重连机器转起来。
-        nudgeReconnectAfterSteerFailure();
-        return "offline";
-      }
-      return "ok";
-    }
-
-    // 空闲发送：确保有会话目录与活跃连接
     const token = openToken;
     const initialSid = get().chat.sessionId;
-    let createdSid: string | null = null; // 本次调用新建的目录（失败需补偿删除）
-    if (!wsConnected("chat")) {
-      try {
-        let sid = initialSid;
-        if (!sid) {
-          const created = await api.post<{ id: string }>("/api/chat/sessions", {
-            title: v.slice(0, 40),
-          });
-          if (token !== openToken || get().chat.sessionId !== initialSid) {
-            discardJustCreated(created.id);
-            return "offline";
+    let ownsDraftLock = false;
+    let myDraftToken = 0;
+
+    try {
+      // R16：随消息发送的附件引用（steer 场景不消费，留待下一轮）。
+      // 真替换重发显式传原消息的附件（含空数组＝明确不带）；普通发送取
+      // 输入框暂存。?? 只对 nullish 生效——空数组不会被暂存 chips 顶替。
+      const atts = running || commandSend
+        ? []
+        : (opts?.attachments ?? get().pendingAttachments);
+      // 乐观上屏（非 slash 命令：命令不占回合，由服务端 command 帧统一渲染）
+      let optimisticItem: ChatItem | null = null;
+      if (!commandSend) {
+        set((s) => {
+          const next = applyUserMessage(s.chat, v, atts);
+          optimisticItem = next.items[next.items.length - 1] ?? null;
+          return { chat: next };
+        });
+      }
+      // 连接失败兜底（R9）：乐观置位的 running 必须复位，否则界面永远「思考中」
+      const failOffline = () =>
+        set((s) => ({
+          chat: commandSend
+            ? {
+                ...s.chat,
+                error: "无法建立与服务端的连接——请重启应用；若反复出现请把日志发给开发者",
+              }
+            : applySendFailure(
+                s.chat,
+                "无法建立与服务端的连接——请重启应用；若反复出现请把日志发给开发者",
+              ),
+        }));
+
+      if (running) {
+        if (!wsSend({ action: "steer", message: v.slice(0, MAX_STEER_LENGTH) }, "chat")) {
+          // BUG-FE-8：steer 未发出时回滚刚乐观插入的用户气泡，避免假象留屏。
+          if (optimisticItem) {
+            const target = optimisticItem;
+            set((s) => {
+              const idx = s.chat.items.lastIndexOf(target);
+              if (idx === -1) return s;
+              const items = s.chat.items.slice();
+              items.splice(idx, 1);
+              return { chat: { ...s.chat, items } };
+            });
           }
-          sid = created.id;
-          createdSid = created.id;
-          set((s) => ({ chat: { ...s.chat, sessionId: sid } }));
-        }
-        // 放弃自动重连后用户直接再问：全新连接也要从 lastSeq 续播，补上
-        // 上一回合离线期的尾流（否则 UI 永久缺尾，只能重开会话恢复）。
-        // lastSeq=0＝无游标（首条消息/新会话），不 attach——REST 历史
-        // 已含完整旧轮次，整轮回放反而造成重复条目。
-        await connectSocket(
-          `session=${encodeURIComponent(sid)}`,
-          lastSeq > 0 ? { attachAfter: lastSeq } : {},
-        );
-        if (token !== openToken || get().chat.sessionId !== sid) {
-          if (createdSid) discardJustCreated(createdSid);
+          // R16 语义重写：断线不终止回合——服务端继续跑到终态并落盘。
+          // phase 必须保持 running（真实状态）：打成 error 既与契约矛盾，
+          // 又会掩盖「正在自动重连/未能自动恢复」横幅和手动重连入口；
+          // 重连成功 attach 回放自会补齐进度。这里只负责把重连机器转起来。
+          nudgeReconnectAfterSteerFailure();
           return "offline";
         }
-      } catch {
+        return "ok";
+      }
+
+      // 空闲发送：确保有会话目录与活跃连接
+      let createdSid: string | null = null; // 本次调用新建的目录（失败需补偿删除）
+      if (!wsConnected("chat")) {
+        if (!initialSid) {
+          ownsDraftLock = true;
+          myDraftToken = ++draftSendToken;
+          draftSendInFlight = true;
+        }
+        try {
+          let sid = initialSid;
+          if (!sid) {
+            const created = await api.post<{ id: string }>("/api/chat/sessions", {
+              title: v.slice(0, 40),
+            });
+            if (token !== openToken || get().chat.sessionId !== initialSid) {
+              discardJustCreated(created.id);
+              if (token === openToken) failOffline();
+              return "offline";
+            }
+            sid = created.id;
+            createdSid = created.id;
+            set((s) => ({ chat: { ...s.chat, sessionId: sid } }));
+          }
+          // 放弃自动重连后用户直接再问：全新连接也要从 lastSeq 续播，补上
+          // 上一回合离线期的尾流（否则 UI 永久缺尾，只能重开会话恢复）。
+          // lastSeq=0＝无游标（首条消息/新会话），不 attach——REST 历史
+          // 已含完整旧轮次，整轮回放反而造成重复条目。
+          await connectSocket(
+            `session=${encodeURIComponent(sid)}`,
+            lastSeq > 0 ? { attachAfter: lastSeq } : {},
+          );
+          if (token !== openToken || get().chat.sessionId !== sid) {
+            if (createdSid) discardJustCreated(createdSid);
+            if (token === openToken) failOffline();
+            return "offline";
+          }
+        } catch {
+          if (createdSid) discardJustCreated(createdSid);
+          if (token !== openToken) return "offline";
+          set({ conn: "error" });
+          failOffline();
+          return "offline";
+        }
+      }
+      const frame: Record<string, unknown> = commandSend
+        ? { action: "command", text: v }
+        : { action: "user", text: v.slice(0, MAX_USER_LENGTH) };
+      if (!commandSend && atts.length) frame.attachments = atts;
+      if (!wsSend(frame, "chat")) {
         if (createdSid) discardJustCreated(createdSid);
-        if (token !== openToken) return "offline";
-        set({ conn: "error" });
         failOffline();
         return "offline";
       }
+      // 发送成功才消费暂存 chips；真替换重发的附件是显式传入的，不动暂存
+      if (atts.length && opts?.attachments === undefined && !commandSend) {
+        set({ pendingAttachments: [] });
+      }
+      return "ok";
+    } finally {
+      if (ownsDraftLock && draftSendToken === myDraftToken) {
+        draftSendInFlight = false;
+      }
     }
-    const frame: Record<string, unknown> = commandSend
-      ? { action: "command", text: v }
-      : { action: "user", text: v.slice(0, MAX_USER_LENGTH) };
-    if (!commandSend && atts.length) frame.attachments = atts;
-    if (!wsSend(frame, "chat")) {
-      if (createdSid) discardJustCreated(createdSid);
-      failOffline();
-      return "offline";
-    }
-    // 发送成功才消费暂存 chips；真替换重发的附件是显式传入的，不动暂存
-    if (atts.length && opts?.attachments === undefined && !commandSend) {
-      set({ pendingAttachments: [] });
-    }
-    return "ok";
   },
 
   /* ---- 附件（R16）：上传走 REST，发送随 user 帧。运行中也可上传——
@@ -546,6 +591,12 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
           return "offline";
         }
         sid = created.id;
+        const sessionStore = useSessionStore.getState();
+        const draft = sessionStore.getDraft(NEW_DRAFT_KEY);
+        if (draft) {
+          sessionStore.setDraft(sid, draft);
+        }
+        sessionStore.clearDraft(NEW_DRAFT_KEY);
         set((s) => ({ chat: { ...s.chat, sessionId: sid } }));
       }
       const form = new FormData();
@@ -648,8 +699,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
       );
     } catch (err) {
       if (token !== openToken || get().chat.sessionId !== sid) return "empty";
-      const msgText = err instanceof Error ? err.message : String(err);
-      return /^HTTP 4/.test(msgText) ? "empty" : "offline";
+      return isHttp4xx(err) ? "empty" : "offline";
     }
     if (token !== openToken || get().chat.sessionId !== sid) return "empty";
     const cut = await truncateHistory(sid, histIdx);
@@ -671,13 +721,31 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
   },
 
   respondApproval: (ok) => {
-    const appr = get().chat.approval;
+    const currentChat = get().chat;
+    const appr = currentChat.approval ?? currentChat.approvals?.[0] ?? null;
     if (!appr) return;
     // R13-C：后端 120s 超时已自动 deny 且不发清除帧——过期回执是空转，
     // 卡片由视图置灰禁点，这里再兜一道（时钟竞态/编程调用）。
     if (Date.now() >= appr.deadline) return;
     if (!wsSend({ action: "approval", id: appr.id, approved: ok }, "chat")) return;
-    set((s) => ({ chat: applyApprovalResponse(s.chat) }));
+    set((s) => {
+      const nextBase = applyApprovalResponse(s.chat);
+      if (Array.isArray(s.chat.approvals)) {
+        const idx = s.chat.approvals.findIndex((item) => item.id === appr.id);
+        const next =
+          idx >= 0
+            ? [...s.chat.approvals.slice(0, idx), ...s.chat.approvals.slice(idx + 1)]
+            : s.chat.approvals.slice(1);
+        return {
+          chat: {
+            ...nextBase,
+            approvals: next,
+            approval: next[0] ?? null,
+          },
+        };
+      }
+      return { chat: nextBase };
+    });
   },
 
   /* Plan 门裁决（方案 1）：id 必须匹配当前待决计划（服务端同样校验，
@@ -708,6 +776,8 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
 
   newSession: () => {
     openToken += 1;
+    draftSendInFlight = false;
+    draftSendToken += 1;
     // R14-S：丢弃未冲刷的增量，绝不串进新会话（服务端历史是权威）
     discardPendingDeltas();
     cancelReconnect();
@@ -727,6 +797,8 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
   openSession: async (id) => {
     if (get().chat.sessionId === id && wsConnected("chat")) return;
     const token = ++openToken;
+    draftSendInFlight = false;
+    draftSendToken += 1;
     const hist = await api.get<{ messages: HistoryMessage[] }>(
       `/api/chat/sessions/${encodeURIComponent(id)}`,
     );

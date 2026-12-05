@@ -14,8 +14,9 @@ import inspect
 import json
 import time
 import traceback
+import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from ..config import get_fast_model, get_writing_model, resolve_model
 from ..constants import truncate_tool_output
 from ..core import safe_resolve
 from ..tools.registry import ToolRegistry
+from . import primitives as _primitives_mod
 from .primitives import WorkflowContext, run_typed_agent
 
 _ALLOWED_IMPORT_MODULES: frozenset[str] = frozenset({
@@ -81,9 +83,47 @@ _FORBIDDEN_ATTRS: frozenset[str] = frozenset({
     "get_running_loop",
     "get_event_loop",
     "new_event_loop",
+    "get_loop",
+    "subprocess_exec",
+    "subprocess_shell",
+    "connect_read_pipe",
+    "connect_write_pipe",
+    "create_unix_server",
+    "call_soon_threadsafe",
+    "stop",
+    "close",
+    "format",
+    "format_map",
     "system",
     "popen",
 })
+
+
+class _SafeTask:
+    """Minimal awaitable proxy around ``asyncio.Task`` without exposing loop internals."""
+
+    __slots__ = ("_task",)
+
+    def __init__(self, task: asyncio.Task[Any]) -> None:
+        self._task = task
+
+    def __await__(self):
+        return self._task.__await__()
+
+    def cancel(self, msg: Any = None) -> bool:
+        return self._task.cancel(msg)
+
+    def done(self) -> bool:
+        return self._task.done()
+
+    def cancelled(self) -> bool:
+        return self._task.cancelled()
+
+    def result(self) -> Any:
+        return self._task.result()
+
+    def exception(self) -> BaseException | None:
+        return self._task.exception()
 
 
 class _SafeAsyncio:
@@ -103,11 +143,49 @@ class _SafeAsyncio:
     Semaphore = asyncio.Semaphore
     Queue = asyncio.Queue
     sleep = staticmethod(asyncio.sleep)
-    gather = staticmethod(asyncio.gather)
-    wait_for = staticmethod(asyncio.wait_for)
-    wait = staticmethod(asyncio.wait)
-    shield = staticmethod(asyncio.shield)
-    create_task = staticmethod(asyncio.create_task)
+
+    @staticmethod
+    def _unwrap(item: Any) -> Any:
+        return item._task if isinstance(item, _SafeTask) else item
+
+    @classmethod
+    def gather(cls, *coros_or_futures: Any, return_exceptions: bool = False) -> Any:
+        return asyncio.gather(
+            *(cls._unwrap(x) for x in coros_or_futures),
+            return_exceptions=return_exceptions,
+        )
+
+    @classmethod
+    def wait_for(cls, fut: Any, timeout: float | None) -> Any:
+        return asyncio.wait_for(cls._unwrap(fut), timeout=timeout)
+
+    @classmethod
+    def wait(
+        cls,
+        fs: Iterable[Any],
+        *,
+        timeout: float | None = None,
+        return_when: str = asyncio.ALL_COMPLETED,
+    ) -> Any:
+        return asyncio.wait(
+            [cls._unwrap(x) for x in fs],
+            timeout=timeout,
+            return_when=return_when,
+        )
+
+    @classmethod
+    def shield(cls, arg: Any) -> Any:
+        return asyncio.shield(cls._unwrap(arg))
+
+    @staticmethod
+    def create_task(
+        coro: Coroutine[Any, Any, Any],
+        *,
+        name: str | None = None,
+    ) -> _SafeTask:
+        if name is not None:
+            return _SafeTask(asyncio.create_task(coro, name=name))
+        return _SafeTask(asyncio.create_task(coro))
 
 
 _SAFE_ASYNCIO = _SafeAsyncio()
@@ -405,8 +483,8 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "repr": repr,
     "round": round,
     "sum": sum,
-    # Common exceptions
-    "BaseException": BaseException,
+    # Common exceptions (BaseException intentionally excluded so scripts
+    # cannot swallow asyncio.CancelledError with ``except BaseException:``).
     "Exception": Exception,
     "ArithmeticError": ArithmeticError,
     "AssertionError": AssertionError,
@@ -586,6 +664,11 @@ def _format_script_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}{loc}: {msg}" if msg else f"{type(exc).__name__}{loc}"
 
 
+# Private per-run API key registry so ``ctx`` inside script closures never holds
+# ``api_key`` directly (prevents closure inspection / format-string leaks).
+_WORKFLOW_API_KEYS: dict[str, str | None] = {}
+
+
 async def execute_dynamic_workflow(
     script: str,
     ctx: WorkflowContext,
@@ -603,6 +686,54 @@ async def execute_dynamic_workflow(
     agent_results: dict[str, dict[str, Any]] = {}
     eff_concurrency = max(1, int(max_concurrency or ctx.max_concurrency or 4))
 
+    run_secret_id = uuid.uuid4().hex
+    _WORKFLOW_API_KEYS[run_secret_id] = ctx.api_key
+    orig_llm_factory = ctx.llm_client_factory
+
+    def _scoped_llm_factory(**kw: Any) -> Any:
+        kw["api_key"] = _WORKFLOW_API_KEYS.get(run_secret_id)
+        if orig_llm_factory is not None:
+            return orig_llm_factory(**kw)
+        return _primitives_mod.create_llm_client(**kw)
+
+    # Nested closures only reference ``runtime_ctx`` (with ``api_key=None``),
+    # never the raw ``ctx`` carrying credentials.
+    runtime_ctx = replace(
+        ctx,
+        api_key=None,
+        llm_client_factory=_scoped_llm_factory,
+    )
+
+    try:
+        return await _execute_dynamic_workflow_inner(
+            script,
+            runtime_ctx,
+            title=title,
+            started=started,
+            logs=logs,
+            phases_seen=phases_seen,
+            agent_results=agent_results,
+            eff_concurrency=eff_concurrency,
+            args=args,
+            timeout_seconds=timeout_seconds,
+        )
+    finally:
+        _WORKFLOW_API_KEYS.pop(run_secret_id, None)
+
+
+async def _execute_dynamic_workflow_inner(
+    script: str,
+    ctx: WorkflowContext,
+    *,
+    title: str,
+    started: float,
+    logs: list[str],
+    phases_seen: list[str],
+    agent_results: dict[str, dict[str, Any]],
+    eff_concurrency: int,
+    args: dict[str, Any] | None,
+    timeout_seconds: float,
+) -> DynamicWorkflowResult:
     pending_emits: list[asyncio.Task[Any]] = []
 
     async def _await_sink(aw: Awaitable[Any]) -> None:

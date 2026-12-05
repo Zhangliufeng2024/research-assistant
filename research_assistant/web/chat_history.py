@@ -15,33 +15,42 @@ from fastapi import APIRouter, HTTPException, Request
 from .chat_protocol import MAX_USER_LENGTH, UPLOAD_TOTAL_LIMIT, _safe_upload_name
 from .chat_state import (
     _ACTIVE,
-    _TOMBSTONES,
     _cwd_of,
+    _is_tombstoned,
     _outputs_root,
     _read_history,
     _resolve_session_dir,
+    _workspace_key,
     _write_history,
 )
 
 router = APIRouter()
 
 
-def _history_write_conflict(session_id: str) -> HTTPException | None:
+def _history_write_conflict(
+    session_id: str, cwd: Path | str | None = None,
+) -> HTTPException | None:
     """历史改写类端点共用的运行中守卫：回合在跑时历史正被追加，不可截断。"""
-    if session_id in _ACTIVE:
+    active = (
+        _ACTIVE.has_scoped(_workspace_key(cwd), session_id)
+        if cwd is not None
+        else session_id in _ACTIVE
+    )
+    if active:
         return HTTPException(status_code=409, detail="回合运行中，请等待结束后再操作历史")
     return None
 
 
 def _resolve_session_or_404(session_id: str, request: Request) -> Path:
     """REST 历史治理端点共用的目录解析：403/404/墓碑 404 口径一致。"""
+    cwd = _cwd_of(request)
     try:
-        run_dir = _resolve_session_dir(_cwd_of(request), session_id)
+        run_dir = _resolve_session_dir(cwd, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
-    if session_id in _TOMBSTONES:
+    if _is_tombstoned(cwd, session_id):
         raise HTTPException(status_code=404, detail="会话不存在")
     return run_dir
 
@@ -54,7 +63,7 @@ async def truncate_history(session_id: str, request: Request):
     先 PATCH 该消息文本、再截断、再重发——三步全部服务端落盘，重开 会话
     时被历史回灌的不再是旧答案。409 保护运行中的回合。
     """
-    conflict = _history_write_conflict(session_id)
+    conflict = _history_write_conflict(session_id, cwd=_cwd_of(request))
     if conflict is not None:
         raise conflict
     try:
@@ -80,7 +89,7 @@ async def truncate_history(session_id: str, request: Request):
 @router.patch("/chat/sessions/{session_id}/messages/{index}")
 async def edit_user_message(session_id: str, index: int, request: Request):
     """就地改写一条 user 消息文本（编辑重发第一步）。assistant 条目不可改。"""
-    conflict = _history_write_conflict(session_id)
+    conflict = _history_write_conflict(session_id, cwd=_cwd_of(request))
     if conflict is not None:
         raise conflict
     try:

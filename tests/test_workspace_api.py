@@ -250,7 +250,7 @@ class TestFilePreviewDocx:
         client = _client(tmp_path, monkeypatch)
         data = client.get("/api/workspace/file", params={"path": "report.docx"}).json()
 
-        assert data["kind"] == "text"
+        assert data["kind"] == "markdown"
         assert data["truncated"] is False
         assert data["size"] == target.stat().st_size  # size 报源文件大小
         assert "P0" in data["content"]

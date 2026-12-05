@@ -335,7 +335,11 @@ async def run_registered_workflow(
             upstream = "\n\n".join(
                 f"[{parent}]\n{completed[parent]}" for parent in step.depends_on
             )
-            if not step.depends_on or step.id == "evidence":
+            if (
+                not step.depends_on
+                or step.id in ("evidence", "analysis_run")
+                or step.role == "data_analyst"
+            ):
                 upstream += retrieval_context + data_context
             role = registry.get_role(step.role)
             step_model = resolve_role_model(model, role.model_tier)

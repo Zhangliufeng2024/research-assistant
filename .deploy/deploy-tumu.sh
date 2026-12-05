@@ -37,7 +37,7 @@ echo "  OK: ${APP_NAME}:${APP_TAG} 已导入"
 # [user] 2. 准备工作区与配置
 echo ""
 echo "[2/5] 准备工作区 ${INSTALL_DIR}/ ..."
-mkdir -p "$INSTALL_DIR/workspace"
+mkdir -p "$INSTALL_DIR/workspace" "$INSTALL_DIR/config"
 
 if [ ! -f "$INSTALL_DIR/.env" ]; then
     cat > "$INSTALL_DIR/.env" << 'ENVEOF'
@@ -82,7 +82,8 @@ docker run -d \
     --restart unless-stopped \
     -p "${PORT}:8000" \
     -v "$INSTALL_DIR/workspace:/app/workspace" \
-    -v "$INSTALL_DIR/.env:/app/.env:ro" \
+    -v "$INSTALL_DIR/.env:/app/workspace/.env:ro" \
+    -v "$INSTALL_DIR/config:/home/appuser/.research-assistant" \
     -e RA_EXTRA_ORIGINS=10.88.112.46 \
     "${APP_NAME}:${APP_TAG}"
 
@@ -91,7 +92,7 @@ echo ""
 echo "[5/5] 等待启动并验证..."
 sleep 8
 for i in 1 2 3 4 5; do
-    if curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:${PORT}/api/status"; then
+    if curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:${PORT}/healthz"; then
         echo ""
         echo "=============================================="
         echo " 部署成功！"

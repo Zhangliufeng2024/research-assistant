@@ -10,11 +10,15 @@ R8 运行时切换（POST /workspace/root）只更新 app state，不改变进�
 避免并发请求、后台任务和第三方库的相对路径语义被全局切换污染。
 """
 
+import asyncio
+import logging
 import mimetypes
 import os
 import platform
+import re
 import subprocess
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -27,6 +31,8 @@ from ..config import load_project_env, resolve_model
 from ..core import ensure_output_folder, safe_resolve, setup_claude_skills
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+_SWITCH_LOCK = asyncio.Lock()
 
 #: W2 目录清单忽略项：版本库 / 字节码缓存 / 内部状态 / 前端依赖目录。
 _IGNORE_DIRS = frozenset({".git", "__pycache__", ".ra", "node_modules"})
@@ -190,13 +196,18 @@ _PROTECTED_PREFIXES = (
     "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
 )
 
+#: 预览/下载/打开端点禁止访问的私钥/证书扩展名（小写、含点）。
+_PROTECTED_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
+
 
 def _is_protected_target(target: Path, root: Path) -> bool:
-    """相对路径任一段命中敏感前缀即拒绝（围栏保证 target 在根内）。"""
+    """相对路径任一段命中敏感前缀或后缀命中敏感证书/私钥扩展名即拒绝。"""
     try:
         rel = target.relative_to(root)
     except ValueError:
         return True  # 围栏外的异常情况一律视为受保护
+    if target.suffix.lower() in _PROTECTED_SUFFIXES:
+        return True
     return any(part.lower().startswith(_PROTECTED_PREFIXES) for part in rel.parts)
 
 
@@ -220,29 +231,87 @@ def _read_text_head(path: Path, size: int) -> tuple[str, bool]:
     return chunk.decode("utf-8", errors="replace"), size > len(chunk)
 
 
-def _docx_preview(target: Path, size: int) -> dict | FileResponse:
-    """抽取 docx 前 DOCX_PARAGRAPH_LIMIT 个段落 + 表格单元格文本作为文本预览。
+_DOCX_HEADING_RE = re.compile(r"^(?:Heading|标题)\s*([1-6])$", re.IGNORECASE)
+
+
+def _docx_cell_text(cell: Any) -> str:
+    """Format a docx table cell as single-line GFM table content."""
+    raw = str(getattr(cell, "text", "") or "")
+    cleaned = raw.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
+    return cleaned.replace("|", "\\|")
+
+
+def _docx_table_to_markdown(table: Any) -> str:
+    """Render a python-docx Table as a GFM Markdown table, or empty string if empty."""
+    rows = [[_docx_cell_text(cell) for cell in row.cells] for row in table.rows]
+    col_count = max((len(row) for row in rows), default=0)
+    if col_count == 0:
+        return ""
+    padded = [row + [""] * (col_count - len(row)) for row in rows]
+    lines = [
+        "| " + " | ".join(padded[0]) + " |",
+        "| " + " | ".join(["---"] * col_count) + " |",
+    ]
+    for row in padded[1:]:
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def _docx_paragraph_to_markdown(para: Any) -> str:
+    """Render a python-docx Paragraph as a Markdown heading or plain paragraph."""
+    text = str(getattr(para, "text", "") or "").strip()
+    if not text:
+        return ""
+    style = getattr(para, "style", None)
+    style_name = str(getattr(style, "name", "") or "").strip()
+    match = _DOCX_HEADING_RE.match(style_name)
+    if match:
+        level = int(match.group(1))
+        single_line = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
+        return f"{'#' * level} {single_line}"
+    return text
+
+
+def _docx_preview(target: Path, size: int | None = None) -> dict | FileResponse:
+    """按文档原始顺序抽取 docx 前 DOCX_PARAGRAPH_LIMIT 个段落（含标题转 Markdown）与表格为 Markdown 预览。
 
     解析失败时降级为附件下载，避免单个损坏文档让预览端点报错。
     """
+    if size is None:
+        size = target.stat().st_size
     try:
         from docx import Document  # 延迟导入：python-docx 导入开销较大
+        from docx.oxml.ns import qn
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
 
         document = Document(str(target))
-        parts = [para.text for para in document.paragraphs[:DOCX_PARAGRAPH_LIMIT]]
-        for table in document.tables:
-            for row in table.rows:
-                parts.extend(cell.text for cell in row.cells)
+        blocks: list[str] = []
+        para_count = 0
+        p_tag = qn("w:p")
+        tbl_tag = qn("w:tbl")
+        for child in document.element.body:
+            if child.tag == p_tag:
+                if para_count >= DOCX_PARAGRAPH_LIMIT:
+                    continue
+                para_count += 1
+                block = _docx_paragraph_to_markdown(Paragraph(child, document))
+                if block:
+                    blocks.append(block)
+            elif child.tag == tbl_tag:
+                block = _docx_table_to_markdown(Table(child, document))
+                if block:
+                    blocks.append(block)
     except Exception:
         return FileResponse(
             path=str(target),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": _content_disposition("attachment", target.name)},
         )
-    data = "\n".join(parts).encode("utf-8")
+    data = "\n\n".join(blocks).encode("utf-8")
     truncated = len(data) > TEXT_PREVIEW_LIMIT
     content = data[:TEXT_PREVIEW_LIMIT].decode("utf-8", errors="replace")
-    return {"kind": "text", "content": content, "truncated": truncated, "size": size}
+    return {"kind": "markdown", "content": content, "truncated": truncated, "size": size}
 
 
 @router.get("/workspace")
@@ -286,86 +355,90 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
     if not target.is_dir():
         raise HTTPException(status_code=404, detail=f"目录不存在：{target}")
 
-    if _root_of(request) == target:
-        return {"ok": True, "root": str(target), "unchanged": True}
+    async with _SWITCH_LOCK:
+        if _root_of(request) == target:
+            return {"ok": True, "root": str(target), "unchanged": True}
 
-    tasks_reg = getattr(request.app.state, "active_tasks", None)
-    busy = [
-        tid
-        for tid, t in (tasks_reg or {}).items()
-        if not tid.startswith("chat:") and t.get("status") in ("running", "stopping")
-    ]
-    hub = getattr(request.app.state, "task_hub", None)
-    hub_busy = [
-        tid
-        for tid, h in (getattr(hub, "handles", None) or {}).items()
-        if getattr(h, "status", None) in ("queued", "running", "stopping")
-    ]
-    analysis_tasks = getattr(request.app.state, "analysis_tasks", None)
-    analysis_busy = [
-        t for t in (analysis_tasks or ())
-        if hasattr(t, "done") and not t.done()
-    ]
-    if busy or hub_busy or analysis_busy:
-        raise HTTPException(
-            status_code=409, detail="有生成任务正在运行，请等待完成（或先停止）再切换工作目录"
+        tasks_reg = getattr(request.app.state, "active_tasks", None)
+        busy = [
+            tid
+            for tid, t in (tasks_reg or {}).items()
+            if not tid.startswith("chat:") and t.get("status") in ("running", "stopping")
+        ]
+        hub = getattr(request.app.state, "task_hub", None)
+        hub_busy = [
+            tid
+            for tid, h in (getattr(hub, "handles", None) or {}).items()
+            if getattr(h, "status", None) in ("queued", "running", "stopping")
+        ]
+        analysis_tasks = getattr(request.app.state, "analysis_tasks", None)
+        analysis_busy = [
+            t for t in (analysis_tasks or ())
+            if hasattr(t, "done") and not t.done()
+        ]
+        if busy or hub_busy or analysis_busy:
+            raise HTTPException(
+                status_code=409, detail="有生成任务正在运行，请等待完成（或先停止）再切换工作目录"
+            )
+
+        # 技能随新根重同步：冻结包内 .claude 在 research_assistant/ 下，
+        # 开发态在仓库根——两级探测与 desktop.bundle_root 的取法互补。
+        package_dir = Path(__file__).parent.parent.absolute()
+        if not (package_dir / ".claude").exists():
+            package_dir = package_dir.parent
+        setup_claude_skills(package_dir, target)
+        output_folder = ensure_output_folder(target)  # writing_outputs 就绪
+        load_project_env(target)  # 全局 + 新工作区 .env
+        new_model = resolve_model(None)
+        # Switch the portable project catalog together with the filesystem root.
+        # Existing background tasks keep their captured absolute paths and hub;
+        # new work is registered in the newly selected project database.
+        # 先把新工作区的 store/hub/scheduler 全部初始化就绪，再停止旧 scheduler，
+        # 避免初始化中途抛错导致旧 scheduler 已被停掉而 app.state 仍停在旧根。
+        from ..context import SourceStore
+        from ..runtime import (
+            BackgroundTaskHub,
+            DurableScheduler,
+            PlatformStore,
+            build_scheduler_dispatcher,
         )
+        platform_store = PlatformStore(target / ".ra" / "platform.sqlite3")
+        platform_store.mark_orphaned_running_tasks()
+        project = platform_store.ensure_project(target)
+        task_hub = BackgroundTaskHub(platform_store)
+        source_store = SourceStore(target / ".ra" / "sources.sqlite3")
+        try:
+            ArtifactVersionStore(target).reconcile_snapshots()
+        except Exception as exc:  # noqa: BLE001 — 启动/切换路径绝不能因治理逻辑失败而中断
+            logger.warning("reconcile_snapshots 失败: %s", exc, exc_info=True)
+        new_scheduler = DurableScheduler(platform_store, janitor_cwd=target)
+        dispatchers, _dispatch = build_scheduler_dispatcher(
+            store=platform_store, hub=task_hub, cwd=target,
+            project=project, source_store=source_store,
+            default_model=new_model,
+        )
+        for workflow_id, dispatcher in dispatchers.items():
+            new_scheduler.register(workflow_id, dispatcher)
 
-    # 技能随新根重同步：冻结包内 .claude 在 research_assistant/ 下，
-    # 开发态在仓库根——两级探测与 desktop.bundle_root 的取法互补。
-    package_dir = Path(__file__).parent.parent.absolute()
-    if not (package_dir / ".claude").exists():
-        package_dir = package_dir.parent
-    setup_claude_skills(package_dir, target)
-    output_folder = ensure_output_folder(target)  # writing_outputs 就绪
-    load_project_env(target)  # 全局 + 新工作区 .env
-    new_model = resolve_model(None)
-    # Switch the portable project catalog together with the filesystem root.
-    # Existing background tasks keep their captured absolute paths and hub;
-    # new work is registered in the newly selected project database.
-    old_scheduler = getattr(request.app.state, "scheduler", None)
-    if old_scheduler is not None:
-        # 切换不再等待旧工作区流水线排空（stop 默认 drain=True 会 gather 全部
-        # 活跃任务，可能把本 HTTP 请求挂起数小时）。drain=False 只让轮询退出，
-        # 活跃任务持有旧 store/hub 的绝对路径引用自然跑完并照常落库。
-        await old_scheduler.stop(drain=False)
-    from ..context import SourceStore
-    from ..runtime import (
-        BackgroundTaskHub,
-        DurableScheduler,
-        PlatformStore,
-        build_scheduler_dispatcher,
-    )
-    platform_store = PlatformStore(target / ".ra" / "platform.sqlite3")
-    platform_store.mark_orphaned_running_tasks()
-    project = platform_store.ensure_project(target)
-    task_hub = BackgroundTaskHub(platform_store)
-    source_store = SourceStore(target / ".ra" / "sources.sqlite3")
-    try:
-        ArtifactVersionStore(target).reconcile_snapshots()
-    except Exception:  # noqa: BLE001 — 启动/切换路径绝不能因治理逻辑失败而中断
-        pass
-    new_scheduler = DurableScheduler(platform_store, janitor_cwd=target)
-    dispatchers, _dispatch = build_scheduler_dispatcher(
-        store=platform_store, hub=task_hub, cwd=target,
-        project=project, source_store=source_store,
-        default_model=new_model,
-    )
-    for workflow_id, dispatcher in dispatchers.items():
-        new_scheduler.register(workflow_id, dispatcher)
+        old_scheduler = getattr(request.app.state, "scheduler", None)
+        if old_scheduler is not None:
+            # 切换不再等待旧工作区流水线排空（stop 默认 drain=True 会 gather 全部
+            # 活跃任务，可能把本 HTTP 请求挂起数小时）。drain=False 只让轮询退出，
+            # 活跃任务持有旧 store/hub 的绝对路径引用自然跑完并照常落库。
+            await old_scheduler.stop(drain=False)
 
-    # 集中同步替换 app.state 关键字段，避免 await 期间出现新旧工作区状态撕裂
-    request.app.state.cwd = target
-    request.app.state.output_folder = output_folder
-    request.app.state.model = new_model
-    request.app.state.platform_store = platform_store
-    request.app.state.project = project
-    request.app.state.task_hub = task_hub
-    request.app.state.source_store = source_store
-    request.app.state.scheduler = new_scheduler
-    request.app.state.scheduler_dispatch = _dispatch
-    new_scheduler.start()
-    return {"ok": True, "root": str(target), "output_folder": str(output_folder)}
+        # 集中同步替换 app.state 关键字段，避免 await 期间出现新旧工作区状态撕裂
+        request.app.state.cwd = target
+        request.app.state.output_folder = output_folder
+        request.app.state.model = new_model
+        request.app.state.platform_store = platform_store
+        request.app.state.project = project
+        request.app.state.task_hub = task_hub
+        request.app.state.source_store = source_store
+        request.app.state.scheduler = new_scheduler
+        request.app.state.scheduler_dispatch = _dispatch
+        new_scheduler.start()
+        return {"ok": True, "root": str(target), "output_folder": str(output_folder)}
 
 
 @router.get("/workspace/tree")
@@ -422,7 +495,7 @@ async def get_workspace_file(request: Request, path: str, download: bool = False
       存在性判断 —— 不能借 404/200 探测密钥文件是否存在；
     - ``download=True`` 时跳过文本/docx JSON 预览，直接返回原始文件下载；
     - 文本类扩展名 / 无扩展名小文件 → 头部 ≤256KB UTF-8 文本 JSON；
-    - ``.docx`` → python-docx 抽段落与表格文本，仍为 text kind；
+    - ``.docx`` → python-docx 按文档顺序抽段落与表格，输出 Markdown 预览（markdown kind）；
     - 图片 / PDF → FileResponse inline（浏览器内嵌预览）；SVG 除外：
       可携带脚本，强制 attachment 下载；
     - 其余二进制 → FileResponse attachment 下载。

@@ -6,7 +6,6 @@ R7 起默认打包为**无黑框桌面应用**（--noconsole，单窗口 pywebvi
 Usage:
     python build.py                    # 无控制台桌面版（发布用）
     python build.py --debug-console    # 保留控制台的调试版
-    python build.py --restricted       # trial-branded entry (no expiry gate)
 
 打包前置检查（任一失败即中止）：
     1. 四处版本号一致：pyproject.toml / __init__.py / installer.iss / package.json
@@ -256,7 +255,7 @@ HIDDEN_IMPORTS = [
     "research_assistant.web.prompt",
     "research_assistant.api", "research_assistant.agent", "research_assistant.cli",
     "research_assistant.config", "research_assistant.core", "research_assistant.constants",
-    "research_assistant.models", "research_assistant.docgen", "research_assistant.orchestrator",
+    "research_assistant.models", "research_assistant.docgen",
     "research_assistant.retry", "research_assistant.display", "research_assistant.steer",
     "research_assistant.utils",
     "research_assistant.runtime", "research_assistant.runtime.platform_store",
@@ -271,7 +270,7 @@ HIDDEN_IMPORTS = [
     "research_assistant.tools", "research_assistant.tools.registry",
     "research_assistant.tools.file_ops", "research_assistant.tools.bash",
     "research_assistant.tools.python_exec", "research_assistant.tools.browser_automation",
-    "research_assistant.launcher", "research_assistant.launcher_desktop",
+    "research_assistant.launcher_desktop",
     "research_assistant.desktop",
     # pywebview 桌面壳：Windows 后端与 .NET 桥均为运行期动态导入，必须显式声明
     "webview", "webview.platforms.winforms", "webview.platforms.edgechromium",
@@ -281,37 +280,33 @@ HIDDEN_IMPORTS = [
 
 # R8 反馈 #4（cowork 交付物）：numpy/pandas/matplotlib/PIL 不再排除——
 # 冻结版 run_python 走进程内执行器（tools/frozen_exec.py），会话里能真正
-# 画图与跑数据分析。代价是体积增加约 60-90MB（压缩后）。scipy/cv2/深度
+# 画图与跑数据分析。代价是体积增加约 60-90MB（压缩后）。cv2/深度
 # 学习框架仍然排除（体积失控且研究助手场景极少用到）。
 HIDDEN_IMPORTS += ["numpy", "pandas", "matplotlib", "PIL"]
 
 # R13 打包瘦身：
+# - scipy 已保留（不再排除），供打包版统计检验与科学数据分析使用；
 # - llvmlite/numba/shap 在全代码库零真实 import（此前的 grep 命中均为
 #   "shape" 单词误匹配），是 PyInstaller 依赖分析误卷入的死重（约 ~102MB）；
 # - pymupdf/fitz 仅 .claude 技能脚本（pdf_to_images.py）可选使用，缺库时
 #   自带降级分支；核心 PDF 文本处理走 pypdf。打包版不含 pymupdf，需要
 #   PDF→图片转换时在开发环境安装，或使用 pyproject 的 [pdf-images] extra。
 EXCLUDES = [
-    "scipy", "cv2",
+    "cv2",
     "torch", "tensorflow", "pytest", "IPython", "notebook", "jupyter",
     "llvmlite", "numba", "shap",
     "pymupdf", "fitz",
 ]
 
 
-def build(restricted: bool = False, debug_console: bool = False):
+def build(debug_console: bool = False):
     check_version_consistency()
     check_env_safety()
 
-    if restricted:
-        app_name = "ResearchAssistant_Trial"
-        entry = PACKAGE / "launcher_restricted.py"
-        print("Building RESTRICTED version (trial-branded entry, expiry gate removed)...\n")
-    else:
-        app_name = "ResearchAssistant"
-        # R7：桌面化入口——单窗口、无黑框、不跳浏览器（D10-D12）
-        entry = PACKAGE / "launcher_desktop.py"
-        print(f"Building UNRESTRICTED version ({'console' if debug_console else 'noconsole'})...\n")
+    app_name = "ResearchAssistant"
+    # R7：桌面化入口——单窗口、无黑框、不跳浏览器（D10-D12）
+    entry = PACKAGE / "launcher_desktop.py"
+    print(f"Building desktop version ({'console' if debug_console else 'noconsole'})...\n")
 
     temp_dirs: list[Path] = []
     datas = _get_datas(cleanup_dirs=temp_dirs)
@@ -359,7 +354,7 @@ def build(restricted: bool = False, debug_console: bool = False):
     exe_path = DIST / app_name / f"{app_name}.exe"
     if exe_path.exists():
         print(f"\n{'='*60}")
-        print(f"Build SUCCESS! ({'RESTRICTED' if restricted else 'UNRESTRICTED'})")
+        print("Build SUCCESS!")
         print(f"  Output: {exe_path}")
         print(f"  Size:   {exe_path.stat().st_size / 1024 / 1024:.1f} MB")
         print(f"{'='*60}")
@@ -385,6 +380,5 @@ def _check_for_leaked_keys(dist_dir: Path) -> list[tuple[Path, str]]:
 
 
 if __name__ == "__main__":
-    restricted = "--restricted" in sys.argv
     debug_console = "--debug-console" in sys.argv
-    build(restricted=restricted, debug_console=debug_console)
+    build(debug_console=debug_console)

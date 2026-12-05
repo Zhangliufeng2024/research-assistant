@@ -8,6 +8,7 @@ import type {
   ActivityEntry,
   ActivityKind,
   ApprovalInfo,
+  BudgetSnapshot,
   PaperDetail,
   PipelineStageKey,
   RunEventRecord,
@@ -42,6 +43,7 @@ const PROGRESS_IDX: Record<string, number> = {
   writing: 3,
   assemble: 3,
   gates: 4,
+  revision: 5,
   compilation: 6,
   finalize: 6,
 };
@@ -60,6 +62,7 @@ export function emptyTask(): TaskState {
     activity: [],
     budget: null,
     approval: null,
+    approvals: [],
     result: null,
     error: null,
     lastStage: "",
@@ -98,10 +101,35 @@ function completeTimeline(tl: TimelineStatus[]): TimelineStatus[] {
   return tl.map(() => "done");
 }
 
-/** 由消息文本推断更细的阶段（质量门/修订轮）；只前进不回退。 */
-function refineIdx(current: number, message: string): number {
-  if (/质量门|gates/i.test(message)) return Math.max(current, 4);
-  if (/修订|revision/i.test(message)) return Math.max(current, 5);
+/** 由结构化 stage/step_id 或中文阶段关键词推断更细的阶段（质量门/修订轮）；只前进不回退。
+ * 不再对任意英文消息做 /gates/i 或 /revision/i 匹配，防止论文标题（如 "quantum gates"）误锁定时间轴。 */
+function refineIdx(
+  current: number,
+  message: string,
+  stage?: string,
+  stepId?: string,
+): number {
+  const st = (stage || "").toLowerCase();
+  const sid = (stepId || "").toLowerCase();
+  if (
+    st === "revision" ||
+    sid === "revision" ||
+    sid.startsWith("revision_") ||
+    sid.startsWith("stage_revision")
+  ) {
+    return Math.max(current, 5);
+  }
+  if (
+    st === "gates" ||
+    sid === "gates" ||
+    sid === "review" ||
+    sid.startsWith("gate_") ||
+    sid.startsWith("stage_review")
+  ) {
+    return Math.max(current, 4);
+  }
+  if (/修订/.test(message)) return Math.max(current, 5);
+  if (/质量门/.test(message)) return Math.max(current, 4);
   return current;
 }
 
@@ -132,7 +160,7 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       } else {
         t.phase = "running";
       }
-      t.taskId = msg.task_id || t.taskId;
+      t.taskId = (typeof msg.task_id === "string" && msg.task_id) || t.taskId;
       t.startedAt = t.startedAt || Date.now();
       return t;
     }
@@ -141,23 +169,24 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       const t = clone(prev);
       // 未收到 connected 的 progress（如重放/异常路径）也应推进状态
       if (t.phase === "idle") t.phase = "running";
-      if (msg.stage === "cancelled") {
+      const stage = typeof msg.stage === "string" ? msg.stage : "";
+      const message = typeof msg.message === "string" ? msg.message : "";
+      if (stage === "cancelled") {
         t.phase = "cancelled";
         t.finishedAt = Date.now();
-        t.activity = addActivity(t, "warn", msg.message || "任务已停止");
+        t.activity = addActivity(t, "warn", message || "任务已停止");
         return t;
       }
-      const stage: string = msg.stage || "";
       const stageChanged = !!stage && stage !== t.lastStage;
       t.lastStage = stage || t.lastStage;
 
-      if (msg.message) {
-        const kind: ActivityKind = /失败|错误|error/i.test(msg.message)
+      if (message) {
+        const kind: ActivityKind = /失败|错误|error/i.test(message)
           ? "err"
-          : /完成|成功|通过|✓/i.test(msg.message)
+          : /完成|成功|通过|✓/i.test(message)
             ? "ok"
             : "log";
-        t.activity = addActivity(t, kind, msg.message);
+        t.activity = addActivity(t, kind, message);
       }
 
       if (stage === "complete") {
@@ -165,9 +194,14 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
         return t;
       }
 
+      const details =
+        msg.details && typeof msg.details === "object"
+          ? (msg.details as Record<string, unknown>)
+          : undefined;
+      const stepId = typeof details?.step_id === "string" ? details.step_id : "";
       let idx = PROGRESS_IDX[stage];
-      if (idx === undefined) idx = msg.message ? refineIdx(-1, msg.message) : -1;
-      else if (msg.message) idx = refineIdx(idx, msg.message);
+      if (idx === undefined) idx = refineIdx(-1, message, stage, stepId);
+      else idx = refineIdx(idx, message, stage, stepId);
       if (idx >= 0 && t.phase === "running") {
         // 只前进：修订(5)之后回到 compilation(6) 正常；但不要从 6 退回 3
         const cur = t.timeline.lastIndexOf("active");
@@ -183,46 +217,58 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
     }
 
     case "text": {
-      if (!msg.content || !msg.content.trim()) return prev;
+      const content = typeof msg.content === "string" ? msg.content : "";
+      if (!content.trim()) return prev;
       const t = clone(prev);
-      t.activity = addActivity(t, "text", "模型输出", msg.content);
+      t.activity = addActivity(t, "text", "模型输出", content);
       return t;
     }
 
     case "workflow_event": {
-      const ev = msg.event;
-      if (!ev || typeof ev !== "object") return prev;
+      const rawEv = msg.event;
+      if (!rawEv || typeof rawEv !== "object") return prev;
+      const ev = rawEv as Record<string, unknown>;
       const t = clone(prev);
-      t.dynamicWorkflow = reduceDynamicWorkflow(t.dynamicWorkflow, ev);
+      t.dynamicWorkflow = reduceDynamicWorkflow(t.dynamicWorkflow, ev as ServerFrame);
       if (ev.type === "phase" && typeof ev.phase === "string" && ev.phase) {
         const statusLabel = ev.status === "done" ? "完成阶段" : ev.status === "failed" ? "阶段失败" : "进入阶段";
         t.activity = addActivity(t, ev.status === "failed" ? "err" : "info", `${statusLabel}：${ev.phase}`);
       } else if (ev.type === "agent_status" && ev.status === "failed") {
-        t.activity = addActivity(t, "err", `子 Agent ${ev.agent_id || ""} 失败：${ev.error || ""}`);
+        const aid = typeof ev.agent_id === "string" ? ev.agent_id : "";
+        const err = typeof ev.error === "string" ? ev.error : "";
+        t.activity = addActivity(t, "err", `子 Agent ${aid} 失败：${err}`);
       }
       return t;
     }
 
     case "usage":
-      if (!msg.budget) return prev;
+      if (!msg.budget || typeof msg.budget !== "object") return prev;
       {
         const t = clone(prev);
-        t.budget = msg.budget;
+        t.budget = msg.budget as BudgetSnapshot;
         return t;
       }
 
     case "approval_request": {
+      if (typeof msg.id !== "string" || !msg.id) return prev;
       const t = clone(prev);
-      const approval: ApprovalInfo = {
+      const tool = typeof msg.tool === "string" ? msg.tool : "";
+      const entry: ApprovalInfo = {
         id: msg.id,
-        tool: msg.tool || "",
-        summary: msg.summary || "",
-        agentId: msg.agent_id || "",
-        role: msg.role || "",
+        tool,
+        summary: typeof msg.summary === "string" ? msg.summary : "",
+        agentId: typeof msg.agent_id === "string" ? msg.agent_id : "",
+        role: typeof msg.role === "string" ? msg.role : "",
         deadline: Date.now() + APPROVAL_TIMEOUT_S * 1000,
       };
-      t.approval = approval;
-      t.activity = addActivity(t, "warn", `待审批：${msg.tool || "工具调用"}`);
+      const base = prev.approvals ?? (prev.approval ? [prev.approval] : []);
+      const idx = base.findIndex((a) => a.id === entry.id);
+      const queue = idx >= 0
+        ? base.map((a, i) => (i === idx ? entry : a))
+        : [...base, entry];
+      t.approvals = queue;
+      t.approval = queue[0] ?? null;
+      t.activity = addActivity(t, "warn", `待审批：${tool || "工具调用"}`);
       return t;
     }
 
@@ -236,34 +282,50 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       const t = clone(prev);
       t.finishedAt = Date.now();
       t.result = msg;
-      if (msg.status === "failed") {
+      const status = typeof msg.status === "string" ? msg.status : "";
+      if (status === "failed") {
         t.phase = "failed";
+        const errs = Array.isArray(msg.errors)
+          ? msg.errors.filter((e): e is string => typeof e === "string")
+          : [];
         const errText =
-          (msg.errors || []).join("\n") ||
+          errs.join("\n") ||
           (typeof msg.error === "string" ? msg.error : "") ||
           "文档生成失败";
         t.error = errText;
         t.activity = addActivity(t, "err", errText);
+      } else if (status === "cancelled" || status === "interrupted") {
+        t.phase = "cancelled";
+        const errText =
+          (typeof msg.error === "string" && msg.error) ||
+          (status === "interrupted" ? "任务进程中断" : "任务已取消");
+        t.activity = addActivity(t, "warn", errText);
       } else {
         t.phase = "done";
         t.timeline = completeTimeline(t.timeline);
-        t.activity = addActivity(
-          t,
-          "ok",
-          `生成完成：${(msg.metadata || {}).title || msg.paper_name || ""}`,
-        );
+        const meta =
+          msg.metadata && typeof msg.metadata === "object"
+            ? (msg.metadata as Record<string, unknown>)
+            : {};
+        const title =
+          (typeof meta.title === "string" && meta.title) ||
+          (typeof msg.paper_name === "string" ? msg.paper_name : "");
+        t.activity = addActivity(t, "ok", `生成完成：${title}`);
       }
       t.approval = null;
+      t.approvals = [];
       return t;
     }
 
     case "error": {
       const t = clone(prev);
-      const errText = msg.message || "未知错误";
+      const errText =
+        typeof msg.message === "string" && msg.message ? msg.message : "未知错误";
       t.phase = "error";
       t.error = errText;
       t.finishedAt = Date.now();
       t.approval = null;
+      t.approvals = [];
       t.activity = addActivity(t, "err", errText);
       return t;
     }
@@ -541,7 +603,10 @@ export function derivePipelineStages(input: DeriveStagesInput): StageNodeInfo[] 
     if (liveTask?.phase === "cancelled" && tlSt === "running") {
       return "cancelled";
     }
-    // 实时 running / done 优先；若仅从历史 runStages 已知 skipped/failed/partial 则保留
+    // 实时 running 优先；若仅从历史 runStages 已知 skipped/failed/partial，不被 liveTask.timeline 的 done 覆盖
+    if (tlSt === "done" && (rs === "skipped" || rs === "failed" || rs === "partial")) {
+      return rs;
+    }
     if (tlSt !== "pending") return tlSt;
     return rs;
   };

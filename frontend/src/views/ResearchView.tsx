@@ -5,6 +5,7 @@ import {
   createResearchEvidence,
   linkEvidenceToClaim,
   updateResearchClaim,
+  type ResearchEvidence,
 } from "@/lib/api";
 import { toast } from "@/stores/toastStore";
 
@@ -33,6 +34,7 @@ export function ResearchView() {
   const [items, setItems] = useState<Item[]>([]);
   const [claims, setClaims] = useState<Claim[]>([]);
   const [decisions, setDecisions] = useState<Decision[]>([]);
+  const [evidenceList, setEvidenceList] = useState<ResearchEvidence[]>([]);
   const [matrix, setMatrix] = useState<Matrix | null>(null);
   const [tab, setTab] = useState<"overview" | "matrix">("overview");
   const [title, setTitle] = useState("");
@@ -53,14 +55,20 @@ export function ResearchView() {
   const [editingText, setEditingText] = useState("");
 
   const refresh = useCallback(async () => {
-    const [o, i, c, d, m] = await Promise.all([
+    const [o, i, c, d, m, ev] = await Promise.all([
       api.get<Overview>("/api/research/overview"),
       api.get<Item[]>("/api/research/items"),
       api.get<Claim[]>("/api/research/claims"),
       api.get<Decision[]>("/api/research/decisions"),
       api.get<Matrix>("/api/research/evidence-matrix"),
+      api.get<ResearchEvidence[]>("/api/research/evidence"),
     ]);
-    setOverview(o); setItems(i); setClaims(c); setDecisions(d); setMatrix(m);
+    setOverview(o);
+    setItems(i);
+    setClaims(c);
+    setDecisions(d);
+    setMatrix(m);
+    setEvidenceList(Array.isArray(ev) ? ev : []);
   }, []);
 
   useEffect(() => {
@@ -181,14 +189,35 @@ export function ResearchView() {
     }
   }
 
-  /** 关联下拉选项：优先未关联证据；无未关联证据时回退到该行已关联证据。 */
-  const unlinkedOptions: EvidenceOption[] = (matrix?.unlinked_evidence ?? []).map(item => ({
-    id: item.id,
-    label: evidenceLabel(item),
-  }));
+  /** 关联下拉选项：汇总全项目证据（含已关联到其他主张的证据）并兼容 matrix.unlinked_evidence 与当前行已关联证据。 */
+  const allEvidenceOptions: EvidenceOption[] = (() => {
+    const seen = new Set<string>();
+    const opts: EvidenceOption[] = [];
+    for (const item of evidenceList) {
+      if (!item?.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      opts.push({ id: item.id, label: evidenceLabel(item) });
+    }
+    for (const item of matrix?.unlinked_evidence ?? []) {
+      if (!item?.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      opts.push({ id: item.id, label: evidenceLabel(item) });
+    }
+    return opts;
+  })();
   const optionsForRow = (cells: MatrixRowCell[]): EvidenceOption[] => {
-    if (unlinkedOptions.length) return unlinkedOptions;
-    return cells.map(cell => ({ id: cell.evidence_id, label: evidenceLabel(cell.evidence) }));
+    const seen = new Set<string>();
+    const opts: EvidenceOption[] = [];
+    for (const opt of allEvidenceOptions) {
+      seen.add(opt.id);
+      opts.push(opt);
+    }
+    for (const cell of cells) {
+      if (!cell.evidence_id || seen.has(cell.evidence_id)) continue;
+      seen.add(cell.evidence_id);
+      opts.push({ id: cell.evidence_id, label: evidenceLabel(cell.evidence) });
+    }
+    return opts;
   };
 
   return <div className="mx-auto max-w-6xl p-6">

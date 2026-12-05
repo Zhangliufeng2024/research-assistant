@@ -84,8 +84,17 @@ def _validate_url(url: str) -> str:
 
 
 _MAX_DOWNLOAD_REDIRECTS = 5
+_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _SAFE_INLINE_SCHEMES = frozenset({"about", "data", "blob"})
+
+
+def _sanitize_download_name(raw_name: str | None) -> str:
+    """Strip directory traversal and reject empty/dot download filenames."""
+    name = Path(str(raw_name or "").replace("\\", "/")).name
+    if not name or name in {".", ".."}:
+        return "download.bin"
+    return name
 
 
 def _is_safe_navigation_url(url: str) -> bool:
@@ -143,6 +152,8 @@ class BrowserAutomation:
     async def _ensure_page(self) -> Any:
         if self._page is not None and not self._page.is_closed():
             return self._page
+        if self._page is not None and self._page.is_closed():
+            await self.close()
         try:
             from playwright.async_api import async_playwright
         except ImportError as exc:
@@ -222,21 +233,37 @@ class BrowserAutomation:
                 await page.screenshot(path=str(shot_path), full_page=True)
                 return f"截图已保存：{shot_path}"
             elif action == "download":
+                max_mb = _MAX_DOWNLOAD_BYTES // (1024 * 1024)
                 if url:
                     target_url, response = await self._validated_download_get(url, timeout_ms)
                     if not response.ok:
                         raise RuntimeError(f"下载失败：HTTP {response.status}")
-                    name = Path(urlparse(target_url).path).name or "download.bin"
+                    headers = getattr(response, "headers", None) or {}
+                    content_length = headers.get("content-length") or headers.get("Content-Length")
+                    if content_length is not None:
+                        try:
+                            if int(content_length) > _MAX_DOWNLOAD_BYTES:
+                                raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                        except ValueError:
+                            pass
+                    body = await response.body()
+                    if len(body) > _MAX_DOWNLOAD_BYTES:
+                        raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                    name = _sanitize_download_name(Path(urlparse(target_url).path).name)
                     dl_path = self._output_path(path, f"browser/downloads/{name}")
-                    dl_path.write_bytes(await response.body())
+                    dl_path.write_bytes(body)
                 else:
                     if not selector:
                         raise ValueError("download 需要 url 或触发下载的 selector")
                     async with page.expect_download() as pending:
                         await page.locator(selector).first.click()
                     download = await pending.value
-                    dl_path = self._output_path(path, f"browser/downloads/{download.suggested_filename}")
+                    safe_name = _sanitize_download_name(getattr(download, "suggested_filename", None))
+                    dl_path = self._output_path(path, f"browser/downloads/{safe_name}")
                     await download.save_as(str(dl_path))
+                    if dl_path.exists() and dl_path.stat().st_size > _MAX_DOWNLOAD_BYTES:
+                        dl_path.unlink(missing_ok=True)
+                        raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
                 return f"文件已下载：{dl_path}"
             elif action == "extract":
                 locator = page.locator(selector).first if selector else page.locator("body")

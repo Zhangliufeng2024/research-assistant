@@ -30,6 +30,7 @@ True isolation is a separate concern (see docs/plans §8 deferred items).
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
 from collections.abc import Iterator
@@ -125,7 +126,7 @@ _KNOWN_NON_EXEC_TOOLS = frozenset({
     "save_memory", "recall_memory", "forget_memory",
     "record_research_claim", "record_research_evidence",
     "record_research_item", "record_research_decision",
-    "list_research_ledger",
+    "list_research_ledger", "search_project_sources",
 })
 
 #: 直接携带可执行载荷的内建工具 → 取对应的参数键。
@@ -143,8 +144,75 @@ _RM_SYSTEM_ROOTS = (
 )
 #: 按 shell 命令分隔符切段：只在同一段内判定 rm 的参数集合。
 _SHELL_SEGMENT_RE = re.compile(r"&&|\|\||[;|\n]")
-#: 段首（可带 sudo）的 rm 命令词。
-_RM_HEAD_RE = re.compile(r"^\s*(?:sudo\s+)?rm\b", re.IGNORECASE)
+#: 环境变量前缀赋值（如 ``FOO=bar rm -rf /``）。
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+#: ``sudo`` 中需要紧跟一个参数值的选项。
+_SUDO_VALUE_OPTS = frozenset({
+    "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U",
+    "--user", "--group", "--close-from", "--chdir", "--host",
+    "--prompt", "--role", "--type", "--command-timeout", "--other-user",
+})
+#: ``env`` 中需要紧跟一个参数值的选项。
+_ENV_VALUE_OPTS = frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"})
+
+
+def _strip_rm_wrappers(tokens: list[str]) -> list[str]:
+    """剥掉命令段首部的 sudo / env / command / nohup / VAR=val 包装。"""
+    while tokens:
+        head = tokens[0]
+        lower = head.lower()
+        if _ENV_ASSIGN_RE.match(head):
+            tokens.pop(0)
+            continue
+        if lower == "nohup":
+            tokens.pop(0)
+            continue
+        if lower == "command":
+            tokens.pop(0)
+            while tokens and tokens[0] in ("-p", "--"):
+                tok = tokens.pop(0)
+                if tok == "--":
+                    break
+            continue
+        if lower == "env":
+            tokens.pop(0)
+            while tokens:
+                opt = tokens[0]
+                if opt == "--":
+                    tokens.pop(0)
+                    break
+                if opt in _ENV_VALUE_OPTS:
+                    tokens.pop(0)
+                    if tokens:
+                        tokens.pop(0)
+                    continue
+                if opt.startswith("-") and len(opt) > 1:
+                    tokens.pop(0)
+                    continue
+                if _ENV_ASSIGN_RE.match(opt):
+                    tokens.pop(0)
+                    continue
+                break
+            continue
+        if lower == "sudo":
+            tokens.pop(0)
+            while tokens:
+                opt = tokens[0]
+                if opt == "--":
+                    tokens.pop(0)
+                    break
+                if opt in _SUDO_VALUE_OPTS:
+                    tokens.pop(0)
+                    if tokens:
+                        tokens.pop(0)
+                    continue
+                if opt.startswith("-") and len(opt) > 1:
+                    tokens.pop(0)
+                    continue
+                break
+            continue
+        break
+    return tokens
 
 
 def _is_dangerous_rm_target(target: str) -> bool:
@@ -153,13 +221,15 @@ def _is_dangerous_rm_target(target: str) -> bool:
     if not t:
         return False
     lowered = t.lower()
-    if lowered in ("/", "/*", "~", "~/*", "$home", "${home}"):
+    if lowered in ("/", "/*", "~", "~/", "~/*", "$home", "${home}"):
         return True
-    if lowered.startswith("$home") or lowered.startswith("${home}"):
+    if lowered.startswith("~/") or lowered.startswith("$home") or lowered.startswith("${home}"):
         return True
     if not t.startswith("/"):
         return False
     t = t.rstrip("/*") or "/"
+    # Collapse leading multiple slashes so posixpath.normpath('//etc') -> '/etc'.
+    t = posixpath.normpath(re.sub(r"^/+", "/", t))
     if t == "/":
         return True
     for root in _RM_SYSTEM_ROOTS:
@@ -179,35 +249,50 @@ def _dangerous_rm(text: str) -> bool:
     （``-f/--force``），且目标落在破坏面内，即视为危险。
     """
     for segment in _SHELL_SEGMENT_RE.split(text):
-        if not _RM_HEAD_RE.search(segment):
+        if "rm" not in segment.lower():
             continue
+        s = segment.strip()
+        while True:
+            if s.startswith("$(") and s.endswith(")"):
+                s = s[2:-1].strip()
+            elif s.startswith("(") and s.endswith(")"):
+                s = s[1:-1].strip()
+            elif s.startswith("$("):
+                s = s[2:].strip()
+            elif s.startswith("("):
+                s = s[1:].strip()
+            else:
+                break
         try:
-            tokens = shlex.split(segment, posix=True)
+            tokens = shlex.split(s, posix=True)
         except ValueError:
-            tokens = segment.split()
-        while tokens and tokens[0].lower() == "sudo":
-            tokens.pop(0)
-        if not tokens or tokens[0].lower() != "rm":
+            tokens = s.split()
+        tokens = _strip_rm_wrappers(tokens)
+        if not tokens or os.path.basename(tokens[0]).lower() != "rm":
             continue
         recursive = force = False
+        end_of_opts = False
         targets: list[str] = []
         for tok in tokens[1:]:
-            if tok == "--":
-                continue
-            if tok.startswith("--"):
-                name = tok[2:].split("=", 1)[0].lower()
-                if name in ("recursive", "dir"):
-                    recursive = True
-                elif name == "force":
-                    force = True
-            elif tok.startswith("-") and len(tok) > 1:
-                flags = tok[1:]
-                if "r" in flags or "R" in flags:
-                    recursive = True
-                if "f" in flags:
-                    force = True
-            else:
-                targets.append(tok)
+            if not end_of_opts:
+                if tok == "--":
+                    end_of_opts = True
+                    continue
+                if tok.startswith("--"):
+                    name = tok[2:].split("=", 1)[0].lower()
+                    if name in ("recursive", "dir"):
+                        recursive = True
+                    elif name == "force":
+                        force = True
+                    continue
+                if tok.startswith("-") and len(tok) > 1:
+                    flags = tok[1:]
+                    if "r" in flags or "R" in flags:
+                        recursive = True
+                    if "f" in flags:
+                        force = True
+                    continue
+            targets.append(tok)
         if recursive and force and any(_is_dangerous_rm_target(t) for t in targets):
             return True
     return False

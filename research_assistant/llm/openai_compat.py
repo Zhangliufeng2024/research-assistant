@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from ..constants import DEFAULT_OPENAI_MODEL, HTTP_CONNECT_TIMEOUT_SECONDS, HTTP_TIMEOUT_SECONDS
+from ..kernel.model_registry import normalize_model_name
 from ..models import TokenUsage
 from .base import LLMClient, LLMResponse, OnChunkCallback, ToolCall
 from .errors import (
@@ -49,7 +50,7 @@ _REASONING_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5", "chatgpt-4o")
 
 def uses_completion_tokens(model: str) -> bool:
     """推理系模型（o1/o3/o4/gpt-5 等）需用 max_completion_tokens 且不接受自定义温度。"""
-    low = (model or "").lower()
+    low = normalize_model_name(model)
     return any(low.startswith(p) for p in _REASONING_MODEL_PREFIXES)
 
 
@@ -379,12 +380,12 @@ class OpenAICompatClient(LLMClient):
                 if chunk.get("usage"):
                     usage = _parse_openai_usage(chunk["usage"])
 
-                choices = chunk.get("choices", [])
+                choices = chunk.get("choices") or []
                 if not choices:
                     continue
 
-                choice = choices[0]
-                delta = choice.get("delta", {})
+                choice = choices[0] or {}
+                delta = choice.get("delta") or {}
 
                 text = delta.get("content")
                 if text:
@@ -404,26 +405,28 @@ class OpenAICompatClient(LLMClient):
                         if asyncio.iscoroutine(result):
                             await result
 
-                for tc_delta in delta.get("tool_calls", []):
+                for tc_delta in (delta.get("tool_calls") or []):
+                    if not isinstance(tc_delta, dict):
+                        continue
                     # P1-14：部分兼容端点会显式下发 "index": null，此时
                     # get("index", 0) 仍返回 None，后续 sorted() 混合 None/int
                     # 直接 TypeError。None（或任何非 int）按第 0 个调用归并。
                     idx = tc_delta.get("index")
                     if not isinstance(idx, int):
                         idx = 0
+                    fn = tc_delta.get("function") or {}
                     if idx not in tool_calls_by_index:
                         tool_calls_by_index[idx] = {
-                            "id": tc_delta.get("id", str(uuid.uuid4())),
-                            "name": tc_delta.get("function", {}).get("name", ""),
+                            "id": tc_delta.get("id") or str(uuid.uuid4()),
+                            "name": fn.get("name") or "",
                             "arguments": "",
                         }
                     else:
-                        fn = tc_delta.get("function", {})
                         if fn.get("name"):
                             tool_calls_by_index[idx]["name"] = fn["name"]
                         if tc_delta.get("id"):
                             tool_calls_by_index[idx]["id"] = tc_delta["id"]
-                    arg_chunk = tc_delta.get("function", {}).get("arguments", "")
+                    arg_chunk = fn.get("arguments") or ""
                     if arg_chunk:
                         tool_calls_by_index[idx]["arguments"] += arg_chunk
 
@@ -468,7 +471,7 @@ class OpenAICompatClient(LLMClient):
         )
 
     def _parse_response(self, data: dict) -> LLMResponse:
-        choices = data.get("choices", [])
+        choices = data.get("choices") or []
         if not choices:
             # 空 choices 不是合法成功响应：上游代理/兼容端点偶发返回
             # ``{"choices": []}``，若当作 end_turn 成功会把空回复固化进
@@ -478,15 +481,18 @@ class OpenAICompatClient(LLMClient):
                 + json.dumps(data, ensure_ascii=False)[:300]
             )
 
-        choice = choices[0]
-        message = choice.get("message", {})
+        choice = choices[0] or {}
+        message = choice.get("message") or {}
 
-        content = message.get("content", "") or ""
+        content = message.get("content") or ""
         tool_calls: list[ToolCall] = []
 
-        for tc in message.get("tool_calls", []):
-            func = tc.get("function", {})
-            args_raw = func.get("arguments", "{}")
+        for tc in (message.get("tool_calls") or []):
+            if not isinstance(tc, dict):
+                continue
+            func = tc.get("function") or {}
+            raw_val = func.get("arguments")
+            args_raw = "{}" if raw_val is None or raw_val == "" else raw_val
             arg_error: str | None = None
             try:
                 args = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
@@ -494,7 +500,7 @@ class OpenAICompatClient(LLMClient):
                 # 与流式路径同口径（P1-14）：坏 JSON 标记错误、不执行。
                 LOG.warning(
                     "OpenAI tool_call %r arguments are not valid JSON: %s",
-                    func.get("name", ""), exc,
+                    func.get("name") or "", exc,
                 )
                 arg_error = (
                     f"{exc.msg} at char {exc.pos}: {str(args_raw)[:800]}"
@@ -503,17 +509,17 @@ class OpenAICompatClient(LLMClient):
             if not isinstance(args, dict):
                 LOG.warning(
                     "OpenAI tool_call %r arguments decoded to %s instead of dict; wrapping",
-                    func.get("name", ""), type(args).__name__,
+                    func.get("name") or "", type(args).__name__,
                 )
                 args = {"_raw": args} if args is not None else {}
             tool_calls.append(ToolCall(
-                id=tc.get("id", str(uuid.uuid4())),
-                name=func.get("name", ""),
+                id=tc.get("id") or str(uuid.uuid4()),
+                name=func.get("name") or "",
                 arguments=args,
                 argument_error=arg_error,
             ))
 
-        finish_reason = choice.get("finish_reason", "stop")
+        finish_reason = choice.get("finish_reason") or "stop"
         stop_reason = OPENAI_FINISH_REASON_MAP.get(finish_reason, finish_reason)
 
         usage = _parse_openai_usage(data.get("usage"))

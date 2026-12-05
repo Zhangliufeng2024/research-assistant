@@ -346,6 +346,11 @@ def create_app() -> FastAPI:
     app.include_router(chat_ws_router)
     app.include_router(ws_router)
 
+    @app.get("/healthz")
+    async def healthz():
+        """Liveness probe outside /api and /ws (exempt from local API token)."""
+        return {"ok": True}
+
     static_dir = Path(__file__).parent / "static"
     app.mount(
         "/",

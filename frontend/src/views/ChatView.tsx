@@ -262,11 +262,20 @@ export function ChatView({ active = true }: { active?: boolean }) {
 
   const handleSend = useCallback(
     async (text: string) => {
-      const r = await send(text);
-      if (r === "offline") toast.error("连接不可用，请稍候或新建会话");
-      else if (r === "empty") toast.info("消息不能为空");
-      if (r === "ok") void refreshSessions();
-      return r;
+      try {
+        const r = await send(text);
+        if (r === "offline") toast.error("连接不可用，请稍候或新建会话");
+        else if (r === "empty") toast.info("消息不能为空");
+        if (r === "ok") {
+          void refreshSessions().catch((err) => {
+            toast.error(`刷新会话列表失败：${err instanceof Error ? err.message : String(err)}`);
+          });
+        }
+        return r;
+      } catch (err) {
+        toast.error(`发送失败：${err instanceof Error ? err.message : String(err)}`);
+        return "offline" as const;
+      }
     },
     [send, refreshSessions],
   );
@@ -309,66 +318,72 @@ export function ChatView({ active = true }: { active?: boolean }) {
     includeContext: boolean;
     attachments: Array<{ name: string; path: string }>;
   }) => {
-    const sid = chat.sessionId;
-    const contextLines = spec.includeContext
-      ? draftMessages
-          .slice(-10)
-          .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content.trim().slice(0, 400)}`)
-          .join("\n")
-      : "";
-    const fullQuery = contextLines
-      ? `${spec.goal}\n\n[来源对话上下文（节选，仅供参考，勿逐条回复）]\n${contextLines}`
-      : spec.goal;
+    try {
+      const sid = chat.sessionId;
+      const contextLines = spec.includeContext
+        ? draftMessages
+            .slice(-10)
+            .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content.trim().slice(0, 400)}`)
+            .join("\n")
+        : "";
+      const fullQuery = contextLines
+        ? `${spec.goal}\n\n[来源对话上下文（节选，仅供参考，勿逐条回复）]\n${contextLines}`
+        : spec.goal;
 
-    const dataFiles = spec.attachments.map((a) => a.path);
-    const busy = liveTask.phase === "running";
-    if (sid && busy) {
-      const jobId = await promoteSession(sid, {
-        prompt: spec.goal,
-        workflowId: spec.workflowId,
+      const dataFiles = spec.attachments.map((a) => a.path);
+      const busy = liveTask.phase === "running";
+      if (sid && busy) {
+        const jobId = await promoteSession(sid, {
+          prompt: spec.goal,
+          workflowId: spec.workflowId,
+          title: spec.title,
+          includeContext: spec.includeContext,
+          dataFiles,
+        });
+        if (jobId) {
+          toast.success("已排入后台队列，完成后自动回传结果");
+          void refreshDerived(sid);
+        } else {
+          toast.error("排入后台队列失败");
+        }
+        return;
+      }
+
+      const res = await startTask({
+        query: fullQuery,
         title: spec.title,
-        includeContext: spec.includeContext,
+        multiAgent: spec.workflowId !== "single",
+        workflowId: spec.workflowId,
+        sourceSessionId: sid,
         dataFiles,
       });
-      if (jobId) {
-        toast.success("已排入后台队列，完成后自动回传结果");
-        void refreshDerived(sid);
-      } else {
-        toast.error("排入后台队列失败");
-      }
-      return;
-    }
-
-    const res = await startTask({
-      query: fullQuery,
-      title: spec.title,
-      multiAgent: spec.workflowId !== "single",
-      workflowId: spec.workflowId,
-      sourceSessionId: sid,
-      dataFiles,
-    });
-    if (res === "ok") {
-      toast.success("已启动执行，进度将在当前会话同步");
-      // 派生任务将在 connected 帧落库 taskId 时由 useEffect 确定性刷新；此处补一次会话列表同步
-      if (sid) {
-        void refreshSessions().catch(() => {});
-      }
-    } else if (sid) {
-      const jobId = await promoteSession(sid, {
-        prompt: spec.goal,
-        workflowId: spec.workflowId,
-        title: spec.title,
-        includeContext: spec.includeContext,
-        dataFiles,
-      });
-      if (jobId) {
-        toast.success("已转交后台调度队列执行");
-        void refreshDerived(sid);
+      if (res === "ok") {
+        toast.success("已启动执行，进度将在当前会话同步");
+        // 派生任务将在 connected 帧落库 taskId 时由 useEffect 确定性刷新；此处补一次会话列表同步
+        if (sid) {
+          void refreshSessions().catch((err) => {
+            toast.error(`刷新会话列表失败：${err instanceof Error ? err.message : String(err)}`);
+          });
+        }
+      } else if (sid) {
+        const jobId = await promoteSession(sid, {
+          prompt: spec.goal,
+          workflowId: spec.workflowId,
+          title: spec.title,
+          includeContext: spec.includeContext,
+          dataFiles,
+        });
+        if (jobId) {
+          toast.success("已转交后台调度队列执行");
+          void refreshDerived(sid);
+        } else {
+          toast.error("无法建立与服务端的连接");
+        }
       } else {
         toast.error("无法建立与服务端的连接");
       }
-    } else {
-      toast.error("无法建立与服务端的连接");
+    } catch (err) {
+      toast.error(`启动执行失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -854,7 +869,9 @@ export function ChatView({ active = true }: { active?: boolean }) {
             newSession();
             navigate("/chat");
             toast.success(`已切换到「${next.name}」`);
-            refreshSessions().catch(() => {});
+            refreshSessions().catch((err) => {
+              toast.error(`刷新会话列表失败：${err instanceof Error ? err.message : String(err)}`);
+            });
             void useTaskStore.getState().refreshRuns().catch(() => {});
             void useTaskStore.getState().refreshDurableTasks().catch(() => {});
           }}

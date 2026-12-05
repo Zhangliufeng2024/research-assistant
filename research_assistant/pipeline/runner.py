@@ -217,6 +217,7 @@ async def _run_stage_agent(
     from ..mcp_client import attach_configured_mcp
 
     await attach_configured_mcp(tools)
+    _sync_allowed_tools(tools)
     try:
         # 工具已注册就必须让模型知道（否则第一轮不会想到调用）。资料库检索
         # 只在 research 阶段有实际价值：先搜资料库再补外网检索。
@@ -247,6 +248,24 @@ async def _run_stage_agent(
         await tools.close()
 
 
+def _sync_allowed_tools(registry: Any) -> None:
+    """Exclude ``browser`` when Playwright is absent without dropping extensions.
+
+    Must run after ``attach_configured_mcp(registry)`` as well as in
+    ``_tools_for``, because computing a static ``allowed_tools`` set from
+    ``TOOL_DEFINITIONS`` before MCP tools attach silently hides all
+    ``mcp_*`` extensions.
+    """
+    if importlib.util.find_spec("playwright") is None:
+        from ..tools.registry import TOOL_DEFINITIONS
+
+        allowed = {
+            str(td["name"]) for td in TOOL_DEFINITIONS if td.get("name") != "browser"
+        }
+        allowed.update(registry.extensions.keys())
+        registry.allowed_tools = frozenset(allowed)
+
+
 def _tools_for(
     work_dir: Path,
     write_anchor: str | None = None,
@@ -258,28 +277,17 @@ def _tools_for(
     （见 ``tools/source_tools.py``），让阶段 Agent 在写完前几节后能换关键词重查
     资料库；为 None（未配置资料库）时工具面与旧行为完全一致。
     """
-    from ..tools.registry import TOOL_DEFINITIONS, ToolRegistry
-    from ..tools.source_tools import SOURCE_SEARCH_TOOL_NAME, build_source_store_extension
+    from ..tools.registry import ToolRegistry
+    from ..tools.source_tools import build_source_store_extension
 
-    extension_names: tuple[str, ...] = ()
-    if source_store is not None:
-        extension_names = (SOURCE_SEARCH_TOOL_NAME,)
-
-    allowed: tuple[str, ...] | None = None
-    if importlib.util.find_spec("playwright") is None:
-        # allowed_tools 同样作用于扩展（见 get_schemas）：这里必须把检索工具
-        # 一并列入，否则无 playwright 的环境会静默地把扩展过滤掉。
-        allowed = tuple(
-            str(td["name"]) for td in TOOL_DEFINITIONS if td.get("name") != "browser"
-        ) + extension_names
     registry = ToolRegistry(
         work_dir=str(work_dir),
         write_anchor=write_anchor,
         exec_cwd=write_anchor,
-        allowed_tools=allowed,
     )
     if source_store is not None:
         registry.register_extension(build_source_store_extension(source_store))
+    _sync_allowed_tools(registry)
     return registry
 
 
@@ -615,400 +623,431 @@ async def _run_pipeline_impl(
 
     hooks = hooks or HookBus()
     budget = BudgetGuard(limits=budget_limits or BudgetLimits.from_env(), model=model)
+    phase2_tasks: list[asyncio.Task[Any]] = []
 
-    def _cancelled() -> bool:
-        return cancel_event is not None and cancel_event.is_set()
+    try:
+        def _cancelled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
 
-    if _cancelled():
-        session.finish("cancelled", budget.snapshot())
-        yield _t("Cancelled before start.")
-        return
+        if _cancelled():
+            session.finish("cancelled", budget.snapshot())
+            yield _t("Cancelled before start.")
+            return
 
-    if normalized_start is not None:
-        invalidated = store.invalidate_from_stage(normalized_start, targets=rerun_targets)
-        session.log_event(
-            "stage_invalidated",
-            {
-                "stage": normalized_start,
-                "targets": list(rerun_targets or []),
-                "keys": invalidated,
-            },
-        )
-        start_idx = PIPELINE_STAGE_ORDER.index(normalized_start)
-        for st in PIPELINE_STAGE_ORDER[start_idx:]:
-            session.state.stages[st] = asdict(StageRecord())
-        session.save()
-        keys_label = ", ".join(invalidated) if invalidated else "(none)"
-        yield _p(
-            f"[rerun] Invalidated from stage '{normalized_start}': {keys_label}",
-            "initialization",
-        )
+        if normalized_start is not None:
+            invalidated = store.invalidate_from_stage(normalized_start, targets=rerun_targets)
+            session.log_event(
+                "stage_invalidated",
+                {
+                    "stage": normalized_start,
+                    "targets": list(rerun_targets or []),
+                    "keys": invalidated,
+                },
+            )
+            start_idx = PIPELINE_STAGE_ORDER.index(normalized_start)
+            for st in PIPELINE_STAGE_ORDER[start_idx:]:
+                session.state.stages[st] = asdict(StageRecord())
+            session.save()
+            keys_label = ", ".join(invalidated) if invalidated else "(none)"
+            yield _p(
+                f"[rerun] Invalidated from stage '{normalized_start}': {keys_label}",
+                "initialization",
+            )
 
-    def _instructions_for(stage_key: str) -> str:
-        return _format_stage_instructions(stage_instructions, stage_key)
+        def _instructions_for(stage_key: str) -> str:
+            return _format_stage_instructions(stage_instructions, stage_key)
 
-    def _stage_kwargs(stage_key: str, **kw: Any) -> dict[str, Any]:
-        kwargs = dict(
-            model=_stage_model(stage_key, model), work_dir=work_dir,
-            api_key=api_key, base_url=base_url, provider=provider,
-            budget=budget, hooks=hooks, cancel_event=cancel_event,
-            approver=approver,
-            # B4: 并行研究/图表阶段共享同一转向队列——谁在运行谁消费。
-            steer_queue=steer_queue,
-            # R12 P2/B5：杂散相对写自然落入论文目录（exec_cwd 不动）
-            write_anchor=str(output_dir),
-            session_log=session,  # SessionStore has .log()
-            **kw,
-        )
-        # 资料库主动检索（诊断遗留项 ①）。仅在真的配置了资料库时下传，
-        # 未配置时保持既有调用形状：既有测试/宿主 monkeypatch 的
-        # _run_stage_agent 签名无需感知新参数即可继续工作。
-        if source_store is not None:
-            kwargs["source_store"] = source_store
-        return kwargs
+        def _stage_kwargs(stage_key: str, **kw: Any) -> dict[str, Any]:
+            kwargs = dict(
+                model=_stage_model(stage_key, model), work_dir=work_dir,
+                api_key=api_key, base_url=base_url, provider=provider,
+                budget=budget, hooks=hooks, cancel_event=cancel_event,
+                approver=approver,
+                # B4: 并行研究/图表阶段共享同一转向队列——谁在运行谁消费。
+                steer_queue=steer_queue,
+                # R12 P2/B5：杂散相对写自然落入论文目录（exec_cwd 不动）
+                write_anchor=str(output_dir),
+                session_log=session,  # SessionStore has .log()
+                **kw,
+            )
+            # 资料库主动检索（诊断遗留项 ①）。仅在真的配置了资料库时下传，
+            # 未配置时保持既有调用形状：既有测试/宿主 monkeypatch 的
+            # _run_stage_agent 签名无需感知新参数即可继续工作。
+            if source_store is not None:
+                kwargs["source_store"] = source_store
+            return kwargs
 
-    async def _run_stage(
-        stage: str, prompt: str, system_prompt: str, **kw: Any,
-    ) -> LoopResult:
-        result = await _run_stage_agent(
-            stage, prompt, system_prompt + project_context, **_stage_kwargs(stage, **kw),
-        )
-        session.log_event(f"stage_{stage}", {
-            "stop_reason": result.stop_reason, "turns": result.turns,
-            "tokens": result.token_usage.input_tokens + result.token_usage.output_tokens,
-            "duration_seconds": round(result.duration_seconds, 3),
-        })
-        return result
+        async def _run_stage(
+            stage: str, prompt: str, system_prompt: str, **kw: Any,
+        ) -> LoopResult:
+            result = await _run_stage_agent(
+                stage, prompt, system_prompt + project_context, **_stage_kwargs(stage, **kw),
+            )
+            session.log_event(f"stage_{stage}", {
+                "stop_reason": result.stop_reason, "turns": result.turns,
+                "tokens": result.token_usage.input_tokens + result.token_usage.output_tokens,
+                "duration_seconds": round(result.duration_seconds, 3),
+            })
+            return result
 
-    async def _agent(
-        stage: str, prompt: str, system_prompt: str, out: list, **kw: Any,
-    ) -> AsyncGenerator[dict[str, Any], None]:
-        """Run one top-level stage, streaming budget usage frames meanwhile (B5).
+        async def _agent(
+            stage: str, prompt: str, system_prompt: str, out: list, **kw: Any,
+        ) -> AsyncGenerator[dict[str, Any], None]:
+            """Run one top-level stage, streaming budget usage frames meanwhile (B5).
 
-        The :class:`LoopResult` is appended to *out* — callers pass a fresh
-        one-element list and read ``out[0]`` after the loop (an async generator
-        cannot both yield frames and return the result cleanly).
-        """
-        task = asyncio.ensure_future(_run_stage(stage, prompt, system_prompt, **kw))
-        async for frame in usage_ticks(task, budget):
-            yield frame
-        out.append(task.result())
-
-    idea_block = idea_spec.to_prompt_block() if idea_spec is not None else ""
-    retrieval_text = retrieval_block.strip()
-    data_text = data_context.strip()
-
-    # ------------------------------------------------------------------ PLAN
-    plan: Any = None
-    plan_entry = store.get("plan.json")
-    if store.is_valid("plan.json") and plan_entry is not None:
-        data = json.loads(Path(plan_entry.path).read_text(encoding="utf-8"))
-        plan = _parse_plan(json.dumps(data))
-        _filter_abstract_sections(plan)
-        session.mark_stage("plan", "skipped")
-        yield ProgressUpdate(
-            message="[resume] Plan loaded from artifacts.",
-            stage="planning",
-            details={"step_id": "plan", "status": "resumed"},
-        ).to_dict()
-    else:
-        session.mark_stage("plan", "running")
-        yield _p("[Phase 1] Planning paper structure...", "planning")
-        box: list[LoopResult] = []
-        plan_prompt = _append_context_blocks(
-            _PLANNER_PROMPT.format(query=query),
-            idea_block,
-            retrieval_text,
-            data_text,
-        ) + _instructions_for("plan")
-        try:
-            async for frame in _agent(
-                "plan", plan_prompt,
-                "You are a planning agent. Output only valid JSON.",
-                box, auto_continue=False, max_continuations=5,
-            ):
+            The :class:`LoopResult` is appended to *out* — callers pass a fresh
+            one-element list and read ``out[0]`` after the loop (an async generator
+            cannot both yield frames and return the result cleanly).
+            """
+            task = asyncio.ensure_future(_run_stage(stage, prompt, system_prompt, **kw))
+            async for frame in usage_ticks(task, budget):
                 yield frame
-        except Exception as exc:
-            session.mark_stage("plan", "failed", error=str(exc))
-            session.finish("failed", budget.snapshot())
-            raise
-        result = box[0]
-        if _cancelled():
-            session.finish("cancelled", budget.snapshot())
-            yield _t("Cancelled.")
-            return
-        try:
-            if not result.success or not result.text_output.strip():
-                raise ValueError(result.error or "empty planner output")
-            plan = _parse_plan(result.text_output)
-        except Exception as e:
-            session.mark_stage("plan", "failed", error=str(e))
-            session.finish("failed", budget.snapshot())
-            err_msg = f"Planning failed: {e}"
-            yield _t(err_msg)
-            yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
-            return
-        _filter_abstract_sections(plan)
-        plan_file = output_dir / ".ra" / "artifacts" / "plan.json"
-        plan_file.parent.mkdir(parents=True, exist_ok=True)
-        plan_file.write_text(json.dumps({
-            "paper_title": plan.paper_title, "paper_type": plan.paper_type,
-            "venue": plan.venue,
-            "sections": [{"name": s.name, "title": s.title, "description": s.description,
-                          "estimated_words": s.estimated_words,
-                          "search_queries": s.search_queries} for s in plan.sections],
-            "figures": [{"name": fg.name, "description": fg.description, "type": fg.type,
-                         "filename": fg.filename} for fg in plan.figures],
-            "total_estimated_words": plan.total_estimated_words,
-            "citation_target": plan.citation_target,
-        }, indent=2, ensure_ascii=False), encoding="utf-8")
-        store.register("plan.json", plan_file, stage="plan")
-        session.mark_stage("plan", "done", artifacts=["plan.json"])
+            out.append(task.result())
 
-    yield _t(f"Plan: {plan.paper_title} "
-             f"({len(plan.sections)} sections, {len(plan.figures)} figures)")
+        idea_block = idea_spec.to_prompt_block() if idea_spec is not None else ""
+        retrieval_text = retrieval_block.strip()
+        data_text = data_context.strip()
 
-    if pause_after_plan and approver is not None and normalized_start in (None, "plan"):
-        req = ToolApprovalRequest(
-            tool_name="plan_approval",
-            arguments={
-                "paper_title": plan.paper_title,
-                "sections": [s.title for s in plan.sections],
-                "figures": [fg.name for fg in plan.figures],
-                "total_estimated_words": plan.total_estimated_words,
-            },
-            turn=0,
-            reason="Approve paper plan before launching research and figure agents",
-            agent_id="pipeline",
-            agent_role="planner",
-            request_id=uuid.uuid4().hex,
-        )
-        await hooks.emit(AgentEvent(
-            EventKind.APPROVAL_REQUESTED,
-            turn=0,
-            tool_name="plan_approval",
-            payload={"summary": req.summary(), "agent_id": "pipeline", "role": "planner"},
-        ))
-        session.log_event("plan_approval_requested", req.arguments)
-        yield ProgressUpdate(
-            message="Waiting for plan approval...",
-            stage="planning",
-            details={"step_id": "plan_approval", "status": "waiting_approval"},
-        ).to_dict()
-        approved, approval_note = await resolve_approval(approver, req)
-        await hooks.emit(AgentEvent(
-            EventKind.APPROVAL_RESOLVED,
-            turn=0,
-            tool_name="plan_approval",
-            payload={"approved": approved, "note": approval_note},
-        ))
-        session.log_event("plan_approval_resolved", {"approved": approved, "note": approval_note})
-        if not approved:
-            session.mark_stage("plan", "cancelled", error=approval_note)
-            session.finish("cancelled", budget.snapshot())
-            yield _t(f"Cancelled: plan not approved ({approval_note}).")
-            return
-
-    sources_dir = output_dir / "sources"
-    figures_dir = output_dir / "figures"
-
-    # ------------------------------------------------- RESEARCH + FIGURES
-    resumed_sections = sum(
-        1
-        for s in plan.sections
-        if store.all_valid(
-            f"summary_{_sanitize_filename(s.name, default='section')}",
-            f"bib_{_sanitize_filename(s.name, default='section')}",
-        )
-    )
-    resumed_figures = sum(
-        1
-        for fg in plan.figures
-        if store.is_valid(
-            f"figure_{_sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
-        )
-    )
-    pending_sections = len(plan.sections) - resumed_sections
-    pending_figures = len(plan.figures) - resumed_figures
-    resumed_total = resumed_sections + resumed_figures
-
-    session.mark_stage("research_figures", "running")
-    if pending_sections == 0 and pending_figures == 0:
-        yield ProgressUpdate(
-            message=(
-                f"[Phase 2] {pending_sections} research + {pending_figures} figure agents "
-                f"({resumed_total} resumed)..."
-            ),
-            stage="research",
-            details={"step_id": "research", "status": "resumed"},
-        ).to_dict()
-        if plan.figures:
+        # ------------------------------------------------------------------ PLAN
+        plan: Any = None
+        plan_entry = store.get("plan.json")
+        if store.is_valid("plan.json") and plan_entry is not None:
+            data = json.loads(Path(plan_entry.path).read_text(encoding="utf-8"))
+            plan = _parse_plan(json.dumps(data))
+            _filter_abstract_sections(plan)
+            session.mark_stage("plan", "skipped")
             yield ProgressUpdate(
-                message="[resume] Figures loaded from artifacts.",
-                stage="research",
-                details={"step_id": "figures", "status": "resumed"},
+                message="[resume] Plan loaded from artifacts.",
+                stage="planning",
+                details={"step_id": "plan", "status": "resumed"},
             ).to_dict()
-    elif pending_sections == 0 and pending_figures > 0:
-        yield ProgressUpdate(
-            message=(
-                f"[Phase 2] {pending_sections} research + {pending_figures} figure agents "
-                f"({resumed_total} resumed)..."
-            ),
-            stage="research",
-            details={"step_id": "figures"},
-        ).to_dict()
-    elif resumed_total > 0:
-        yield _p(
-            f"[Phase 2] {pending_sections} research + {pending_figures} figure agents "
-            f"({resumed_total} resumed)...",
-            "research",
-        )
-    else:
-        yield _p(
-            f"[Phase 2] {len(plan.sections)} research + "
-            f"{len(plan.figures)} figure agents...",
-            "research",
-        )
-
-    sem = asyncio.Semaphore(max_parallel_sections + max_parallel_figures)
-    phase2_token_cap = (
-        int(budget.limits.max_total_tokens * 0.72)
-        if budget.limits.max_total_tokens
-        else None
-    )
-
-    def _phase2_budget_hit() -> bool:
-        return (
-            phase2_token_cap is not None
-            and budget.state.total_tokens >= phase2_token_cap
-        )
-
-    async def _limited(coro):
-        entered = False
-        try:
-            async with sem:
-                if _phase2_budget_hit():
-                    coro.close()
-                    return (
-                        "phase2_reserve",
-                        False,
-                        "skipped (reserved 28% budget for assembly)",
-                        0.0,
-                    )
-                entered = True
-                return await coro
-        except BaseException:
-            if not entered:
-                coro.close()
-            raise
-
-    async def _research_one(s):
-        safe = _sanitize_filename(s.name, default="section")
-        summary_key, bib_key = f"summary_{safe}", f"bib_{safe}"
-        if store.all_valid(summary_key, bib_key):
-            return (s.name, True, "resumed", 0.0)
-        started = time.time()
-        out_bib = sources_dir / f"bib_{safe}.bib"
-        out_sum = sources_dir / f"summary_{safe}.md"
-        hygiene_note = (
-            "\n\nWorkspace hygiene rules:\n"
-            "- If `sources/prior_chat/INDEX.md` exists, read `INDEX.md` first and use `grep_search` for your section's keywords (read at most 2-3 relevant files; NEVER read all `prior_chat` files).\n"
-            "- Aim to finish reading within 6 turns and write BOTH target files (BibTeX + summary) by turn 10.\n"
-            "- Put any temporary scripts or API cache JSON files inside `.scratch/` (never clutter root).\n"
-            f"- Write any citation verification report to `sources/citation_verify_{safe}.md` (never overwrite a shared CITATION_VERIFICATION.md).\n"
-            "- Stop immediately once both target files above are written and verified."
-        )
-        research_prompt = _append_context_blocks(
-            _RESEARCH_PROMPT.format(
-                section_title=s.title, paper_title=plan.paper_title,
-                section_description=s.description, venue=plan.venue,
-                search_queries="\n".join(f"- {q}" for q in s.search_queries),
-                output_file=out_bib, summary_file=out_sum,
-            ),
-            idea_block,
-            retrieval_text,
-            data_text,
-        ) + hygiene_note + _instructions_for(f"research_{safe}")
-        r = await _run_stage(
-            f"research_{safe}",
-            research_prompt,
-            "You are a research agent. Find REAL papers. Write BibTeX. Never fabricate.",
-            auto_continue=False,
-            max_continuations=3,
-        )
-        ok = out_sum.exists() and out_bib.exists() and r.success
-        if ok:
-            store.register(summary_key, out_sum, stage="research")
-            store.register(bib_key, out_bib, stage="research")
         else:
-            # 失败产物不得固化：清掉 manifest 条目，并删掉半成品文件。
-            # 否则 assemble 的 sources/bib_*.bib 合并会把半截引用带进终稿，
-            # 而 resume 时 all_valid() 又会把它当成功直接跳过。
-            store.invalidate(summary_key, bib_key)
-            out_sum.unlink(missing_ok=True)
-            out_bib.unlink(missing_ok=True)
-        return (s.name, bool(ok), "ok" if ok else (r.error or "files missing"),
-                time.time() - started)
+            session.mark_stage("plan", "running")
+            yield _p("[Phase 1] Planning paper structure...", "planning")
+            box: list[LoopResult] = []
+            plan_prompt = _append_context_blocks(
+                _PLANNER_PROMPT.format(query=query),
+                idea_block,
+                retrieval_text,
+                data_text,
+            ) + _instructions_for("plan")
+            try:
+                async for frame in _agent(
+                    "plan", plan_prompt,
+                    "You are a planning agent. Output only valid JSON.",
+                    box, auto_continue=False, max_continuations=5,
+                ):
+                    yield frame
+            except Exception as exc:
+                session.mark_stage("plan", "failed", error=str(exc))
+                session.finish("failed", budget.snapshot())
+                raise
+            result = box[0]
+            if _cancelled():
+                session.finish("cancelled", budget.snapshot())
+                yield _t("Cancelled.")
+                return
+            try:
+                if not result.success or not result.text_output.strip():
+                    raise ValueError(result.error or "empty planner output")
+                plan = _parse_plan(result.text_output)
+            except Exception as e:
+                session.mark_stage("plan", "failed", error=str(e))
+                session.finish("failed", budget.snapshot())
+                err_msg = f"Planning failed: {e}"
+                yield _t(err_msg)
+                yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
+                return
+            _filter_abstract_sections(plan)
+            plan_file = output_dir / ".ra" / "artifacts" / "plan.json"
+            plan_file.parent.mkdir(parents=True, exist_ok=True)
+            plan_file.write_text(json.dumps({
+                "paper_title": plan.paper_title, "paper_type": plan.paper_type,
+                "venue": plan.venue,
+                "sections": [{"name": s.name, "title": s.title, "description": s.description,
+                              "estimated_words": s.estimated_words,
+                              "search_queries": s.search_queries} for s in plan.sections],
+                "figures": [{"name": fg.name, "description": fg.description, "type": fg.type,
+                             "filename": fg.filename} for fg in plan.figures],
+                "total_estimated_words": plan.total_estimated_words,
+                "citation_target": plan.citation_target,
+            }, indent=2, ensure_ascii=False), encoding="utf-8")
+            store.register("plan.json", plan_file, stage="plan")
+            session.mark_stage("plan", "done", artifacts=["plan.json"])
 
-    async def _figure_one(fg):
-        safe = _sanitize_filename(fg.filename or f"{fg.name}.png", default="figure.png")
-        key = f"figure_{safe}"
-        if store.is_valid(key):
-            return (fg.name, True, "resumed", 0.0)
-        started = time.time()
-        out = figures_dir / safe
-        fig_inst = _instructions_for(f"figure_{fg.name}")
-        if not fig_inst and safe != fg.name:
-            fig_inst = _instructions_for(f"figure_{safe}")
-        figure_prompt = _append_context_blocks(
-            _FIGURE_PROMPT.format(
-                paper_title=plan.paper_title, figure_name=fg.name,
-                figure_description=fg.description, figure_type=fg.type,
-                output_file=out, cwd=str(work_dir), description=fg.description,
-            ),
-            idea_block,
-            retrieval_text,
-            data_text,
-        ) + fig_inst
-        r = await _run_stage(
-            f"figure_{fg.name}",
-            figure_prompt,
-            "You are a figure generation agent. Generate figures using scripts.",
-            auto_continue=False, max_continuations=5,
-        )
-        ok = out.exists()
-        if ok:
-            store.register(key, out, stage="figures")
-        return (fg.name, bool(ok), "ok" if ok else (r.error or "file missing"),
-                time.time() - started)
+        yield _t(f"Plan: {plan.paper_title} "
+                 f"({len(plan.sections)} sections, {len(plan.figures)} figures)")
 
-    tasks = [asyncio.create_task(_limited(_research_one(s))) for s in plan.sections]
-    tasks += [asyncio.create_task(_limited(_figure_one(fg))) for fg in plan.figures]
-    partial = False
-    # Report each completed agent immediately instead of making the UI wait for
-    # the slowest sibling.  Budget frames continue through timed queue polls.
-    pending = set(tasks)
-    while pending:
-        if _cancelled():
-            for t in pending:
-                t.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
-            session.mark_stage("research_figures", "cancelled")
-            session.finish("cancelled", budget.snapshot())
-            yield _t("Cancelled.")
-            return
-        done, pending = await asyncio.wait(
-            pending, timeout=1.0, return_when=asyncio.FIRST_COMPLETED,
+        if pause_after_plan and approver is not None and normalized_start in (None, "plan"):
+            req = ToolApprovalRequest(
+                tool_name="plan_approval",
+                arguments={
+                    "paper_title": plan.paper_title,
+                    "sections": [s.title for s in plan.sections],
+                    "figures": [fg.name for fg in plan.figures],
+                    "total_estimated_words": plan.total_estimated_words,
+                },
+                turn=0,
+                reason="Approve paper plan before launching research and figure agents",
+                agent_id="pipeline",
+                agent_role="planner",
+                request_id=uuid.uuid4().hex,
+            )
+            await hooks.emit(AgentEvent(
+                EventKind.APPROVAL_REQUESTED,
+                turn=0,
+                tool_name="plan_approval",
+                payload={"summary": req.summary(), "agent_id": "pipeline", "role": "planner"},
+            ))
+            session.log_event("plan_approval_requested", req.arguments)
+            yield ProgressUpdate(
+                message="Waiting for plan approval...",
+                stage="planning",
+                details={"step_id": "plan_approval", "status": "waiting_approval"},
+            ).to_dict()
+            approved, approval_note = await resolve_approval(approver, req)
+            await hooks.emit(AgentEvent(
+                EventKind.APPROVAL_RESOLVED,
+                turn=0,
+                tool_name="plan_approval",
+                payload={"approved": approved, "note": approval_note},
+            ))
+            session.log_event("plan_approval_resolved", {"approved": approved, "note": approval_note})
+            if not approved:
+                session.mark_stage("plan", "cancelled", error=approval_note)
+                session.finish("cancelled", budget.snapshot())
+                yield _t(f"Cancelled: plan not approved ({approval_note}).")
+                return
+
+        sources_dir = output_dir / "sources"
+        figures_dir = output_dir / "figures"
+
+        # ------------------------------------------------- RESEARCH + FIGURES
+        resumed_sections = sum(
+            1
+            for s in plan.sections
+            if store.all_valid(
+                f"summary_{_sanitize_filename(s.name, default='section')}",
+                f"bib_{_sanitize_filename(s.name, default='section')}",
+            )
         )
-        if _cancelled():
-            for t in pending:
-                t.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
-            session.mark_stage("research_figures", "cancelled")
-            session.finish("cancelled", budget.snapshot())
-            yield _t("Cancelled.")
-            return
-        if not done:
+        resumed_figures = sum(
+            1
+            for fg in plan.figures
+            if store.is_valid(
+                f"figure_{_sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
+            )
+        )
+        pending_sections = len(plan.sections) - resumed_sections
+        pending_figures = len(plan.figures) - resumed_figures
+        resumed_total = resumed_sections + resumed_figures
+
+        session.mark_stage("research_figures", "running")
+        if pending_sections == 0 and pending_figures == 0:
+            yield ProgressUpdate(
+                message=(
+                    f"[Phase 2] {pending_sections} research + {pending_figures} figure agents "
+                    f"({resumed_total} resumed)..."
+                ),
+                stage="research",
+                details={"step_id": "research", "status": "resumed"},
+            ).to_dict()
+            if plan.figures:
+                yield ProgressUpdate(
+                    message="[resume] Figures loaded from artifacts.",
+                    stage="research",
+                    details={"step_id": "figures", "status": "resumed"},
+                ).to_dict()
+        elif pending_sections == 0 and pending_figures > 0:
+            yield ProgressUpdate(
+                message=(
+                    f"[Phase 2] {pending_sections} research + {pending_figures} figure agents "
+                    f"({resumed_total} resumed)..."
+                ),
+                stage="research",
+                details={"step_id": "figures"},
+            ).to_dict()
+        elif resumed_total > 0:
+            yield _p(
+                f"[Phase 2] {pending_sections} research + {pending_figures} figure agents "
+                f"({resumed_total} resumed)...",
+                "research",
+            )
+        else:
+            yield _p(
+                f"[Phase 2] {len(plan.sections)} research + "
+                f"{len(plan.figures)} figure agents...",
+                "research",
+            )
+
+        sem = asyncio.Semaphore(max_parallel_sections + max_parallel_figures)
+        phase2_token_cap = (
+            int(budget.limits.max_total_tokens * 0.72)
+            if budget.limits.max_total_tokens
+            else None
+        )
+
+        def _phase2_budget_hit() -> bool:
+            return (
+                phase2_token_cap is not None
+                and budget.state.total_tokens >= phase2_token_cap
+            )
+
+        async def _limited(coro):
+            entered = False
+            try:
+                async with sem:
+                    if _phase2_budget_hit():
+                        coro.close()
+                        return (
+                            "phase2_reserve",
+                            False,
+                            "skipped (reserved 28% budget for assembly)",
+                            0.0,
+                        )
+                    entered = True
+                    return await coro
+            except BaseException:
+                if not entered:
+                    coro.close()
+                raise
+
+        async def _research_one(s):
+            safe = _sanitize_filename(s.name, default="section")
+            summary_key, bib_key = f"summary_{safe}", f"bib_{safe}"
+            if store.all_valid(summary_key, bib_key):
+                return (s.name, True, "resumed", 0.0)
+            started = time.time()
+            out_bib = sources_dir / f"bib_{safe}.bib"
+            out_sum = sources_dir / f"summary_{safe}.md"
+            hygiene_note = (
+                "\n\nWorkspace hygiene rules:\n"
+                "- If `sources/prior_chat/INDEX.md` exists, read `INDEX.md` first and use `grep_search` for your section's keywords (read at most 2-3 relevant files; NEVER read all `prior_chat` files).\n"
+                "- Aim to finish reading within 6 turns and write BOTH target files (BibTeX + summary) by turn 10.\n"
+                "- Put any temporary scripts or API cache JSON files inside `.scratch/` (never clutter root).\n"
+                f"- Write any citation verification report to `sources/citation_verify_{safe}.md` (never overwrite a shared CITATION_VERIFICATION.md).\n"
+                "- Stop immediately once both target files above are written and verified."
+            )
+            research_prompt = _append_context_blocks(
+                _RESEARCH_PROMPT.format(
+                    section_title=s.title, paper_title=plan.paper_title,
+                    section_description=s.description, venue=plan.venue,
+                    search_queries="\n".join(f"- {q}" for q in s.search_queries),
+                    output_file=out_bib, summary_file=out_sum,
+                ),
+                idea_block,
+                retrieval_text,
+                data_text,
+            ) + hygiene_note + _instructions_for(f"research_{safe}")
+            r = await _run_stage(
+                f"research_{safe}",
+                research_prompt,
+                "You are a research agent. Find REAL papers. Write BibTeX. Never fabricate.",
+                auto_continue=False,
+                max_continuations=3,
+            )
+            ok = out_sum.exists() and out_bib.exists() and r.success
+            if ok:
+                store.register(summary_key, out_sum, stage="research")
+                store.register(bib_key, out_bib, stage="research")
+            else:
+                # 失败产物不得固化：清掉 manifest 条目，并删掉半成品文件。
+                # 否则 assemble 的 sources/bib_*.bib 合并会把半截引用带进终稿，
+                # 而 resume 时 all_valid() 又会把它当成功直接跳过。
+                store.invalidate(summary_key, bib_key)
+                out_sum.unlink(missing_ok=True)
+                out_bib.unlink(missing_ok=True)
+            return (s.name, bool(ok), "ok" if ok else (r.error or "files missing"),
+                    time.time() - started)
+
+        async def _figure_one(fg):
+            safe = _sanitize_filename(fg.filename or f"{fg.name}.png", default="figure.png")
+            key = f"figure_{safe}"
+            if store.is_valid(key):
+                return (fg.name, True, "resumed", 0.0)
+            started = time.time()
+            out = figures_dir / safe
+            fig_inst = _instructions_for(f"figure_{fg.name}")
+            if not fig_inst and safe != fg.name:
+                fig_inst = _instructions_for(f"figure_{safe}")
+            figure_prompt = _append_context_blocks(
+                _FIGURE_PROMPT.format(
+                    paper_title=plan.paper_title, figure_name=fg.name,
+                    figure_description=fg.description, figure_type=fg.type,
+                    output_file=out, cwd=str(work_dir), description=fg.description,
+                ),
+                idea_block,
+                retrieval_text,
+                data_text,
+            ) + fig_inst
+            r = await _run_stage(
+                f"figure_{fg.name}",
+                figure_prompt,
+                "You are a figure generation agent. Generate figures using scripts.",
+                auto_continue=False, max_continuations=5,
+            )
+            ok = out.exists()
+            if ok:
+                store.register(key, out, stage="figures")
+            return (fg.name, bool(ok), "ok" if ok else (r.error or "file missing"),
+                    time.time() - started)
+
+        tasks = [asyncio.create_task(_limited(_research_one(s))) for s in plan.sections]
+        tasks += [asyncio.create_task(_limited(_figure_one(fg))) for fg in plan.figures]
+        phase2_tasks.extend(tasks)
+        partial = False
+        # Report each completed agent immediately instead of making the UI wait for
+        # the slowest sibling.  Budget frames continue through timed queue polls.
+        pending = set(tasks)
+        while pending:
+            if _cancelled():
+                for t in pending:
+                    t.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                session.mark_stage("research_figures", "cancelled")
+                session.finish("cancelled", budget.snapshot())
+                yield _t("Cancelled.")
+                return
+            done, pending = await asyncio.wait(
+                pending, timeout=1.0, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if _cancelled():
+                for t in pending:
+                    t.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                session.mark_stage("research_figures", "cancelled")
+                session.finish("cancelled", budget.snapshot())
+                yield _t("Cancelled.")
+                return
+            if not done:
+                if pending and _phase2_budget_hit():
+                    for t in pending:
+                        t.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    partial = True
+                    yield _t(
+                        f"[Phase 2] Reached 72% token budget ({budget.state.total_tokens:,}/"
+                        f"{budget.limits.max_total_tokens:,}); stopping remaining Phase 2 agents "
+                        "to preserve budget for assembly."
+                    )
+                    break
+                yield {"type": "usage", "budget": budget.snapshot()}
+                continue
+            for completed in done:
+                try:
+                    outcome = completed.result()
+                except Exception as exc:
+                    outcome = exc
+                if isinstance(outcome, Exception):
+                    label = "agent"
+                    partial = True
+                    yield _t(f"  [{label}] FAILED: {outcome}")
+                    continue
+                name, ok, note, dur = outcome
+                label = name
+                if not ok:
+                    partial = True
+                yield _t(f"  [{label}] {'OK' if ok else 'FAILED'}: {note} ({dur:.1f}s)")
             if pending and _phase2_budget_hit():
                 for t in pending:
                     t.cancel()
@@ -1020,410 +1059,447 @@ async def _run_pipeline_impl(
                     "to preserve budget for assembly."
                 )
                 break
-            yield {"type": "usage", "budget": budget.snapshot()}
-            continue
-        for completed in done:
-            try:
-                outcome = completed.result()
-            except Exception as exc:
-                outcome = exc
-            if isinstance(outcome, Exception):
-                label = "agent"
-                partial = True
-                yield _t(f"  [{label}] FAILED: {outcome}")
-                continue
-            name, ok, note, dur = outcome
-            label = name
-            if not ok:
-                partial = True
-            yield _t(f"  [{label}] {'OK' if ok else 'FAILED'}: {note} ({dur:.1f}s)")
-        if pending and _phase2_budget_hit():
-            for t in pending:
-                t.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
-            partial = True
-            yield _t(
-                f"[Phase 2] Reached 72% token budget ({budget.state.total_tokens:,}/"
-                f"{budget.limits.max_total_tokens:,}); stopping remaining Phase 2 agents "
-                "to preserve budget for assembly."
-            )
-            break
-    yield {"type": "usage", "budget": budget.snapshot()}
+        yield {"type": "usage", "budget": budget.snapshot()}
+        phase2_tasks.clear()
 
-    session.mark_stage("research_figures", "partial" if partial else "done")
-    if _cancelled():
-        session.finish("cancelled", budget.snapshot())
-        yield _t("Cancelled.")
-        return
-
-    # ------------------------------------------------------------- ASSEMBLE
-    docx_file = output_dir / "drafts" / "v1_draft.docx"
-    bib_file = output_dir / "references" / "references.bib"
-
-    def _summaries_text() -> str:
-        parts = []
-        for s in plan.sections:
-            safe = _sanitize_filename(s.name, default="section")
-            key = f"summary_{safe}"
-            entry = store.get(key)
-            if entry and Path(entry.path).exists():
-                body = Path(entry.path).read_text(encoding="utf-8")[:6_000]
-                parts.append(f"### {s.title}\nFile: {entry.path}\n{body}")
-        return "\n\n".join(parts) or "(no summaries found)"
-
-    draft_entry = store.get("draft_docx")
-    candidate_docx = Path(draft_entry.path) if draft_entry is not None else docx_file
-    assemble_resumed = bool(store.is_valid("draft_docx") and candidate_docx.exists())
-
-    if assemble_resumed:
-        docx_file = candidate_docx
-        session.mark_stage("assemble", "skipped")
-        yield ProgressUpdate(
-            message="[resume] Assembly draft loaded from artifacts.",
-            stage="writing",
-            details={"step_id": "assemble", "status": "resumed"},
-        ).to_dict()
-        yield _t("  [Assembly] Resumed existing draft.")
-        assemble_result = LoopResult(text_output="Resumed existing draft.")
-    else:
-        session.mark_stage("assemble", "running")
-        yield _p("[Phase 3] Assembling paper...", "writing")
-        produced_summaries = sum(
-            1
-            for s in plan.sections
-            if (entry := store.get(f"summary_{_sanitize_filename(s.name, default='section')}"))
-            and Path(entry.path).exists()
-        )
-        budget_exhausted = bool(
-            budget.limits.max_total_tokens
-            and budget.state.total_tokens >= budget.limits.max_total_tokens
-        )
-        if (len(plan.sections) > 0 and produced_summaries == 0) or budget_exhausted:
-            if budget_exhausted:
-                err_msg = (
-                    f"Budget exhausted before assembly ({budget.state.total_tokens:,}/"
-                    f"{budget.limits.max_total_tokens:,} tokens; "
-                    f"{produced_summaries}/{len(plan.sections)} section summaries produced)"
-                )
-            else:
-                err_msg = (
-                    f"Assembly aborted: Phase 2 produced 0/{len(plan.sections)} section summaries"
-                )
-            session.mark_stage("assemble", "failed", error=err_msg)
-            session.finish("failed", budget.snapshot())
-            yield _t(f"[Assembly] FAILED: {err_msg}")
-            yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
-            return
-
-        box = []
-        assemble_prompt = _ASSEMBLE_PROMPT.format(
-            paper_title=plan.paper_title, paper_type=plan.paper_type,
-            venue=plan.venue, total_words=plan.total_estimated_words,
-            citation_target=plan.citation_target,
-            sections_info="\n".join(
-                f"- {s.title}: {s.description} (~{s.estimated_words} words)"
-                for s in plan.sections),
-            coherence_report=_check_section_coherence(plan, sources_dir),
-            research_summaries=_summaries_text(),
-            figures_info="\n".join(
-                f"- {fg.name}: {figures_dir / _sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
-                for fg in plan.figures),
-            docx_file=docx_file, bib_file=bib_file,
-        ) + _instructions_for("assemble")
-        async for frame in _agent(
-            "assemble",
-            assemble_prompt,
-            "Write a complete paper using PaperBuilder via run_python. "
-            "Include all figures and references.",
-            box, auto_continue=False, max_continuations=12,
-        ):
-            yield frame
-        assemble_result = box[0]
+        session.mark_stage("research_figures", "partial" if partial else "done")
         if _cancelled():
             session.finish("cancelled", budget.snapshot())
             yield _t("Cancelled.")
             return
 
-    # Robustness: merge per-section bibs when assembly didn't produce one.
-    if not bib_file.exists():
-        bib_file.parent.mkdir(parents=True, exist_ok=True)
-        merged = []
-        for s in plan.sections:
-            safe = _sanitize_filename(s.name, default="section")
-            p = sources_dir / f"bib_{safe}.bib"
-            if p.exists():
-                merged.append(p.read_text(encoding="utf-8"))
-        bib_file.write_text("\n\n".join(merged), encoding="utf-8")
+        # ------------------------------------------------------------- ASSEMBLE
+        docx_file = output_dir / "drafts" / "v1_draft.docx"
+        bib_file = output_dir / "references" / "references.bib"
 
-    if not docx_file.exists():
-        assemble_err = assemble_result.error or (
-            f"{assemble_result.stop_reason} (no docx produced)"
-            if assemble_result.stop_reason in ("budget_exceeded", "max_turns", "loop_detected", "max_continuations")
-            else "no docx produced"
-        )
-        session.mark_stage("assemble", "failed", error=assemble_err)
-        session.finish("failed", budget.snapshot())
-        err_msg = f"Assembly failed: {assemble_err}"
-        yield _t(f"[Assembly] FAILED: {assemble_err}")
-        yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
-        return
+        def _summaries_text() -> str:
+            parts = []
+            for s in plan.sections:
+                safe = _sanitize_filename(s.name, default="section")
+                key = f"summary_{safe}"
+                entry = store.get(key)
+                if entry and Path(entry.path).exists():
+                    body = Path(entry.path).read_text(encoding="utf-8")[:6_000]
+                    parts.append(f"### {s.title}\nFile: {entry.path}\n{body}")
+            return "\n\n".join(parts) or "(no summaries found)"
 
-    assemble_dep_keys = [
-        *(f"summary_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
-        *(f"bib_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
-        *(
-            f"figure_{_sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
-            for fg in plan.figures
-        ),
-    ]
-    assemble_inputs_hash, assemble_deps = _inputs_digest(store, assemble_dep_keys)
-    if not assemble_resumed:
-        store.register(
-            "draft_docx",
-            docx_file,
-            stage="assemble",
-            inputs_hash=assemble_inputs_hash,
-            depends_on=assemble_deps,
-        )
-        if bib_file.exists():
-            store.register(
-                "references_bib",
-                bib_file,
-                stage="assemble",
-                inputs_hash=assemble_inputs_hash,
-                depends_on=assemble_deps,
+        draft_entry = store.get("draft_docx")
+        candidate_docx = Path(draft_entry.path) if draft_entry is not None else docx_file
+        assemble_resumed = bool(store.is_valid("draft_docx") and candidate_docx.exists())
+
+        if assemble_resumed:
+            docx_file = candidate_docx
+            session.mark_stage("assemble", "skipped")
+            yield ProgressUpdate(
+                message="[resume] Assembly draft loaded from artifacts.",
+                stage="writing",
+                details={"step_id": "assemble", "status": "resumed"},
+            ).to_dict()
+            yield _t("  [Assembly] Resumed existing draft.")
+            assemble_result = LoopResult(text_output="Resumed existing draft.")
+        else:
+            session.mark_stage("assemble", "running")
+            yield _p("[Phase 3] Assembling paper...", "writing")
+            produced_summaries = sum(
+                1
+                for s in plan.sections
+                if (entry := store.get(f"summary_{_sanitize_filename(s.name, default='section')}"))
+                and Path(entry.path).exists()
             )
-        session.mark_stage("assemble", "done", artifacts=["draft_docx"])
-        yield _t("  [Assembly] Paper written.")
-
-    # ------------------------------------------------------------ GATES LOOP
-    from ..gates import CitationGate, DocGate, FigureGate, GateReport, render_gate_report_md
-
-    expected_sections = [s.title for s in plan.sections]
-    expected_fig_names = [
-        _sanitize_filename(fg.filename or f"{fg.name}.png", default="figure.png")
-        for fg in plan.figures
-    ]
-    gates_dep_keys = ["draft_docx", "references_bib", *(f"figure_{fn}" for fn in expected_fig_names)]
-    gates_inputs_hash, gates_deps = _inputs_digest(store, gates_dep_keys)
-
-    def _vision_inspect_fn() -> Callable[[Path], Any] | None:
-        """Build the FigureGate vision hook only when vision is explicitly configured.
-
-        启用条件（两者同时满足，否则返回 ``None``，既有行为完全不变）：
-        1. 项目视觉开关未关闭——复用既有约定 ``RA_VISION_DISABLED=1``
-           （见 ``web/chat_protocol.py:_vision_enabled``）；
-        2. 显式配置了**审图模型** ``RA_VISION_MODEL``。
-
-        为什么不用 ``IMAGE_REVIEW_MODEL``：它是图像生成流水线（.claude 技能脚本）
-        的审图模型，``.env.example`` 里默认就有值。用它作开关会让**所有既有部署**
-        在质量闸阶段隐式发起逐图 LLM 调用（额外费用与延迟），属于行为变更。
-        ``RA_VISION_MODEL`` 默认不存在，因此默认路径仍是 ``inspect_fn=None``。
-
-        审图客户端按需创建（每次审图一个，用后关闭）；任何失败一律降级为
-        ``{"ok": True}``，不会阻断发布。
-        """
-        if os.getenv("RA_VISION_DISABLED", "0") == "1":
-            return None
-        vision_model = (os.getenv("RA_VISION_MODEL") or "").strip()
-        if not vision_model:
-            return None
-        from ..gates.figure_gate import build_vision_inspect_fn
-
-        def _make_client() -> LLMClient:
-            return create_llm_client(
-                api_key=os.getenv("IMAGE_API_KEY") or api_key,
-                base_url=os.getenv("IMAGE_BASE_URL") or base_url,
-                model=vision_model,
+            budget_exhausted = bool(
+                budget.limits.max_total_tokens
+                and budget.state.total_tokens >= budget.limits.max_total_tokens
             )
+            if (len(plan.sections) > 0 and produced_summaries == 0) or budget_exhausted:
+                if budget_exhausted:
+                    err_msg = (
+                        f"Budget exhausted before assembly ({budget.state.total_tokens:,}/"
+                        f"{budget.limits.max_total_tokens:,} tokens; "
+                        f"{produced_summaries}/{len(plan.sections)} section summaries produced)"
+                    )
+                else:
+                    err_msg = (
+                        f"Assembly aborted: Phase 2 produced 0/{len(plan.sections)} section summaries"
+                    )
+                session.mark_stage("assemble", "failed", error=err_msg)
+                session.finish("failed", budget.snapshot())
+                yield _t(f"[Assembly] FAILED: {err_msg}")
+                yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
+                return
 
-        return build_vision_inspect_fn(_make_client)
-
-    figure_inspect_fn = _vision_inspect_fn()
-
-    async def _run_gates(round_no: int) -> GateReport:
-        report = GateReport(revision_round=round_no)
-        gate_coros = [
-            CitationGate(
-                bib_file,
-                report_output=output_dir / "sources" / "CITATION_VERIFICATION.md",
-            ).run({}),
-            DocGate(
-                docx_file,
-                expected_sections=expected_sections,
-                figures_dir=figures_dir,
-                target_words=plan.total_estimated_words or None,
-                bib_path=bib_file,
-            ).run({}),
-        ]
-        if expected_fig_names:
-            gate_coros.append(
-                FigureGate(
-                    figures_dir,
-                    expected_figures=expected_fig_names,
-                    inspect_fn=figure_inspect_fn,
-                ).run({})
-            )
-        gate_results = list(await asyncio.gather(*gate_coros))
-        _apply_citation_blame_routing(gate_results[0], sources_dir)
-        report.results.extend(gate_results)
-        gates_path = output_dir / "gates_report.json"
-        report.save(gates_path)
-        cur_hash, cur_deps = _inputs_digest(store, gates_dep_keys)
-        store.register(
-            "gates_report.json",
-            gates_path,
-            stage="gates",
-            inputs_hash=cur_hash,
-            depends_on=cur_deps,
-        )
-        session.log_event("gates", {"round": round_no, "passed": report.passed})
-        return report
-
-    gates_entry = store.get("gates_report.json")
-    gates_resumed = False
-    if (
-        assemble_resumed
-        and store.is_valid("gates_report.json")
-        and gates_entry is not None
-        and gates_entry.inputs_hash == gates_inputs_hash
-    ):
-        try:
-            saved_gate = json.loads(Path(gates_entry.path).read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            saved_gate = {}
-        if isinstance(saved_gate, dict) and saved_gate.get("passed") is True:
-            gates_resumed = True
-
-    if gates_resumed:
-        gate_report = GateReport(revision_round=0)
-        session.mark_stage("gates", "skipped")
-        yield ProgressUpdate(
-            message="[resume] Quality gates passed in prior artifacts.",
-            stage="gates",
-            details={"step_id": "gates", "status": "resumed"},
-        ).to_dict()
-    else:
-        session.mark_stage("gates", "running")
-        yield _p("[Phase 3b] Running citation and document quality gates...", "gates")
-        gate_report = await _run_gates(round_no=0)
-        revision_round = 0
-
-        while not gate_report.passed and revision_round < max_revision_rounds:
+            box = []
+            assemble_prompt = _ASSEMBLE_PROMPT.format(
+                paper_title=plan.paper_title, paper_type=plan.paper_type,
+                venue=plan.venue, total_words=plan.total_estimated_words,
+                citation_target=plan.citation_target,
+                sections_info="\n".join(
+                    f"- {s.title}: {s.description} (~{s.estimated_words} words)"
+                    for s in plan.sections),
+                coherence_report=_check_section_coherence(plan, sources_dir),
+                research_summaries=_summaries_text(),
+                figures_info="\n".join(
+                    f"- {fg.name}: {figures_dir / _sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
+                    for fg in plan.figures),
+                docx_file=docx_file, bib_file=bib_file,
+            ) + _instructions_for("assemble")
+            try:
+                async for frame in _agent(
+                    "assemble",
+                    assemble_prompt,
+                    "Write a complete paper using PaperBuilder via run_python. "
+                    "Include all figures and references.",
+                    box, auto_continue=False, max_continuations=12,
+                ):
+                    yield frame
+            except Exception as exc:
+                err_msg = f"Assembly failed: {exc}"
+                session.mark_stage("assemble", "failed", error=str(exc))
+                session.finish("failed", budget.snapshot())
+                yield _t(f"[Assembly] FAILED: {exc}")
+                yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
+                return
+            assemble_result = box[0]
             if _cancelled():
                 session.finish("cancelled", budget.snapshot())
                 yield _t("Cancelled.")
                 return
-            revision_round += 1
-            yield _p(f"[Phase 3b] Quality gates failed — revision round "
-                     f"{revision_round}/{max_revision_rounds}", "revision")
-            box = []
-            rendered_report = render_gate_report_md(gate_report)
-            blame_lines: list[str] = []
-            for res in gate_report.results:
-                blame_map = res.details.get("blame_routing") if isinstance(res.details, dict) else None
-                if isinstance(blame_map, dict):
-                    for bad_key, owners in blame_map.items():
-                        blame_lines.append(
-                            f"Owner section bib: {', '.join(owners)} (unverified key [{bad_key}])"
-                        )
-            if blame_lines:
-                rendered_report = "\n".join(blame_lines) + "\n\n" + rendered_report
-            revision_prompt = _REVISION_PROMPT.format(
-                output_dir=output_dir, docx_file=docx_file, bib_file=bib_file,
-                gate_report=rendered_report,
-                n=revision_round, n_next=revision_round + 1,
-            ) + _instructions_for(f"revision_{revision_round}")
-            async for frame in _agent(
-                f"revision_{revision_round}",
-                revision_prompt,
-                "Fix every quality-gate failure. Regenerate the document.",
-                box, auto_continue=False, max_continuations=10,
-            ):
-                yield frame
-            latest = output_dir / "drafts" / f"v{revision_round + 1}_draft.docx"
-            if latest.exists():
-                docx_file = latest
+
+        # Robustness: merge per-section bibs when assembly didn't produce one.
+        if not bib_file.exists():
+            bib_file.parent.mkdir(parents=True, exist_ok=True)
+            merged = []
+            for s in plan.sections:
+                safe = _sanitize_filename(s.name, default="section")
+                p = sources_dir / f"bib_{safe}.bib"
+                if p.exists():
+                    merged.append(p.read_text(encoding="utf-8"))
+            bib_file.write_text("\n\n".join(merged), encoding="utf-8")
+
+        if not docx_file.exists():
+            assemble_err = assemble_result.error or (
+                f"{assemble_result.stop_reason} (no docx produced)"
+                if assemble_result.stop_reason in ("budget_exceeded", "max_turns", "loop_detected", "max_continuations")
+                else "no docx produced"
+            )
+            session.mark_stage("assemble", "failed", error=assemble_err)
+            session.finish("failed", budget.snapshot())
+            err_msg = f"Assembly failed: {assemble_err}"
+            yield _t(f"[Assembly] FAILED: {assemble_err}")
+            yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
+            return
+
+        assemble_dep_keys = [
+            *(f"summary_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
+            *(f"bib_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
+            *(
+                f"figure_{_sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
+                for fg in plan.figures
+            ),
+        ]
+        assemble_inputs_hash, assemble_deps = _inputs_digest(store, assemble_dep_keys)
+        if not assemble_resumed:
+            store.register(
+                "draft_docx",
+                docx_file,
+                stage="assemble",
+                inputs_hash=assemble_inputs_hash,
+                depends_on=assemble_deps,
+            )
+            if bib_file.exists():
                 store.register(
-                    "draft_docx",
-                    docx_file,
+                    "references_bib",
+                    bib_file,
                     stage="assemble",
                     inputs_hash=assemble_inputs_hash,
                     depends_on=assemble_deps,
                 )
-            gate_report = await _run_gates(revision_round)
+            session.mark_stage("assemble", "done", artifacts=["draft_docx"])
+            yield _t("  [Assembly] Paper written.")
 
-        if not gate_report.passed:
-            # Blocking gates are a hard finalization boundary.  Keeping a draft
-            # available is useful for resume/debugging, but publishing it under
-            # ``final/`` would make an invalid manuscript look successful to API
-            # consumers and downstream scanners.
-            session.mark_stage("gates", "failed", error="; ".join(gate_report.blocking_failures))
-            stale_final = output_dir / "final" / "manuscript.docx"
-            if stale_final.exists():
-                try:
-                    stale_final.unlink()
-                except OSError:
-                    # 真实错误上报：陈旧 final 删除失败会让无效稿件继续留在
-                    # final/ 下，下游会误读为成功发布。
-                    LOG.warning("陈旧 final/manuscript.docx 删除失败: %s", stale_final)
-            session.finish("failed", budget.snapshot())
-            yield _t("[Quality gates] FAILED after maximum revision rounds; "
-                      "final manuscript was not published.")
+        # ------------------------------------------------------------ GATES LOOP
+        from ..gates import (
+            CitationGate,
+            DocGate,
+            FigureGate,
+            GateReport,
+            GateResult,
+            render_gate_report_md,
+        )
 
-            from ..api import _build_paper_result  # lazy to avoid circular import
-            from ..utils import scan_paper_directory
-            failed_result = _build_paper_result(
-                output_dir, scan_paper_directory(output_dir),
-            )
-            failed_result.status = "failed"
-            failed_result.compilation_success = False
-            failed_result.errors = gate_report.blocking_failures or [
-                "Blocking quality gates did not pass",
+        expected_sections = [s.title for s in plan.sections]
+        expected_fig_names = [
+            _sanitize_filename(fg.filename or f"{fg.name}.png", default="figure.png")
+            for fg in plan.figures
+        ]
+        gates_dep_keys = ["draft_docx", "references_bib", *(f"figure_{fn}" for fn in expected_fig_names)]
+        gates_inputs_hash, gates_deps = _inputs_digest(store, gates_dep_keys)
+
+        def _vision_inspect_fn() -> Callable[[Path], Any] | None:
+            """Build the FigureGate vision hook only when vision is explicitly configured.
+
+            启用条件（两者同时满足，否则返回 ``None``，既有行为完全不变）：
+            1. 项目视觉开关未关闭——复用既有约定 ``RA_VISION_DISABLED=1``
+               （见 ``web/chat_protocol.py:_vision_enabled``）；
+            2. 显式配置了**审图模型** ``RA_VISION_MODEL``。
+
+            为什么不用 ``IMAGE_REVIEW_MODEL``：它是图像生成流水线（.claude 技能脚本）
+            的审图模型，``.env.example`` 里默认就有值。用它作开关会让**所有既有部署**
+            在质量闸阶段隐式发起逐图 LLM 调用（额外费用与延迟），属于行为变更。
+            ``RA_VISION_MODEL`` 默认不存在，因此默认路径仍是 ``inspect_fn=None``。
+
+            审图客户端按需创建（每次审图一个，用后关闭）；任何失败一律降级为
+            ``{"ok": True}``，不会阻断发布。
+            """
+            if os.getenv("RA_VISION_DISABLED", "0") == "1":
+                return None
+            vision_model = (os.getenv("RA_VISION_MODEL") or "").strip()
+            if not vision_model:
+                return None
+            from ..gates.figure_gate import build_vision_inspect_fn
+
+            def _make_client() -> LLMClient:
+                return create_llm_client(
+                    api_key=os.getenv("IMAGE_API_KEY") or api_key,
+                    base_url=os.getenv("IMAGE_BASE_URL") or base_url,
+                    model=vision_model,
+                )
+
+            return build_vision_inspect_fn(_make_client)
+
+        figure_inspect_fn = _vision_inspect_fn()
+
+        async def _run_gates(round_no: int) -> GateReport:
+            report = GateReport(revision_round=round_no)
+            gate_specs: list[tuple[str, Any]] = [
+                (
+                    "citations",
+                    CitationGate(
+                        bib_file,
+                        report_output=output_dir / "sources" / "CITATION_VERIFICATION.md",
+                    ).run({}),
+                ),
+                (
+                    "document",
+                    DocGate(
+                        docx_file,
+                        expected_sections=expected_sections,
+                        figures_dir=figures_dir,
+                        target_words=plan.total_estimated_words or None,
+                        bib_path=bib_file,
+                    ).run({}),
+                ),
             ]
-            yield failed_result.to_dict()
-            return
-
-        session.mark_stage("gates", "done")
-
-    # -------------------------------------------------------------- FINALIZE
-    session.mark_stage("finalize", "running")
-    yield _p("[Phase 4] Finalizing...", "finalization")
-
-    final_dir = output_dir / "final"
-    final_dir.mkdir(exist_ok=True)
-    final_docx = final_dir / "manuscript.docx"
-    shutil.copy2(docx_file, final_docx)
-    final_hash, final_deps = _inputs_digest(store, ["draft_docx", "gates_report.json"])
-    store.register(
-        "manuscript.docx",
-        final_docx,
-        stage="finalize",
-        inputs_hash=final_hash,
-        depends_on=final_deps,
-    )
-
-    if run_review and not _cancelled():
-        try:
-            box = []
-            async for frame in _agent(
-                "review",
-                _REVIEW_PROMPT.format(output_dir=output_dir, docx_file=final_docx),
-                "Review the paper document and write PEER_REVIEW.md and SUMMARY.md.",
-                box, auto_continue=False, max_continuations=8,
+            if expected_fig_names:
+                gate_specs.append((
+                    "figures",
+                    FigureGate(
+                        figures_dir,
+                        expected_figures=expected_fig_names,
+                        inspect_fn=figure_inspect_fn,
+                    ).run({}),
+                ))
+            raw_results = await asyncio.gather(
+                *(coro for _, coro in gate_specs),
+                return_exceptions=True,
+            )
+            for item in raw_results:
+                if isinstance(item, asyncio.CancelledError):
+                    raise item
+            gate_results: list[GateResult] = []
+            for (gate_name, _), item in zip(gate_specs, raw_results, strict=True):
+                if isinstance(item, BaseException):
+                    LOG.exception("门禁 %s 执行异常", gate_name, exc_info=item)
+                    gate_results.append(
+                        GateResult(
+                            name=gate_name,
+                            passed=False,
+                            failures=[f"门禁执行异常: {type(item).__name__}: {item}"],
+                        )
+                    )
+                else:
+                    gate_results.append(item)
+            if (
+                gate_results
+                and isinstance(gate_results[0], GateResult)
+                and gate_results[0].name in ("citations", "citation")
             ):
-                yield frame
-        except Exception as e:  # review is best-effort
-            yield _t(f"  [Review] skipped: {e}")
+                _apply_citation_blame_routing(gate_results[0], sources_dir)
+            report.results.extend(gate_results)
+            gates_path = output_dir / "gates_report.json"
+            report.save(gates_path)
+            cur_hash, cur_deps = _inputs_digest(store, gates_dep_keys)
+            store.register(
+                "gates_report.json",
+                gates_path,
+                stage="gates",
+                inputs_hash=cur_hash,
+                depends_on=cur_deps,
+            )
+            session.log_event("gates", {"round": round_no, "passed": report.passed})
+            return report
 
-    total_duration = time.time() - total_start
-    session.mark_stage("finalize", "done", artifacts=["manuscript.docx"])
-    session.finish("complete", budget.snapshot())
-    yield _p(f"Pipeline complete in {total_duration:.0f}s "
-             f"(gates: {'PASS' if gate_report.passed else 'PARTIAL'}, "
-             f"cost ${budget.state.cost_usd:.2f})", "complete")
+        gates_entry = store.get("gates_report.json")
+        gates_resumed = False
+        if (
+            assemble_resumed
+            and store.is_valid("gates_report.json")
+            and gates_entry is not None
+            and gates_entry.inputs_hash == gates_inputs_hash
+        ):
+            try:
+                saved_gate = json.loads(Path(gates_entry.path).read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                saved_gate = {}
+            if isinstance(saved_gate, dict) and saved_gate.get("passed") is True:
+                gates_resumed = True
 
-    from ..api import _build_paper_result  # lazy to avoid circular import
-    from ..utils import scan_paper_directory
-    file_info = scan_paper_directory(output_dir)
-    yield _build_paper_result(output_dir, file_info).to_dict()
+        if gates_resumed:
+            gate_report = GateReport(revision_round=0)
+            session.mark_stage("gates", "skipped")
+            yield ProgressUpdate(
+                message="[resume] Quality gates passed in prior artifacts.",
+                stage="gates",
+                details={"step_id": "gates", "status": "resumed"},
+            ).to_dict()
+        else:
+            session.mark_stage("gates", "running")
+            yield _p("[Phase 3b] Running citation and document quality gates...", "gates")
+            gate_report = await _run_gates(round_no=0)
+            revision_round = 0
+
+            while not gate_report.passed and revision_round < max_revision_rounds:
+                if _cancelled():
+                    session.finish("cancelled", budget.snapshot())
+                    yield _t("Cancelled.")
+                    return
+                revision_round += 1
+                yield _p(f"[Phase 3b] Quality gates failed — revision round "
+                         f"{revision_round}/{max_revision_rounds}", "revision")
+                box = []
+                rendered_report = render_gate_report_md(gate_report)
+                blame_lines: list[str] = []
+                for res in gate_report.results:
+                    blame_map = res.details.get("blame_routing") if isinstance(res.details, dict) else None
+                    if isinstance(blame_map, dict):
+                        for bad_key, owners in blame_map.items():
+                            blame_lines.append(
+                                f"Owner section bib: {', '.join(owners)} (unverified key [{bad_key}])"
+                            )
+                if blame_lines:
+                    rendered_report = "\n".join(blame_lines) + "\n\n" + rendered_report
+                revision_prompt = _REVISION_PROMPT.format(
+                    output_dir=output_dir, docx_file=docx_file, bib_file=bib_file,
+                    gate_report=rendered_report,
+                    n=revision_round, n_next=revision_round + 1,
+                ) + _instructions_for(f"revision_{revision_round}")
+                try:
+                    async for frame in _agent(
+                        f"revision_{revision_round}",
+                        revision_prompt,
+                        "Fix every quality-gate failure. Regenerate the document.",
+                        box, auto_continue=False, max_continuations=10,
+                    ):
+                        yield frame
+                except Exception as exc:
+                    err_msg = f"Revision {revision_round} failed: {exc}"
+                    session.mark_stage("gates", "failed", error=err_msg)
+                    session.finish("failed", budget.snapshot())
+                    yield _t(f"[Revision {revision_round}] FAILED: {exc}")
+                    yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
+                    return
+                latest = output_dir / "drafts" / f"v{revision_round + 1}_draft.docx"
+                if latest.exists():
+                    docx_file = latest
+                    store.register(
+                        "draft_docx",
+                        docx_file,
+                        stage="assemble",
+                        inputs_hash=assemble_inputs_hash,
+                        depends_on=assemble_deps,
+                    )
+                gate_report = await _run_gates(revision_round)
+
+            if not gate_report.passed:
+                # Blocking gates are a hard finalization boundary.  Keeping a draft
+                # available is useful for resume/debugging, but publishing it under
+                # ``final/`` would make an invalid manuscript look successful to API
+                # consumers and downstream scanners.
+                session.mark_stage("gates", "failed", error="; ".join(gate_report.blocking_failures))
+                stale_final = output_dir / "final" / "manuscript.docx"
+                if stale_final.exists():
+                    try:
+                        stale_final.unlink()
+                    except OSError:
+                        # 真实错误上报：陈旧 final 删除失败会让无效稿件继续留在
+                        # final/ 下，下游会误读为成功发布。
+                        LOG.warning("陈旧 final/manuscript.docx 删除失败: %s", stale_final)
+                session.finish("failed", budget.snapshot())
+                yield _t("[Quality gates] FAILED after maximum revision rounds; "
+                          "final manuscript was not published.")
+
+                from ..api import _build_paper_result  # lazy to avoid circular import
+                from ..utils import scan_paper_directory
+                failed_result = _build_paper_result(
+                    output_dir, scan_paper_directory(output_dir),
+                )
+                failed_result.status = "failed"
+                failed_result.compilation_success = False
+                failed_result.errors = gate_report.blocking_failures or [
+                    "Blocking quality gates did not pass",
+                ]
+                yield failed_result.to_dict()
+                return
+
+            session.mark_stage("gates", "done")
+
+        # -------------------------------------------------------------- FINALIZE
+        session.mark_stage("finalize", "running")
+        yield _p("[Phase 4] Finalizing...", "finalization")
+
+        final_dir = output_dir / "final"
+        final_dir.mkdir(exist_ok=True)
+        final_docx = final_dir / "manuscript.docx"
+        shutil.copy2(docx_file, final_docx)
+        final_hash, final_deps = _inputs_digest(store, ["draft_docx", "gates_report.json"])
+        store.register(
+            "manuscript.docx",
+            final_docx,
+            stage="finalize",
+            inputs_hash=final_hash,
+            depends_on=final_deps,
+        )
+
+        if run_review and not _cancelled():
+            try:
+                box = []
+                async for frame in _agent(
+                    "review",
+                    _REVIEW_PROMPT.format(output_dir=output_dir, docx_file=final_docx),
+                    "Review the paper document and write PEER_REVIEW.md and SUMMARY.md.",
+                    box, auto_continue=False, max_continuations=8,
+                ):
+                    yield frame
+            except Exception as e:  # review is best-effort
+                yield _t(f"  [Review] skipped: {e}")
+
+        total_duration = time.time() - total_start
+        session.mark_stage("finalize", "done", artifacts=["manuscript.docx"])
+        session.finish("complete", budget.snapshot())
+        yield _p(f"Pipeline complete in {total_duration:.0f}s "
+                 f"(gates: {'PASS' if gate_report.passed else 'PARTIAL'}, "
+                 f"cost ${budget.state.cost_usd:.2f})", "complete")
+
+        from ..api import _build_paper_result  # lazy to avoid circular import
+        from ..utils import scan_paper_directory
+        file_info = scan_paper_directory(output_dir)
+        yield _build_paper_result(output_dir, file_info).to_dict()
+
+    except asyncio.CancelledError:
+        for t in phase2_tasks:
+            if not t.done():
+                t.cancel()
+        if phase2_tasks:
+            await asyncio.gather(*phase2_tasks, return_exceptions=True)
+            session.mark_stage("research_figures", "cancelled")
+        session.finish("cancelled", budget.snapshot())
+        raise

@@ -5,12 +5,14 @@ import importlib.metadata
 import io
 import json
 import logging
+import math
 import mimetypes
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zipfile
@@ -71,7 +73,18 @@ _EXPORT_SENSITIVE_PREFIXES = (
     "id_ecdsa",
     "id_dsa",
 )
-_EXPORT_SENSITIVE_SUFFIXES = frozenset({".pem", ".key"})
+_EXPORT_SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
+
+
+async def _json_dict(request: Request) -> dict[str, Any]:
+    """Parse a JSON request body and ensure it is a JSON object (dict)."""
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="请求体必须是合法的 JSON 对象") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是合法的 JSON 对象")
+    return body
 
 
 def _content_disposition(disposition: str, filename: str) -> str:
@@ -142,16 +155,51 @@ def _safe_scheduler_payload(value: object, *, cwd: Path) -> dict:
             if fenced:
                 result[key] = fenced
             continue
+        if key == "output_dir":
+            raw_dir = str(item).strip()
+            if not raw_dir:
+                continue
+            cand = Path(raw_dir)
+            if not cand.anchor and not cand.drive:
+                cand = cwd / cand
+            try:
+                resolved = safe_resolve(cand, cwd)
+            except (ValueError, OSError):
+                continue
+            result[key] = str(resolved)
+            continue
         if key in {"max_cost_usd", "max_wall_seconds"}:
+            if isinstance(item, bool):
+                continue
             try:
                 number = float(item)
             except (TypeError, ValueError):
                 continue
-            if number > 0:
+            if math.isfinite(number) and number > 0:
                 result[key] = number
             continue
         if key == "rerun_step":
             result[key] = str(item)[:128]
+            continue
+        if key == "rerun_targets":
+            if isinstance(item, list):
+                targets = [str(t).strip()[:256] for t in item[:100] if str(t or "").strip()]
+                if targets:
+                    result[key] = targets
+            elif isinstance(item, str) and item.strip():
+                result[key] = [item.strip()[:256]]
+            continue
+        if key == "stage_instructions":
+            if isinstance(item, dict):
+                instructions = {
+                    str(k).strip()[:128]: str(v).strip()[:4000]
+                    for k, v in list(item.items())[:50]
+                    if str(k or "").strip() and str(v or "").strip()
+                }
+                if instructions:
+                    result[key] = instructions
+            elif isinstance(item, str) and item.strip():
+                result[key] = item.strip()[:4000]
             continue
         result[key] = str(item)[:4000]
     return result
@@ -332,7 +380,7 @@ async def list_project_approvals(request: Request, status: str | None = "pending
 
 @router.post("/approvals/{approval_id}/resolve")
 async def resolve_project_approval(approval_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     approved = bool((body or {}).get("approved"))
     note = str((body or {}).get("note") or "")
     store, project_id = _research_store(request)
@@ -458,32 +506,18 @@ def _verify_zip_entry_stream(
     return verified_total + entry_size
 
 
-@router.post("/project/import")
-async def import_project(request: Request, overwrite: bool | None = None, conflict: str = "skip"):
-    """Merge a package with explicit skip/overwrite/rename conflict semantics."""
-    if overwrite is not None:
-        conflict = "overwrite" if overwrite else "skip"
-    if conflict not in {"skip", "overwrite", "rename"}:
-        raise HTTPException(status_code=422, detail="conflict 必须是 skip、overwrite 或 rename")
-    content_length_raw = request.headers.get("content-length")
-    if content_length_raw is not None:
-        try:
-            content_length = int(content_length_raw)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="无效的 Content-Length 头") from exc
-        if content_length < 0 or content_length > MAX_IMPORT_ARCHIVE_BYTES:
-            raise HTTPException(status_code=413, detail="研究包过大")
-    body_buf = bytearray()
-    async for chunk in request.stream():
-        if not chunk:
-            continue
-        if len(body_buf) + len(chunk) > MAX_IMPORT_ARCHIVE_BYTES:
-            raise HTTPException(status_code=413, detail="研究包过大")
-        body_buf.extend(chunk)
-    raw = bytes(body_buf)
-    root = _project_root(request)
+def _execute_project_import(
+    archive_path: Path,
+    *,
+    root: Path,
+    conflict: str,
+    platform_store: "PlatformStore",
+    project_id: str,
+    source_store: Any,
+) -> dict[str, Any]:
+    """Verify and extract an uploaded project archive off the event loop."""
     try:
-        archive = zipfile.ZipFile(io.BytesIO(raw))
+        archive = zipfile.ZipFile(archive_path, "r")
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=422, detail="不是有效的研究包") from exc
     imported: list[str] = []
@@ -526,10 +560,7 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
                 manifest = decoded
         except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
             pass  # 合理降级：清单文件缺失或损坏时按无 manifest 导入（不阻断包导入）
-        imported_rows = await asyncio.to_thread(
-            request.app.state.platform_store.import_project_manifest,
-            request.app.state.project["id"], manifest,
-        ) if manifest else {}
+        imported_rows = platform_store.import_project_manifest(project_id, manifest) if manifest else {}
         written_uncompressed = 0
         for info, rel, target in safe_entries:
             if target.exists():
@@ -564,7 +595,6 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
                     dst.write(chunk)
             imported.append(rel.as_posix())
         sources_imported = 0
-        source_store = getattr(request.app.state, "source_store", None)
         if source_store is not None:
             try:
                 raw_sources = json.loads(archive.read("sources.json").decode("utf-8"))
@@ -573,7 +603,7 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
             if isinstance(raw_sources, list) and raw_sources:
                 existing_names = {
                     str(item.get("name"))
-                    for item in await asyncio.to_thread(source_store.list_sources, limit=1000)
+                    for item in source_store.list_sources(limit=1000)
                 }
                 for src in raw_sources:
                     if not isinstance(src, dict):
@@ -590,12 +620,62 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
                         None,
                     )
                     if match_path is not None and match_path.is_file():
-                        await asyncio.to_thread(source_store.ingest_file, match_path, src_name)
+                        source_store.ingest_file(match_path, src_name)
                         existing_names.add(src_name)
                         sources_imported += 1
     finally:
         archive.close()
-    return {"ok": True, "imported": imported, "conflicts": conflicts, "conflict_strategy": conflict, "imported_rows": imported_rows, "sources_imported": sources_imported, "skipped_existing": conflict == "skip"}
+    return {
+        "ok": True,
+        "imported": imported,
+        "conflicts": conflicts,
+        "conflict_strategy": conflict,
+        "imported_rows": imported_rows,
+        "sources_imported": sources_imported,
+        "skipped_existing": conflict == "skip",
+    }
+
+
+@router.post("/project/import")
+async def import_project(request: Request, overwrite: bool | None = None, conflict: str = "skip"):
+    """Merge a package with explicit skip/overwrite/rename conflict semantics."""
+    if overwrite is not None:
+        conflict = "overwrite" if overwrite else "skip"
+    if conflict not in {"skip", "overwrite", "rename"}:
+        raise HTTPException(status_code=422, detail="conflict 必须是 skip、overwrite 或 rename")
+    content_length_raw = request.headers.get("content-length")
+    if content_length_raw is not None:
+        try:
+            content_length = int(content_length_raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="无效的 Content-Length 头") from exc
+        if content_length < 0 or content_length > MAX_IMPORT_ARCHIVE_BYTES:
+            raise HTTPException(status_code=413, detail="研究包过大")
+    root = _project_root(request)
+    tmp_path: Path | None = None
+    total_bytes = 0
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > MAX_IMPORT_ARCHIVE_BYTES:
+                    raise HTTPException(status_code=413, detail="研究包过大")
+                await asyncio.to_thread(tmp_file.write, chunk)
+        return await asyncio.to_thread(
+            _execute_project_import,
+            tmp_path,
+            root=root,
+            conflict=conflict,
+            platform_store=request.app.state.platform_store,
+            project_id=request.app.state.project["id"],
+            source_store=getattr(request.app.state, "source_store", None),
+        )
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 @router.get("/threads")
@@ -606,7 +686,7 @@ async def list_threads(request: Request, limit: int = 100, include_archived: boo
 
 @router.post("/threads")
 async def create_thread(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
     return await asyncio.to_thread(store.create_thread, project_id=project_id, title=str((body or {}).get("title") or "新研究线程"), kind=str((body or {}).get("kind") or "agent"), context_summary=str((body or {}).get("context_summary") or ""), metadata=body.get("metadata") if isinstance(body, dict) and isinstance(body.get("metadata"), dict) else {})
 
@@ -623,7 +703,7 @@ async def get_thread(thread_id: str, request: Request):
 
 @router.post("/threads/{thread_id}/fork")
 async def fork_thread(thread_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
     try:
         return await asyncio.to_thread(store.fork_thread, thread_id, project_id=project_id, title=str((body or {}).get("title") or ""))
@@ -924,7 +1004,7 @@ def _dispatch_artifact_revision(
 
 @router.post("/artifacts/reviews/{review_id}/request-changes")
 async def request_artifact_changes(review_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, review, _ = await _artifact_review_or_404(review_id, request)
     project_id = request.app.state.project["id"]
     comment = str((body or {}).get("comment") or review.get("comment") or "请根据审阅意见修改此产物").strip()
@@ -965,7 +1045,7 @@ async def request_artifact_changes(review_id: str, request: Request):
 
 @router.post("/artifacts/reviews")
 async def review_artifact(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     path = str((body or {}).get("artifact_path") or "").strip()
     if not path:
         raise HTTPException(status_code=422, detail="artifact_path 不能为空")
@@ -1031,12 +1111,7 @@ async def rerun_task_stage(task_id: str, request: Request):
     if task.get("status") in {"queued", "running", "stopping"}:
         raise HTTPException(status_code=409, detail="任务仍在运行，不能重跑阶段")
 
-    try:
-        body = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="请求体必须是合法 JSON") from exc
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象")
+    body = await _json_dict(request)
 
     try:
         start_from_stage, rerun_targets, stage_instructions = parse_rerun_options(
@@ -1260,10 +1335,18 @@ async def upload_source(request: Request):
             finally:
                 target.unlink(missing_ok=True)
     else:
-        body = await request.json()
-        path = str((body or {}).get("path") or "")
+        body = await _json_dict(request)
+        raw_path = str(body.get("path") or "").strip()
+        if not raw_path:
+            raise HTTPException(status_code=400, detail="path 不能为空")
         root = Path(str(request.app.state.cwd))
-        resolved = safe_resolve(root / path if not Path(path).is_absolute() else Path(path), root)
+        candidate = Path(raw_path)
+        if not candidate.anchor and not candidate.drive:
+            candidate = root / candidate
+        try:
+            resolved = safe_resolve(candidate, root)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail="路径越界，只允许访问工作区内文件") from exc
         if not resolved.is_file():
             raise HTTPException(status_code=404, detail="文件不存在")
         suffix = resolved.suffix.lower()
@@ -1317,7 +1400,7 @@ async def get_project_instructions(request: Request):
 
 @router.put("/project/instructions")
 async def put_project_instructions(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     text = str((body or {}).get("instructions") or "")
     if len(text) > 20_000:
         raise HTTPException(status_code=413, detail="项目指令过长（最大 20000 字符）")
@@ -1452,7 +1535,7 @@ async def research_evidence_matrix(request: Request, limit: int = 300):
 
 @router.patch("/research/claims/{claim_id}")
 async def update_research_claim(claim_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
     try:
         claim = await asyncio.to_thread(store.update_claim, claim_id, project_id=project_id, status=body.get("status"), confidence=body.get("confidence"), text=body.get("text"))
@@ -1493,7 +1576,7 @@ async def list_research_items(request: Request, kind: str | None = None, limit: 
 
 @router.post("/research/items")
 async def create_research_item(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     if not isinstance(body, dict) or not str(body.get("title") or "").strip():
         raise HTTPException(status_code=422, detail="title 不能为空")
     store, project_id = _research_store(request)
@@ -1509,7 +1592,7 @@ async def create_research_item(request: Request):
 
 @router.patch("/research/items/{item_id}")
 async def update_research_item(item_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
     existing = await asyncio.to_thread(store.list_research_items, project_id, limit=1000)
     if not any(str(item.get("id")) == item_id for item in existing):
@@ -1525,7 +1608,7 @@ async def list_research_claims(request: Request, limit: int = 200):
 
 @router.post("/research/claims")
 async def create_research_claim(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     if not isinstance(body, dict) or not str(body.get("text") or "").strip():
         raise HTTPException(status_code=422, detail="text 不能为空")
     store, project_id = _research_store(request)
@@ -1543,14 +1626,14 @@ async def list_research_evidence(request: Request, claim_id: str | None = None, 
 
 @router.post("/research/evidence")
 async def create_research_evidence(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
     return await asyncio.to_thread(store.create_evidence, project_id=project_id, source_id=body.get("source_id"), source_anchor=str(body.get("source_anchor") or ""), excerpt=str(body.get("excerpt") or ""), artifact_path=body.get("artifact_path"), kind=str(body.get("kind") or "source"), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
 
 
 @router.post("/research/claims/{claim_id}/evidence")
 async def link_research_evidence(claim_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     evidence_id = str((body or {}).get("evidence_id") or "")
     if not evidence_id:
         raise HTTPException(status_code=422, detail="evidence_id 不能为空")
@@ -1569,7 +1652,7 @@ async def list_research_decisions(request: Request, limit: int = 200):
 
 @router.post("/research/decisions")
 async def create_research_decision(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     if not isinstance(body, dict) or not str(body.get("title") or "").strip():
         raise HTTPException(status_code=422, detail="title 不能为空")
     store, project_id = _research_store(request)
@@ -1610,15 +1693,18 @@ async def compare_analysis_runs(request: Request, left_id: str, right_id: str):
 
 @router.post("/analysis/runs")
 async def create_analysis_run(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
-    inputs = dict(body.get("inputs") if isinstance(body.get("inputs"), dict) else {})
-    input_files = body.get("input_files") if isinstance(body, dict) and isinstance(body.get("input_files"), list) else []
+    raw_inputs = body.get("inputs")
+    inputs = dict(raw_inputs) if isinstance(raw_inputs, dict) else {}
+    raw_input_files = body.get("input_files")
+    input_files = raw_input_files if isinstance(raw_input_files, list) else []
     if input_files:
         snapshot = await asyncio.to_thread(snapshot_input_files, _project_root(request), [str(item) for item in input_files[:200]])
         inputs["__input_files__"] = snapshot["files"]
         inputs["__schemas__"] = snapshot["schemas"]
-    environment = dict(body.get("environment") if isinstance(body.get("environment"), dict) else {})
+    raw_env = body.get("environment")
+    environment = dict(raw_env) if isinstance(raw_env, dict) else {}
     if "__runtime__" not in environment:
         environment["__runtime__"] = await asyncio.to_thread(runtime_environment, _project_root(request))
     raw_script = body.get("script_path")
@@ -1635,7 +1721,7 @@ async def create_analysis_run(request: Request):
 
 @router.patch("/analysis/runs/{run_id}")
 async def finish_analysis_run(run_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
     runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
     if not any(item.get("id") == run_id for item in runs):
@@ -1648,7 +1734,7 @@ async def finish_analysis_run(run_id: str, request: Request):
 
 @router.post("/analysis/runs/{run_id}/evidence")
 async def attach_analysis_run_evidence(run_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     claim_id = str((body or {}).get("claim_id") or "").strip()
     if not claim_id:
         raise HTTPException(status_code=422, detail="claim_id 不能为空")
@@ -1761,7 +1847,9 @@ async def _reproduce_analysis(*, store, run_id: str, project_id: str, script: Pa
     """Run a recorded script off the request path using a stable env contract."""
     from ..tools.exec_provider import sanitized_exec_env
 
-    output_dir = root / "writing_outputs" / "analysis-runs" / run_id
+    # 复现产物落到 .ra/analysis_runs/<run_id>，避免 GET /api/runs 扫描 writing_outputs/
+    # 时把分析复现目录误当成无 run.json 的「legacy」论文运行。
+    output_dir = root / ".ra" / "analysis_runs" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
     env = sanitized_exec_env()
     env.update({
@@ -1888,14 +1976,14 @@ async def rerun_analysis_run(run_id: str, request: Request):
 
 @router.post("/research/runs")
 async def create_research_run(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     store, project_id = _research_store(request)
     return await asyncio.to_thread(store.create_research_run, project_id=project_id, task_id=body.get("task_id"), workflow_id=body.get("workflow_id"), inputs=body.get("inputs") if isinstance(body.get("inputs"), dict) else {}, environment=body.get("environment") if isinstance(body.get("environment"), dict) else {})
 
 
 @router.patch("/research/runs/{run_id}")
 async def finish_research_run(run_id: str, request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     status = str((body or {}).get("status") or "complete")
     if status not in {"complete", "failed", "cancelled", "interrupted"}:
         raise HTTPException(status_code=422, detail="无效的运行状态")
@@ -1931,7 +2019,7 @@ async def list_scheduler_workflows(request: Request, workflow_id: str | None = N
 
 @router.post("/scheduler/workflows")
 async def save_scheduler_workflow(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     workflow_id = str((body or {}).get("id") or "").strip()
     definition = body.get("definition") if isinstance(body, dict) else None
     if not workflow_id or not isinstance(definition, dict):
@@ -1957,7 +2045,7 @@ async def list_scheduler_triggers(request: Request, limit: int = 100):
 
 @router.post("/scheduler/triggers")
 async def create_scheduler_trigger(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     workflow_id = str((body or {}).get("workflow_id") or "").strip()
     if not workflow_id:
         raise HTTPException(status_code=422, detail="workflow_id 不能为空")
@@ -1971,11 +2059,8 @@ async def create_scheduler_trigger(request: Request):
 @router.patch("/scheduler/triggers/{trigger_id}")
 async def set_scheduler_trigger_enabled(trigger_id: str, request: Request):
     """R17：触发器启停（此前 enabled 只读、UI 无开关）。"""
-    try:
-        body = await request.json()
-    except Exception:
-        body = None
-    if not isinstance(body, dict) or body.get("enabled") is None:
+    body = await _json_dict(request)
+    if body.get("enabled") is None:
         raise HTTPException(status_code=422, detail="需要 enabled 字段")
     store, project_id = _research_store(request)
     item = await asyncio.to_thread(
@@ -2031,11 +2116,8 @@ async def get_ui_setting(key: str, request: Request):
 @router.put("/settings/{key}")
 async def put_ui_setting(key: str, request: Request):
     """R17：跨端 UI 设置写入（替代纯 localStorage，换浏览器不丢）。"""
-    try:
-        body = await request.json()
-    except Exception:
-        body = None
-    if not isinstance(body, dict) or body.get("value") is None:
+    body = await _json_dict(request)
+    if body.get("value") is None:
         raise HTTPException(status_code=422, detail="需要 value 字段")
     store = getattr(request.app.state, "platform_store", None)
     if store is None:
@@ -2103,7 +2185,7 @@ async def unified_search(request: Request, q: str = "", scope: str = "all", limi
 
 @router.post("/scheduler/jobs")
 async def enqueue_scheduler_job(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     workflow_id = str((body or {}).get("workflow_id") or "").strip()
     if not workflow_id:
         raise HTTPException(status_code=422, detail="workflow_id 不能为空")
@@ -2136,7 +2218,7 @@ async def retry_scheduler_job(job_id: str, request: Request):
 
 @router.post("/research/provenance")
 async def add_research_provenance(request: Request):
-    body = await request.json()
+    body = await _json_dict(request)
     required = ("from_type", "from_id", "to_type", "to_id", "relation")
     if not isinstance(body, dict) or any(not str(body.get(key) or "").strip() for key in required):
         raise HTTPException(status_code=422, detail="provenance 边字段不完整")

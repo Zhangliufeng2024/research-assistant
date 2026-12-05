@@ -110,10 +110,12 @@ export function mergeSegmentTexts(
 function ProcessItems({
   chat,
   entries,
+  sessionKey,
   onOpenFile,
 }: {
   chat: ChatState;
   entries: Segment["process"];
+  sessionKey: string;
   onOpenFile: (path: string) => void;
 }) {
   const lastIdx = chat.items.length - 1;
@@ -123,12 +125,12 @@ function ProcessItems({
         if (item.kind === "tool") {
           const card = chat.cards[item.ref];
           if (!card) return null;
-          return <ToolCardRow key={`p-${idx}`} card={card} onOpenFile={onOpenFile} />;
+          return <ToolCardRow key={`${sessionKey}-p-${idx}`} card={card} onOpenFile={onOpenFile} />;
         }
         if (item.kind === "text" && (item.channel === "thought" || item.channel === "plan")) {
           return (
             <ThinkingBlock
-              key={`p-${idx}`}
+              key={`${sessionKey}-p-${idx}`}
               text={item.text}
               running={chat.phase === "running" && idx === lastIdx}
               variant={item.channel}
@@ -211,6 +213,7 @@ export function MessageList({
   const streaming = chat.phase === "running" && !chat.approval;
   const lastIdx = chat.items.length - 1;
   const groupProcess = verbosity === "minimal";
+  const sessionKey = chat.sessionId || "draft";
 
   // 简洁档切段（memo：items 未变不重算）
   const segments = useMemo(
@@ -226,10 +229,10 @@ export function MessageList({
         ) : (
           <div className="mx-auto flex max-w-3xl flex-col gap-5 px-5 py-6">
             {segments.map((seg, si) => (
-              <div key={`seg-${si}`} className="flex flex-col gap-3">
+              <div key={`${sessionKey}-seg-${si}`} className="flex flex-col gap-3">
                 {seg.user && (
                   <UserBubble
-                    key={`u-${seg.user.idx}`}
+                    key={`${sessionKey}-u-${seg.user.idx}`}
                     text={seg.user.item.text}
                     steer={seg.user.item.steer}
                     attachments={seg.user.item.attachments}
@@ -245,7 +248,7 @@ export function MessageList({
                   if (!merged) return null;
                   return (
                     <AssistantBubble
-                      key={`t-${merged.idx}`}
+                      key={`${sessionKey}-t-${merged.idx}`}
                       text={merged.text}
                       showCursor={streaming && merged.idx === lastIdx}
                       partial={merged.partial}
@@ -259,12 +262,14 @@ export function MessageList({
                 })()}
                 {seg.process.length > 0 && (
                   <ProcessGroup
+                    key={`${sessionKey}-pg-${si}`}
                     count={seg.process.length}
                     running={chat.phase === "running" && si === segments.length - 1}
                   >
                     <ProcessItems
                       chat={chat}
                       entries={seg.process}
+                      sessionKey={sessionKey}
                       onOpenFile={onOpenFile}
                     />
                   </ProcessGroup>
@@ -291,7 +296,7 @@ export function MessageList({
             if (item.kind === "user") {
               return (
                 <UserBubble
-                  key={`${item.t}-${i}`}
+                  key={`${sessionKey}-${item.t}-${i}`}
                   text={item.text}
                   steer={item.steer}
                   attachments={item.attachments}
@@ -308,7 +313,7 @@ export function MessageList({
               if (!card) return null;
               return (
                 <ToolCardRow
-                  key={`${item.t}-${i}`}
+                  key={`${sessionKey}-${item.t}-${i}`}
                   card={card}
                   onOpenFile={onOpenFile}
                 />
@@ -318,7 +323,7 @@ export function MessageList({
             if (item.kind === "text" && (item.channel === "thought" || item.channel === "plan")) {
               return (
                 <ThinkingBlock
-                  key={`${item.t}-${i}`}
+                  key={`${sessionKey}-${item.t}-${i}`}
                   text={item.text}
                   running={chat.phase === "running" && i === lastIdx}
                   variant={item.channel}
@@ -327,7 +332,7 @@ export function MessageList({
             }
             return (
               <AssistantBubble
-                key={`${item.t}-${i}`}
+                key={`${sessionKey}-${item.t}-${i}`}
                 text={item.text}
                 showCursor={streaming && i === lastIdx}
                 partial={item.partial}

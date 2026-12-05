@@ -25,6 +25,7 @@ from .config import (
 from .core import (
     create_data_context_message,
     ensure_output_folder,
+    execution_contract_addendum,
     get_api_key,
     get_data_files,
     load_system_instructions,
@@ -95,15 +96,11 @@ IMPORTANT - CONVERSATION CONTINUITY:
 - If no such context is provided, this is a NEW paper request
 - Each new chat session should start with a new paper unless context says otherwise
 
-IMPORTANT - SKILL SCRIPT PATHS:
-- Scientific schematics:  python {cwd}/.claude/skills/scientific-schematics/scripts/generate_schematic.py
-- Image generation:       python {cwd}/.claude/skills/generate-image/scripts/generate_image.py
-- Web search/research:    python {cwd}/.claude/skills/parallel-web/scripts/parallel_web.py
-- Academic paper lookup:  python {cwd}/.claude/skills/research-lookup/scripts/research_lookup.py
-- Infographics:           python {cwd}/.claude/skills/infographics/scripts/generate_infographic.py
-- PDF to images:          python {cwd}/.claude/skills/scientific-slides/scripts/pdf_to_images.py
-- Citation management:    python {cwd}/.claude/skills/citation-management/scripts/doi_to_bibtex.py
-All skill scripts MUST be called with these absolute paths.
+IMPORTANT - BUILT-IN TOOLS & SKILLS:
+- Literature discovery:   use the built-in `academic_search` tool (Crossref + OpenAlex) to find real papers with DOIs; save research notes to `sources/`.
+- Citation verification:  use the built-in `verify_citations` tool on `references/references.bib` (MANDATORY before completion).
+- Python / charts / docx: use the built-in `run_python` tool (numpy/pandas/matplotlib/python-docx preloaded). NEVER invoke `python` via `bash`.
+- Skill scripts (schematics, image gen, infographics, PDF->images): execute via `run_script(f"{cwd}/.claude/skills/<skill>/scripts/<script>.py", argv=[...])` inside `run_python`.
 NOTE: Image generation auto-detects provider from IMAGE_API_KEY (nvapi- = NVIDIA, else OpenAI-compatible).
 
 MID-EXECUTION STEERING:
@@ -111,7 +108,7 @@ MID-EXECUTION STEERING:
 - These are real-time corrections or guidance from the user typed while you are working.
 - When you see a steer message, acknowledge it briefly and adjust your approach immediately.
 - Prioritize steer instructions over your current plan.
-"""
+""" + execution_contract_addendum()
 
     auto_continue = os.environ.get("RA_AUTO_CONTINUE", "true").lower() in ("true", "1", "yes")
     multi_agent = os.environ.get("RA_MULTI_AGENT", "false").lower() in ("true", "1", "yes")
@@ -259,7 +256,6 @@ MID-EXECUTION STEERING:
         else:
             paper_output_dir = Path(current_paper_path)
 
-        use_pipeline = os.environ.get("RA_PIPELINE", "true").lower() in ("true", "1", "yes")
         async for update in generate_paper(
             query=prompt,
             output_dir=str(paper_output_dir),
@@ -267,7 +263,6 @@ MID-EXECUTION STEERING:
             cwd=str(cwd),
             auto_continue=auto_continue,
             multi_agent=True,
-            use_pipeline=use_pipeline,
         ):
             if isinstance(update, dict):
                 if update.get("type") == "text":

@@ -11,9 +11,12 @@
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable
@@ -117,9 +120,10 @@ class McpServerConnection:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if creationflags:
                 exec_kwargs["creationflags"] = creationflags
+        resolved_command = shutil.which(self.command) or self.command
         try:
             self._proc = await asyncio.create_subprocess_exec(
-                self.command,
+                resolved_command,
                 *self.args,
                 **exec_kwargs,
             )
@@ -341,9 +345,40 @@ class McpServerConnection:
                     pass
 
 
+_MAX_MCP_TOOL_NAME_LEN = 64
+
+
 def _sanitize_name_part(raw: str) -> str:
-    """把服务器/工具名规整为工具名安全片段（空格等替换为下划线）。"""
-    return "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in raw).strip("_") or "srv"
+    """把服务器/工具名规整为工具名安全片段（仅保留 ASCII 字母/数字/_/-）。"""
+    return (
+        "".join(
+            ch if (ch.isascii() and (ch.isalnum() or ch in "_-")) else "_"
+            for ch in raw
+        ).strip("_")
+        or "srv"
+    )
+
+
+def _build_mcp_tool_name(
+    server_name: str,
+    remote_name: str,
+    existing: dict[str, Any] | set[str],
+) -> str:
+    """构造不超过 64 字符的确定性 MCP 工具名，超长或冲突时附带短哈希后缀。"""
+    base = f"mcp_{_sanitize_name_part(server_name)}_{_sanitize_name_part(remote_name)}"
+    if len(base) <= _MAX_MCP_TOOL_NAME_LEN and base not in existing:
+        return base
+    digest = hashlib.sha256(f"{server_name}\0{remote_name}".encode()).hexdigest()[:8]
+    prefix_max = _MAX_MCP_TOOL_NAME_LEN - len(digest) - 1
+    candidate = f"{base[:prefix_max].rstrip('_') or 'mcp'}_{digest}"
+    if candidate not in existing:
+        return candidate
+    for idx in range(2, 100):
+        suffix = f"_{digest}_{idx}"
+        cand = f"{base[:_MAX_MCP_TOOL_NAME_LEN - len(suffix)].rstrip('_') or 'mcp'}{suffix}"
+        if cand not in existing:
+            return cand
+    return candidate
 
 
 def _make_tool_handler(conn: McpServerConnection, remote_name: str) -> Callable[..., Awaitable[str]]:
@@ -381,9 +416,16 @@ async def connect_mcp_servers(
             logger.warning("MCP 服务器名称冲突（%s），后者已跳过", name)
             continue
         used_names.add(name)
-        args = spec.get("args") or []
-        if not isinstance(args, list):
-            args = [str(arg) for arg in args if arg is not None]
+        raw_args = spec.get("args") or []
+        if isinstance(raw_args, str):
+            try:
+                args: list[Any] = shlex.split(raw_args)
+            except ValueError:
+                args = raw_args.split()
+        elif isinstance(raw_args, list):
+            args = raw_args
+        else:
+            args = [str(arg) for arg in raw_args if arg is not None]
         # env 字段此前被解析却从未传入（配置项静默失效）。只接受扁平的
         # 字符串映射，其余形态丢弃并告警——避免把 dict 塞进子进程环境。
         raw_env = spec.get("env")
@@ -416,7 +458,7 @@ async def connect_mcp_servers(
             remote_name = str(tool.get("name") or "").strip()
             if not remote_name:
                 continue
-            ext_name = f"mcp_{_sanitize_name_part(name)}_{_sanitize_name_part(remote_name)}"
+            ext_name = _build_mcp_tool_name(name, remote_name, registry.extensions)
             if ext_name in registry.extensions:
                 logger.warning("MCP 工具 %s 与已有工具冲突，已跳过", ext_name)
                 continue
