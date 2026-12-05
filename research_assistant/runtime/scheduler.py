@@ -9,6 +9,7 @@ async callables receiving the queue row.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import uuid
@@ -174,6 +175,21 @@ class DurableScheduler:
         await self._run_claimed(job)
         return True
 
+    @staticmethod
+    def _accepts_worker_id(fn: Any) -> bool:
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        return "worker_id" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
+    def _call_job_store(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if self._accepts_worker_id(fn):
+            kwargs["worker_id"] = self.worker_id
+        return fn(*args, **kwargs)
+
     async def _run_claimed(self, job: dict[str, Any]) -> None:
         raw_payload = job.get("payload")
         payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
@@ -188,7 +204,7 @@ class DurableScheduler:
             # the job back without consuming retry budget so a busy provider
             # cannot make otherwise healthy work terminally fail.
             await asyncio.to_thread(
-                self.store.defer_job, job["id"], delay=2.0,
+                self._call_job_store, self.store.defer_job, job["id"], delay=2.0,
                 reason=f"资源 {resource} 达到并发上限，等待空闲槽位",
             )
             return
@@ -228,7 +244,10 @@ class DurableScheduler:
         runner: asyncio.Task | None = None
         try:
             if dispatcher is None:
-                await asyncio.to_thread(self.store.fail_job, job["id"], error=f"未注册工作流执行器: {job.get('workflow_id')}")
+                await asyncio.to_thread(
+                    self._call_job_store, self.store.fail_job, job["id"],
+                    error=f"未注册工作流执行器: {job.get('workflow_id')}",
+                )
                 return
 
             async def _invoke_dispatcher(current: Dispatcher = dispatcher) -> None:
@@ -253,9 +272,13 @@ class DurableScheduler:
                 return
             exc = runner.exception()
             if exc is not None:
-                await asyncio.to_thread(self.store.fail_job, job["id"], error=str(exc))
+                await asyncio.to_thread(
+                    self._call_job_store, self.store.fail_job, job["id"], error=str(exc),
+                )
             else:
-                await asyncio.to_thread(self.store.complete_job, job["id"])
+                await asyncio.to_thread(
+                    self._call_job_store, self.store.complete_job, job["id"],
+                )
         finally:
             if runner is not None and not runner.done():
                 runner.cancel()

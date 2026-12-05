@@ -116,3 +116,65 @@ describe("reduceTask 克隆契约（R13-K）", () => {
     expect(JSON.stringify(base)).toBe(snapshot);
   });
 });
+
+describe("reduceTask 终态清理残留审批（DD-09）", () => {
+  const pendingApproval = {
+    id: "a-stale",
+    tool: "bash",
+    summary: "echo hi",
+    deadline: Date.now() + 60_000,
+  };
+
+  it("progress stage=cancelled 清空 approval 与 approvals", () => {
+    const running = reduceTask(
+      reduceTask(emptyTask(), { type: "connected", task_id: "t1" }),
+      { type: "approval_request", id: "a1", tool: "bash", summary: "ls" },
+    );
+    expect(running.approval).not.toBeNull();
+    expect(running.approvals).toHaveLength(1);
+
+    const cancelled = reduceTask(running, {
+      type: "progress",
+      stage: "cancelled",
+      message: "已取消",
+    });
+    expect(cancelled.phase).toBe("cancelled");
+    expect(cancelled.approval).toBeNull();
+    expect(cancelled.approvals).toEqual([]);
+  });
+
+  it("done 即使 finishedAt 已设但仍残留审批时也会清空审批，随后重复 done 返回原引用", () => {
+    const stale = {
+      ...emptyTask(),
+      phase: "done" as const,
+      finishedAt: 123456,
+      approval: pendingApproval,
+      approvals: [pendingApproval],
+    };
+
+    const cleaned = reduceTask(stale, { type: "done" });
+    expect(cleaned).not.toBe(stale);
+    expect(cleaned.approval).toBeNull();
+    expect(cleaned.approvals).toEqual([]);
+
+    expect(reduceTask(cleaned, { type: "done" })).toBe(cleaned);
+  });
+
+  it("connected observing 指向终态（done/failed/interrupted/cancelled）时清空审批", () => {
+    for (const status of ["complete", "done", "failed", "interrupted", "cancelled"]) {
+      const base = {
+        ...emptyTask(),
+        approval: pendingApproval,
+        approvals: [pendingApproval],
+      };
+      const next = reduceTask(base, {
+        type: "connected",
+        task_id: "t-obs",
+        observing: true,
+        status,
+      });
+      expect(next.approval).toBeNull();
+      expect(next.approvals).toEqual([]);
+    }
+  });
+});

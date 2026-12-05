@@ -136,6 +136,7 @@ rest_router.include_router(_chat_history_router)
 PLAN_DECISION_TIMEOUT_S = 600.0
 _SKILL_MAX_CHARS = 8000
 _WS_HEARTBEAT_INTERVAL_S = 25.0
+_DELETING_SESSIONS: set[tuple[str, str]] = set()
 
 
 def _is_safe_skill_name(name: str) -> bool:
@@ -878,33 +879,38 @@ async def delete_session(session_id: str, request: Request):
     # 协程的写回），「先标后删」不给迟到写回任何复活窗口。
     _add_tombstone(cwd, session_id)
     ws_key = _workspace_key(cwd)
+    deleting_key = (ws_key, session_id)
+    _DELETING_SESSIONS.add(deleting_key)
 
-    live = _LIVE.get_scoped(ws_key, session_id)
-    if live is not None:
-        try:
-            await live.close(code=4002, reason="会话已被删除")
-        except Exception:
-            pass  # 尽力而为：socket 多半已断，关闭失败不影响删除主流程
+    try:
+        live = _LIVE.get_scoped(ws_key, session_id)
+        if live is not None:
+            try:
+                await live.close(code=4002, reason="会话已被删除")
+            except Exception:
+                pass  # 尽力而为：socket 多半已断，关闭失败不影响删除主流程
 
-    handle = _ACTIVE.get_scoped(ws_key, session_id)
-    if handle is not None:
-        _cancel_turn_handle(handle)
-        await _settle_active_turn(handle)
-    # 会话级运行时一并出清：预算账本与帧缓冲随目录一起消亡。
-    _ACTIVE.pop_scoped(ws_key, session_id, None)
-    _SESSIONS.pop_scoped(ws_key, session_id, None)
+        handle = _ACTIVE.get_scoped(ws_key, session_id)
+        if handle is not None:
+            _cancel_turn_handle(handle)
+            await _settle_active_turn(handle)
+        # 会话级运行时一并出清：预算账本与帧缓冲随目录一起消亡。
+        _ACTIVE.pop_scoped(ws_key, session_id, None)
+        _SESSIONS.pop_scoped(ws_key, session_id, None)
 
-    shutil.rmtree(run_dir, ignore_errors=True)
-    # R12 P2 双轨制：产物目录 1:1 归会话所有，显式删除时一并清掉
-    shutil.rmtree(_outputs_root(_cwd_of(request)) / session_id, ignore_errors=True)
-    # 迭代2：产物索引同步清除（防 /api/search artifacts scope 幽灵命中）
-    _store = getattr(request.app.state, "platform_store", None)
-    if _store is not None:
-        try:
-            await asyncio.to_thread(_store.drop_artifacts, session_id)
-        except Exception:  # noqa: BLE001 —— 清索引失败不影响删除主流程
-            pass
-    return {"ok": True}
+        shutil.rmtree(run_dir, ignore_errors=True)
+        # R12 P2 双轨制：产物目录 1:1 归会话所有，显式删除时一并清掉
+        shutil.rmtree(_outputs_root(_cwd_of(request)) / session_id, ignore_errors=True)
+        # 迭代2：产物索引同步清除（防 /api/search artifacts scope 幽灵命中）
+        _store = getattr(request.app.state, "platform_store", None)
+        if _store is not None:
+            try:
+                await asyncio.to_thread(_store.drop_artifacts, session_id)
+            except Exception:  # noqa: BLE001 —— 清索引失败不影响删除主流程
+                pass
+        return {"ok": True}
+    finally:
+        _DELETING_SESSIONS.discard(deleting_key)
 @rest_router.patch("/chat/sessions/{session_id}")
 async def rename_session(session_id: str, request: Request):
     """重命名会话：更新 run.json 的标题字段（query，列表摘要 title 的来源）。
@@ -1051,16 +1057,14 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
     outbox: asyncio.Queue = asyncio.Queue(maxsize=OUTBOX_MAXSIZE)
     #: 因信箱满而丢弃的帧数（仅本连接，用于日志；不回写帧对象）。
     outbox_dropped: list[int] = [0]
+    resync_gap: dict[str, Any] = {"pending": False, "dropped": 0, "last_seq": 0}
     sid = ""
     ws_key: str | None = None
     #: 本连接在 _SINKS 里的登记凭证（finally 按引用比对注销）。
     #:
-    #: 必须**只绑定一次**并全程复用同一对象：``outbox.put_nowait`` 每次属性
-    #: 访问都产生一个新的绑定方法对象，登记与注销各取一次的话 ``is`` 比对
-    #: 恒为假。修复前这个变量从未被赋值（C-3 重构引入 ``_register_connection``
-    #: 后漏接），导致 finally 的注销分支永远不成立，``_SINKS`` 按会话数无界
-    #: 增长——断连后条目仍指向死信箱，回合帧持续投递进永不被消费的队列。
-    sink_fn: Any = outbox.put_nowait
+    #: 必须**只绑定一次**并全程复用同一对象（绑定到下方的 ``_post``），
+    #: 保证所有直播发射都走有界背压且 identity 比对稳定。
+    sink_fn: Any = None
     #: 本连接正在观察的回合句柄：finally 时逐个释放名额——归零且回合仍在
     #: 跑则在那里武装孤儿看门狗。同一连接至多观察一个活动回合。
     watching: list[_TurnHandle] = []
@@ -1074,6 +1078,16 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         while True:
             frame = await outbox.get()
             try:
+                if resync_gap["pending"]:
+                    gap_notice = {
+                        "type": "resync_gap",
+                        "resync_required": True,
+                        "dropped": resync_gap["dropped"],
+                        "last_dropped_seq": resync_gap["last_seq"],
+                    }
+                    resync_gap["pending"] = False
+                    resync_gap["dropped"] = 0
+                    await websocket.send_json(gap_notice)
                 await websocket.send_json(frame)
             except Exception:
                 break
@@ -1100,14 +1114,32 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         满则丢最旧（见 ``bounded_put``）；落后量经日志暴露，不塞进每一帧——
         入队对象可能与环形缓冲共享引用，就地改写会污染回放源。
         """
+        evicted_seq: int | None = None
+        if outbox.full():
+            raw_queue = getattr(outbox, "_queue", None)
+            if raw_queue:
+                oldest = raw_queue[0]
+                if isinstance(oldest, dict) and oldest.get("seq") is not None:
+                    try:
+                        evicted_seq = int(oldest["seq"])
+                    except (TypeError, ValueError):
+                        evicted_seq = None
         if bounded_put(outbox, frame):
             outbox_dropped[0] += 1
+            if evicted_seq is not None:
+                resync_gap["pending"] = True
+                resync_gap["dropped"] += 1
+                if evicted_seq > resync_gap["last_seq"]:
+                    resync_gap["last_seq"] = evicted_seq
             if outbox_dropped[0] == 1 or outbox_dropped[0] % 500 == 0:
                 LOG.warning(
                     "出站信箱已满，丢弃最旧帧 sid=%s 累计丢弃=%d"
                     "（对端消费过慢，完整序列仍可经 attach 回放补回）",
                     sid, outbox_dropped[0],
                 )
+
+    _post.__self__ = outbox  # type: ignore[attr-defined]
+    sink_fn = _post
 
     async def _drain() -> None:
         """等信箱清空再返回（close 前确保错误帧真的发出去）。
@@ -1187,6 +1219,11 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 await _send({"type": "error", "message": "会话 ID 不合法"})
                 await _drain()
                 await websocket.close()
+                return
+            if (ws_key, candidate) in _DELETING_SESSIONS:
+                await _send({"type": "error", "message": "会话正在删除中，请稍后重试"})
+                await _drain()
+                await websocket.close(code=4002, reason="会话正在删除中")
                 return
             # 目录不存在时按同名自动重建（幂等进入：删除后的会话可无缝再开）
             run_dir = root / candidate

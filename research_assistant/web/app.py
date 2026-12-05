@@ -74,6 +74,8 @@ TOKEN_BEARER_PREFIX = "bearer "
 TOKEN_QUERY_PARAM = "token"
 #: 显式关闭 token（仅供开发/排障）：置为 1 时 lifespan 不生成。
 _DISABLE_ENV = "RA_DISABLE_API_TOKEN"
+#: 显式关闭入口 HTML 的 token 注入（默认开启以兼容桌面 WebView 与前端）。
+_DISABLE_HTML_INJECTION_ENV = "RA_DISABLE_HTML_TOKEN_INJECTION"
 
 
 def generate_api_token() -> str:
@@ -83,6 +85,12 @@ def generate_api_token() -> str:
 
 def _token_disabled() -> bool:
     return os.getenv(_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _html_token_injection_disabled() -> bool:
+    return os.getenv(_DISABLE_HTML_INJECTION_ENV, "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
 
 
 def _requires_token(scope: Scope) -> bool:
@@ -396,7 +404,10 @@ class TokenInjectingStatic:
         except OSError:
             await self._static(scope, receive, send)
             return
-        body = self._inject(html, token).encode("utf-8")
+        if _html_token_injection_disabled():
+            body = html.encode("utf-8")
+        else:
+            body = self._inject(html, token).encode("utf-8")
         await send({
             "type": "http.response.start",
             "status": 200,
@@ -404,6 +415,9 @@ class TokenInjectingStatic:
                 (b"content-type", b"text/html; charset=utf-8"),
                 (b"content-length", str(len(body)).encode("ascii")),
                 (b"cache-control", b"no-store"),
+                (b"x-frame-options", b"DENY"),
+                (b"content-security-policy", b"frame-ancestors 'none'"),
+                (b"referrer-policy", b"no-referrer"),
             ],
         })
         await send({"type": "http.response.body", "body": body})

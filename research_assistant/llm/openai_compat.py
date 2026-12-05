@@ -331,6 +331,8 @@ class OpenAICompatClient(LLMClient):
         """Issue one streaming request and consume its SSE frames."""
         content_text = ""
         tool_calls_by_index: dict[int, dict] = {}
+        synthetic_index_by_id: dict[str, int] = {}
+        last_synthetic_index: int | None = None
         stop_reason = "end_turn"
         usage = TokenUsage()
 
@@ -408,25 +410,44 @@ class OpenAICompatClient(LLMClient):
                 for tc_delta in (delta.get("tool_calls") or []):
                     if not isinstance(tc_delta, dict):
                         continue
-                    # P1-14：部分兼容端点会显式下发 "index": null，此时
-                    # get("index", 0) 仍返回 None，后续 sorted() 混合 None/int
-                    # 直接 TypeError。None（或任何非 int）按第 0 个调用归并。
-                    idx = tc_delta.get("index")
-                    if not isinstance(idx, int):
-                        idx = 0
+                    # P1-14：部分兼容端点会显式下发 "index": null（或非 int），此时
+                    # get("index", 0) 仍返回 None，后续 sorted() 直接 TypeError。
+                    # 按 tc_delta["id"] 分配/追踪合成下标，避免多个并发调用坍缩成 0。
+                    raw_idx = tc_delta.get("index")
+                    tc_id = tc_delta.get("id")
+                    if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+                        idx = raw_idx
+                        if isinstance(tc_id, str) and tc_id:
+                            synthetic_index_by_id.setdefault(tc_id, idx)
+                    elif isinstance(tc_id, str) and tc_id:
+                        if tc_id not in synthetic_index_by_id:
+                            synthetic_index_by_id[tc_id] = max(tool_calls_by_index, default=-1) + 1
+                        idx = synthetic_index_by_id[tc_id]
+                        last_synthetic_index = idx
+                    elif last_synthetic_index is not None:
+                        idx = last_synthetic_index
+                    else:
+                        idx = max(tool_calls_by_index, default=-1) + 1
+                        last_synthetic_index = idx
                     fn = tc_delta.get("function") or {}
                     if idx not in tool_calls_by_index:
                         tool_calls_by_index[idx] = {
-                            "id": tc_delta.get("id") or str(uuid.uuid4()),
+                            "id": tc_id or str(uuid.uuid4()),
                             "name": fn.get("name") or "",
                             "arguments": "",
                         }
                     else:
                         if fn.get("name"):
                             tool_calls_by_index[idx]["name"] = fn["name"]
-                        if tc_delta.get("id"):
-                            tool_calls_by_index[idx]["id"] = tc_delta["id"]
-                    arg_chunk = fn.get("arguments") or ""
+                        if tc_id:
+                            tool_calls_by_index[idx]["id"] = tc_id
+                    arg_chunk = fn.get("arguments")
+                    if isinstance(arg_chunk, dict):
+                        arg_chunk = json.dumps(arg_chunk, ensure_ascii=False)
+                    elif arg_chunk is None:
+                        arg_chunk = ""
+                    elif not isinstance(arg_chunk, str):
+                        arg_chunk = str(arg_chunk)
                     if arg_chunk:
                         tool_calls_by_index[idx]["arguments"] += arg_chunk
 

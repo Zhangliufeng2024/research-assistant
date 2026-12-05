@@ -150,10 +150,16 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
         if (isCompleteStatus(status)) {
           t.phase = "done";
           t.timeline = completeTimeline(t.timeline);
+          t.approval = null;
+          t.approvals = [];
         } else if (status === "failed" || status === "interrupted") {
           t.phase = "failed";
+          t.approval = null;
+          t.approvals = [];
         } else if (status === "cancelled") {
           t.phase = "cancelled";
+          t.approval = null;
+          t.approvals = [];
         } else {
           t.phase = "running";
         }
@@ -174,6 +180,8 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       if (stage === "cancelled") {
         t.phase = "cancelled";
         t.finishedAt = Date.now();
+        t.approval = null;
+        t.approvals = [];
         t.activity = addActivity(t, "warn", message || "任务已停止");
         return t;
       }
@@ -331,11 +339,17 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
     }
 
     case "done": {
-      // 已收束（非 running 且 finishedAt 已记）的重复 done：原引用返回
-      if (prev.phase !== "running" && prev.finishedAt !== null) return prev;
+      const hasStaleApprovals =
+        prev.approval !== null || (prev.approvals?.length ?? 0) > 0;
+      // 已收束（非 running 且 finishedAt 已记且无残留审批）的重复 done：原引用返回
+      if (prev.phase !== "running" && prev.finishedAt !== null && !hasStaleApprovals) {
+        return prev;
+      }
       const t = clone(prev);
       if (t.phase === "running") t.phase = "done";
       t.finishedAt = t.finishedAt || Date.now();
+      t.approval = null;
+      t.approvals = [];
       return t;
     }
 

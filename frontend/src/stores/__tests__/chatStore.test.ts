@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyChat } from "@/lib/protocolChat";
 import type { HistoryMessage } from "@/lib/types";
 import { useChatStore } from "@/stores/chatStore";
+import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
 
 const h = vi.hoisted(() => ({
   wsConnect: vi.fn(),
@@ -22,7 +23,14 @@ const h = vi.hoisted(() => ({
 
 vi.mock("@/lib/ws", () => h);
 vi.mock("@/lib/api", () => ({
-  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
+  api: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    patch: vi.fn(),
+    del: vi.fn(),
+    upload: vi.fn(),
+  },
 }));
 
 import { api } from "@/lib/api";
@@ -394,5 +402,178 @@ describe("chatStore 回放缺口（P1-13）：first_seq 晚于续传点即提示
 
     expect(useChatStore.getState().historyGap).toBe(false);
     useChatStore.getState().newSession();
+  });
+});
+
+describe("chatStore 并发锁与 attachFiles 懒建目录清理（DD-09）", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useChatStore.getState().newSession();
+    useSessionStore.setState({ drafts: {}, anchors: {} });
+    vi.mocked(api.post).mockResolvedValue({ id: "s-new" });
+    vi.mocked(api.del).mockResolvedValue({});
+    vi.mocked(api.patch).mockResolvedValue({ ok: true });
+    vi.mocked(api.upload).mockResolvedValue({ files: [] });
+  });
+
+  it("regenerateMessage 与 editAndResend 互斥：进行中二次调用返回 busy 且不重复截断", async () => {
+    let resolveHist!: (v: { messages: HistoryMessage[] }) => void;
+    vi.mocked(api.get).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveHist = res;
+        }) as ReturnType<typeof api.get>,
+    );
+    h.wsConnected.mockReturnValue(true);
+    h.wsSend.mockReturnValue(true);
+    useChatStore.setState({
+      conn: "open",
+      chat: {
+        ...emptyChat(),
+        sessionId: "s-op",
+        items: [
+          { kind: "user", text: "第一问", t: 1 },
+          { kind: "text", text: "第一答", t: 2 },
+        ],
+      },
+    });
+
+    const first = useChatStore.getState().regenerateMessage("s-op", 1);
+    const second = await useChatStore.getState().editAndResend("s-op", 0, "改写");
+    expect(second).toBe("busy");
+
+    resolveHist({
+      messages: [
+        { role: "user", content: "第一问" },
+        { role: "assistant", content: "第一答" },
+      ],
+    });
+    expect(await first).toBe("ok");
+    expect(vi.mocked(api.post)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.patch)).not.toHaveBeenCalled();
+  });
+
+  it("await 期间 chat.phase 变成 running 时中止 regenerateMessage / editAndResend", async () => {
+    let resolveHist!: (v: { messages: HistoryMessage[] }) => void;
+    vi.mocked(api.get).mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveHist = res;
+        }) as ReturnType<typeof api.get>,
+    );
+    h.wsConnected.mockReturnValue(true);
+    h.wsSend.mockReturnValue(true);
+    useChatStore.setState({
+      conn: "open",
+      chat: {
+        ...emptyChat(),
+        sessionId: "s-race",
+        items: [
+          { kind: "user", text: "第一问", t: 1 },
+          { kind: "text", text: "第一答", t: 2 },
+        ],
+      },
+    });
+
+    const regenP = useChatStore.getState().regenerateMessage("s-race", 1);
+    // await 期间外部触发新一轮发送使 phase=running
+    await useChatStore.getState().send("新提问");
+    expect(useChatStore.getState().chat.phase).toBe("running");
+
+    resolveHist({
+      messages: [
+        { role: "user", content: "第一问" },
+        { role: "assistant", content: "第一答" },
+      ],
+    });
+    expect(await regenP).toBe("busy");
+    // 不得裁剪新插入的用户气泡，也不得发 steer
+    expect(vi.mocked(api.post)).not.toHaveBeenCalled();
+    expect(h.wsSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("editAndResend 在 PATCH 之后 phase 变成 running 时不截断也不重发", async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      messages: [
+        { role: "user", content: "第一问" },
+        { role: "assistant", content: "第一答" },
+      ],
+    });
+    let resolvePatch!: (v: unknown) => void;
+    vi.mocked(api.patch).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolvePatch = res;
+        }),
+    );
+    h.wsConnected.mockReturnValue(true);
+    h.wsSend.mockReturnValue(true);
+    useChatStore.setState({
+      conn: "open",
+      chat: {
+        ...emptyChat(),
+        sessionId: "s-edit-race",
+        items: [
+          { kind: "user", text: "第一问", t: 1 },
+          { kind: "text", text: "第一答", t: 2 },
+        ],
+      },
+    });
+
+    const editP = useChatStore.getState().editAndResend("s-edit-race", 0, "新问法");
+    await vi.waitFor(() => expect(vi.mocked(api.patch)).toHaveBeenCalled());
+    await useChatStore.getState().send("插队发送");
+
+    resolvePatch({ ok: true });
+    expect(await editP).toBe("busy");
+    expect(vi.mocked(api.post)).not.toHaveBeenCalled();
+  });
+
+  it("attachFiles 懒建目录后 upload 失败：删除空会话并恢复草稿与 sessionId=null", async () => {
+    useSessionStore.getState().setDraft(NEW_DRAFT_KEY, "未发出的草稿");
+    vi.mocked(api.post).mockResolvedValueOnce({ id: "s-att-fail" });
+    vi.mocked(api.upload).mockRejectedValueOnce(new Error("upload failed"));
+
+    const file = new File(["abc"], "data.csv", { type: "text/csv" });
+    const res = await useChatStore.getState().attachFiles([file]);
+
+    expect(res).toBe("offline");
+    expect(vi.mocked(api.del)).toHaveBeenCalledWith(
+      "/api/chat/sessions/s-att-fail",
+    );
+    expect(useChatStore.getState().chat.sessionId).toBeNull();
+    expect(useChatStore.getState().attaching).toBe(false);
+    expect(useSessionStore.getState().getDraft(NEW_DRAFT_KEY)).toBe("未发出的草稿");
+    expect(useSessionStore.getState().getDraft("s-att-fail")).toBe("");
+  });
+
+  it("attachFiles 懒建目录后 upload 期间切换会话：清理临时会话且不污染新会话", async () => {
+    useSessionStore.getState().setDraft(NEW_DRAFT_KEY, "草稿");
+    vi.mocked(api.post).mockResolvedValueOnce({ id: "s-att-stale" });
+    let resolveUpload!: (v: { files: Array<{ name: string; path: string }> }) => void;
+    vi.mocked(api.upload).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveUpload = res;
+        }),
+    );
+    vi.mocked(api.get).mockResolvedValueOnce({ messages: [] });
+    h.wsConnect.mockImplementation((opts: { onStatus?: (s: string) => void }) => {
+      opts.onStatus?.("open");
+    });
+
+    const file = new File(["abc"], "data.csv", { type: "text/csv" });
+    const attachP = useChatStore.getState().attachFiles([file]);
+    await vi.waitFor(() => expect(vi.mocked(api.upload)).toHaveBeenCalled());
+
+    await useChatStore.getState().openSession("s-other");
+    resolveUpload({ files: [{ name: "data.csv", path: "/tmp/data.csv" }] });
+
+    expect(await attachP).toBe("offline");
+    expect(vi.mocked(api.del)).toHaveBeenCalledWith(
+      "/api/chat/sessions/s-att-stale",
+    );
+    expect(useChatStore.getState().chat.sessionId).toBe("s-other");
+    expect(useChatStore.getState().pendingAttachments).toEqual([]);
   });
 });

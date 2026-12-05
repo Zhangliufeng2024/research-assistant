@@ -214,6 +214,7 @@ export function ChatExecutionPanel({
                       value={steerInput}
                       onChange={(e) => setSteerInput(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === "Enter" && steerInput.trim()) {
                           onSteer(steerInput);
                           setSteerInput("");

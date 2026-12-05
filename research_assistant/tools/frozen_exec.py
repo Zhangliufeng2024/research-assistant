@@ -40,7 +40,10 @@ def _normalize_exit_code(code: object) -> int:
     return 1 if code else 0
 
 
-def _make_script_runner(on_exit: Callable[[int], None] | None = None):
+def _make_script_runner(
+    on_exit: Callable[[int], None] | None = None,
+    workspace_root: str = "",
+):
     """构造注入给用户代码的 ``run_script(path, argv=None)`` 助手。
 
     冻结态没有独立解释器，技能脚本（generate_schematic.py 等）不能再经
@@ -52,6 +55,10 @@ def _make_script_runner(on_exit: Callable[[int], None] | None = None):
 
     def run_script(path, argv=None):  # noqa: ANN001, ANN202
         p = Path(str(path)).expanduser()
+        if not p.is_file() and not p.is_absolute() and workspace_root:
+            cand = Path(workspace_root) / p
+            if cand.is_file():
+                p = cand
         if not p.is_file():
             return (
                 f"Error: script not found: {path}\n"
@@ -65,8 +72,13 @@ def _make_script_runner(on_exit: Callable[[int], None] | None = None):
         try:
             sys.argv = [str(resolved), *(str(a) for a in (argv or []))]
             sys.path.insert(0, str(resolved.parent))
-            # 自注入：脚本内可再嵌套 run_script（与顶层代码同一能力面）
-            globs = {"__name__": "__main__", "__file__": str(resolved), "run_script": run_script}
+            # 自注入：脚本内可再嵌套 run_script（与顶层代码同一能力面），并保持 WS 注入一致
+            globs = {
+                "__name__": "__main__",
+                "__file__": str(resolved),
+                "WS": workspace_root,
+                "run_script": run_script,
+            }
             try:
                 exec(compile(source, str(resolved), "exec"), globs)  # noqa: S102
             except SystemExit as e:
@@ -122,7 +134,10 @@ def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") ->
                 # R12 P1：打包态执行契约的运行时半边——WS=工作区根常量，
                 # run_script 就地执行 .py 脚本（替代被禁的 bash python）
                 "WS": workspace_root,
-                "run_script": _make_script_runner(on_exit=_record_script_exit),
+                "run_script": _make_script_runner(
+                    on_exit=_record_script_exit,
+                    workspace_root=workspace_root,
+                ),
             }
             try:
                 exec(compile(code, "_ra_exec.py", "exec"), globs)  # noqa: S102

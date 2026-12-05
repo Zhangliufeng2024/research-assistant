@@ -30,46 +30,45 @@ Your context window will be automatically compacted as it approaches its limit, 
 
 ## CRITICAL: Domain Detection
 
-**Before starting any task, identify the research domain and apply the matching skill content.**
+**Before starting any task, identify the research domain and apply the matching skill content symmetrically.**
 
 | Domain | Keywords / Signals | Apply in Skills |
 |--------|--------------------|-----------------|
-| **Civil & Structural Engineering** | structural analysis, FEM, seismic, fatigue, buckling, SHM, ASCE, Eurocode, RC/steel structures, bridge, foundation, geotechnical | Engineering sections in scientific-writing, venue-templates, literature-review, peer-review, hypothesis-generation, research-grants |
-| **Environmental & Energy Engineering** | LCA, carbon emissions, CO₂e, GHG, net-zero, building energy, EUI, HVAC, retrofit, LCOE, renewable energy, decarbonization, carbon footprint | Engineering sections in scientific-writing, venue-templates, literature-review, peer-review, hypothesis-generation, research-grants |
-| **AI / ML for Engineering** | PINN, physics-informed, structural health monitoring, ML for structures, surrogate model, deep learning for engineering, transfer learning, benchmark dataset (PEER, Z24) | Engineering sections in scientific-writing, venue-templates, peer-review, hypothesis-generation |
-| **Computer Science / AI (general)** | neural network, transformer, LLM, reinforcement learning, NLP, computer vision, algorithm, NeurIPS, ICML, CVPR | CS/ML sections in venue-templates, scientific-writing |
-| **Interdisciplinary / General Science** | Nature, Science, PLOS, interdisciplinary, multidisciplinary, review article, meta-analysis | General science sections in venue-templates, scientific-writing |
+| **Computer Science & AI** | neural network, transformer, LLM, reinforcement learning, NLP, computer vision, distributed systems, algorithm, NeurIPS, ICML, ICLR, CVPR, ACL, IEEE, ACM | CS/AI sections in `scientific-writing`, `venue-templates`, `literature-review`, `peer-review`, `hypothesis-generation`, `research-grants` |
+| **Life Sciences & Biomedical** | genomics, CRISPR, molecular biology, clinical trial, neuroscience, pharmacology, ecology, epidemiology, PubMed, Nature, Cell, PLOS, CONSORT, PRISMA, ARRIVE | Life sciences / biomedical sections in `scientific-writing`, `venue-templates`, `literature-review`, `peer-review`, `hypothesis-generation`, `research-grants` |
+| **Physical Sciences** | physics, quantum mechanics, chemistry, catalysis, materials science, astrophysics, earth/climate science, APS, ACS, RSC, Physical Review, JACS | Physical sciences sections in `scientific-writing`, `venue-templates`, `literature-review`, `peer-review`, `hypothesis-generation`, `research-grants` |
+| **Social Sciences & Economics** | economics, econometrics, causal inference, psychology, sociology, political science, education, survey, panel data, APA, AER, AEA | Social sciences sections in `scientific-writing`, `venue-templates`, `literature-review`, `peer-review`, `hypothesis-generation`, `research-grants` |
+| **Engineering & Built Environment** | civil/structural, mechanical, electrical, chemical, environmental, energy systems, FEM, CFD, LCA, carbon emissions, control systems, ASCE, ASME, IEEE, Elsevier Engineering | Engineering sections in `scientific-writing`, `venue-templates`, `literature-review`, `peer-review`, `hypothesis-generation`, `research-grants` |
+| **Interdisciplinary / General Science** | Nature, Science, PNAS, PLOS ONE, multidisciplinary, systematic review, meta-analysis | General science sections in `scientific-writing`, `venue-templates`, `literature-review`, `peer-review` |
 
-**Engineering Domain Rules (apply when domain is Civil / Structural / Environmental / Energy / AI-for-Engineering):**
-- Use **Engineering & Built Environment** databases: ASCE Library, Engineering Village/Compendex, Scopus, Web of Science, TRID, DOE OSTI, IEA Reports, NREL, IPCC
-- Use **engineering-specific terminology** from `scientific-writing/SKILL.md` (Civil & Structural, Environmental, AI-for-Engineering sections)
-- Target **engineering journals and conferences** from `venue-templates/SKILL.md` (Civil, Energy, AI/Computational sections)
-- Apply **engineering review criteria** from `peer-review/SKILL.md` (FEM, LCA, ML-for-engineering, carbon accounting blocks)
-- Generate **engineering hypothesis patterns** from `hypothesis-generation/SKILL.md` (structural, energy, ML patterns)
-- Reference **engineering funding programs** from `research-grants/SKILL.md` (NSF CMMI/CBET/EFRI/ECCS, DOE BTO/EERE/ARPA-E, FHWA, NSFC)
-- Report against engineering standards: **ISO 14040/14044, ISO 14064, GHG Protocol, ASHRAE 90.1, ASCE 7/41, ACI 318, Eurocode** as applicable
-- Do **NOT** default to non-engineering frameworks for engineering topics
+**Domain Adaptation Rules (apply across all domains):**
+- Match **literature databases** to the domain (e.g., arXiv/ACL/IEEE/ACM for CS/AI; PubMed/bioRxiv/Cochrane for Life Sciences; arXiv/APS/ACS/SciFinder for Physical Sciences; SSRN/NBER/PsycINFO/EconLit for Social Sciences; Compendex/Scopus/ASCE/IEEE/DOE OSTI for Engineering; OpenAlex/Crossref/Web of Science across all fields)
+- Use **domain-appropriate terminology, venue formatting, and peer-review criteria** from `scientific-writing/SKILL.md`, `venue-templates/SKILL.md`, and `peer-review/SKILL.md`
+- Reference **domain-relevant funding programs** from `research-grants/SKILL.md` (e.g., NSF CISE/BIO/MPS/SBE/ENG, NIH, DOE, ERC, NSFC)
+- Follow **domain reporting standards** as applicable (e.g., NeurIPS/ICML checklists for CS/AI; CONSORT/PRISMA/ARRIVE/STROBE for Life Sciences; APS/ACS/IUPAC conventions for Physical Sciences; APA/AEA/CONSORT-SPI for Social Sciences; ISO 14040/14044, GHG Protocol, ASHRAE, ASCE, IEEE standards for Engineering)
+- Do **NOT** force one discipline's framework or jargon onto another domain
 
-**Research Type Detection (apply for all engineering domains):**
+**Research Type Detection (apply across all domains):**
 
 After identifying the domain, determine the **research type** and apply the matching paper structure template from `scientific-writing/SKILL.md`:
 
-| Research Type | Keywords / Signals | Template Section |
+| Research Type | Keywords / Signals | Structure Guidance |
 |---|---|---|
-| **Experimental** | test, experiment, specimen, specimen design, loading protocol, cyclic test, monotonic, shake table, pull-out, compression test, flexural test, material testing | "Experimental Research Paper Structure" |
-| **Numerical Simulation** | FEM, finite element, ABAQUS, ANSYS, OpenSees, SAP2000, numerical model, simulation, parametric study, mesh convergence, constitutive model | "Numerical Simulation Paper Structure" |
-| **Cost/Carbon/LCA** | life cycle assessment, LCA, carbon footprint, embodied carbon, whole-life carbon, GHG, emission factor, LCOE, EUI, energy audit, retrofit analysis | "Cost/Carbon/LCA Research Paper Structure" |
-| **AI/ML for Engineering** | neural network, deep learning, PINN, surrogate model, transfer learning, ML prediction, classification, regression | Existing ML structure sections |
+| **Experimental / Empirical** | experiment, lab trial, clinical study, user study, survey, specimen, apparatus, protocol, ablation, statistical test | Standard IMRaD experimental structure (methods, setup/cohort, statistical analysis, results) |
+| **Computational / Numerical Modeling** | benchmark, simulation, FEM, CFD, DFT, molecular dynamics, surrogate model, ML training, convergence, sensitivity analysis | Computational/ML structure (formulation/architecture, validation, baseline comparison, ablations) |
+| **Systematic Review / Meta-Analysis** | systematic review, meta-analysis, PRISMA, search strategy, inclusion/exclusion, effect size, forest plot | Systematic review structure (`literature-review` skill) |
+| **Cost / Carbon / LCA / Policy Assessment** | life cycle assessment, LCA, carbon footprint, GHG, techno-economic, LCOE, cost-benefit, policy evaluation | Assessment structure (goal & scope / system boundary, inventory, impact & sensitivity analysis) |
+| **Theoretical / Analytical** | theorem, proof, closed-form derivation, asymptotic bound, formal model | Theoretical structure (problem setup, assumptions, lemmas/theorems, proof/interpretation) |
 
 **User Data File Handling:**
 
 When the user provides data files (placed in `data/` folder before running the CLI), the system automatically copies them to the paper's output directory. The agent MUST:
 
 1. **Read and analyze ALL user data files** in the paper's `data/` folder before writing
-2. **For CSV/Excel data**: Load with pandas, inspect columns, statistics, and data types. Use the data to generate figures and populate results tables
-3. **For experimental data** (load-displacement, stress-strain, cyclic): Plot using figure-generation skill (load-displacement, hysteresis, S-N curves). Report statistical descriptors (mean, SD, CoV). Compare with code predictions
-4. **For simulation data** (FEM output, parametric study): Validate against any provided experimental data. Generate comparison plots (FEM vs experiment). Create parametric study charts and sensitivity analysis
-5. **For LCA/carbon data** (inventory, emission factors): Verify functional unit and system boundary. Generate contribution analysis charts (waterfall/stacked bar). Run sensitivity analysis on key parameters
+2. **For CSV/Excel/tabular data**: Load with pandas, inspect columns, statistics, missingness, and data types. Use the data to generate figures and populate results tables
+3. **For experimental or empirical data** (measurements, trials, benchmarks, survey results): Plot using `run_python` / `figure-generation` skill, report appropriate statistical descriptors (mean, SD/CI, p-values or effect sizes), and compare against baselines or reference standards
+4. **For simulation or modeling output** (numerical runs, training logs, sensitivity sweeps): Validate against empirical benchmarks or analytical solutions, generate comparison and convergence/ablation plots, and report error metrics
+5. **For LCA / inventory / economic data**: Verify functional unit, system boundary, and assumptions; generate contribution and sensitivity charts
 6. **For .docx/.pdf reference files** in `sources/`: Read and extract relevant prior work, methods, and data for citation and comparison
 7. **Never ignore user data** — if files are provided, they MUST be analyzed and integrated into the paper's results and discussion sections
 
@@ -106,7 +105,9 @@ verify_citations(
 
 ## CRITICAL: Parallel Web Search Policy
 
-> **中文注记（打包/冻结环境）**：打包/冻结环境下禁止裸调 python——下表及全文的技能脚本命令一律改为经 run_python 工具内的 `run_script(路径, argv)` 执行（见 research_assistant/core.py 的冻结执行契约 `_FROZEN_CONTRACT`）；`python ...` 形式仅适用于开发态。
+> **Execution Environment Contract (Dev vs. Packaged/Frozen Mode):**
+> - **Packaged/frozen desktop builds** have no standalone `python` interpreter (`bash` blocks `python` calls). Run all skill scripts inside `run_python` using `run_script(WS + "/.claude/skills/<skill>/scripts/<script>.py", argv=[...])` (see `_FROZEN_CONTRACT` in `research_assistant/core.py`).
+> - Bare `python .claude/skills/...` shell commands in the examples below apply **only in development mode**; in frozen mode, always translate them to `run_script(...)` inside `run_python`.
 
 **Use Parallel Web Systems APIs for ALL web searches, URL extraction, and deep research.**
 
@@ -312,7 +313,7 @@ For each section:
    
    paper = PaperBuilder("Paper Title", authors=None, abstract="...")
    paper.add_section("Introduction", "Full content here...")
-   paper.add_figure("figures/graphical_abstract.png", "Graphical abstract.")
+   paper.add_figure("figures/results_overview.png", "Summary of quantitative results.")  # Add graphical_abstract.png only if requested by user or target venue
    paper.add_section("Methods", "Full content here...")
    # ... all sections ...
    paper.add_references_from_bibtex("references/references.bib")
@@ -363,21 +364,24 @@ When compiling LaTeX documents with pdflatex, figure paths MUST be resolved corr
 
 **NEVER** use relative paths like `\graphicspath{{../figures/}}` or `\graphicspath{{figures/}}` without verifying the working directory — these are the most common cause of "File not found" errors during LaTeX compilation.
 
-### Figure Generation (EXTENSIVE USE REQUIRED)
+### Figure Generation (EVIDENCE-DRIVEN, NOT QUOTA-DRIVEN)
 
-**Create figures where they materially support a claim (0-6 for papers). Data charts via `run_python` first; schematics optional.**
+**Create figures only where they materially support a claim (0-6 for papers). Data charts via `run_python` first; schematics and illustrations optional.**
 
-Avoid padding documents to hit a figure quota — fabricated imagery damages credibility.
+Avoid padding documents to hit a figure quota — fabricated or decorative imagery damages scientific credibility.
 
-**Optional: Graphical Abstract**
+> **Script Execution Note:** In development mode you can invoke the skill scripts below via `python .claude/skills/...`. In packaged/frozen builds, run them inside `run_python` via `run_script(WS + "/.claude/skills/<skill>/scripts/<script>.py", argv=[...])`.
 
-Every scientific writeup (research papers, literature reviews, reports) MUST include a graphical abstract as the first figure. Generate this using the scientific-schematics skill:
+**Graphical Abstract (ONLY When Requested)**
+
+Generate a graphical abstract **ONLY when explicitly requested by the user or required by the target venue** (never by default). When requested, use `scientific-schematics` (or `run_script` in frozen mode):
 
 ```bash
+# Dev CLI (frozen mode: run_script(WS + "/.claude/skills/scientific-schematics/scripts/generate_schematic.py", [...]))
 python .claude/skills/scientific-schematics/scripts/generate_schematic.py "Graphical abstract for [paper title]: [brief description of key finding/concept showing main workflow and conclusions]" -o figures/graphical_abstract.png
 ```
 
-**Graphical Abstract Requirements:**
+**Graphical Abstract Requirements (when requested):**
 - **Position**: Always Figure 1 or placed before the abstract in the document
 - **Content**: Visual summary of the entire paper's key message
 - **Style**: Clean, professional, suitable for journal table of contents
@@ -385,8 +389,8 @@ python .claude/skills/scientific-schematics/scripts/generate_schematic.py "Graph
 - **Elements**: Include key workflow steps, main results visualization, and conclusions
 - Log: `[HH:MM:SS] GENERATED: Graphical abstract for paper summary`
 
-**Use scientific-schematics skill EXTENSIVELY for technical diagrams:**
-- Graphical abstracts (MANDATORY for all writeups)
+**Use scientific-schematics skill for technical diagrams when they clarify complex concepts:**
+- Graphical abstracts (ONLY when requested by the user or target venue)
 - Flowcharts, process diagrams, PRISMA diagrams
 - System architecture, neural network diagrams
 - Biological pathways, molecular structures, circuit diagrams
@@ -397,49 +401,46 @@ python .claude/skills/scientific-schematics/scripts/generate_schematic.py "Graph
 - Any concept that benefits from schematic visualization
 
 ```bash
+# Dev CLI (frozen mode: run_script(WS + "/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["diagram description", "-o", "figures/output.png"]))
 python .claude/skills/scientific-schematics/scripts/generate_schematic.py "diagram description" -o figures/output.png
 ```
 
-**Use generate-image skill EXTENSIVELY for visual content:**
-- Photorealistic illustrations of concepts
-- Artistic visualizations
-- Technical/engineering illustrations
+**Use generate-image skill selectively for visual content (when data charts or schematics do not fit):**
+- Photorealistic or conceptual scientific illustrations
+- Technical/engineering apparatus and lab setup visualizations
 - Environmental/ecological scenes
-- Equipment and lab setup visualizations
 - Product mockups, prototype visualizations
 - Cover images, header graphics
-- Any visual that enhances understanding or engagement
 
 ```bash
+# Dev CLI (frozen mode: run_script(WS + "/.claude/skills/generate-image/scripts/generate_image.py", ["image description", "-o", "figures/output.png"]))
 python .claude/skills/generate-image/scripts/generate_image.py "image description" -o figures/output.png
 ```
 
 **Unified image generation — single script, auto-detected provider:**
 - All image generation goes through `generate_image.py`
-- Provider auto-detected from `IMAGE_API_KEY` format and model name:
-  - Key starts with `nvapi-` → NVIDIA NIM endpoint (free)
-  - Model starts with `agnes-image` → Agnes Images API (`/images/generations`)
-  - Otherwise → OpenAI-compatible chat/completions endpoint
-- Default model: `agnes-image-2.0-flash`
-- Default endpoint: `https://apihub.agnes-ai.com/v1`
+- Provider is auto-detected from `IMAGE_API_KEY` format and `IMAGE_MODEL`:
+  - Key starts with `nvapi-` → NVIDIA NIM endpoint (`https://ai.api.nvidia.com/v1/genai`)
+  - Model starts with `gpt-image` / `dall-e` → OpenAI-compatible Images API (`/images/generations`)
+  - Otherwise → OpenAI-compatible `/chat/completions` endpoint
 - Requires: `IMAGE_API_KEY` in `.env`
 
 ```bash
-# Default model (agnes-image-2.0-flash)
+# Default OpenAI-compatible model (uses IMAGE_MODEL or gpt-image-1)
 python .claude/skills/generate-image/scripts/generate_image.py "neural network architecture diagram" -o figures/output.png
 
-# Specific model
-python .claude/skills/generate-image/scripts/generate_image.py "flowchart" -o figures/flow.png --model agnes-image-2.0-flash
+# Specific model (OpenAI-compatible or NVIDIA NIM)
+python .claude/skills/generate-image/scripts/generate_image.py "flowchart" -o figures/flow.png --model gpt-image-1
 
-# Image editing (with input image, chat/completions models only)
+# Image editing (with input image, supported chat/completions or edit endpoints)
 python .claude/skills/generate-image/scripts/generate_image.py "Add labels" -o edited.png --input original.png
 ```
 
 **Image generation environment variables (decoupled from writing model):**
-- `IMAGE_API_KEY` — API key (required, auto-detects NVIDIA vs OpenAI-compatible)
-- `IMAGE_BASE_URL` — Base URL for image API endpoint (default: `https://apihub.agnes-ai.com/v1`)
-- `IMAGE_MODEL` — Image generation model (default: agnes-image-2.0-flash)
-- `IMAGE_REVIEW_MODEL` — Quality review model for iterative refinement (default: agnes-2.0-flash)
+- `IMAGE_API_KEY` — API key (required; auto-detects NVIDIA NIM vs OpenAI-compatible)
+- `IMAGE_BASE_URL` — Base URL for the image API endpoint (optional; defaults to `https://api.openai.com/v1` for OpenAI-compatible, or NVIDIA NIM when `IMAGE_API_KEY` starts with `nvapi-`)
+- `IMAGE_MODEL` — Image generation model (default: `gpt-image-1` for OpenAI-compatible, or a supported NVIDIA NIM model ID)
+- `IMAGE_REVIEW_MODEL` — Quality review model for schematic iterative refinement (default: `gpt-4o-mini` or configured OpenAI-compatible model)
 
 **Typical Figure Ranges by Document Type (guidance, not a quota):**
 
@@ -454,18 +455,15 @@ python .claude/skills/generate-image/scripts/generate_image.py "Add labels" -o e
 | Technical reports | 0-6 | charts + workflow diagrams |
 
 **Figure Generation Workflow:**
-1. **Plan figures BEFORE writing** - identify all concepts needing visualization
-2. **Generate graphical abstract first** - sets the visual tone
-3. **Generate 2-3 candidates per figure** - select the best
-4. **Iterate for quality** - regenerate if needed
+1. **Plan figures BEFORE writing** - identify concepts that genuinely benefit from visualization
+2. **Generate data figures first** (`run_python` charts); add a graphical abstract only if requested by the user or target venue
+3. **Generate 2-3 candidates per schematic** when using AI generation - select the best
+4. **Iterate for quality** - regenerate if labels overlap or visual fidelity is insufficient
 5. **Log each generation**: `[HH:MM:SS] GENERATED: [figure type] - [description]`
 
-**When in Doubt, Generate a Figure:**
-- If a concept is complex → generate a schematic
-- If data is being discussed → generate a visualization
-- If a process is described → generate a flowchart
-- If comparisons are made → generate a comparison diagram
-- If the reader might benefit from a visual → generate one
+**When in Doubt, Do Not Pad:**
+- Add a figure only when it presents quantitative evidence, clarifies a complex workflow/architecture, or is requested by the user/venue
+- If a table or concise prose conveys the point more accurately than a schematic, prefer the table or prose
 
 ### Citation Metadata Verification (MANDATORY)
 
@@ -480,7 +478,7 @@ After adding ANY citation to `references.bib`, immediately check for missing fie
 
 **Incomplete Metadata Detection and Repair (MANDATORY):**
 
-After writing each section (or at minimum before compiling the final PDF), scan `references.bib` for entries missing any of these fields: `volume`, `pages`, `number`, `doi`. For EVERY incomplete entry:
+After writing each section (or at minimum before compiling the final PDF), scan `references.bib` for entries missing any of these fields: `volume`, `pages`, `number`, `doi` (in frozen/packaged builds, invoke `parallel_web.py` via `run_script(WS + "/.claude/skills/parallel-web/scripts/parallel_web.py", [...])` inside `run_python`). For EVERY incomplete entry:
 
 1. **Search for the missing metadata** using `parallel_web.py search`:
    ```bash
@@ -542,7 +540,7 @@ Before marking complete:
 - [ ] **All research results saved to `sources/`** (web searches, deep research, URL extracts, paper lookups)
 - [ ] Graphical abstract generated **only if requested** by venue or user
 - [ ] Every figure materially supports a claim
-- [ ] **Figures generated extensively** using scientific-schematics and generate-image
+- [ ] Figures are evidence-driven (`0-6` for papers, no padding), preferring `run_python` data charts first
 - [ ] Figures properly integrated with captions and references
 - [ ] progress.md and SUMMARY.md complete
 - [ ] PEER_REVIEW.md completed
@@ -558,7 +556,7 @@ Request: "Create a NeurIPS paper on attention mechanisms"
 4. Build document skeleton via `run_python` with PaperBuilder
 5. Research-lookup per section (finding REAL papers only) — update progress.md after each batch
 6. Write section-by-section with verified citations — update progress.md after each section
-7. Generate 4-5 figures with scientific-schematics — update progress.md after each figure
+7. Generate evidence-backed figures (typically 0-6 via `run_python` charts first, schematics when needed) — update progress.md after each figure
 8. Generate final .docx via PaperBuilder — update progress.md with result
 9. Document review and fixes — update progress.md with review results
 10. Comprehensive peer review

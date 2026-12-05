@@ -67,13 +67,15 @@ def test_dockerfile_offline_healthcheck_and_config_dir() -> None:
 
 
 def test_deploy_tumu_mounts_and_healthcheck() -> None:
-    """deploy-tumu.sh must mount workspace .env, persistent config dir, and check /healthz."""
+    """deploy-tumu.sh must use --env-file, mount persistent dirs without .env in workspace, and check /healthz."""
     script_path = REPO_ROOT / ".deploy" / "deploy-tumu.sh"
     text = script_path.read_text(encoding="utf-8")
 
     assert 'mkdir -p "$INSTALL_DIR/workspace" "$INSTALL_DIR/config"' in text
-    assert '-v "$INSTALL_DIR/.env:/app/workspace/.env:ro"' in text
-    assert ':/app/.env' not in text
+    assert '--env-file "$INSTALL_DIR/.env"' in text
+    assert "/app/workspace/.env" not in text
+    assert ":/app/.env" not in text
+    assert '-v "$INSTALL_DIR/workspace:/app/workspace"' in text
     assert '-v "$INSTALL_DIR/config:/home/appuser/.research-assistant"' in text
     assert "/healthz" in text
     assert "/api/status" not in text

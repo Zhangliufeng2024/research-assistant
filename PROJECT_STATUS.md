@@ -1,6 +1,25 @@
 # PROJECT_STATUS — 研究助手 (research-assistant-v3)
 
-> **当前版本 v3.7.4（2026-12-03 全面审查与修复）** — 本轮基于完整诊断报告（P0/P1/P2 三批
+> **当前版本 v3.8.0（2026-12-05 全仓质量审计与 P0/P1 修复）** — 在 v3.8.0 路由模块化、
+> 五大核心学术能力、Stitch Studio UI 重设计与多源学术检索升级的基础上，完成全仓质量审计与
+> P0/P1/P2 专项修复：
+> - **安全边界与沙箱**：加固 `dynamic_runner.py` 沙箱执行与属性/导入限制；收紧 `bash.py`、
+>   `permissions.py`、`workflow_tool.py`、`mcp_client.py`、`browser_automation.py`、
+>   `versioning.py`、`web/settings.py` 与 `web/app.py` 的权限校验与路径/网络围栏。
+> - **Agent 运行时与通信协议**：收敛 `agent.py` 看门狗/重试/预算与取消逻辑；修复
+>   `llm/anthropic.py`、`llm/openai_compat.py` 流式解析与用量统计；加固 `web/chat.py`、
+>   `web/chat_state.py`、`web/ws.py` 心跳、状态同步与审批唤醒链路。
+> - **科研闭环与持久化**：修复 `academic_search.py`、`citation_verify.py`、`docgen.py`、
+>   `gates/doc_gate.py`、`eval/metrics.py` 的检索、核验与门禁缺陷；加固
+>   `runtime/store_*.py`、`scheduler.py`、`task_hub.py` 的队列、租约与状态持久化。
+> - **前端状态机**：修复 `ws.ts`、`protocolTask.ts`、`chatStore.ts`、`taskStore.ts`、
+>   `useChatWaitWatchdog.ts`、`SettingsView.tsx` 与 `ChatExecutionPanel.tsx` 的重连与状态同步问题。
+> - **文档与规范统一**：同步更新 `CLAUDE.md`、`.claude/WRITER.md`、`docs/USER_GUIDE.md` 与
+>   `PROJECT_STATUS.md`——移除私有网关默认配置（改以 `IMAGE_BASE_URL` / `IMAGE_MODEL` 指向
+>   OpenAI 兼容或 NVIDIA NIM）、统一图形摘要（仅按用户或目标期刊要求生成）与证据驱动插图规则
+>   （0–6 图、拒绝凑数）、消除领域检测偏向、补充冻结态 `run_script(...)` 契约并修正用户指南章节顺序。
+
+> **历史：v3.7.4（2026-12-03 全面审查与修复）** — 本轮基于完整诊断报告（P0/P1/P2 三批
 > + 剩余补齐 A–E 五批）完成修复，验收基线：Python **1700+ passed / 3 skipped**，
 > 前端 Vitest **43 files / 354 passed**，`ruff` 0 错误，`tsc --noEmit` 0 错误。
 >

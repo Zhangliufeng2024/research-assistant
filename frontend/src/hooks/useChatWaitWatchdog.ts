@@ -8,13 +8,13 @@ export function useChatWaitWatchdog(chat: ChatState): number {
   const lastActivityAt = useRef(Date.now());
   useEffect(() => {
     if (chat.phase === "running") lastActivityAt.current = Date.now();
-  }, [chat.items, chat.cards, chat.budget]);
+  }, [chat.phase, chat.items, chat.cards, chat.budget]);
   useEffect(() => {
     if (chat.phase !== "running") return;
     const t = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(t);
   }, [chat.phase]);
   return chat.phase === "running"
-    ? Math.floor((nowTick - lastActivityAt.current) / 1000)
+    ? Math.max(0, Math.floor((nowTick - lastActivityAt.current) / 1000))
     : 0;
 }

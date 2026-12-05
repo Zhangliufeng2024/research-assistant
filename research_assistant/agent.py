@@ -535,206 +535,231 @@ async def run_agent(
         )
     env.supervised_chat = _supervised_chat
 
-    turn = -1
-    for turn in range(cfg.max_turns):
-        # --- cooperative cancellation -------------------------------------
-        if cfg.cancel_event is not None and cfg.cancel_event.is_set():
-            state.stop_reason = "cancelled"
-            break
+    run_end_emitted = False
+    try:
+        turn = -1
+        for turn in range(cfg.max_turns):
+            # --- cooperative cancellation -------------------------------------
+            if cfg.cancel_event is not None and cfg.cancel_event.is_set():
+                state.stop_reason = "cancelled"
+                break
 
-        await _drain_steer_and_announce(env, state)
+            await _drain_steer_and_announce(env, state)
 
-        await _maybe_await(
-            env.on_turn_start, turn + 1, time.time() - start_time,
-            state.total_usage,
-        )
-        await _emit(EventKind.TURN_START, turn=turn + 1)
-
-        # --- budget gate ---------------------------------------------------
-        reservation, request_max_tokens, blocked = await _reserve_budget(
-            env, state, turn,
-        )
-        if blocked:
-            break
-
-        # --- LLM call ------------------------------------------------------
-        try:
-            response = await _call_llm_turn(
-                env, state, turn, request_max_tokens, reservation,
+            await _maybe_await(
+                env.on_turn_start, turn + 1, time.time() - start_time,
+                state.total_usage,
             )
-        except _TurnCancelled:
-            state.stop_reason = "cancelled"
-            break
-        # BudgetExceededError / Exception / BaseException 的清理与事件已在
-        # _call_llm_turn 内完成（归还预留 + RUN_END），这里原样上抛。
+            await _emit(EventKind.TURN_START, turn=turn + 1)
 
-        # --- context compaction (after measuring real usage) ---------------
-        if await _compact_if_needed(env, state, turn, response):
-            break
-
-        if response.content:
-            if (
-                state.collected_text
-                and state.prev_stop_reason != "max_tokens"
-                and not state.collected_text.endswith("\n")
-                and not response.content.startswith("\n")
-            ):
-                state.collected_text += "\n\n"
-            state.collected_text += response.content
-            if not env.streaming:
-                await _maybe_await(env.on_text, response.content)
-        state.prev_stop_reason = response.stop_reason
-
-        if response.tool_calls:
-            if await _execute_tool_batch(env, state, turn, response):
-                # cancel hit mid-tool-batch
+            # --- budget gate ---------------------------------------------------
+            reservation, request_max_tokens, blocked = await _reserve_budget(
+                env, state, turn,
+            )
+            if blocked:
                 break
-            state.recent_text_responses.clear()
-            if state.consecutive_denied_turns >= 4:
-                state.stop_reason = "loop_detected"
+
+            # --- LLM call ------------------------------------------------------
+            try:
+                response = await _call_llm_turn(
+                    env, state, turn, request_max_tokens, reservation,
+                )
+            except _TurnCancelled:
+                state.stop_reason = "cancelled"
                 break
-            if cfg.max_turns >= 6 and turn == cfg.max_turns - 2:
-                if cfg.write_reminder_turn is not None:
-                    notice = (
-                        "[System Notice] You have only 2 turns left before the turn limit. "
-                        "Do NOT inspect more files or run exploration scripts. Immediately invoke "
-                        "write_file or run_python (keeping each call concise to avoid output "
-                        "truncation) to save your required output deliverable file NOW."
-                    )
-                else:
-                    notice = (
-                        "[System Notice] You are approaching the per-turn tool limit. "
-                        "Stop calling tools now and immediately present your complete "
-                        "structured synthesis and plan based on the gathered results."
-                    )
-                state.messages.append({"role": "user", "content": notice})
-                mirror.log_append(state.messages[-1])
-            elif state.consecutive_denied_turns == 2:
-                state.messages.append({
-                    "role": "user",
-                    "content": (
-                        "[System Notice] Your last 2 turns were blocked by the repetition/budget guard. "
-                        "Do NOT retry the blocked tool call. Immediately synthesize the files and "
-                        "results you already gathered and output your final response (or write your "
-                        "final deliverable file)."
-                    ),
-                })
-                mirror.log_append(state.messages[-1])
-            else:
-                reminded_this_turn = False
-                for milestone in (12, 20):
-                    if state.search_calls >= milestone and milestone not in state.search_notice_milestones:
-                        state.search_notice_milestones.add(milestone)
-                        state.messages.append({
-                            "role": "user",
-                            "content": (
-                                f"[System Notice] You have completed {state.search_calls} literature/web "
-                                "searches in this turn. You already have ample source material saved. "
-                                "Stop launching broad searches and now synthesize the gathered papers, "
-                                "compare existing reviews, save any structured report/plan files, and "
-                                "deliver your final response."
-                            ),
-                        })
-                        mirror.log_append(state.messages[-1])
-                        reminded_this_turn = True
-                        break
+            # BudgetExceededError / Exception / BaseException 的清理与事件已在
+            # _call_llm_turn 内完成（归还预留 + RUN_END），这里原样上抛。
+
+            # --- context compaction (after measuring real usage) ---------------
+            if await _compact_if_needed(env, state, turn, response):
+                break
+
+            if response.content:
                 if (
-                    not reminded_this_turn
-                    and cfg.write_reminder_turn is not None
-                    and (turn + 1) >= cfg.write_reminder_turn
-                    and not state.files_written
-                    and not state.write_reminder_sent
+                    state.collected_text
+                    and state.prev_stop_reason != "max_tokens"
+                    and not state.collected_text.endswith("\n")
+                    and not response.content.startswith("\n")
                 ):
-                    state.write_reminder_sent = True
+                    state.collected_text += "\n\n"
+                state.collected_text += response.content
+                if not env.streaming:
+                    await _maybe_await(env.on_text, response.content)
+            state.prev_stop_reason = response.stop_reason
+
+            if response.tool_calls:
+                if await _execute_tool_batch(env, state, turn, response):
+                    # cancel hit mid-tool-batch
+                    break
+                state.recent_text_responses.clear()
+                if state.consecutive_denied_turns >= 4:
+                    state.stop_reason = "loop_detected"
+                    break
+                if cfg.max_turns >= 6 and turn == cfg.max_turns - 2:
+                    if cfg.write_reminder_turn is not None:
+                        notice = (
+                            "[System Notice] You have only 2 turns left before the turn limit. "
+                            "Do NOT inspect more files or run exploration scripts. Immediately invoke "
+                            "write_file or run_python (keeping each call concise to avoid output "
+                            "truncation) to save your required output deliverable file NOW."
+                        )
+                    else:
+                        notice = (
+                            "[System Notice] You are approaching the per-turn tool limit. "
+                            "Stop calling tools now and immediately present your complete "
+                            "structured synthesis and plan based on the gathered results."
+                        )
+                    state.messages.append({"role": "user", "content": notice})
+                    mirror.log_append(state.messages[-1])
+                elif state.consecutive_denied_turns == 2:
                     state.messages.append({
                         "role": "user",
                         "content": (
-                            f"[System Notice] You have used {turn + 1} turns and have not written "
-                            "any output file yet. STOP reading additional source files or running "
-                            "broad searches immediately. Synthesize the evidence you already have "
-                            "and write your required output files NOW."
+                            "[System Notice] Your last 2 turns were blocked by the repetition/budget guard. "
+                            "Do NOT retry the blocked tool call. Immediately synthesize the files and "
+                            "results you already gathered and output your final response (or write your "
+                            "final deliverable file)."
                         ),
                     })
                     mirror.log_append(state.messages[-1])
-            continue
-
-        if response.stop_reason == "max_tokens":
-            await _append_continuation(
-                env, state, content=response.content,
-                nudge="Continue from where you left off.",
-            )
-            if state.continuation_count >= cfg.max_continuations:
-                state.stop_reason = "max_continuations"
-                break
-            continue
-
-        if cfg.output_schema is not None and response.stop_reason != "max_tokens":
-            primary_text = (
-                (response.content or "")
-                if state.schema_fix_attempts > 0 and (response.content or "").strip()
-                else state.collected_text
-            )
-            if primary_text.strip():
-                parsed, schema_errors = _parse_and_validate_output(primary_text, cfg.output_schema)
-                if (
-                    schema_errors
-                    and primary_text != (response.content or "")
-                    and (response.content or "").strip()
-                ):
-                    parsed_alt, errors_alt = _parse_and_validate_output(
-                        response.content, cfg.output_schema,
-                    )
-                    if not errors_alt:
-                        parsed, schema_errors = parsed_alt, errors_alt
-                if not schema_errors:
-                    state.structured_output = parsed
-                    state.schema_error = None
-                    break
-                if state.schema_fix_attempts < 1 and (turn + 1) < cfg.max_turns:
-                    state.schema_fix_attempts += 1
-                    state.messages.append({"role": "assistant", "content": response.content or ""})
-                    mirror.log_append(state.messages[-1])
-                    fix_notice = (
-                        "[System Notice] Your output did not match the required JSON schema.\n"
-                        f"Validation errors: {'; '.join(schema_errors)}\n"
-                        f"Expected JSON schema: {json.dumps(cfg.output_schema, ensure_ascii=False)}\n"
-                        "Respond with ONLY valid JSON matching the schema."
-                    )
-                    state.messages.append({"role": "user", "content": fix_notice})
-                    mirror.log_append(state.messages[-1])
-                    continue
-                state.structured_output = None
-                state.schema_error = f"Output schema validation failed: {'; '.join(schema_errors)}"
-                break
-
-        if response.stop_reason == "end_turn":
-            if TASK_COMPLETE_MARKER in (response.content or ""):
-                break
-
-            if response.content and not response.tool_calls:
-                state.recent_text_responses.append(response.content.strip())
-                if len(state.recent_text_responses) > 5:
-                    state.recent_text_responses.pop(0)
-
-            if _is_completion_loop(state.recent_text_responses):
-                break
-
-            if cfg.auto_continue and state.continuation_count < cfg.max_continuations:
-                await _append_continuation(
-                    env, state, content=response.content, nudge="Continue.",
-                )
+                else:
+                    reminded_this_turn = False
+                    for milestone in (12, 20):
+                        if state.search_calls >= milestone and milestone not in state.search_notice_milestones:
+                            state.search_notice_milestones.add(milestone)
+                            state.messages.append({
+                                "role": "user",
+                                "content": (
+                                    f"[System Notice] You have completed {state.search_calls} literature/web "
+                                    "searches in this turn. You already have ample source material saved. "
+                                    "Stop launching broad searches and now synthesize the gathered papers, "
+                                    "compare existing reviews, save any structured report/plan files, and "
+                                    "deliver your final response."
+                                ),
+                            })
+                            mirror.log_append(state.messages[-1])
+                            reminded_this_turn = True
+                            break
+                    if (
+                        not reminded_this_turn
+                        and cfg.write_reminder_turn is not None
+                        and (turn + 1) >= cfg.write_reminder_turn
+                        and not state.files_written
+                        and not state.write_reminder_sent
+                    ):
+                        state.write_reminder_sent = True
+                        state.messages.append({
+                            "role": "user",
+                            "content": (
+                                f"[System Notice] You have used {turn + 1} turns and have not written "
+                                "any output file yet. STOP reading additional source files or running "
+                                "broad searches immediately. Synthesize the evidence you already have "
+                                "and write your required output files NOW."
+                            ),
+                        })
+                        mirror.log_append(state.messages[-1])
                 continue
+
+            if response.stop_reason == "max_tokens":
+                await _append_continuation(
+                    env, state, content=response.content,
+                    nudge="Continue from where you left off.",
+                )
+                if state.continuation_count >= cfg.max_continuations:
+                    state.stop_reason = "max_continuations"
+                    break
+                continue
+
+            if cfg.output_schema is not None and response.stop_reason != "max_tokens":
+                primary_text = (
+                    (response.content or "")
+                    if state.schema_fix_attempts > 0 and (response.content or "").strip()
+                    else state.collected_text
+                )
+                if primary_text.strip():
+                    parsed, schema_errors = _parse_and_validate_output(primary_text, cfg.output_schema)
+                    if (
+                        schema_errors
+                        and primary_text != (response.content or "")
+                        and (response.content or "").strip()
+                    ):
+                        parsed_alt, errors_alt = _parse_and_validate_output(
+                            response.content, cfg.output_schema,
+                        )
+                        if not errors_alt:
+                            parsed, schema_errors = parsed_alt, errors_alt
+                    if not schema_errors:
+                        state.structured_output = parsed
+                        state.schema_error = None
+                        break
+                    if state.schema_fix_attempts < 1 and (turn + 1) < cfg.max_turns:
+                        state.schema_fix_attempts += 1
+                        state.messages.append({"role": "assistant", "content": response.content or ""})
+                        mirror.log_append(state.messages[-1])
+                        fix_notice = (
+                            "[System Notice] Your output did not match the required JSON schema.\n"
+                            f"Validation errors: {'; '.join(schema_errors)}\n"
+                            f"Expected JSON schema: {json.dumps(cfg.output_schema, ensure_ascii=False)}\n"
+                            "Respond with ONLY valid JSON matching the schema."
+                        )
+                        state.messages.append({"role": "user", "content": fix_notice})
+                        mirror.log_append(state.messages[-1])
+                        continue
+                    state.structured_output = None
+                    state.schema_error = f"Output schema validation failed: {'; '.join(schema_errors)}"
+                    break
+
+            if response.stop_reason == "end_turn":
+                if TASK_COMPLETE_MARKER in (response.content or ""):
+                    break
+
+                if response.content and not response.tool_calls:
+                    state.recent_text_responses.append(response.content.strip())
+                    if len(state.recent_text_responses) > 5:
+                        state.recent_text_responses.pop(0)
+
+                if _is_completion_loop(state.recent_text_responses):
+                    break
+
+                if cfg.auto_continue and state.continuation_count < cfg.max_continuations:
+                    await _append_continuation(
+                        env, state, content=response.content, nudge="Continue.",
+                    )
+                    continue
+                break
+
             break
+        else:
+            state.stop_reason = "max_turns"
 
-        break
-    else:
-        state.stop_reason = "max_turns"
-
-    await _emit(EventKind.RUN_END, payload={
-        "stop_reason": state.stop_reason,
-        "turns": state.n_llm_calls,
-    })
-    mirror.slog("run_end", stop_reason=state.stop_reason, turns=state.n_llm_calls)
+        run_end_emitted = True
+        state.run_end_emitted = True
+        await _emit(EventKind.RUN_END, payload={
+            "stop_reason": state.stop_reason,
+            "turns": state.n_llm_calls,
+        })
+        mirror.slog("run_end", stop_reason=state.stop_reason, turns=state.n_llm_calls)
+    except BudgetExceededError:
+        state.stop_reason = "budget_exceeded"
+        raise
+    except asyncio.CancelledError:
+        state.stop_reason = "cancelled"
+        raise
+    except BaseException:
+        state.stop_reason = "error"
+        raise
+    finally:
+        if not run_end_emitted and not state.run_end_emitted:
+            run_end_emitted = True
+            state.run_end_emitted = True
+            try:
+                await _emit(EventKind.RUN_END, payload={
+                    "stop_reason": state.stop_reason,
+                    "turns": state.n_llm_calls,
+                })
+                mirror.slog("run_end", stop_reason=state.stop_reason, turns=state.n_llm_calls)
+            except BaseException:
+                pass
 
     duration = time.time() - start_time
     if (
@@ -830,6 +855,7 @@ class _RunState:
     structured_output: Any = None
     schema_fix_attempts: int = 0
     schema_error: str | None = None
+    run_end_emitted: bool = False
 
 
 @dataclass
@@ -1093,6 +1119,7 @@ async def _call_llm_turn(
             env.budget.release(reservation)
         await env.emit(EventKind.ERROR, payload={"error": str(exc)})
         # RUN_END must fire even when the run dies mid-loop.
+        state.run_end_emitted = True
         await env.emit(EventKind.RUN_END, payload={
             "stop_reason": "error", "turns": state.n_llm_calls,
         })
@@ -1104,6 +1131,7 @@ async def _call_llm_turn(
         # 尽力补发 RUN_END(cancelled) 让前端收尾，最后原样上抛取消。
         if reservation is not None and env.budget is not None:
             env.budget.release(reservation)
+        state.run_end_emitted = True
         try:
             await env.emit(EventKind.RUN_END, payload={
                 "stop_reason": "cancelled", "turns": state.n_llm_calls,
@@ -1367,120 +1395,160 @@ async def _execute_tool_batch(
     state.messages.append(assistant_msg)
     mirror.log_append(assistant_msg)
 
+    batch_start_idx = len(state.messages)
     executed_count = 0
     policy_denied_count = 0
     tool_calls = response.tool_calls
     idx = 0
+    batch_error: BaseException | None = None
 
-    while idx < len(tool_calls):
-        if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
-            state.stop_reason = "cancelled"
-            return True
+    def _fill_unpaired_tool_results() -> None:
+        paired_ids = {
+            m.get("tool_call_id")
+            for m in state.messages[batch_start_idx:]
+            if m.get("role") == "tool"
+        }
+        is_cancel = (
+            state.stop_reason == "cancelled"
+            or isinstance(batch_error, asyncio.CancelledError)
+            or (env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set())
+        )
+        for tc_item in tool_calls:
+            if tc_item.id in paired_ids:
+                continue
+            if is_cancel:
+                content = "Error: tool execution cancelled before completion."
+            elif batch_error is not None:
+                content = (
+                    f"Error: tool execution aborted ({type(batch_error).__name__}: "
+                    f"{batch_error})"
+                )
+            else:
+                content = "Error: tool execution did not complete."
+            msg = {
+                "role": "tool",
+                "tool_call_id": tc_item.id,
+                "content": content,
+                "is_error": True,
+            }
+            state.messages.append(msg)
+            mirror.log_append(msg)
 
-        tc = tool_calls[idx]
-        arg_error = getattr(tc, "argument_error", None)
-        if arg_error:
-            # P1-14：模型下发的参数不是合法 JSON。绝不执行（也跳过
-            # PRE_TOOL_USE——没有可信参数可供策略判断），回一条 tool error
-            # 让模型重发；is_error 由 "Error" 前缀自动置真。
-            await _emit_tool_start(env, state, turn, tc)
-            error_text = (
-                f"Error: tool call {tc.name!r} was NOT executed because its "
-                f"arguments are not valid JSON. Re-send the call with a single "
-                f"well-formed JSON object. Parse error: {arg_error}"
-            )
-            final_text = await _finalize_tool_result(
-                env, state, turn, tc, error_text, 0.0,
-            )
-            await _append_tool_outcome(env, state, tc, final_text)
-            idx += 1
-            continue
+    try:
+        while idx < len(tool_calls):
+            if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
+                state.stop_reason = "cancelled"
+                return True
 
-        if tc.name in _READ_ONLY_BATCH_TOOLS:
-            run_end = idx + 1
-            while (
-                run_end < len(tool_calls)
-                and tool_calls[run_end].name in _READ_ONLY_BATCH_TOOLS
-                and not getattr(tool_calls[run_end], "argument_error", None)
-            ):
-                run_end += 1
-            if run_end - idx >= 2:
-                pre_pairs: list[tuple[Any, Any]] = []
-                for item in tool_calls[idx:run_end]:
-                    if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
-                        state.stop_reason = "cancelled"
-                        return True
-                    verdict = await env.emit(
-                        EventKind.PRE_TOOL_USE,
-                        turn=turn + 1,
-                        tool_name=item.name,
-                        payload={"arguments": item.arguments},
-                    )
-                    pre_pairs.append((item, verdict))
+            tc = tool_calls[idx]
+            arg_error = getattr(tc, "argument_error", None)
+            if arg_error:
+                # P1-14：模型下发的参数不是合法 JSON。绝不执行（也跳过
+                # PRE_TOOL_USE——没有可信参数可供策略判断），回一条 tool error
+                # 让模型重发；is_error 由 "Error" 前缀自动置真。
+                await _emit_tool_start(env, state, turn, tc)
+                error_text = (
+                    f"Error: tool call {tc.name!r} was NOT executed because its "
+                    f"arguments are not valid JSON. Re-send the call with a single "
+                    f"well-formed JSON object. Parse error: {arg_error}"
+                )
+                final_text = await _finalize_tool_result(
+                    env, state, turn, tc, error_text, 0.0,
+                )
+                await _append_tool_outcome(env, state, tc, final_text)
+                idx += 1
+                continue
 
-                if all(v.allowed and not v.ask for _, v in pre_pairs):
-                    executed_count += len(pre_pairs)
-                    for item, _ in pre_pairs:
-                        await _emit_tool_start(env, state, turn, item)
-
-                    async def _run_readonly(tc_item: Any) -> tuple[str, float]:
-                        t0 = time.monotonic()
-                        res = await env.tools.execute(tc_item.name, tc_item.arguments)
-                        return res, round(time.monotonic() - t0, 3)
-
-                    async def _gather_readonly(items: list[tuple[Any, Any]]) -> list[tuple[str, float]]:
-                        return list(await asyncio.gather(*(_run_readonly(item) for item, _ in items)))
-
-                    try:
-                        outcomes = await _cancelable(
-                            _gather_readonly(pre_pairs),
-                            env.cfg.cancel_event,
+            if tc.name in _READ_ONLY_BATCH_TOOLS:
+                run_end = idx + 1
+                while (
+                    run_end < len(tool_calls)
+                    and tool_calls[run_end].name in _READ_ONLY_BATCH_TOOLS
+                    and not getattr(tool_calls[run_end], "argument_error", None)
+                ):
+                    run_end += 1
+                if run_end - idx >= 2:
+                    pre_pairs: list[tuple[Any, Any]] = []
+                    for item in tool_calls[idx:run_end]:
+                        if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
+                            state.stop_reason = "cancelled"
+                            return True
+                        verdict = await env.emit(
+                            EventKind.PRE_TOOL_USE,
+                            turn=turn + 1,
+                            tool_name=item.name,
+                            payload={"arguments": item.arguments},
                         )
-                    except _TurnCancelled:
-                        state.stop_reason = "cancelled"
-                        return True
+                        pre_pairs.append((item, verdict))
 
-                    for (item, _), (raw_text, elapsed) in zip(pre_pairs, outcomes, strict=True):
-                        final_text = await _finalize_tool_result(
-                            env, state, turn, item, raw_text, elapsed,
+                    if all(v.allowed and not v.ask for _, v in pre_pairs):
+                        executed_count += len(pre_pairs)
+                        for item, _ in pre_pairs:
+                            await _emit_tool_start(env, state, turn, item)
+
+                        async def _run_readonly(tc_item: Any) -> tuple[str, float]:
+                            t0 = time.monotonic()
+                            res = await env.tools.execute(tc_item.name, tc_item.arguments)
+                            return res, round(time.monotonic() - t0, 3)
+
+                        async def _gather_readonly(items: list[tuple[Any, Any]]) -> list[tuple[str, float]]:
+                            return list(await asyncio.gather(*(_run_readonly(item) for item, _ in items)))
+
+                        try:
+                            outcomes = await _cancelable(
+                                _gather_readonly(pre_pairs),
+                                env.cfg.cancel_event,
+                            )
+                        except _TurnCancelled:
+                            state.stop_reason = "cancelled"
+                            return True
+
+                        for (item, _), (raw_text, elapsed) in zip(pre_pairs, outcomes, strict=True):
+                            final_text = await _finalize_tool_result(
+                                env, state, turn, item, raw_text, elapsed,
+                            )
+                            await _append_tool_outcome(env, state, item, final_text)
+                        idx = run_end
+                        continue
+
+                    # Mixed verdicts in contiguous slice: fall back sequentially reusing pre_pairs.
+                    for item, verdict in pre_pairs:
+                        if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
+                            state.stop_reason = "cancelled"
+                            return True
+                        cancelled, executed, denied = await _run_tool_with_verdict(
+                            env, state, turn, item, verdict,
                         )
-                        await _append_tool_outcome(env, state, item, final_text)
+                        if cancelled:
+                            return True
+                        if executed:
+                            executed_count += 1
+                        if denied:
+                            policy_denied_count += 1
                     idx = run_end
                     continue
 
-                # Mixed verdicts in contiguous slice: fall back sequentially reusing pre_pairs.
-                for item, verdict in pre_pairs:
-                    if env.cfg.cancel_event is not None and env.cfg.cancel_event.is_set():
-                        state.stop_reason = "cancelled"
-                        return True
-                    cancelled, executed, denied = await _run_tool_with_verdict(
-                        env, state, turn, item, verdict,
-                    )
-                    if cancelled:
-                        return True
-                    if executed:
-                        executed_count += 1
-                    if denied:
-                        policy_denied_count += 1
-                idx = run_end
-                continue
-
-        verdict = await env.emit(
-            EventKind.PRE_TOOL_USE,
-            turn=turn + 1,
-            tool_name=tc.name,
-            payload={"arguments": tc.arguments},
-        )
-        cancelled, executed, denied = await _run_tool_with_verdict(
-            env, state, turn, tc, verdict,
-        )
-        if cancelled:
-            return True
-        if executed:
-            executed_count += 1
-        if denied:
-            policy_denied_count += 1
-        idx += 1
+            verdict = await env.emit(
+                EventKind.PRE_TOOL_USE,
+                turn=turn + 1,
+                tool_name=tc.name,
+                payload={"arguments": tc.arguments},
+            )
+            cancelled, executed, denied = await _run_tool_with_verdict(
+                env, state, turn, tc, verdict,
+            )
+            if cancelled:
+                return True
+            if executed:
+                executed_count += 1
+            if denied:
+                policy_denied_count += 1
+            idx += 1
+    except BaseException as exc:
+        batch_error = exc
+        raise
+    finally:
+        _fill_unpaired_tool_results()
 
     if policy_denied_count > 0 and executed_count == 0:
         state.consecutive_denied_turns += 1

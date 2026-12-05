@@ -139,7 +139,7 @@ _RM_SYSTEM_ROOTS = (
     "/proc", "/sys", "/root", "/run", "/media", "/mnt", "/opt", "/srv",
 )
 #: 按 shell 命令分隔符切段：只在同一段内判定 rm 的参数集合。
-_SHELL_SEGMENT_RE = re.compile(r"&&|\|\||[;|\n]")
+_SHELL_SEGMENT_RE = re.compile(r"&&|\|\||[;&|\r\n]")
 #: 环境变量前缀赋值（如 ``FOO=bar rm -rf /``）。
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
 #: ``sudo`` 中需要紧跟一个参数值的选项。

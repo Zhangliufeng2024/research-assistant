@@ -22,6 +22,7 @@ import json
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 import research_assistant.tools.academic_search as acad_mod
@@ -53,7 +54,9 @@ def _write_bib(path: Path, count: int = 1) -> Path:
 
 
 class TestCitationCacheRobustness:
-    def test_duplicate_bib_keys_both_in_results(self, tmp_path: Path) -> None:
+    def test_duplicate_bib_keys_both_in_results(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         """P2：重复 BibTeX key 在 results_by_key 中静默折叠 → 两条都保留。"""
         bib = tmp_path / "references" / "references.bib"
         bib.parent.mkdir()
@@ -65,7 +68,23 @@ class TestCitationCacheRobustness:
         cache_path = tmp_path / ".ra" / "citation_cache.json"
         cache_path.parent.mkdir()
 
-        report = asyncio.run(cv_mod.verify_bibtex_file(bib, cache_path=cache_path))
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "api.crossref.org":
+                return httpx.Response(200, json={"message": {"items": []}})
+            if request.url.host == "api.openalex.org":
+                return httpx.Response(200, json={"results": []})
+            if request.url.host == "api.semanticscholar.org":
+                return httpx.Response(200, json={"data": []})
+            if request.url.host == "api.elsevier.com":
+                return httpx.Response(200, json={"search-results": {"entry": []}})
+            raise AssertionError(f"Unexpected HTTP host: {request.url}")
+
+        async def _run() -> cv_mod.VerificationReport:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+                monkeypatch.setattr(cv_mod, "_shared_client", lambda: fake_client)
+                return await cv_mod.verify_bibtex_file(bib, cache_path=cache_path)
+
+        report = asyncio.run(_run())
         assert len(report.results) == 2
         titles = {r.title for r in report.results}
         assert {"First Title", "Second Title"} <= titles
@@ -113,7 +132,9 @@ class TestCitationCacheRobustness:
         )
         assert result.startswith("Error: academic_search failed")
 
-    def test_academic_search_valid_disk_cache_hits(self, tmp_path: Path) -> None:
+    def test_academic_search_valid_disk_cache_hits(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         """P2 对照：完好缓存条目仍正常命中，且坏条目不影响他条。"""
         acad_mod.clear_cache()
         query = "valid cache probe"
@@ -131,10 +152,125 @@ class TestCitationCacheRobustness:
             ),
             encoding="utf-8",
         )
+
+        def _unexpected_client() -> httpx.AsyncClient:
+            raise AssertionError("Disk cache hit should not invoke _shared_client")
+
+        monkeypatch.setattr(acad_mod, "_shared_client", _unexpected_client)
         result = asyncio.run(
             acad_mod.academic_search(query, max_results=10, sandbox=str(tmp_path))
         )
         assert "Cached Paper" in result
+
+    def test_academic_search_inflight_leader_cancel_preserves_waiter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Cancelling the first _INFLIGHT caller must not cancel a sibling waiter."""
+
+        async def _run() -> None:
+            started = asyncio.Event()
+            release = asyncio.Event()
+            shared_cancelled = asyncio.Event()
+
+            async def handler(request: httpx.Request) -> httpx.Response:
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    shared_cancelled.set()
+                    raise
+                if request.url.host == "api.crossref.org":
+                    return httpx.Response(200, json={
+                        "message": {"items": [{"DOI": "10.1/survived", "title": ["Survived Paper"]}]},
+                    })
+                return httpx.Response(200, json={"results": []})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+                monkeypatch.setattr(acad_mod, "_shared_client", lambda: fake_client)
+
+                leader = asyncio.create_task(
+                    acad_mod.academic_search("shared inflight query", sandbox=str(tmp_path))
+                )
+                await asyncio.wait_for(started.wait(), timeout=2.0)
+
+                waiter = asyncio.create_task(
+                    acad_mod.academic_search("shared inflight query", sandbox=str(tmp_path))
+                )
+                await asyncio.sleep(0)
+
+                leader.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await leader
+                assert not shared_cancelled.is_set()
+
+                release.set()
+                out = await asyncio.wait_for(waiter, timeout=2.0)
+                assert "Survived Paper" in out
+
+        asyncio.run(_run())
+
+    def test_academic_search_inflight_cancels_shared_task_when_last_waiter_cancels(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Cancelling all waiters cancels the shared _INFLIGHT task."""
+
+        async def _run() -> None:
+            started = asyncio.Event()
+            release = asyncio.Event()
+            shared_cancelled = asyncio.Event()
+
+            async def handler(request: httpx.Request) -> httpx.Response:
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    shared_cancelled.set()
+                    raise
+                return httpx.Response(200, json={"results": []})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+                monkeypatch.setattr(acad_mod, "_shared_client", lambda: fake_client)
+
+                w1 = asyncio.create_task(
+                    acad_mod.academic_search("cancel all query", sandbox=str(tmp_path))
+                )
+                await asyncio.wait_for(started.wait(), timeout=2.0)
+                w2 = asyncio.create_task(
+                    acad_mod.academic_search("cancel all query", sandbox=str(tmp_path))
+                )
+                await asyncio.sleep(0)
+
+                w1.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await w1
+                assert not shared_cancelled.is_set()
+
+                w2.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await w2
+                await asyncio.wait_for(shared_cancelled.wait(), timeout=2.0)
+
+        asyncio.run(_run())
+
+    def test_verify_batch_reraises_cancelled_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """_verify_batch must propagate CancelledError instead of recording it in results."""
+        from research_assistant.docgen import Reference
+
+        async def _fake_verify_one(*_args: object, **_kwargs: object) -> cv_mod.CitationResult:
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(cv_mod, "_verify_one", _fake_verify_one)
+        refs = [Reference(key="k1", title="Some Title", year=2024, authors="A")]
+
+        async def _run() -> list:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _r: httpx.Response(200))
+            ) as fake_client:
+                monkeypatch.setattr(cv_mod, "_shared_client", lambda: fake_client)
+                return await cv_mod._verify_batch(refs, "", "")
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(_run())
 
 
 # ---------------------------------------------------------------------------

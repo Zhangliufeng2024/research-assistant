@@ -140,6 +140,7 @@ class TaskHandle:
     approvals: asyncio.Queue = field(default_factory=asyncio.Queue)
     steers: asyncio.Queue = field(default_factory=asyncio.Queue)
     subscribers: set[asyncio.Queue] = field(default_factory=set)
+    subscriber_watermarks: dict[asyncio.Queue, int] = field(default_factory=dict)
     status: str = "queued"
     approval_request_id: str = ""
     pending_approvals: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
@@ -198,13 +199,7 @@ class BackgroundTaskHub:
                 # 帧级副作用（step 状态/agent_run/event）合并为一次建连一个事务。
                 seq = await asyncio.to_thread(self._persist_frame_full, handle, frame)
                 message = {**frame, "seq": seq}
-                for queue in tuple(handle.subscribers):
-                    if queue.full():
-                        try:
-                            queue.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass  # 控制流：腾位与消费方之间的极窄竞态
-                    queue.put_nowait(message)
+                self._broadcast(handle, message)
             if handle.cancel_event.is_set():
                 handle.status = "cancelled"
             elif handle.status != "failed":
@@ -288,19 +283,26 @@ class BackgroundTaskHub:
                     # + Task 引用）。
                     self.handles.pop(handle.task_id, None)
 
-    async def publish(self, task_id: str, frame: dict[str, Any]) -> None:
-        seq = await asyncio.to_thread(self._persist_frame, task_id, frame)
-        message = {**frame, "seq": seq}
-        handle = self.handles.get(task_id)
-        if handle is None:
-            return
+    def _broadcast(self, handle: TaskHandle, message: dict[str, Any]) -> None:
+        msg_seq = message.get("seq")
         for queue in tuple(handle.subscribers):
+            min_seq = handle.subscriber_watermarks.get(queue, 0)
+            if isinstance(msg_seq, int) and msg_seq <= min_seq:
+                continue
             if queue.full():
                 try:
                     queue.get_nowait()
                 except asyncio.QueueEmpty:
                     pass  # 控制流：腾位与消费方之间的极窄竞态，直接落入下方 put_nowait
             queue.put_nowait(message)
+
+    async def publish(self, task_id: str, frame: dict[str, Any]) -> None:
+        seq = await asyncio.to_thread(self._persist_frame, task_id, frame)
+        message = {**frame, "seq": seq}
+        handle = self.handles.get(task_id)
+        if handle is None:
+            return
+        self._broadcast(handle, message)
 
     def _persist_frame(self, task_id: str, frame: dict[str, Any]) -> int:
         """Persist one frame off the event loop; callers retain ordering.
@@ -374,18 +376,24 @@ class BackgroundTaskHub:
             return None
         queue: asyncio.Queue = asyncio.Queue(maxsize=4096)
         handle = self.handles.get(task_id)
-        if handle is not None:
-            handle.subscribers.add(queue)
+        replayed_max_seq = max(0, int(after))
         for event in self.store.read_events(task_id, after=after):
             if queue.full():
                 break
             queue.put_nowait(event)
+            ev_seq = event.get("seq")
+            if isinstance(ev_seq, int) and ev_seq > replayed_max_seq:
+                replayed_max_seq = ev_seq
+        if handle is not None:
+            handle.subscriber_watermarks[queue] = replayed_max_seq
+            handle.subscribers.add(queue)
         return queue
 
     def unsubscribe(self, task_id: str, queue: asyncio.Queue) -> None:
         handle = self.handles.get(task_id)
         if handle is not None:
             handle.subscribers.discard(queue)
+            handle.subscriber_watermarks.pop(queue, None)
 
     async def _escalate_stop(self, handle: TaskHandle, delay: float) -> None:
         await asyncio.sleep(max(0.05, delay))

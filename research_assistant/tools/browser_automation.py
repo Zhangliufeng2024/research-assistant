@@ -66,9 +66,7 @@ def _validate_url(url: str) -> str:
                         for item in socket.getaddrinfo(host, parsed.port or 443)
                     }
                 except OSError as exc:
-                    if strict_dns in {"1", "true", "yes"}:
-                        raise ValueError(f"browser 无法解析目标域名：{host}") from exc
-                    addresses = set()
+                    raise ValueError(f"browser 无法解析目标域名：{host}") from exc
     for address in addresses:
         ip = ipaddress.ip_address(address)
         if (

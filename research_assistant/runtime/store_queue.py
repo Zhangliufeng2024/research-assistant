@@ -98,7 +98,7 @@ class QueueMixin(StoreMixinBase):
             item["payload"] = self._json_value(item.pop("payload_json"))
         return item
 
-    def complete_job(self, job_id: str) -> None:
+    def complete_job(self, job_id: str, worker_id: str | None = None) -> bool:
         # 归属校验：只有仍处于 running 的作业才能被标记完成 —— 租约过期被
         # 回收（可能已被其它 worker 重领）后，旧持有者的迟到写回必须失效。
         #
@@ -108,10 +108,20 @@ class QueueMixin(StoreMixinBase):
         # 被静默丢掉。取写锁在前可以彻底避免。与 claim_job 口径一致。
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
+            if worker_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json FROM job_queue WHERE id = ? AND status='running'",
+                    (job_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                if self._json_value(row["payload_json"]).get("_worker_id") != str(worker_id):
+                    return False
+            cursor = conn.execute(
                 "UPDATE job_queue SET status='complete', lease_until=NULL, updated_at=? WHERE id = ? AND status='running'",
                 (time.time(), job_id),
             )
+            return cursor.rowcount > 0
 
     def attach_job_task(self, job_id: str, task_id: str) -> dict[str, Any] | None:
         """Associate a durable queue row with the in-process task it launched.
@@ -133,7 +143,10 @@ class QueueMixin(StoreMixinBase):
         item["payload"] = self._json_value(item.pop("payload_json"))
         return item
 
-    def fail_job(self, job_id: str, *, error: str, retry_delay: float = 30.0) -> dict[str, Any] | None:
+    def fail_job(
+        self, job_id: str, *, error: str, retry_delay: float = 30.0,
+        worker_id: str | None = None,
+    ) -> dict[str, Any] | None:
         now = time.time()
         with self._lock, self._connect() as conn:
             # A+ 阶段 1 / C-6：**这个方法最需要** BEGIN IMMEDIATE。
@@ -147,10 +160,12 @@ class QueueMixin(StoreMixinBase):
             conn.execute("BEGIN IMMEDIATE")
             # 归属校验（同 complete_job / defer_job）：只对仍 running 的作业生效。
             row = conn.execute(
-                "SELECT attempts, max_attempts FROM job_queue WHERE id = ? AND status='running'",
+                "SELECT attempts, max_attempts, payload_json FROM job_queue WHERE id = ? AND status='running'",
                 (job_id,),
             ).fetchone()
             if row is None:
+                return None
+            if worker_id is not None and self._json_value(row["payload_json"]).get("_worker_id") != str(worker_id):
                 return None
             terminal = int(row["attempts"]) >= int(row["max_attempts"])
             status = "failed" if terminal else "queued"
@@ -185,7 +200,10 @@ class QueueMixin(StoreMixinBase):
             item["payload"] = self._json_value(item.pop("payload_json"))
         return item
 
-    def defer_job(self, job_id: str, *, delay: float = 2.0, reason: str = "") -> dict[str, Any] | None:
+    def defer_job(
+        self, job_id: str, *, delay: float = 2.0, reason: str = "",
+        worker_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Return a claimed job to the queue without consuming an attempt.
 
         Resource contention is scheduling back-pressure, not a task failure.
@@ -197,6 +215,15 @@ class QueueMixin(StoreMixinBase):
             # A+ 阶段 1 / C-6：同 complete_job —— 先取写锁，避免 deferred
             # 事务在写回后立即读回时撞上并发提交。
             conn.execute("BEGIN IMMEDIATE")
+            if worker_id is not None:
+                existing = conn.execute(
+                    "SELECT payload_json FROM job_queue WHERE id = ? AND status='running'",
+                    (str(job_id),),
+                ).fetchone()
+                if existing is None:
+                    return None
+                if self._json_value(existing["payload_json"]).get("_worker_id") != str(worker_id):
+                    return None
             conn.execute(
                 "UPDATE job_queue SET status='queued', attempts=MAX(0, attempts - 1), lease_until=NULL, last_error=?, run_after=?, updated_at=? WHERE id=? AND status='running'",
                 (str(reason)[:4000], now + max(0.25, float(delay)), now, str(job_id)),

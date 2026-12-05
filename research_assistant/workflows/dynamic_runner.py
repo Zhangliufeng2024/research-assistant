@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import importlib
 import inspect
 import json
 import time
@@ -40,7 +41,11 @@ _ALLOWED_IMPORT_MODULES: frozenset[str] = frozenset({
     "asyncio",
     "dataclasses",
     "textwrap",
+    "time",
 })
+
+_MAX_WORKFLOW_STEPS: int = 200_000
+_INTERNAL_RESERVED_PREFIX: str = "_ra_"
 
 _FORBIDDEN_NAMES: frozenset[str] = frozenset({
     "eval",
@@ -111,6 +116,39 @@ _FORBIDDEN_ATTRS: frozenset[str] = frozenset({
     "get_field",
     "vformat",
     "Formatter",
+    # Sandbox escape / reflection / OS / process / frame attributes
+    "eval",
+    "exec",
+    "compile",
+    "open",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "dir",
+    "type",
+    "object",
+    "sys",
+    "os",
+    "builtins",
+    "modules",
+    "inspect",
+    "codecs",
+    "subprocess",
+    "attrgetter",
+    "importlib",
+    "shutil",
+    "socket",
+    "http",
+    "ctypes",
+    "signal",
+    "threading",
+    "multiprocessing",
+    "gc",
+    "traceback",
+    "frame",
 })
 
 
@@ -151,7 +189,6 @@ class _SafeAsyncio:
     real module through ``__import__``.
     """
 
-    CancelledError = asyncio.CancelledError
     TimeoutError = asyncio.TimeoutError
     Event = asyncio.Event
     Lock = asyncio.Lock
@@ -204,6 +241,231 @@ class _SafeAsyncio:
 
 
 _SAFE_ASYNCIO = _SafeAsyncio()
+_SAFE_ASYNCIO_EXPORTS: frozenset[str] = frozenset({
+    "TimeoutError",
+    "Event",
+    "Lock",
+    "Semaphore",
+    "Queue",
+    "sleep",
+    "gather",
+    "wait_for",
+    "wait",
+    "shield",
+    "create_task",
+})
+
+_SAFE_MODULE_ALLOWLISTS: dict[str, frozenset[str]] = {
+    "json": frozenset({
+        "loads",
+        "dumps",
+        "load",
+        "dump",
+        "JSONDecodeError",
+    }),
+    "math": frozenset({
+        "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh",
+        "cbrt", "ceil", "comb", "copysign", "cos", "cosh", "degrees",
+        "dist", "e", "erf", "erfc", "exp", "exp2", "expm1", "fabs",
+        "factorial", "floor", "fma", "fmod", "frexp", "fsum", "gamma",
+        "gcd", "hypot", "inf", "isclose", "isfinite", "isinf", "isnan",
+        "isqrt", "lcm", "ldexp", "lgamma", "log", "log10", "log1p",
+        "log2", "modf", "nan", "nextafter", "perm", "pi", "pow", "prod",
+        "radians", "remainder", "sin", "sinh", "sqrt", "sumprod", "tan",
+        "tanh", "tau", "trunc", "ulp",
+    }),
+    "statistics": frozenset({
+        "NormalDist",
+        "StatisticsError",
+        "correlation",
+        "covariance",
+        "fmean",
+        "geometric_mean",
+        "harmonic_mean",
+        "linear_regression",
+        "mean",
+        "median",
+        "median_grouped",
+        "median_high",
+        "median_low",
+        "mode",
+        "multimode",
+        "pstdev",
+        "pvariance",
+        "quantiles",
+        "stdev",
+        "variance",
+    }),
+    "re": frozenset({
+        "A", "ASCII", "DOTALL", "I", "IGNORECASE", "L", "LOCALE", "M",
+        "MULTILINE", "NOFLAG", "Pattern", "Match", "S", "U", "UNICODE",
+        "VERBOSE", "X", "compile", "error", "escape", "findall",
+        "finditer", "fullmatch", "match", "search", "split", "sub",
+        "subn",
+    }),
+    "datetime": frozenset({
+        "UTC",
+        "date",
+        "datetime",
+        "time",
+        "timedelta",
+        "timezone",
+    }),
+    "collections": frozenset({
+        "ChainMap",
+        "Counter",
+        "OrderedDict",
+        "UserDict",
+        "UserList",
+        "UserString",
+        "defaultdict",
+        "deque",
+        "namedtuple",
+    }),
+    "collections.abc": frozenset({
+        "Awaitable",
+        "Callable",
+        "Collection",
+        "Container",
+        "Coroutine",
+        "Generator",
+        "Hashable",
+        "Iterable",
+        "Iterator",
+        "Mapping",
+        "MutableMapping",
+        "MutableSequence",
+        "MutableSet",
+        "Reversible",
+        "Sequence",
+        "Set",
+        "Sized",
+    }),
+    "itertools": frozenset({
+        "accumulate",
+        "batched",
+        "chain",
+        "combinations",
+        "combinations_with_replacement",
+        "compress",
+        "count",
+        "cycle",
+        "dropwhile",
+        "filterfalse",
+        "groupby",
+        "islice",
+        "pairwise",
+        "permutations",
+        "product",
+        "repeat",
+        "starmap",
+        "takewhile",
+        "tee",
+        "zip_longest",
+    }),
+    "functools": frozenset({
+        "partial",
+        "reduce",
+        "lru_cache",
+    }),
+    "dataclasses": frozenset({
+        "dataclass",
+        "field",
+        "asdict",
+        "astuple",
+        "is_dataclass",
+        "replace",
+    }),
+    "typing": frozenset({
+        "Any",
+        "Dict",
+        "List",
+        "Optional",
+        "Tuple",
+        "Set",
+        "FrozenSet",
+        "Union",
+        "Sequence",
+        "Mapping",
+        "MutableMapping",
+        "MutableSequence",
+        "Iterable",
+        "Iterator",
+        "Callable",
+        "Awaitable",
+        "Coroutine",
+        "Literal",
+        "TypeVar",
+        "NamedTuple",
+        "TypedDict",
+        "Final",
+        "cast",
+    }),
+    "time": frozenset({
+        "monotonic",
+        "perf_counter",
+        "sleep",
+    }),
+    "textwrap": frozenset({
+        "dedent",
+        "indent",
+        "fill",
+        "wrap",
+        "shorten",
+    }),
+}
+
+
+class _SafeModuleProxy:
+    """Read-only proxy exposing only allowlisted pure functions/types of a module."""
+
+    __slots__ = ("_name", "_exports")
+
+    def __init__(self, name: str, exports: dict[str, Any]) -> None:
+        object.__setattr__(self, "_name", name)
+        object.__setattr__(self, "_exports", dict(exports))
+
+    def __getattribute__(self, attr: str) -> Any:
+        exports = object.__getattribute__(self, "_exports")
+        if attr in exports:
+            return exports[attr]
+        if attr == "__name__":
+            return object.__getattribute__(self, "_name")
+        mod_name = object.__getattribute__(self, "_name")
+        raise AttributeError(f"module '{mod_name}' has no attribute '{attr}'")
+
+    def __setattr__(self, attr: str, value: Any) -> None:
+        mod_name = object.__getattribute__(self, "_name")
+        raise AttributeError(f"module '{mod_name}' is read-only")
+
+    def __delattr__(self, attr: str) -> None:
+        mod_name = object.__getattribute__(self, "_name")
+        raise AttributeError(f"module '{mod_name}' is read-only")
+
+    def __dir__(self) -> list[str]:
+        return sorted(object.__getattribute__(self, "_exports").keys())
+
+    def __repr__(self) -> str:
+        return f"<safe module '{object.__getattribute__(self, '_name')}'>"
+
+
+def _build_safe_module_proxies() -> dict[str, _SafeModuleProxy]:
+    proxies: dict[str, _SafeModuleProxy] = {}
+    for mod_name, allowlist in _SAFE_MODULE_ALLOWLISTS.items():
+        real_mod = importlib.import_module(mod_name)
+        exports: dict[str, Any] = {}
+        for attr in allowlist:
+            if not hasattr(real_mod, attr):
+                continue
+            val = getattr(real_mod, attr)
+            if inspect.ismodule(val):
+                continue
+            exports[attr] = val
+        proxies[mod_name] = _SafeModuleProxy(mod_name, exports)
+    return proxies
+
+
+_SAFE_MODULE_PROXIES: dict[str, _SafeModuleProxy] = _build_safe_module_proxies()
 
 
 class _FencedPath:
@@ -430,17 +692,35 @@ def _restricted_import(
 ) -> Any:
     if level != 0:
         raise ImportError("安全校验拒绝：禁止使用相对导入")
-    top_module = str(name).split(".", 1)[0]
+    mod_name = str(name)
+    top_module = mod_name.split(".", 1)[0]
     if top_module not in _ALLOWED_IMPORT_MODULES:
         raise ImportError(f"安全校验拒绝：禁止导入非白名单模块 '{name}'")
     if top_module == "asyncio":
         # 返回受限 facade，而不是真实模块：否则脚本可以用
         # ``__import__("asyncio").create_subprocess_shell(...)`` 绕开
         # namespace 里被替换掉的 ``asyncio``。
-        if name != "asyncio":
+        if mod_name != "asyncio":
             raise ImportError("安全校验拒绝：禁止导入 asyncio 子模块")
-        return _SAFE_ASYNCIO
-    return __import__(name, globals, locals, fromlist, level)
+        target: Any = _SAFE_ASYNCIO
+    elif mod_name in _SAFE_MODULE_PROXIES:
+        target = _SAFE_MODULE_PROXIES[mod_name]
+    else:
+        raise ImportError(f"安全校验拒绝：禁止导入非白名单子模块 '{name}'")
+
+    if fromlist:
+        for item in fromlist:
+            item_str = str(item)
+            if (
+                item_str == "*"
+                or item_str.startswith("_")
+                or item_str in _FORBIDDEN_NAMES
+                or item_str in _FORBIDDEN_ATTRS
+            ):
+                raise ImportError(f"安全校验拒绝：禁止从 '{name}' 导入 '{item_str}'")
+            if not hasattr(target, item_str):
+                raise ImportError(f"安全校验拒绝：模块 '{name}' 未暴露 '{item_str}'")
+    return target
 
 
 _SAFE_BUILTINS: dict[str, Any] = {
@@ -538,9 +818,119 @@ class _SafeWorkflowContextView:
     max_concurrency: int
 
 
-def _validate_workflow_ast(script: str) -> None:
-    """Statically validate *script* AST before compiling and executing."""
-    tree = ast.parse(script, filename="<dynamic_workflow>", mode="exec")
+class _WorkflowAbortError(BaseException):
+    """Internal abort signal raised when a script exceeds step, time, or cancel limits."""
+
+    def __init__(self, reason: str, *, cancelled: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.cancelled = cancelled
+
+
+class _LoopGuardTransformer(ast.NodeTransformer):
+    """Insert ``_ra_tick()`` at loop and function entries to prevent sync CPU DoS."""
+
+    @staticmethod
+    def _make_tick_stmt(anchor: ast.AST) -> ast.Expr:
+        stmt = ast.Expr(
+            value=ast.Call(
+                func=ast.Name(id="_ra_tick", ctx=ast.Load()),
+                args=[],
+                keywords=[],
+            )
+        )
+        return ast.copy_location(stmt, anchor)
+
+    @staticmethod
+    def _make_tick_filter(anchor: ast.AST) -> ast.UnaryOp:
+        expr = ast.UnaryOp(
+            op=ast.Not(),
+            operand=ast.Call(
+                func=ast.Name(id="_ra_tick", ctx=ast.Load()),
+                args=[],
+                keywords=[],
+            ),
+        )
+        return ast.copy_location(expr, anchor)
+
+    def _prepend_tick(
+        self,
+        body: list[ast.stmt],
+        anchor: ast.AST,
+        *,
+        preserve_preamble: bool = False,
+    ) -> None:
+        insert_idx = 0
+        if preserve_preamble and body:
+            first = body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                insert_idx = 1
+            while insert_idx < len(body) and isinstance(
+                body[insert_idx], (ast.Global, ast.Nonlocal)
+            ):
+                insert_idx += 1
+        body.insert(insert_idx, self._make_tick_stmt(anchor))
+
+    def visit_While(self, node: ast.While) -> ast.AST:
+        self.generic_visit(node)
+        self._prepend_tick(node.body, node)
+        return node
+
+    def visit_For(self, node: ast.For) -> ast.AST:
+        self.generic_visit(node)
+        self._prepend_tick(node.body, node)
+        return node
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> ast.AST:
+        self.generic_visit(node)
+        self._prepend_tick(node.body, node)
+        return node
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        self.generic_visit(node)
+        self._prepend_tick(node.body, node, preserve_preamble=True)
+        return node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        self.generic_visit(node)
+        self._prepend_tick(node.body, node, preserve_preamble=True)
+        return node
+
+    def _guard_comp(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    ) -> ast.AST:
+        self.generic_visit(node)
+        for comp in node.generators:
+            comp.ifs.insert(0, self._make_tick_filter(node))
+        return node
+
+    def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+        return self._guard_comp(node)
+
+    def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
+        return self._guard_comp(node)
+
+    def visit_DictComp(self, node: ast.DictComp) -> ast.AST:
+        return self._guard_comp(node)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
+        return self._guard_comp(node)
+
+
+def _check_reserved_identifier(name: str, lineno: int) -> None:
+    if name.startswith(_INTERNAL_RESERVED_PREFIX):
+        raise ValueError(
+            f"安全校验拒绝：禁止使用保留前缀标识符 '{name}'（第 {lineno} 行）"
+        )
+
+
+def _validate_ast_tree(tree: ast.Module) -> None:
+    """Statically validate parsed *tree* AST before transforming and compiling."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -549,6 +939,20 @@ def _validate_workflow_ast(script: str) -> None:
                     raise ValueError(
                         f"安全校验拒绝：禁止导入非白名单模块 '{alias.name}'（第 {node.lineno} 行）"
                     )
+                if alias.name != "asyncio" and alias.name not in _SAFE_MODULE_PROXIES:
+                    raise ValueError(
+                        f"安全校验拒绝：禁止导入非白名单子模块 '{alias.name}'（第 {node.lineno} 行）"
+                    )
+                if alias.asname is not None:
+                    _check_reserved_identifier(alias.asname, node.lineno)
+                    if (
+                        alias.asname.startswith("_")
+                        or alias.asname in _FORBIDDEN_NAMES
+                        or alias.asname in _FORBIDDEN_ATTRS
+                    ):
+                        raise ValueError(
+                            f"安全校验拒绝：禁止使用危险导入别名 '{alias.asname}'（第 {node.lineno} 行）"
+                        )
         elif isinstance(node, ast.ImportFrom):
             if node.level > 0 or not node.module:
                 raise ValueError(
@@ -559,6 +963,64 @@ def _validate_workflow_ast(script: str) -> None:
                 raise ValueError(
                     f"安全校验拒绝：禁止导入非白名单模块 '{node.module}'（第 {node.lineno} 行）"
                 )
+            if node.module != "asyncio" and node.module not in _SAFE_MODULE_PROXIES:
+                raise ValueError(
+                    f"安全校验拒绝：禁止导入非白名单子模块 '{node.module}'（第 {node.lineno} 行）"
+                )
+            allowed_exports = (
+                _SAFE_ASYNCIO_EXPORTS
+                if node.module == "asyncio"
+                else _SAFE_MODULE_ALLOWLISTS[node.module]
+            )
+            for alias in node.names:
+                if alias.name == "*":
+                    raise ValueError(
+                        f"安全校验拒绝：禁止使用通配符导入 '*'（第 {node.lineno} 行）"
+                    )
+                _check_reserved_identifier(alias.name, node.lineno)
+                if (
+                    alias.name.startswith("_")
+                    or alias.name in _FORBIDDEN_NAMES
+                    or alias.name in _FORBIDDEN_ATTRS
+                    or alias.name not in allowed_exports
+                ):
+                    raise ValueError(
+                        f"安全校验拒绝：禁止从 '{node.module}' 导入 '{alias.name}'（第 {node.lineno} 行）"
+                    )
+                if alias.asname is not None:
+                    _check_reserved_identifier(alias.asname, node.lineno)
+                    if (
+                        alias.asname.startswith("_")
+                        or alias.asname in _FORBIDDEN_NAMES
+                        or alias.asname in _FORBIDDEN_ATTRS
+                    ):
+                        raise ValueError(
+                            f"安全校验拒绝：禁止使用危险导入别名 '{alias.asname}'（第 {node.lineno} 行）"
+                        )
+        elif isinstance(node, ast.ExceptHandler):
+            if node.type is None:
+                raise ValueError(
+                    f"安全校验拒绝：禁止使用裸 except:（第 {node.lineno} 行）"
+                )
+            if node.name:
+                _check_reserved_identifier(node.name, node.lineno)
+            for sub in ast.walk(node.type):
+                if isinstance(sub, ast.Name):
+                    if sub.id == "BaseException":
+                        raise ValueError(
+                            f"安全校验拒绝：禁止捕获 BaseException（NameError: BaseException 未在沙箱中暴露，第 {node.lineno} 行）"
+                        )
+                    if sub.id == "CancelledError":
+                        raise ValueError(
+                            f"安全校验拒绝：禁止捕获 CancelledError（第 {node.lineno} 行）"
+                        )
+                elif isinstance(sub, ast.Attribute) and sub.attr in {
+                    "BaseException",
+                    "CancelledError",
+                }:
+                    raise ValueError(
+                        f"安全校验拒绝：禁止捕获 {sub.attr}（第 {node.lineno} 行）"
+                    )
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("__"):
                 raise ValueError(
@@ -573,10 +1035,27 @@ def _validate_workflow_ast(script: str) -> None:
                     f"安全校验拒绝：禁止调用危险属性 '{node.attr}'（第 {node.lineno} 行）"
                 )
         elif isinstance(node, ast.Name):
+            _check_reserved_identifier(node.id, node.lineno)
             if node.id in _FORBIDDEN_NAMES or node.id.startswith("__"):
                 raise ValueError(
                     f"安全校验拒绝：禁止引用危险内置或双下划线名称 '{node.id}'（第 {node.lineno} 行）"
                 )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            _check_reserved_identifier(node.name, node.lineno)
+        elif isinstance(node, ast.arg):
+            _check_reserved_identifier(node.arg, node.lineno)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for ident in node.names:
+                _check_reserved_identifier(ident, node.lineno)
+        elif hasattr(ast, "MatchAs") and isinstance(node, ast.MatchAs):
+            if node.name:
+                _check_reserved_identifier(node.name, getattr(node, "lineno", 0))
+
+
+def _validate_workflow_ast(script: str) -> None:
+    """Statically validate *script* AST before compiling and executing."""
+    tree = ast.parse(script, filename="<dynamic_workflow>", mode="exec")
+    _validate_ast_tree(tree)
 
 
 @dataclass
@@ -1123,9 +1602,12 @@ async def _execute_dynamic_workflow_inner(
     })
 
     try:
-        _validate_workflow_ast(script)
+        parsed_tree = ast.parse(script, filename="<dynamic_workflow>", mode="exec")
+        _validate_ast_tree(parsed_tree)
+        guarded_tree = _LoopGuardTransformer().visit(parsed_tree)
+        ast.fix_missing_locations(guarded_tree)
         code = compile(
-            script,
+            guarded_tree,
             "<dynamic_workflow>",
             "exec",
             flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
@@ -1173,6 +1655,23 @@ async def _execute_dynamic_workflow_inner(
         max_concurrency=eff_concurrency,
     )
 
+    deadline = started + timeout_seconds
+    step_count = 0
+
+    def _ra_tick() -> None:
+        nonlocal step_count
+        if ctx.is_cancelled():
+            raise _WorkflowAbortError("工作流已取消", cancelled=True)
+        if time.monotonic() >= deadline:
+            raise _WorkflowAbortError(
+                f"TimeoutError: workflow exceeded {timeout_seconds:.0f}s"
+            )
+        step_count += 1
+        if step_count > _MAX_WORKFLOW_STEPS:
+            raise _WorkflowAbortError(
+                f"Workflow aborted: exceeded maximum step limit ({_MAX_WORKFLOW_STEPS})"
+            )
+
     namespace: dict[str, Any] = {
         "__builtins__": dict(_SAFE_BUILTINS),
         "__name__": "__dynamic_workflow__",
@@ -1187,8 +1686,9 @@ async def _execute_dynamic_workflow_inner(
         "log": log,
         "print": log,
         "asyncio": _SAFE_ASYNCIO,
-        "json": json,
+        "json": _SAFE_MODULE_PROXIES["json"],
         "Path": _script_path,
+        "_ra_tick": _ra_tick,
     }
 
     async def _exec_script() -> Any:
@@ -1230,6 +1730,44 @@ async def _execute_dynamic_workflow_inner(
         return DynamicWorkflowResult(
             success=True,
             result=final_result,
+            logs=logs,
+            phases=phases_seen,
+            agent_results=agent_results,
+            elapsed_seconds=elapsed_s,
+            budget_snapshot=ctx.budget.snapshot() if ctx.budget else {},
+        )
+    except _WorkflowAbortError as exc:
+        await _close_imperative_phase("failed")
+        elapsed_s = round(time.monotonic() - started, 3)
+        if exc.cancelled:
+            await _emit({
+                "type": "workflow_meta",
+                "title": title,
+                "status": "cancelled",
+                "elapsed": elapsed_s,
+                "error": exc.reason,
+            })
+            return DynamicWorkflowResult(
+                success=False,
+                cancelled=True,
+                error=exc.reason,
+                logs=logs,
+                phases=phases_seen,
+                agent_results=agent_results,
+                elapsed_seconds=elapsed_s,
+                budget_snapshot=ctx.budget.snapshot() if ctx.budget else {},
+            )
+        err = _format_script_error(exc)
+        await _emit({
+            "type": "workflow_meta",
+            "title": title,
+            "status": "failed",
+            "elapsed": elapsed_s,
+            "error": err,
+        })
+        return DynamicWorkflowResult(
+            success=False,
+            error=err,
             logs=logs,
             phases=phases_seen,
             agent_results=agent_results,

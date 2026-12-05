@@ -180,12 +180,51 @@ class DockerExecProvider:
     async def run_bash(self, command: str, timeout: int, cwd: str) -> str:
         return await self._run(["/bin/sh", "-lc", command], timeout=timeout, cwd=cwd)
 
+    _DOCKER_BOOTSTRAP_PREFIX = (
+        "import runpy as _ra_runpy, sys as _ra_sys\n"
+        "from pathlib import Path as _ra_Path\n"
+        'WS = "/workspace"\n'
+        "def run_script(path, argv=None):\n"
+        "    p = _ra_Path(str(path)).expanduser()\n"
+        "    if not p.is_file() and not p.is_absolute():\n"
+        '        cand = _ra_Path("/workspace") / p\n'
+        "        if cand.is_file():\n"
+        "            p = cand\n"
+        "    if not p.is_file():\n"
+        "        return (\n"
+        "            f'Error: script not found: {path}\\n'\n"
+        "            '请用绝对路径定位脚本（工作区根见全局常量 WS；不要用 bash/subprocess 调 python）。'\n"
+        "        )\n"
+        "    resolved = p.resolve()\n"
+        "    old_argv, old_path = list(_ra_sys.argv), list(_ra_sys.path)\n"
+        "    try:\n"
+        "        _ra_sys.argv = [str(resolved), *(str(a) for a in (argv or []))]\n"
+        "        _ra_sys.path.insert(0, str(resolved.parent))\n"
+        "        try:\n"
+        "            _ra_runpy.run_path(str(resolved), init_globals={'WS': WS, 'run_script': run_script}, run_name='__main__')\n"
+        "        except SystemExit as e:\n"
+        "            print(f'(exit: {e.code})')\n"
+        "    finally:\n"
+        "        _ra_sys.argv[:] = old_argv\n"
+        "        _ra_sys.path[:] = old_path\n"
+        "    return ''\n"
+    )
+
+    @classmethod
+    def _wrap_python_code(cls, code: str) -> str:
+        """Wrap user code with container-side ``WS`` and ``run_script`` bootstrap."""
+        return (
+            cls._DOCKER_BOOTSTRAP_PREFIX
+            + "_ra_globs = {'__name__': '__main__', '__file__': __file__, '__package__': None, 'WS': WS, 'run_script': run_script}\n"
+            + f"exec(compile({code!r}, __file__, 'exec'), _ra_globs)\n"
+        )
+
     async def run_python(
         self, code: str, timeout: int, cwd: str,
         workspace_root: str | None = None,
     ) -> str:
         temp = Path(cwd) / f"_ra_exec_{uuid.uuid4().hex[:8]}.py"
-        temp.write_text(code, encoding="utf-8")
+        temp.write_text(self._wrap_python_code(code), encoding="utf-8")
         try:
             return await self._run(["python", temp.name], timeout=timeout, cwd=cwd)
         finally:

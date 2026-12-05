@@ -212,7 +212,12 @@ def test_lease_loss_cascades_to_hub_stop_without_writeback(
             started.set()
             yield {"type": "progress", "stage": "initialization", "message": "working"}
             try:
-                await cancel_event.wait()
+                try:
+                    await asyncio.wait_for(cancel_event.wait(), timeout=5.0)
+                except TimeoutError:
+                    ran_to_end.set()
+                    yield {"type": "result", "status": "completed"}
+                    return
                 halted.set()
                 yield {"type": "result", "status": "cancelled"}
             except asyncio.CancelledError:

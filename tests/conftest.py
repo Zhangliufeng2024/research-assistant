@@ -7,9 +7,40 @@ appdata 隔离（R8）：config.app_data_dir / ensure_global_config 会读写
 """
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from research_assistant.tools import academic_search, citation_verify
+
+_OPTIONAL_ACADEMIC_KEYS = (
+    "SEMANTIC_SCHOLAR_API_KEY",
+    "ELSEVIER_API_KEY",
+    "ELSEVIER_INSTTOKEN",
+    "SPRINGER_API_KEY",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env_and_tool_state() -> Iterator[None]:
+    """Snapshot os.environ and reset academic/citation state around every test."""
+    snapshot = os.environ.copy()
+    for key in _OPTIONAL_ACADEMIC_KEYS:
+        os.environ.pop(key, None)
+    citation_verify.reset_provider_cooldowns()
+    academic_search.clear_cache()
+    try:
+        yield
+    finally:
+        citation_verify.reset_provider_cooldowns()
+        academic_search.clear_cache()
+        for key in list(os.environ):
+            if key not in snapshot:
+                os.environ.pop(key, None)
+        for key, value in snapshot.items():
+            if os.environ.get(key) != value:
+                os.environ[key] = value
 
 
 @pytest.fixture(autouse=True)

@@ -18,6 +18,10 @@ def _sha(data: bytes | None) -> str | None:
     return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+class VersionIndexError(RuntimeError):
+    """版本索引读取或解析失败，禁止静默退化为空列表覆写历史。"""
+
+
 class SnapshotMissingError(RuntimeError):
     """版本快照缺失：索引声称这一侧有快照，但对应的 .bin 已不在磁盘上。
 
@@ -55,11 +59,26 @@ class ArtifactVersionStore:
         self._lock = _INDEX_LOCK
 
     def _load(self) -> list[dict[str, Any]]:
-        try:
-            data = json.loads(self.index_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
-        except (OSError, json.JSONDecodeError):
-            return []
+        with self._lock:
+            try:
+                raw = self.index_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return []
+            except OSError as exc:
+                raise VersionIndexError(
+                    f"无法读取版本索引 {self.index_path}: {exc}"
+                ) from exc
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise VersionIndexError(
+                    f"版本索引 {self.index_path} JSON 损坏: {exc}"
+                ) from exc
+            if not isinstance(data, list):
+                raise VersionIndexError(
+                    f"版本索引 {self.index_path} 格式异常（期望 list）"
+                )
+            return data
 
     def _save(self, records: list[dict[str, Any]]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -102,10 +121,12 @@ class ArtifactVersionStore:
         return record
 
     def list(self, limit: int = 200) -> list[dict[str, Any]]:
-        return list(reversed(self._load()))[:max(1, min(limit, 1000))]
+        with self._lock:
+            return list(reversed(self._load()))[:max(1, min(limit, 1000))]
 
     def get(self, change_id: str) -> dict[str, Any] | None:
-        return next((r for r in self._load() if r.get("id") == change_id), None)
+        with self._lock:
+            return next((r for r in self._load() if r.get("id") == change_id), None)
 
     def _snapshot(self, change_id: str, side: str) -> bytes | None:
         if side not in {"before", "after"}:
@@ -117,7 +138,8 @@ class ArtifactVersionStore:
         """这一侧的快照当前是否可取（供 UI 决定是否禁用「恢复」按钮）。"""
         if side not in {"before", "after"}:
             raise ValueError("side must be before or after")
-        return (self.root / change_id / f"{side}.bin").exists()
+        with self._lock:
+            return (self.root / change_id / f"{side}.bin").exists()
 
     def discard_snapshot(self, change_id: str, side: str) -> bool:
         """丢弃一侧快照，并**同步**在索引里标记 ``<side>_evicted``。
@@ -160,14 +182,15 @@ class ArtifactVersionStore:
 
         = 历史上存在过这一侧 **且** 快照没有被清理掉。
         """
-        record = self.get(change_id)
-        if record is None:
-            return False
-        if not bool(record.get(f"{side}_exists")):
-            # 当时就没有这一侧：恢复它意味着删除文件——这是合法操作，
-            # 但语义上叫「撤销新建」而不是「恢复快照」，UI 应区别呈现。
-            return False
-        return not bool(record.get(f"{side}_evicted"))
+        with self._lock:
+            record = self.get(change_id)
+            if record is None:
+                return False
+            if not bool(record.get(f"{side}_exists")):
+                # 当时就没有这一侧：恢复它意味着删除文件——这是合法操作，
+                # 但语义上叫「撤销新建」而不是「恢复快照」，UI 应区别呈现。
+                return False
+            return not bool(record.get(f"{side}_evicted"))
 
     def reconcile_snapshots(self) -> int:
         """修复存量悬空记录：把 .bin 已丢失的记录标记为已清理。
@@ -235,80 +258,82 @@ class ArtifactVersionStore:
         # 幂等：内容与该路径最后一次登记的结果一致就跳过。
         # 复现脚本重跑（同一 run_id、输出未变）时若不去重，会为同一文件
         # 堆出一串完全相同的「新增」记录，把变更页刷成噪音。
-        last_hash: dict[str, str | None] = {}
-        for rec in self._load():
-            last_hash[str(rec.get("path"))] = rec.get("after_sha256")
+        with self._lock:
+            last_hash: dict[str, str | None] = {}
+            for rec in self._load():
+                last_hash[str(rec.get("path"))] = rec.get("after_sha256")
 
-        stats: dict[str, Any] = {
-            "recorded": 0, "skipped_oversized": 0, "truncated": False,
-        }
-        total = 0
-        count = 0
-        # 工程债：惰性遍历替代 sorted(rglob) 全量物化——巨型目录下不再
-        # 一次性构造全部 Path；max_files 截断兜底，枚举顺序变化不影响集合。
-        try:
-            for path in directory.rglob("*"):
-                if count >= max_files:
-                    stats["truncated"] = True
-                    break
-                if not path.is_file():
-                    continue
-                # 排除版本存储自身的目录与执行中间脚本，避免自我索引/噪音
-                if ".ra" in path.parts or path.name.startswith("_ra_"):
-                    continue
-                try:
-                    resolved = safe_resolve(path, self.workspace)
-                    size = resolved.stat().st_size
-                    if size > max_bytes or total + size > max_bytes:
-                        stats["skipped_oversized"] += 1
+            stats: dict[str, Any] = {
+                "recorded": 0, "skipped_oversized": 0, "truncated": False,
+            }
+            total = 0
+            count = 0
+            # 工程债：惰性遍历替代 sorted(rglob) 全量物化——巨型目录下不再
+            # 一次性构造全部 Path；max_files 截断兜底，枚举顺序变化不影响集合。
+            try:
+                for path in directory.rglob("*"):
+                    if count >= max_files:
+                        stats["truncated"] = True
+                        break
+                    if not path.is_file():
                         continue
-                    data = resolved.read_bytes()
-                except (OSError, ValueError):
-                    continue
-                rel = resolved.relative_to(self.workspace).as_posix()
-                if _sha(data) == last_hash.get(rel):
-                    continue        # 内容未变，不重复登记
-                try:
-                    # 该路径此前已被登记过 ⇒ 脚本/外部进程覆写的是「已有文件」，
-                    # 我们没有它的变更前快照，必须标记为未知而不是「新建」，
-                    # 否则前端「撤销」会直接删掉用户原文件。
-                    resolved_existed = rel in last_hash
-                    if self.record(
-                        resolved, None, data, tool=tool, before_unknown=resolved_existed
-                    ) is not None:
-                        stats["recorded"] += 1
-                        count += 1
-                        total += size
-                        last_hash[rel] = _sha(data)
-                except (OSError, ValueError):
-                    continue
-        except OSError:
+                    # 排除版本存储自身的目录与执行中间脚本，避免自我索引/噪音
+                    if ".ra" in path.parts or path.name.startswith("_ra_"):
+                        continue
+                    try:
+                        resolved = safe_resolve(path, self.workspace)
+                        size = resolved.stat().st_size
+                        if size > max_bytes or total + size > max_bytes:
+                            stats["skipped_oversized"] += 1
+                            continue
+                        data = resolved.read_bytes()
+                    except (OSError, ValueError):
+                        continue
+                    rel = resolved.relative_to(self.workspace).as_posix()
+                    if _sha(data) == last_hash.get(rel):
+                        continue        # 内容未变，不重复登记
+                    try:
+                        # 该路径此前已被登记过 ⇒ 脚本/外部进程覆写的是「已有文件」，
+                        # 我们没有它的变更前快照，必须标记为未知而不是「新建」，
+                        # 否则前端「撤销」会直接删掉用户原文件。
+                        resolved_existed = rel in last_hash
+                        if self.record(
+                            resolved, None, data, tool=tool, before_unknown=resolved_existed
+                        ) is not None:
+                            stats["recorded"] += 1
+                            count += 1
+                            total += size
+                            last_hash[rel] = _sha(data)
+                    except (OSError, ValueError):
+                        continue
+            except OSError:
+                return stats
             return stats
-        return stats
 
     def diff(self, change_id: str) -> dict[str, Any]:
-        record = self.get(change_id)
-        if record is None:
-            raise KeyError(change_id)
-        before = self._snapshot(change_id, "before")
-        after = self._snapshot(change_id, "after")
-        try:
-            before_text = (before or b"").decode("utf-8")
-            after_text = (after or b"").decode("utf-8")
-        except UnicodeDecodeError:
-            return {**record, "binary": True, "diff": ""}
-        lines = difflib.unified_diff(
-            before_text.splitlines(), after_text.splitlines(),
-            fromfile=f"a/{record['path']}", tofile=f"b/{record['path']}", lineterm="",
-        )
-        return {
-            **record,
-            "binary": False,
-            "diff": "\n".join(lines),
-            # 供 UI 提示「快照已被清理」——不加这两个键时旧前端行为不变。
-            "before_available": self.snapshot_available(change_id, "before"),
-            "after_available": self.snapshot_available(change_id, "after"),
-        }
+        with self._lock:
+            record = self.get(change_id)
+            if record is None:
+                raise KeyError(change_id)
+            before = self._snapshot(change_id, "before")
+            after = self._snapshot(change_id, "after")
+            try:
+                before_text = (before or b"").decode("utf-8")
+                after_text = (after or b"").decode("utf-8")
+            except UnicodeDecodeError:
+                return {**record, "binary": True, "diff": ""}
+            lines = difflib.unified_diff(
+                before_text.splitlines(), after_text.splitlines(),
+                fromfile=f"a/{record['path']}", tofile=f"b/{record['path']}", lineterm="",
+            )
+            return {
+                **record,
+                "binary": False,
+                "diff": "\n".join(lines),
+                # 供 UI 提示「快照已被清理」——不加这两个键时旧前端行为不变。
+                "before_available": self.snapshot_available(change_id, "before"),
+                "after_available": self.snapshot_available(change_id, "after"),
+            }
 
     def restore(self, change_id: str, side: str = "before") -> dict[str, Any]:
         """把文件恢复到 *side* 指定的一侧。
@@ -319,35 +344,36 @@ class ArtifactVersionStore:
             SnapshotMissingError: 索引声称有快照但 .bin 已被清理——
                 此时**绝不**删除目标文件（否则恢复即销毁，见 F-1）。
         """
-        record = self.get(change_id)
-        if record is None:
-            raise KeyError(change_id)
-        if side not in {"before", "after"}:
-            raise ValueError("side must be before or after")
+        with self._lock:
+            record = self.get(change_id)
+            if record is None:
+                raise KeyError(change_id)
+            if side not in {"before", "after"}:
+                raise ValueError("side must be before or after")
 
-        target = safe_resolve(self.workspace / record["path"], self.workspace)
-        data = self._snapshot(change_id, side)
+            target = safe_resolve(self.workspace / record["path"], self.workspace)
+            data = self._snapshot(change_id, side)
 
-        # 关键判定（F-1）：读不到快照有两种截然不同的含义，不能一律当删除。
-        #
-        #   * ``<side>_evicted`` 为真 → 快照曾经存在、后来被清理掉了。
-        #     此时删文件等于销毁用户当前数据，**必须拒绝**。
-        #   * 否则 → 这一侧历史上就不存在（新建动作的 before、删除动作的
-        #     after），删掉文件才是正确语义。
-        if data is None and (
-            bool(record.get(f"{side}_evicted")) or bool(record.get(f"{side}_exists"))
-        ):
-            raise SnapshotMissingError(change_id, side)
+            # 关键判定（F-1）：读不到快照有两种截然不同的含义，不能一律当删除。
+            #
+            #   * ``<side>_evicted`` 为真 → 快照曾经存在、后来被清理掉了。
+            #     此时删文件等于销毁用户当前数据，**必须拒绝**。
+            #   * 否则 → 这一侧历史上就不存在（新建动作的 before、删除动作的
+            #     after），删掉文件才是正确语义。
+            if data is None and (
+                bool(record.get(f"{side}_evicted")) or bool(record.get(f"{side}_exists"))
+            ):
+                raise SnapshotMissingError(change_id, side)
 
-        current = target.read_bytes() if target.is_file() else None
-        if data is None:
-            # 该侧当时就不存在（新建动作的 before / 删除动作的 after）→
-            # 删除是**正确**语义：撤销新建、或还原一次删除。
-            if target.exists():
-                target.unlink()
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        restored = target.read_bytes() if target.is_file() else None
-        rollback = self.record(target, current, restored, tool=f"restore:{change_id}:{side}")
-        return rollback or record
+            current = target.read_bytes() if target.is_file() else None
+            if data is None:
+                # 该侧当时就不存在（新建动作的 before / 删除动作的 after）→
+                # 删除是**正确**语义：撤销新建、或还原一次删除。
+                if target.exists():
+                    target.unlink()
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            restored = target.read_bytes() if target.is_file() else None
+            rollback = self.record(target, current, restored, tool=f"restore:{change_id}:{side}")
+            return rollback or record

@@ -44,6 +44,12 @@ _ARG_CONSUMERS = frozenset({
 })
 
 _QUOTE_CHARS = "\"'"
+_SHELL_SUBCMD_TOOLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "cmd", "pwsh", "powershell"})
+_PWSH_VALUE_OPTS = frozenset({
+    "-executionpolicy", "-ep", "-workingdirectory", "-wd", "-windowstyle",
+    "-inputformat", "-outputformat", "-encodedcommand", "-e", "-ec",
+})
+_CMD_SUBST_RE = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
 
 # Windows 下抑制子进程控制台窗（Bug B）：getattr 兼容非 Windows 平台导入。
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -171,54 +177,115 @@ def _tokens(segment: str) -> list[str]:
 
     P1-6：此前只识别双引号，单引号包裹的带空格路径
     （``'C:\\Program Files\\Python311\\python.exe' a.py``）会在空格处断开，
-    basename 变成 ``Program``，python 检测随之失配。单双引号都按翻转处理
+    basename 变成 ``Program``，python 检测随之失配。单双引号分别配对处理
     （尽力而为的分词器，不是完整 shell 解析器）。
     """
     out: list[str] = []
     buf: list[str] = []
-    in_quote = False
+    quote_char: str | None = None
     for ch in segment:
-        if ch in _QUOTE_CHARS:
-            in_quote = not in_quote
-            buf.append(ch)
-        elif ch in " \t" and not in_quote:
-            if buf:
-                out.append("".join(buf))
-                buf = []
+        if quote_char is None:
+            if ch in _QUOTE_CHARS:
+                quote_char = ch
+                buf.append(ch)
+            elif ch in " \t":
+                if buf:
+                    out.append("".join(buf))
+                    buf = []
+            else:
+                buf.append(ch)
         else:
             buf.append(ch)
+            if ch == quote_char:
+                quote_char = None
     if buf:
         out.append("".join(buf))
     return out
 
 
 def _strip_quotes(token: str) -> str:
-    return token.strip(_QUOTE_CHARS)
+    s = token.strip()
+    while s:
+        if s.startswith("$("):
+            s = s[2:]
+            if s.endswith(")"):
+                s = s[:-1]
+        elif s.startswith("("):
+            s = s[1:]
+            if s.endswith(")"):
+                s = s[:-1]
+        elif s.startswith("`"):
+            s = s[1:]
+            if s.endswith("`"):
+                s = s[:-1]
+        else:
+            break
+        s = s.strip()
+    s = s.rstrip(")`")
+    return s.replace('"', "").replace("'", "").replace("^", "")
 
 
 def _exe_basename(token: str) -> str:
-    """取 token 的可执行名：先剥包裹引号再取 basename、小写、去 .exe。"""
+    """取 token 的可执行名：先剥包裹与内嵌引号/转义再取 basename、小写、去 .exe。"""
     exe = os.path.basename(_strip_quotes(token)).lower()
     if exe.endswith(".exe"):
         exe = exe[:-4]
     return exe
 
 
-def _is_python_invocation(segment: str) -> bool:
+def _unwrap_outer_quotes(token: str) -> str:
+    s = token.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in _QUOTE_CHARS:
+        return s[1:-1]
+    return s
+
+
+def _find_subcommand_arg(tokens: list[str], shell_idx: int, shell_exe: str) -> str | None:
+    """Locate the subcommand string after sh/bash/cmd/pwsh -c (/c, -Command)."""
+    j = shell_idx + 1
+    while j < len(tokens):
+        raw = _strip_quotes(tokens[j])
+        low = raw.lower()
+        if shell_exe == "cmd":
+            if low in {"/c", "/k", "-c"}:
+                return tokens[j + 1] if j + 1 < len(tokens) else None
+            if low.startswith("/") or low.startswith("-"):
+                j += 1
+                continue
+            break
+        if shell_exe in {"pwsh", "powershell"}:
+            if low in {"-c", "-command"}:
+                return tokens[j + 1] if j + 1 < len(tokens) else None
+            if low in _PWSH_VALUE_OPTS:
+                j += 2
+                continue
+            if low.startswith("-"):
+                j += 1
+                continue
+            break
+        # POSIX shells: sh / bash / dash / zsh / ksh
+        if low == "--":
+            break
+        if low in {"-c", "--command"} or (
+            low.startswith("-") and not low.startswith("--") and "c" in low[1:]
+        ):
+            return tokens[j + 1] if j + 1 < len(tokens) else None
+        if low.startswith("-"):
+            j += 1
+            continue
+        break
+    return None
+
+
+def _is_python_invocation(segment: str, *, _depth: int = 0) -> bool:
     """判断一个命令段是否在调用 python/pip。
 
-    覆盖三类绕过形态：
-    - 引号包裹的可执行路径（含带空格路径）：token 先剥引号再做 basename
-      匹配（加固 ②）；
-    - ``call python …`` / ``start "" python …`` / ``cmd /c python …``：
-      首个 token 属于 {call, start, cmd, cmd.exe} 时跳过其后以 ``/`` 开头
-      的开关参数与一个可能的带引号标题后再检查（加固 ③）；
+    覆盖绕过形态：
+    - 引号包裹或内嵌引号/脱字符转义的可执行路径（``py""thon``、``py^thon``）；
+    - ``$(python …)`` / ``(python …)`` / `` `python …` `` 包装；
+    - ``sh``/``bash``/``cmd``/``pwsh`` 后的 ``-c``/``/c``/``-Command`` 子命令串递归检查；
+    - ``call python …`` / ``start "" python …`` / ``cmd /c python …`` 前缀链；
     - 前导 KEY=VALUE 环境变量赋值照旧跳过。
-
-    边界声明：%VAR% 间接引用（如 ``%PY% x.py``）**不做**静态展开识别——
-    需要运行时环境变量才能解析，属于已知盲区，明确不在本函数处理范围。
-    无引号文本里的 python 字样（``echo run python now``）可能误报——守卫
-    只拒绝执行并提示改用 run_python，无副作用，属可接受残余（P1-6）。
     """
     tokens = _tokens(segment)
     i = 0
@@ -252,33 +319,55 @@ def _is_python_invocation(segment: str) -> bool:
                 j += 1
         i = j
         depth += 1
-    return _scan_all_tokens_for_python(tokens)
+    return _scan_all_tokens_for_python(tokens, _depth=_depth)
 
 
-def _scan_all_tokens_for_python(tokens: list[str]) -> bool:
+def _scan_all_tokens_for_python(tokens: list[str], *, _depth: int = 0) -> bool:
     """P1-6 兜底：**任意位置**出现 python/pip 可执行名都算调用。
 
-    旧实现只在首个可执行位匹配，遇到未知包装器直接 ``return False``——
-    ``wsl python a.py`` / ``pwsh -Command python a.py`` / ``conhost python a.py``
-    / ``runas /user:x python a.py`` 因此全部漏检。
-
-    误报抑制：一旦本段出现过参数消费型命令（``grep``/``where``/``findstr``,
-    其后续 token 是文本/文件而非可执行名），其后的 python 字样一律跳过。
-    必须看**整段前缀**而非紧邻前驱——``grep -r python .`` 里 python 的前驱
-    是开关 ``-r``，只看紧邻会漏抑制。复合命令经 ``_segments`` 切分后
-    ``python x.py`` 独立成段，不受影响。
-
-    残余盲区照旧声明：无引号的 ``echo run python now`` 会误报——守卫只是
-    拒绝执行并提示改用 run_python，不产生副作用，可接受。
+    同时支持：
+    - ``-exec`` / ``-execdir``（如 ``find . -exec python {} \\;``）重置参数消费状态；
+    - ``$(...)`` / `` `...` `` 命令替换即使出现在参数消费命令后也做检查；
+    - ``sh``/``bash``/``cmd``/``pwsh`` 的 ``-c`` 子命令字符串递归检查。
     """
     saw_consumer = False
-    for token in tokens:
-        if _exe_basename(token) in _ARG_CONSUMERS:
-            saw_consumer = True
+    for idx, token in enumerate(tokens):
+        stripped_tok = token.strip()
+        low_tok = stripped_tok.strip(_QUOTE_CHARS).lower()
+        if low_tok in {"-exec", "-execdir"}:
+            saw_consumer = False
             continue
+        is_cmd_subst = stripped_tok.lstrip('"').startswith(("$(", "`"))
+        if is_cmd_subst:
+            exe = _exe_basename(token)
+            if exe in _PY_INVOKABLE or exe.startswith("python"):
+                return True
+        if _depth < _PREFIX_MAX_DEPTH and not (
+            stripped_tok.startswith("'") and stripped_tok.endswith("'")
+        ):
+            for match in _CMD_SUBST_RE.finditer(stripped_tok):
+                inner = match.group(1) or match.group(2) or ""
+                if inner and any(
+                    _is_python_invocation(seg, _depth=_depth + 1)
+                    for seg in _segments(inner)
+                ):
+                    return True
         exe = _exe_basename(token)
-        if not saw_consumer and (exe in _PY_INVOKABLE or exe.startswith("python")):
-            return True
+        if not saw_consumer:
+            if exe in _PY_INVOKABLE or exe.startswith("python"):
+                return True
+            if exe in _ARG_CONSUMERS:
+                saw_consumer = True
+                continue
+            if exe in _SHELL_SUBCMD_TOOLS and _depth < _PREFIX_MAX_DEPTH:
+                subcmd_tok = _find_subcommand_arg(tokens, idx, exe)
+                if subcmd_tok is not None:
+                    subcmd = _unwrap_outer_quotes(subcmd_tok)
+                    if any(
+                        _is_python_invocation(seg, _depth=_depth + 1)
+                        for seg in _segments(subcmd)
+                    ):
+                        return True
     return False
 
 

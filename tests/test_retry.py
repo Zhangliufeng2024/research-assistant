@@ -1,6 +1,13 @@
 """Tests for research_assistant.retry."""
 
+import asyncio
+import random
 
+import pytest
+
+from research_assistant.agent import _ActivityWatchdog, _llm_call_with_retry
+from research_assistant.llm.base import LLMResponse
+from research_assistant.llm.errors import AuthError, RateLimitError, ServerError
 from research_assistant.retry import (
     ContextLimitError,
     HeartbeatTimeoutError,
@@ -176,3 +183,216 @@ class TestSafeEnvParsing:
     def test_get_heartbeat_timeout_default(self, monkeypatch):
         monkeypatch.delenv("RA_HEARTBEAT_TIMEOUT", raising=False)
         assert get_heartbeat_timeout() == 300.0
+
+
+class _FakeClient:
+    def __init__(self, outcomes: list[object]) -> None:
+        self._outcomes = list(outcomes)
+        self.calls = 0
+
+    async def chat(self, *args, **kwargs):
+        idx = self.calls
+        self.calls += 1
+        outcome = self._outcomes[idx]
+        if callable(outcome):
+            return await outcome()
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+class TestLlmCallWithRetry:
+    @pytest.mark.asyncio
+    async def test_retry_exhaustion_raises_last_error(self, monkeypatch):
+        sleeps: list[float] = []
+
+        async def _fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+        monkeypatch.setattr(random, "random", lambda: 0.5)
+
+        err = ServerError("HTTP 502 bad gateway", status_code=502)
+        client = _FakeClient([err, err, err])
+
+        with pytest.raises(ServerError, match="502"):
+            await _llm_call_with_retry(
+                client,
+                messages=[{"role": "user", "content": "hi"}],
+                system="",
+                tools=None,
+                temperature=0.0,
+                max_tokens=100,
+                heartbeat_timeout=10.0,
+                max_retries=2,
+                base_delay=1.0,
+            )
+
+        assert client.calls == 3
+        assert sleeps == [1.0, 2.0]
+
+    @pytest.mark.asyncio
+    async def test_exponential_backoff_and_jitter(self, monkeypatch):
+        sleeps: list[float] = []
+
+        async def _fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+        monkeypatch.setattr(random, "random", lambda: 0.5)  # factor = 0.75 + 0.25 = 1.0
+
+        expected = LLMResponse(content="ok")
+        client = _FakeClient([
+            ConnectionError("reset 1"),
+            TimeoutError("timeout 2"),
+            expected,
+        ])
+
+        resp = await _llm_call_with_retry(
+            client,
+            messages=[{"role": "user", "content": "hi"}],
+            system="",
+            tools=None,
+            temperature=0.0,
+            max_tokens=100,
+            heartbeat_timeout=10.0,
+            max_retries=3,
+            base_delay=2.5,
+        )
+
+        assert resp is expected
+        assert client.calls == 3
+        assert sleeps == [2.5, 5.0]
+
+    @pytest.mark.asyncio
+    async def test_retry_after_overrides_shorter_backoff(self, monkeypatch):
+        sleeps: list[float] = []
+
+        async def _fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+        monkeypatch.setattr(random, "random", lambda: 0.5)  # factor = 1.0
+
+        expected = LLMResponse(content="recovered")
+        client = _FakeClient([
+            RateLimitError("429 too many requests", status_code=429, retry_after=15.0),
+            expected,
+        ])
+
+        resp = await _llm_call_with_retry(
+            client,
+            messages=[{"role": "user", "content": "hi"}],
+            system="",
+            tools=None,
+            temperature=0.0,
+            max_tokens=100,
+            heartbeat_timeout=10.0,
+            max_retries=2,
+            base_delay=2.0,
+        )
+
+        assert resp is expected
+        assert client.calls == 2
+        assert sleeps == [15.0]
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_timeout_error_retried_and_watchdog(self, monkeypatch):
+        sleeps: list[float] = []
+        real_sleep = asyncio.sleep
+
+        async def _hang() -> LLMResponse:
+            await real_sleep(1.0)
+            return LLMResponse(content="never")
+
+        async def _ok() -> LLMResponse:
+            return LLMResponse(content="after watchdog")
+
+        client = _FakeClient([_hang, _ok])
+        watchdog = _ActivityWatchdog(timeout=0.02, first_byte_timeout=0.02)
+
+        monkeypatch.setattr("research_assistant.agent.asyncio.sleep", lambda d: _record_sleep(sleeps, d))
+
+        async def _record_sleep(buf: list[float], d: float) -> None:
+            buf.append(d)
+
+        resp = await _llm_call_with_retry(
+            client,
+            messages=[{"role": "user", "content": "hi"}],
+            system="",
+            tools=None,
+            temperature=0.0,
+            max_tokens=100,
+            heartbeat_timeout=0.02,
+            max_retries=1,
+            base_delay=0.5,
+            watchdog=watchdog,
+        )
+
+        assert resp.content == "after watchdog"
+        assert client.calls == 2
+        assert len(sleeps) == 1
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_timeout_error_exhausted_raises(self, monkeypatch):
+        sleeps: list[float] = []
+
+        async def _fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+        monkeypatch.setattr(random, "random", lambda: 0.5)
+
+        client = _FakeClient([HeartbeatTimeoutError(10.0), HeartbeatTimeoutError(10.0)])
+
+        with pytest.raises(HeartbeatTimeoutError):
+            await _llm_call_with_retry(
+                client,
+                messages=[{"role": "user", "content": "hi"}],
+                system="",
+                tools=None,
+                temperature=0.0,
+                max_tokens=100,
+                heartbeat_timeout=10.0,
+                max_retries=1,
+                base_delay=1.0,
+            )
+
+        assert client.calls == 2
+        assert sleeps == [1.0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exc,expected_type",
+        [
+            (AuthError("unauthorized", status_code=401), AuthError),
+            (RuntimeError("input token limit exceeded"), ContextLimitError),
+            (RuntimeError("not supported model: bad"), ModelConfigError),
+            (ValueError("invalid argument"), ValueError),
+        ],
+    )
+    async def test_non_retryable_aborts_without_retry(self, monkeypatch, exc, expected_type):
+        sleeps: list[float] = []
+
+        async def _fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+
+        client = _FakeClient([exc, LLMResponse(content="unreachable")])
+
+        with pytest.raises(expected_type):
+            await _llm_call_with_retry(
+                client,
+                messages=[{"role": "user", "content": "hi"}],
+                system="",
+                tools=None,
+                temperature=0.0,
+                max_tokens=100,
+                heartbeat_timeout=10.0,
+                max_retries=3,
+                base_delay=1.0,
+            )
+
+        assert client.calls == 1
+        assert sleeps == []

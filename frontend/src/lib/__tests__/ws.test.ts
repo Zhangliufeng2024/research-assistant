@@ -186,3 +186,106 @@ function socksHas(channel: "chat" | "task", sock: unknown): boolean {
   return wsSend({ probe: before }, channel) &&
     (sock as FakeWebSocket).sent.length === before + 1;
 }
+
+class AsyncCloseFakeWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  static instances: AsyncCloseFakeWebSocket[] = [];
+
+  url: string;
+  readyState = AsyncCloseFakeWebSocket.CONNECTING;
+  onopen: Handler = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: Handler = null;
+  onclose: Handler = null;
+  sent: string[] = [];
+
+  constructor(url: string) {
+    this.url = url;
+    AsyncCloseFakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.readyState = AsyncCloseFakeWebSocket.CLOSED;
+    // 模拟真实浏览器：close() 不在当前调用栈同步触发 onclose
+  }
+
+  simulateOpen(): void {
+    this.readyState = AsyncCloseFakeWebSocket.OPEN;
+    this.onopen?.();
+  }
+}
+
+describe("ws.ts 异步 close 浏览器语义下 wsClose 状态上报（DD-09）", () => {
+  beforeEach(() => {
+    vi.stubGlobal("WebSocket", AsyncCloseFakeWebSocket);
+    vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1:50000" });
+    AsyncCloseFakeWebSocket.instances = [];
+  });
+  afterEach(() => {
+    wsClose();
+    vi.unstubAllGlobals();
+  });
+
+  it("OPEN 状态主动 wsClose 即使浏览器异步派发 close 也不丢失 closed 回调", () => {
+    const statuses: string[] = [];
+    wsConnect({ channel: "chat", onStatus: (s) => statuses.push(s) });
+    const sock = AsyncCloseFakeWebSocket.instances.at(-1)!;
+    sock.simulateOpen();
+
+    wsClose("chat");
+
+    expect(statuses).toEqual(["connecting", "open", "closed"]);
+    expect(wsConnected("chat")).toBe(false);
+    expect(sock.onclose).toBeNull();
+  });
+
+  it("CLOSING 状态主动 wsClose 同样上报 closed 并清理连接", () => {
+    const statuses: string[] = [];
+    wsConnect({ channel: "task", onStatus: (s) => statuses.push(s) });
+    const sock = AsyncCloseFakeWebSocket.instances.at(-1)!;
+    sock.simulateOpen();
+    sock.readyState = AsyncCloseFakeWebSocket.CLOSING;
+
+    wsClose("task");
+
+    expect(statuses).toEqual(["connecting", "open", "closed"]);
+    expect(wsConnected("task")).toBe(false);
+  });
+
+  it("已 CLOSED 的 socket 再调用 wsClose 不重复上报 closed", () => {
+    const statuses: string[] = [];
+    wsConnect({ channel: "chat", onStatus: (s) => statuses.push(s) });
+    const sock = AsyncCloseFakeWebSocket.instances.at(-1)!;
+    sock.simulateOpen();
+    sock.readyState = AsyncCloseFakeWebSocket.CLOSED;
+
+    wsClose("chat");
+
+    expect(statuses).toEqual(["connecting", "open"]);
+    expect(wsConnected("chat")).toBe(false);
+  });
+
+  it("wsConnect 替换 OPEN 连接时安全接管，不因异步 close 误报 closed", () => {
+    const oldStatuses: string[] = [];
+    const newStatuses: string[] = [];
+    wsConnect({ channel: "chat", onStatus: (s) => oldStatuses.push(s) });
+    const oldSock = AsyncCloseFakeWebSocket.instances.at(-1)!;
+    oldSock.simulateOpen();
+
+    wsConnect({ channel: "chat", onStatus: (s) => newStatuses.push(s) });
+    const newSock = AsyncCloseFakeWebSocket.instances.at(-1)!;
+    newSock.simulateOpen();
+
+    expect(oldStatuses).toEqual(["connecting", "open"]);
+    expect(newStatuses).toEqual(["connecting", "open"]);
+    expect(wsConnected("chat")).toBe(true);
+    expect(socksHas("chat", newSock)).toBe(true);
+  });
+});

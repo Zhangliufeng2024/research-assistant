@@ -72,6 +72,12 @@ let openToken = 0;
 let draftSendInFlight = false;
 let draftSendToken = 0;
 
+/** regenerateMessage / editAndResend 的互斥锁与代数令牌：防止连点、
+ * 切会话或新消息发送并发篡改历史与消息流。 */
+let messageOpInFlight = false;
+let messageOpToken = 0;
+let attachToken = 0;
+
 export interface PromoteOptions {
   prompt?: string;
   workflowId?: string;
@@ -339,6 +345,23 @@ function discardJustCreated(sid: string): void {
   }));
 }
 
+/** 清理 attachFiles 懒建目录失败/被取代时的残留：必要时将草稿迁回 NEW_DRAFT_KEY，
+ * 清除临时会话的持久化草稿并删除服务端空目录。 */
+function discardCreatedAttachmentSession(
+  createdSid: string,
+  restoreDraft: boolean,
+): void {
+  const sessionStore = useSessionStore.getState();
+  if (restoreDraft) {
+    const savedDraft = sessionStore.getDraft(createdSid);
+    if (savedDraft && !sessionStore.getDraft(NEW_DRAFT_KEY)) {
+      sessionStore.setDraft(NEW_DRAFT_KEY, savedDraft);
+    }
+  }
+  sessionStore.clearSession(createdSid);
+  discardJustCreated(createdSid);
+}
+
 function isHttp4xx(err: unknown): boolean {
   if (Object.prototype.hasOwnProperty.call(apiMod, "ApiError")) {
     const ApiErrorCtor = (
@@ -578,7 +601,9 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     if (room <= 0) return "limit";
     const batch = files.slice(0, room);
     const token = openToken;
+    const myAttachToken = ++attachToken;
     const initialSid = get().chat.sessionId;
+    let createdSid: string | null = null;
     set({ attaching: true });
     try {
       let sid = initialSid;
@@ -591,6 +616,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
           return "offline";
         }
         sid = created.id;
+        createdSid = created.id;
         const sessionStore = useSessionStore.getState();
         const draft = sessionStore.getDraft(NEW_DRAFT_KEY);
         if (draft) {
@@ -606,6 +632,9 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
         form,
       );
       if (token !== openToken || get().chat.sessionId !== sid) {
+        if (createdSid) {
+          discardCreatedAttachmentSession(createdSid, false);
+        }
         return "offline";
       }
       set((s) => ({
@@ -613,10 +642,14 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
       }));
       return "ok";
     } catch {
-      // 失败且目录是本次新建：同样会成为零轮次残骸，交给服务端清退兜底
+      if (createdSid) {
+        const restoreDraft =
+          token === openToken && get().chat.sessionId === createdSid;
+        discardCreatedAttachmentSession(createdSid, restoreDraft);
+      }
       return "offline";
     } finally {
-      if (token === openToken) {
+      if (token === openToken && myAttachToken === attachToken) {
         set({ attaching: false });
       }
     }
@@ -633,7 +666,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
    * sessionId 错位保护：动作只对当前活跃会话有意义。 */
   regenerateMessage: async (sessionId, messageId) => {
     const st = get();
-    if (st.chat.phase === "running") return "busy";
+    if (st.chat.phase === "running" || messageOpInFlight) return "busy";
     if (sessionId && st.chat.sessionId !== sessionId) return "empty";
     const idx = resolveRegenerateTarget(st.chat.items, messageId);
     if (idx === null) return "empty";
@@ -646,36 +679,50 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     // 「读一下我传的数据」类追问在新回合就无数据可读了。
     const atts = target.attachments ?? [];
     const sid = st.chat.sessionId;
-    if (!sid || !wsConnected("chat")) {
-      // 草稿态/离线：无可截断也无必要，回落保守重发（同样带原附件）
-      return get().send(prompt, { attachments: atts });
+    const myOpToken = ++messageOpToken;
+    messageOpInFlight = true;
+    try {
+      if (!sid || !wsConnected("chat")) {
+        // 草稿态/离线：无可截断也无必要，回落保守重发（同样带原附件）
+        return await get().send(prompt, { attachments: atts });
+      }
+      const token = openToken;
+      const isStale = () =>
+        token !== openToken ||
+        myOpToken !== messageOpToken ||
+        get().chat.sessionId !== sid;
+      const histIdx = await locateUserHistoryIndex(sid, st.chat.items, idx);
+      if (isStale()) return "empty";
+      if (get().chat.phase === "running") return "busy";
+      if (histIdx === null) return "empty";
+      if (histIdx === "error") return "offline";
+      const cut = await truncateHistory(sid, histIdx);
+      if (isStale()) return "empty";
+      if (get().chat.phase === "running") return "busy";
+      if (cut === null) return "empty";
+      if (cut === "error") return "offline";
+      discardPendingDeltas();
+      set((s) => ({
+        chat: {
+          ...s.chat,
+          items: s.chat.items.slice(0, idx),
+          phase: "idle",
+          error: null,
+          stopReason: null,
+          finishedAt: null,
+        },
+      }));
+      return await get().send(prompt, { attachments: atts });
+    } finally {
+      if (myOpToken === messageOpToken) {
+        messageOpInFlight = false;
+      }
     }
-    const token = openToken;
-    const histIdx = await locateUserHistoryIndex(sid, st.chat.items, idx);
-    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
-    if (histIdx === null) return "empty";
-    if (histIdx === "error") return "offline";
-    const cut = await truncateHistory(sid, histIdx);
-    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
-    if (cut === null) return "empty";
-    if (cut === "error") return "offline";
-    discardPendingDeltas();
-    set((s) => ({
-      chat: {
-        ...s.chat,
-        items: s.chat.items.slice(0, idx),
-        phase: "idle",
-        error: null,
-        stopReason: null,
-        finishedAt: null,
-      },
-    }));
-    return get().send(prompt, { attachments: atts });
   },
 
   editAndResend: async (sessionId, messageId, newText) => {
     const st = get();
-    if (st.chat.phase === "running") return "busy";
+    if (st.chat.phase === "running" || messageOpInFlight) return "busy";
     if (sessionId && st.chat.sessionId !== sessionId) return "empty";
     if (!isValidUserIndex(st.chat.items, messageId)) return "empty";
     const text = newText.trim();
@@ -683,41 +730,59 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     const target = st.chat.items[messageId]!;
     const atts = target.kind === "user" ? (target.attachments ?? []) : [];
     const sid = st.chat.sessionId;
-    if (!sid || !wsConnected("chat")) return get().send(text, { attachments: atts });
-    const token = openToken;
-    // 文档口径三步（protocol.md §10.2 / 后端 docstring）：先 PATCH 原消息
-    // 文本、再截断、再重发——三步全部服务端落盘。缺了 PATCH 这步会让编辑
-    // 端点成为 UI 死代码，审计轨迹也与文档不符。
-    const histIdx = await locateUserHistoryIndex(sid, st.chat.items, messageId);
-    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
-    if (histIdx === null) return "empty";
-    if (histIdx === "error") return "offline";
+    const myOpToken = ++messageOpToken;
+    messageOpInFlight = true;
     try {
-      await api.patch(
-        `/api/chat/sessions/${encodeURIComponent(sid)}/messages/${histIdx}`,
-        { text },
-      );
-    } catch (err) {
-      if (token !== openToken || get().chat.sessionId !== sid) return "empty";
-      return isHttp4xx(err) ? "empty" : "offline";
+      if (!sid || !wsConnected("chat")) {
+        return await get().send(text, { attachments: atts });
+      }
+      const token = openToken;
+      const isStale = () =>
+        token !== openToken ||
+        myOpToken !== messageOpToken ||
+        get().chat.sessionId !== sid;
+      // 文档口径三步（protocol.md §10.2 / 后端 docstring）：先 PATCH 原消息
+      // 文本、再截断、再重发——三步全部服务端落盘。缺了 PATCH 这步会让编辑
+      // 端点成为 UI 死代码，审计轨迹也与文档不符。
+      const histIdx = await locateUserHistoryIndex(sid, st.chat.items, messageId);
+      if (isStale()) return "empty";
+      if (get().chat.phase === "running") return "busy";
+      if (histIdx === null) return "empty";
+      if (histIdx === "error") return "offline";
+      try {
+        await api.patch(
+          `/api/chat/sessions/${encodeURIComponent(sid)}/messages/${histIdx}`,
+          { text },
+        );
+      } catch (err) {
+        if (isStale()) return "empty";
+        if (get().chat.phase === "running") return "busy";
+        return isHttp4xx(err) ? "empty" : "offline";
+      }
+      if (isStale()) return "empty";
+      if (get().chat.phase === "running") return "busy";
+      const cut = await truncateHistory(sid, histIdx);
+      if (isStale()) return "empty";
+      if (get().chat.phase === "running") return "busy";
+      if (cut === null) return "empty";
+      if (cut === "error") return "offline";
+      discardPendingDeltas();
+      set((s) => ({
+        chat: {
+          ...s.chat,
+          items: s.chat.items.slice(0, messageId),
+          phase: "idle",
+          error: null,
+          stopReason: null,
+          finishedAt: null,
+        },
+      }));
+      return await get().send(text, { attachments: atts });
+    } finally {
+      if (myOpToken === messageOpToken) {
+        messageOpInFlight = false;
+      }
     }
-    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
-    const cut = await truncateHistory(sid, histIdx);
-    if (token !== openToken || get().chat.sessionId !== sid) return "empty";
-    if (cut === null) return "empty";
-    if (cut === "error") return "offline";
-    discardPendingDeltas();
-    set((s) => ({
-      chat: {
-        ...s.chat,
-        items: s.chat.items.slice(0, messageId),
-        phase: "idle",
-        error: null,
-        stopReason: null,
-        finishedAt: null,
-      },
-    }));
-    return get().send(text, { attachments: atts });
   },
 
   respondApproval: (ok) => {
@@ -778,6 +843,9 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     openToken += 1;
     draftSendInFlight = false;
     draftSendToken += 1;
+    messageOpInFlight = false;
+    messageOpToken += 1;
+    attachToken += 1;
     // R14-S：丢弃未冲刷的增量，绝不串进新会话（服务端历史是权威）
     discardPendingDeltas();
     cancelReconnect();
@@ -799,6 +867,9 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     const token = ++openToken;
     draftSendInFlight = false;
     draftSendToken += 1;
+    messageOpInFlight = false;
+    messageOpToken += 1;
+    attachToken += 1;
     const hist = await api.get<{ messages: HistoryMessage[] }>(
       `/api/chat/sessions/${encodeURIComponent(id)}`,
     );

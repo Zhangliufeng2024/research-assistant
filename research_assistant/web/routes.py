@@ -308,22 +308,31 @@ def _build_project_export_bytes(root: Path, manifest: dict, sources: list) -> by
     files are excluded; their decoded project records are represented in
     ``research_manifest.json``.
     """
-    base = root.resolve()
+    base_resolved = root.resolve()
     buf = io.BytesIO()
     excluded = {".ra", ".git", "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache", "build", "dist"}
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("research_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         zf.writestr("sources.json", json.dumps(sources, ensure_ascii=False, indent=2))
-        for path in sorted(base.rglob("*")):
-            if path.is_symlink():
+        for path in sorted(base_resolved.rglob("*")):
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                continue
+            cur = path.parent
+            has_link_ancestor = False
+            while cur != base_resolved and cur != cur.parent:
+                if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
+                    has_link_ancestor = True
+                    break
+                cur = cur.parent
+            if has_link_ancestor:
                 continue
             try:
-                resolved = safe_resolve(path, base)
+                resolved = safe_resolve(path, base_resolved)
+                rel = resolved.relative_to(base_resolved)
             except (ValueError, OSError):
                 continue
             if not resolved.is_file():
                 continue
-            rel = path.relative_to(base)
             if any(part in excluded for part in rel.parts) or _is_sensitive_export_path(rel):
                 continue
             zf.write(resolved, arcname=f"workspace/{rel.as_posix()}")
@@ -355,6 +364,7 @@ async def export_project(request: Request):
 MAX_IMPORT_ARCHIVE_BYTES = 1024 * 1024 * 1024  # 压缩包请求体上限 1GB
 MAX_IMPORT_UNCOMPRESSED_BYTES = 2 * 1024**3    # 解压后总量 2GB
 MAX_IMPORT_SINGLE_FILE_BYTES = 1024**3         # 单文件 1GB
+MAX_IMPORT_METADATA_BYTES = 32 * 1024 * 1024   # 清单 / 来源元数据上限 32MB
 _IMPORT_CHUNK_BYTES = 64 * 1024                # 流式分块读写尺寸 64KB
 
 
@@ -412,6 +422,40 @@ def _verify_zip_entry_stream(
     return verified_total + entry_size
 
 
+def _read_bounded_zip_entry(
+    archive: zipfile.ZipFile,
+    name: str,
+    *,
+    max_bytes: int | None = None,
+) -> bytes | None:
+    """Read a metadata ZIP entry with ZipInfo file_size and chunked stream bounds."""
+    limit = MAX_IMPORT_METADATA_BYTES if max_bytes is None else max_bytes
+    try:
+        info = archive.getinfo(name)
+    except KeyError:
+        return None
+    if info.file_size > limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"研究包元数据 {name} 超过大小上限（疑似压缩包炸弹），已拒绝导入且未写入任何文件",
+        )
+    chunks: list[bytes] = []
+    total = 0
+    with archive.open(info, "r") as zsrc:
+        while True:
+            chunk = zsrc.read(_IMPORT_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"研究包元数据 {name} 解压后超过大小上限（疑似压缩包炸弹），已拒绝导入且未写入任何文件",
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _execute_project_import(
     archive_path: Path,
     *,
@@ -458,14 +502,18 @@ def _execute_project_import(
             )
             safe_entries.append((info, rel, target))
 
+        manifest_bytes = _read_bounded_zip_entry(archive, "research_manifest.json")
+        sources_bytes = _read_bounded_zip_entry(archive, "sources.json")
+
         # 阶段 2：所有条目预检通过后再落库 manifest 与流式写入文件，消除半导入脏数据
         manifest: dict = {}
-        try:
-            decoded = json.loads(archive.read("research_manifest.json").decode("utf-8"))
-            if isinstance(decoded, dict):
-                manifest = decoded
-        except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
-            pass  # 合理降级：清单文件缺失或损坏时按无 manifest 导入（不阻断包导入）
+        if manifest_bytes is not None:
+            try:
+                decoded = json.loads(manifest_bytes.decode("utf-8"))
+                if isinstance(decoded, dict):
+                    manifest = decoded
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                pass  # 合理降级：清单文件缺失或损坏时按无 manifest 导入（不阻断包导入）
         imported_rows = platform_store.import_project_manifest(project_id, manifest) if manifest else {}
         written_uncompressed = 0
         for info, rel, target in safe_entries:
@@ -502,10 +550,12 @@ def _execute_project_import(
             imported.append(rel.as_posix())
         sources_imported = 0
         if source_store is not None:
-            try:
-                raw_sources = json.loads(archive.read("sources.json").decode("utf-8"))
-            except (KeyError, UnicodeDecodeError, json.JSONDecodeError):
-                raw_sources = []
+            raw_sources: object = []
+            if sources_bytes is not None:
+                try:
+                    raw_sources = json.loads(sources_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    raw_sources = []
             if isinstance(raw_sources, list) and raw_sources:
                 existing_names = {
                     str(item.get("name"))

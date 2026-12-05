@@ -83,13 +83,16 @@ def check_version_consistency():
 TEXT_EXTS = {
     ".py", ".md", ".txt", ".cfg", ".ini", ".json",
     ".yaml", ".yml", ".toml", ".html", ".js", ".ts",
+    ".sh", ".ps1", ".bat", ".env",
 }
 BINARY_EXTS = {".exe", ".dll", ".pyd", ".pyc", ".pyz"}
 
-KEY_RE_TEXT = re.compile(r"\b(?:sk-|nvapi-)[A-Za-z0-9_-]{16,}")
+KEY_RE_TEXT = re.compile(r"\b(?:sk-|nvapi-|tvly-|pplx-)[A-Za-z0-9_-]{16,}")
 KEY_RE_BYTES = (
     re.compile(rb"\bsk-[A-Za-z0-9_-]{16,}"),
     re.compile(rb"\bnvapi-[A-Za-z0-9_-]{16,}"),
+    re.compile(rb"\btvly-[A-Za-z0-9_-]{16,}"),
+    re.compile(rb"\bpplx-[A-Za-z0-9_-]{16,}"),
 )
 
 # 目录剪枝：node_modules/.git 按规约排除（dist **不排除**，同样要扫）；
@@ -234,7 +237,26 @@ def _get_datas(cleanup_dirs: list[Path] | None = None):
     return datas
 
 
-HIDDEN_IMPORTS = [
+def _discover_package_submodules() -> list[str]:
+    """Auto-discover ``research_assistant`` and all ``research_assistant.*`` submodules."""
+    import pkgutil
+
+    modules = ["research_assistant"]
+    if not PACKAGE.is_dir():
+        return modules
+    root_str = str(ROOT)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    for info in pkgutil.walk_packages(
+        [str(PACKAGE)],
+        prefix="research_assistant.",
+        onerror=lambda _name: None,
+    ):
+        modules.append(info.name)
+    return sorted(dict.fromkeys(modules))
+
+
+_THIRD_PARTY_HIDDEN_IMPORTS = [
     "uvicorn", "uvicorn.lifespan", "uvicorn.lifespan.on",
     "uvicorn.protocols", "uvicorn.protocols.http", "uvicorn.protocols.http.auto",
     "uvicorn.protocols.http.h11_impl", "uvicorn.protocols.http.httptools_impl",
@@ -248,35 +270,13 @@ HIDDEN_IMPORTS = [
     "httpcore._backends.auto", "httpcore._backends.anyio",
     "h11", "anyio", "anyio._backends", "anyio._backends._asyncio", "sniffio",
     "dotenv", "docx", "docx.opc", "docx.opc.constants",
-    "research_assistant", "research_assistant.web",
-    "research_assistant.web.app", "research_assistant.web.routes", "research_assistant.web.ws",
-    # R18 提示词增强端点。web/prompt.py 已由 app.py 静态导入（PyInstaller 能自动
-    # 收集），显式声明只为与 settings/workspace 等 web 子模块保持同一口径。
-    "research_assistant.web.prompt",
-    "research_assistant.api", "research_assistant.agent", "research_assistant.cli",
-    "research_assistant.config", "research_assistant.core", "research_assistant.constants",
-    "research_assistant.models", "research_assistant.docgen",
-    "research_assistant.retry", "research_assistant.display", "research_assistant.steer",
-    "research_assistant.utils",
-    "research_assistant.runtime", "research_assistant.runtime.platform_store",
-    "research_assistant.runtime.task_hub", "research_assistant.runtime.scheduler",
-    "research_assistant.context", "research_assistant.context.sources",
-    "research_assistant.artifacts", "research_assistant.artifacts.versioning",
-    "research_assistant.workflows", "research_assistant.workflows.registry",
-    "research_assistant.workflows.runner",
-    "research_assistant.llm", "research_assistant.llm.base",
-    "research_assistant.llm.anthropic", "research_assistant.llm.openai_compat",
-    "research_assistant.llm.factory",
-    "research_assistant.tools", "research_assistant.tools.registry",
-    "research_assistant.tools.file_ops", "research_assistant.tools.bash",
-    "research_assistant.tools.python_exec", "research_assistant.tools.browser_automation",
-    "research_assistant.launcher_desktop",
-    "research_assistant.desktop",
     # pywebview 桌面壳：Windows 后端与 .NET 桥均为运行期动态导入，必须显式声明
     "webview", "webview.platforms.winforms", "webview.platforms.edgechromium",
     "clr_loader", "clr_loader.netfx", "pythonnet", "clr",
     "pystray", "playwright", "playwright.async_api", "playwright._impl._driver",
 ]
+
+HIDDEN_IMPORTS = _THIRD_PARTY_HIDDEN_IMPORTS + _discover_package_submodules()
 
 # R8 反馈 #4（cowork 交付物）：numpy/pandas/matplotlib/PIL 不再排除——
 # 冻结版 run_python 走进程内执行器（tools/frozen_exec.py），会话里能真正

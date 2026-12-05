@@ -1051,6 +1051,8 @@ async def _verify_batch(
 
     results: list = []
     for ref, outcome in zip(refs, raw, strict=False):
+        if isinstance(outcome, asyncio.CancelledError):
+            raise outcome
         if isinstance(outcome, Exception):
             results.append(CitationResult(
                 key=ref.key, title=ref.title or "",
@@ -1059,6 +1061,8 @@ async def _verify_batch(
                 status="unverified", confidence=0.0,
                 note=f"Verification error: {outcome}",
             ))
+        elif isinstance(outcome, BaseException):
+            raise outcome
         else:
             results.append(outcome)
     return results

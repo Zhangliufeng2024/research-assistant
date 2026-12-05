@@ -161,6 +161,24 @@ def check_thresholds(metrics: dict[str, Any], task: dict[str, Any]) -> list[str]
                 if msg not in section_failures:
                     section_failures.append(msg)
         failures.extend(section_failures)
+    if (
+        metrics.get("gates_passed") is False
+        and not task.get("allow_gate_failures")
+        and task.get("require_gates_passed") is not False
+    ):
+        failures.append("gates_passed is False")
+
+    unverified = int(metrics.get("unverified") or 0)
+    if not task.get("allow_unverified"):
+        max_unverified = task.get("max_unverified")
+        if max_unverified is not None:
+            if unverified > int(max_unverified):
+                failures.append(
+                    f"unverified citations {unverified} > max_unverified {max_unverified}"
+                )
+        elif unverified > 0:
+            failures.append(f"unverified citations {unverified} > 0")
+
     max_wall = task.get("max_wall_seconds")
     duration = metrics.get("duration_seconds")
     if max_wall and duration is not None and _num(duration) > float(max_wall):

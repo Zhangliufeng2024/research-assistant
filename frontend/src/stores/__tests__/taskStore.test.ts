@@ -288,4 +288,99 @@ describe("taskStore（R13-E）", () => {
     await useTaskStore.getState().start({ query: "新主题" });
     expect(useTaskStore.getState().lastSeq).toBe(0);
   });
+
+  /* ---- DD-09：taskToken 并发代数守卫 ---- */
+
+  it("observe 被后发 observe 取代后，旧连接失败与延迟 open 均不污染状态或误发 wsSend", async () => {
+    const handlers: Array<{ onStatus?: (s: string) => void }> = [];
+    h.wsConnect.mockImplementation(
+      (opts: { onStatus?: (s: string) => void }) => {
+        handlers.push(opts);
+      },
+    );
+    h.wsSend.mockReturnValue(true);
+
+    const p1 = useTaskStore.getState().observe("t-stale", 1);
+    const p2 = useTaskStore.getState().observe("t-fresh", 5);
+
+    // 新连接正常打开
+    handlers[1]!.onStatus?.("open");
+    expect(await p2).toBe("ok");
+    expect(useTaskStore.getState().conn).toBe("open");
+
+    // 旧连接随后以 error 失败：不得把 conn 盖成 error
+    handlers[0]!.onStatus?.("error");
+    expect(await p1).toBe("offline");
+    expect(useTaskStore.getState().conn).toBe("open");
+    expect(useTaskStore.getState().task.taskId).toBe("t-fresh");
+    expect(h.wsSend).toHaveBeenCalledTimes(1);
+    expect(h.wsSend).toHaveBeenCalledWith(
+      { action: "observe", task_id: "t-fresh", after: 5 },
+      "task",
+    );
+  });
+
+  it("start 建连期间被 reset 取消后，延迟 open 不发 start 帧", async () => {
+    let firstOnStatus: ((s: string) => void) | undefined;
+    h.wsConnect.mockImplementationOnce(
+      (opts: { onStatus?: (s: string) => void }) => {
+        firstOnStatus = opts.onStatus;
+      },
+    );
+    h.wsSend.mockReturnValue(true);
+
+    const p = useTaskStore.getState().start({ query: "会被重置" });
+    useTaskStore.getState().reset();
+    firstOnStatus?.("open");
+
+    expect(await p).toBe("offline");
+    expect(h.wsSend).not.toHaveBeenCalled();
+    expect(useTaskStore.getState().conn).toBe("idle");
+  });
+
+  it("rerunFromStage 在 POST 返回前被 start 取代，不得回写 query 或调用 observe", async () => {
+    let resolveRerun!: (v: unknown) => void;
+    vi.mocked(api.post).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveRerun = res;
+        }),
+    );
+    fakeOpenChannel();
+
+    const rerunP = useTaskStore.getState().rerunFromStage({
+      taskId: "t-old",
+      startFromStage: "assemble",
+      query: "旧重跑",
+    });
+
+    expect(await useTaskStore.getState().start({ query: "新任务" })).toBe("ok");
+    resolveRerun({
+      ok: true,
+      task_id: "t-rerun-stale",
+      start_from_stage: "assemble",
+      rerun_targets: [],
+    });
+
+    expect(await rerunP).toBe("offline");
+    expect(useTaskStore.getState().task.query).toBe("新任务");
+    expect(h.wsSend).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: "observe", task_id: "t-rerun-stale" }),
+      "task",
+    );
+  });
+
+  it("reset 在同步触发 closed 回调时仍保持 conn=idle", async () => {
+    fakeOpenChannel();
+    h.wsClose.mockImplementation(() => {
+      deliverStatus?.("closed");
+    });
+
+    await useTaskStore.getState().start({ query: "运行中" });
+    deliverFrame?.({ type: "connected", task_id: "t-live" });
+    useTaskStore.getState().reset();
+
+    expect(useTaskStore.getState().conn).toBe("idle");
+    expect(useTaskStore.getState().task.taskId).toBeNull();
+  });
 });

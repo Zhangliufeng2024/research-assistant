@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
-# Research Assistant v3.7.4 — tumu 服务器一键部署脚本
+# Research Assistant — tumu 服务器一键部署脚本
 # 身份：全部命令以 **user** 身份执行（user 在 docker 组，无需 sudo/root）
-# 用法：把本脚本与 research-assistant-3.7.4-image.tar 放在同一目录后执行
+# 用法：把本脚本与 research-assistant-${APP_VERSION}-image.tar 放在同一目录后执行
 #       bash deploy-tumu.sh
 #       宿主端口默认 8000，被占用时换端口：PORT=8001 bash deploy-tumu.sh
+#       可选环境变量：APP_VERSION（默认 3.8.0）、HOST_IP（默认自动检测或 127.0.0.1）
 
 set -euo pipefail
 
 APP_NAME="research-assistant"
-APP_TAG="3.7.4"
-IMAGE_TAR="research-assistant-3.7.4-image.tar"
-INSTALL_DIR="$HOME/research-assistant"
+APP_VERSION="${APP_VERSION:-3.8.0}"
+APP_TAG="${APP_TAG:-$APP_VERSION}"
+IMAGE_TAR="${IMAGE_TAR:-research-assistant-${APP_VERSION}-image.tar}"
+INSTALL_DIR="${INSTALL_DIR:-$HOME/research-assistant}"
 # 宿主机映射端口（默认 8000；容器内固定 8000 不变，仅映射侧可换）
 PORT="${PORT:-8000}"
+# 宿主机访问 IP（默认自动检测本机首 IP，可通过 HOST_IP=... 显式指定）
+HOST_IP="${HOST_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+HOST_IP="${HOST_IP:-127.0.0.1}"
 
 echo "=============================================="
-echo " Research Assistant ${APP_TAG} — tumu 部署"
+echo " Research Assistant ${APP_VERSION} — tumu 部署"
 echo "=============================================="
 
 # [user] 0. 前置检查
@@ -42,15 +47,15 @@ mkdir -p "$INSTALL_DIR/workspace" "$INSTALL_DIR/config"
 if [ ! -f "$INSTALL_DIR/.env" ]; then
     cat > "$INSTALL_DIR/.env" << 'ENVEOF'
 # ==== 必填：写作模型（OpenAI 兼容接口，DeepSeek 已验证可连通）====
-LLM_API_KEY=sk-在这里填入你的Key
+LLM_API_KEY=
 LLM_PROVIDER=openai
 LLM_BASE_URL=https://api.deepseek.com
 LLM_MODEL=deepseek-chat
 
 # ==== 可选：图像生成 ====
 # IMAGE_API_KEY=
-# IMAGE_BASE_URL=https://apihub.agnes-ai.com/v1
-# IMAGE_MODEL=agnes-image-2.0-flash
+# IMAGE_BASE_URL=https://api.openai.com/v1
+# IMAGE_MODEL=gpt-image-1
 
 # ==== 可选：搜索/文献 ====
 # PARALLEL_API_KEY=
@@ -76,15 +81,15 @@ docker rm -f "$APP_NAME" 2>/dev/null && echo "  旧容器已移除" || echo "  �
 # [user] 4. 启动容器
 echo ""
 echo "[4/5] 启动容器..."
-# RA_EXTRA_ORIGINS=10.88.112.46：放行从局域网 IP 访问 Web UI（Origin 守卫白名单扩展）
+# RA_EXTRA_ORIGINS=${HOST_IP}：放行从指定/局域网 IP 访问 Web UI（Origin 守卫白名单扩展）
 docker run -d \
     --name "$APP_NAME" \
     --restart unless-stopped \
     -p "${PORT}:8000" \
+    --env-file "$INSTALL_DIR/.env" \
     -v "$INSTALL_DIR/workspace:/app/workspace" \
-    -v "$INSTALL_DIR/.env:/app/workspace/.env:ro" \
     -v "$INSTALL_DIR/config:/home/appuser/.research-assistant" \
-    -e RA_EXTRA_ORIGINS=10.88.112.46 \
+    -e RA_EXTRA_ORIGINS="${RA_EXTRA_ORIGINS:-$HOST_IP}" \
     "${APP_NAME}:${APP_TAG}"
 
 # [user] 5. 健康验证
@@ -97,8 +102,8 @@ for i in 1 2 3 4 5; do
         echo "=============================================="
         echo " 部署成功！"
         echo "=============================================="
-        echo " Web UI:      http://10.88.112.46:${PORT}"
-        echo "              （需本机在 NetBird VPN 内）"
+        echo " Web UI:      http://${HOST_IP}:${PORT}"
+        echo "              （如走内网/VPN 请确保网络可达，或以 HOST_IP=... 指定）"
         echo " 工作区:      $INSTALL_DIR/workspace"
         echo " 日志:        docker logs -f $APP_NAME"
         echo " API Key 配置: nano $INSTALL_DIR/.env 后执行"

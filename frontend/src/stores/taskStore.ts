@@ -105,6 +105,9 @@ const MAX_RECONNECT_ATTEMPTS = 6;
 let wantConnected = false;
 let reconnectAttempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+/** 单调代际令牌：防止并发 launch/start/resume/rerunFromStage/observe/restart/reset
+ * 在 await 之后以过时结果覆盖状态、误置 conn:"error" 或误发 wsSend/observe。 */
+let taskToken = 0;
 
 function cancelReconnect(): void {
   if (reconnectTimer !== null) clearTimeout(reconnectTimer);
@@ -134,13 +137,18 @@ function scheduleReconnect(): void {
   const delay = Math.min(800 * 2 ** reconnectAttempts, 8_000);
   reconnectAttempts += 1;
   useTaskStore.setState({ conn: "reconnecting" });
+  const scheduledToken = taskToken;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     const state = useTaskStore.getState();
-    if (!wantConnected || !state.task.taskId) return;
+    if (scheduledToken !== taskToken || !wantConnected || !state.task.taskId) return;
     lastAction = "observe";
-    connectSocket({ observeTaskId: state.task.taskId, observeAfter: state.lastSeq })
-      .catch(() => scheduleReconnect());
+    connectSocket(
+      { observeTaskId: state.task.taskId, observeAfter: state.lastSeq },
+      scheduledToken,
+    ).catch(() => {
+      if (scheduledToken === taskToken) scheduleReconnect();
+    });
   }, delay);
 }
 
@@ -183,12 +191,16 @@ function saveActive(taskId: string | null, lastSeq: number, force = false): void
   }
 }
 
-function connectSocket(opts: { observeTaskId?: string; observeAfter?: number } = {}): Promise<void> {
+function connectSocket(
+  opts: { observeTaskId?: string; observeAfter?: number } = {},
+  expectedToken: number = taskToken,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     let opened = false;
     wsConnect({
       channel: "task",
       onMessage: (msg: ServerFrame) => {
+        if (expectedToken !== taskToken) return;
         const seq = Number(msg.seq || 0);
         if (seq > 0) {
           const cur = useTaskStore.getState();
@@ -216,6 +228,12 @@ function connectSocket(opts: { observeTaskId?: string; observeAfter?: number } =
         useTaskStore.setState((s) => ({ task: reduceTask(s.task, msg) }));
       },
       onStatus: (st: ConnStatus) => {
+        if (expectedToken !== taskToken) {
+          if (st === "open") resolve();
+          else if (st === "error") reject(new Error("task-ws-error"));
+          else if (st === "closed" && !opened) reject(new Error("task-ws-closed"));
+          return;
+        }
         if (st === "open") {
           useTaskStore.setState({ conn: "open", reconnectGaveUp: false });
         } else if (st === "closed" && reconnectTimer !== null) {
@@ -251,13 +269,16 @@ async function launch(
   payload: Record<string, unknown>,
   action: "start" | "resume_task" = "start",
 ): Promise<"ok" | "offline"> {
+  const token = ++taskToken;
   try {
     cancelReconnect();
-    await connectSocket();
+    await connectSocket({}, token);
   } catch {
+    if (token !== taskToken) return "offline";
     useTaskStore.setState({ conn: "error" });
     return "offline";
   }
+  if (token !== taskToken) return "offline";
   // 连接已 open；发送启动或精确续跑帧
   lastAction = action === "start" ? "start" : "resume";
   if (!wsSend({ action, ...payload }, "task")) return "offline";
@@ -310,6 +331,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   start: async (opts) => {
     const q = opts.query.trim();
     if (!q) return "empty";
+    taskToken += 1;
     saveActive(null, 0);
     set({
       lastSeq: 0,
@@ -331,6 +353,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   },
 
   resume: async (name) => {
+    taskToken += 1;
     saveActive(null, 0);
     set({ lastSeq: 0, reconnectGaveUp: false, task: { ...emptyTask(), mode: `resume:${name}`, resumeRun: name } });
     return launch({ resume_run: name });
@@ -346,10 +369,12 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     };
 
     if (opts.taskId) {
+      const token = ++taskToken;
       const res = await api.post<StageRerunResponse>(
         `/api/tasks/${encodeURIComponent(opts.taskId)}/rerun`,
         payload,
       );
+      if (token !== taskToken) return "offline";
       if (opts.query?.trim()) {
         set((s) => ({
           task: {
@@ -359,7 +384,10 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
           },
         }));
       }
-      const observed = await get().observe(res.task_id, 0);
+      const observePromise = get().observe(res.task_id, 0);
+      const observeToken = taskToken;
+      const observed = await observePromise;
+      if (observeToken !== taskToken) return "offline";
       if (opts.query?.trim() || opts.resumeRun) {
         set((s) => ({
           task: {
@@ -375,6 +403,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     }
 
     if (opts.resumeRun) {
+      taskToken += 1;
       saveActive(null, 0);
       set({
         lastSeq: 0,
@@ -396,6 +425,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   },
 
   observe: async (taskId, after) => {
+    const token = ++taskToken;
     const saved = loadActive();
     const startSeq = after ?? (saved.taskId === taskId ? saved.lastSeq : 0);
     set({ reconnectGaveUp: false, task: { ...emptyTask(), taskId }, lastSeq: startSeq });
@@ -404,11 +434,13 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     lastAction = "observe";
     try {
       cancelReconnect();
-      await connectSocket();
+      await connectSocket({}, token);
     } catch {
+      if (token !== taskToken) return "offline";
       useTaskStore.setState({ conn: "error" });
       return "offline";
     }
+    if (token !== taskToken) return "offline";
     if (!wsSend({ action: "observe", task_id: taskId, after: startSeq }, "task"))
       return "offline";
     return "ok";
@@ -417,6 +449,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   restart: async (task) => {
     const q = task.query.trim();
     if (!q) return "offline";
+    taskToken += 1;
     saveActive(null, 0);
     set({
       lastSeq: 0,
@@ -509,6 +542,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   },
 
   reset: () => {
+    taskToken += 1;
     cancelReconnect();
     wsClose("task");
     saveActive(null, 0);
@@ -521,8 +555,11 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     cancelReconnect();
     reconnectAttempts = 0;
     lastAction = "observe";
+    const token = ++taskToken;
     set({ conn: "connecting", reconnectGaveUp: false });
-    connectSocket({ observeTaskId: task.taskId, observeAfter: lastSeq })
-      .catch(() => giveUpReconnect());
+    connectSocket({ observeTaskId: task.taskId, observeAfter: lastSeq }, token)
+      .catch(() => {
+        if (token === taskToken) giveUpReconnect();
+      });
   },
 }));

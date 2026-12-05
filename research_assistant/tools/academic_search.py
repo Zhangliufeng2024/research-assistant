@@ -16,6 +16,7 @@ import re
 import time
 import weakref
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +63,15 @@ _PROVIDER_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[
 _PROVIDER_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
     weakref.WeakKeyDictionary()
 )
-_INFLIGHT: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Future[str]]] = (
+@dataclass
+class _InflightSearch:
+    """Shared in-flight academic search task with reference-counted waiters."""
+
+    task: asyncio.Task[str]
+    waiters: int = 0
+
+
+_INFLIGHT: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _InflightSearch]] = (
     weakref.WeakKeyDictionary()
 )
 
@@ -666,16 +675,19 @@ async def _search_semantic_scholar(
         ]
         authors = [a for a in authors if a]
 
-        ext_ids = item.get("externalIds") if isinstance(item.get("externalIds"), dict) else {}
+        raw_ext = item.get("externalIds")
+        ext_ids = raw_ext if isinstance(raw_ext, dict) else {}
         doi = str(ext_ids.get("DOI") or "").strip()
 
         abstract = _strip_tags(str(item.get("abstract") or ""))[:800]
-        tldr_obj = item.get("tldr") if isinstance(item.get("tldr"), dict) else {}
+        raw_tldr = item.get("tldr")
+        tldr_obj = raw_tldr if isinstance(raw_tldr, dict) else {}
         tldr = _strip_tags(str(tldr_obj.get("text") or ""))
         if not abstract and tldr:
             abstract = f"[TLDR] {tldr}"
 
-        oa_obj = item.get("openAccessPdf") if isinstance(item.get("openAccessPdf"), dict) else {}
+        raw_oa = item.get("openAccessPdf")
+        oa_obj = raw_oa if isinstance(raw_oa, dict) else {}
         oa_pdf_url = str(oa_obj.get("url") or "").strip()
 
         rec: dict[str, Any] = {
@@ -1128,67 +1140,68 @@ async def academic_search(
 
     loop = asyncio.get_running_loop()
     inflight = _INFLIGHT.setdefault(loop, {})
-    existing_fut = inflight.get(mem_key)
-    if existing_fut is not None and not existing_fut.done():
-        return await asyncio.shield(existing_fut)
+    current_entry = inflight.get(mem_key)
+    if current_entry is None or current_entry.task.done():
+        async def _run_search() -> str:
+            try:
+                rows = min(limit * 2, 40)
+                client = _shared_client()
+                dispatch = {
+                    "crossref": _search_crossref,
+                    "openalex": _search_openalex,
+                    "elsevier": _search_elsevier,
+                    "springer": _search_springer,
+                    "semantic_scholar": _search_semantic_scholar,
+                    "arxiv": _search_arxiv,
+                }
+                coros = [dispatch[name](cleaned_query, rows, year_from, year_to, client) for name in active_sources]
 
-    fut: asyncio.Future[str] = loop.create_future()
-    fut.add_done_callback(lambda f: None if f.cancelled() else f.exception())
-    inflight[mem_key] = fut
+                raw_batches = await asyncio.gather(*coros)
+                batches: list[list[dict[str, Any]]] = []
+                errors: list[str] = []
+                for items, err in raw_batches:
+                    if err:
+                        errors.append(err)
+                    if items:
+                        batches.append(items)
 
+                if not batches and len(errors) == len(coros):
+                    return f"Error: academic_search failed ({'; '.join(errors)})"
+
+                merged = _merge_and_rank(batches, limit, year_from, year_to)
+                if (
+                    merged
+                    and "openalex" not in active_sources
+                    and any(rec.get("doi") and not rec.get("abstract") for rec in merged)
+                ):
+                    await _enrich_missing_abstracts_via_openalex(merged, client)
+
+                if merged:
+                    _store_memory_cache(mem_key, merged, now)
+                    if disk_path is not None:
+                        disk_cache[q_key] = {"cached_at": now, "results": merged}
+                        try:
+                            _save_disk_cache(disk_path, disk_cache)
+                        except OSError:
+                            pass  # best-effort disk cache persistence
+
+                return _format_results(cleaned_query, merged, cached=False)
+            finally:
+                if inflight.get(mem_key) is current_entry:
+                    inflight.pop(mem_key, None)
+
+        task = loop.create_task(_run_search())
+        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+        current_entry = _InflightSearch(task=task, waiters=0)
+        inflight[mem_key] = current_entry
+
+    current_entry.waiters += 1
     try:
-        rows = min(limit * 2, 40)
-        client = _shared_client()
-        dispatch = {
-            "crossref": _search_crossref,
-            "openalex": _search_openalex,
-            "elsevier": _search_elsevier,
-            "springer": _search_springer,
-            "semantic_scholar": _search_semantic_scholar,
-            "arxiv": _search_arxiv,
-        }
-        coros = [dispatch[name](cleaned_query, rows, year_from, year_to, client) for name in active_sources]
-
-        raw_batches = await asyncio.gather(*coros)
-        batches: list[list[dict[str, Any]]] = []
-        errors: list[str] = []
-        for items, err in raw_batches:
-            if err:
-                errors.append(err)
-            if items:
-                batches.append(items)
-
-        if not batches and len(errors) == len(coros):
-            out_err = f"Error: academic_search failed ({'; '.join(errors)})"
-            if not fut.done():
-                fut.set_result(out_err)
-            return out_err
-
-        merged = _merge_and_rank(batches, limit, year_from, year_to)
-        if (
-            merged
-            and "openalex" not in active_sources
-            and any(rec.get("doi") and not rec.get("abstract") for rec in merged)
-        ):
-            await _enrich_missing_abstracts_via_openalex(merged, client)
-
-        if merged:
-            _store_memory_cache(mem_key, merged, now)
-            if disk_path is not None:
-                disk_cache[q_key] = {"cached_at": now, "results": merged}
-                try:
-                    _save_disk_cache(disk_path, disk_cache)
-                except OSError:
-                    pass  # best-effort disk cache persistence
-
-        formatted = _format_results(cleaned_query, merged, cached=False)
-        if not fut.done():
-            fut.set_result(formatted)
-        return formatted
-    except BaseException as exc:
-        if not fut.done():
-            fut.set_exception(exc)
-        raise
+        return await asyncio.shield(current_entry.task)
     finally:
-        if inflight.get(mem_key) is fut:
-            inflight.pop(mem_key, None)
+        current_entry.waiters -= 1
+        if current_entry.waiters <= 0:
+            if inflight.get(mem_key) is current_entry:
+                inflight.pop(mem_key, None)
+            if not current_entry.task.done():
+                current_entry.task.cancel()

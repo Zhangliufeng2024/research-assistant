@@ -23,6 +23,7 @@ class StoreBase:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._tx_local = threading.local()
         self._initialize()
 
     @contextmanager
@@ -36,7 +37,6 @@ class StoreBase:
         # 上 pytest tmp_path 清理会因文件被锁而失败（影响 200+ 用例）。
         # 降低建连开销的正解是调用方合并事务（见 task_hub._persist_frame）。
         conn.execute("PRAGMA busy_timeout = 30000")
-        conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
         try:
             yield conn
@@ -51,6 +51,7 @@ class StoreBase:
     def _initialize(self) -> None:
         """DDL 与迁移见 platform_schema.initialize_schema（P2-4 拆分）。"""
         with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             initialize_schema(conn)
 
     def ensure_project(self, root: str | Path, name: str | None = None) -> dict[str, Any]:
@@ -89,11 +90,37 @@ class StoreBase:
         本上下文内用 *_conn 系列方法复用同一个连接，退出时统一 commit
         （_connect 的既有语义），异常统一 rollback。
 
-        锁语义：整个事务期间持有 self._lock（RLock 可重入，嵌套调用安全）。
+        锁语义：整个事务期间持有 self._lock（RLock 可重入，嵌套调用复用
+        同一线程活跃连接并通过 SAVEPOINT 隔离，避免重开连接触发死锁）。
         """
-        with self._lock, self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            yield conn
+        with self._lock:
+            active_conn = getattr(self._tx_local, "conn", None)
+            depth = int(getattr(self._tx_local, "depth", 0))
+            if active_conn is not None:
+                sp_name = f"sp_{depth}"
+                self._tx_local.depth = depth + 1
+                active_conn.execute(f"SAVEPOINT {sp_name}")
+                try:
+                    yield active_conn
+                except BaseException:
+                    active_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                    active_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    raise
+                else:
+                    active_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                finally:
+                    self._tx_local.depth = depth
+                return
+
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                self._tx_local.conn = conn
+                self._tx_local.depth = 1
+                try:
+                    yield conn
+                finally:
+                    self._tx_local.conn = None
+                    self._tx_local.depth = 0
 
     def purge_old_db_events(self, days: float) -> dict[str, int]:
         """P2-6：清理超过保留期的 DB 行，返回各表删除行数。

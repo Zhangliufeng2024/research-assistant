@@ -12,6 +12,11 @@ from collections import OrderedDict
 
 class BibTeXFormatter:
     """Format and clean BibTeX entries."""
+
+    BIBTEX_MONTH_MACROS = frozenset({
+        'jan', 'feb', 'mar', 'apr', 'may', 'jun',
+        'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+    })
     
     def __init__(self):
         # Standard field order for readability
@@ -24,6 +29,214 @@ class BibTeXFormatter:
             'note', 'abstract', 'keywords'
         ]
     
+    @staticmethod
+    def _is_escaped(text: str, index: int) -> bool:
+        """Return True if the character at index is preceded by an odd number of backslashes."""
+        backslashes = 0
+        i = index - 1
+        while i >= 0 and text[i] == '\\':
+            backslashes += 1
+            i -= 1
+        return (backslashes % 2) == 1
+
+    def _find_matching_delimiter(self, text: str, open_pos: int) -> int:
+        """Find the matching '}' or ')' for the opening delimiter at open_pos."""
+        open_char = text[open_pos]
+        n = len(text)
+        if open_char == '{':
+            brace_depth = 1
+            for i in range(open_pos + 1, n):
+                ch = text[i]
+                if ch == '{' and not self._is_escaped(text, i):
+                    brace_depth += 1
+                elif ch == '}' and not self._is_escaped(text, i):
+                    brace_depth -= 1
+                    if brace_depth == 0:
+                        return i
+            return -1
+
+        if open_char == '(':
+            brace_depth = 0
+            in_quote = False
+            for i in range(open_pos + 1, n):
+                ch = text[i]
+                if ch == '"' and brace_depth == 0 and not self._is_escaped(text, i):
+                    in_quote = not in_quote
+                elif ch == '{' and not self._is_escaped(text, i):
+                    brace_depth += 1
+                elif ch == '}' and not self._is_escaped(text, i):
+                    brace_depth = max(0, brace_depth - 1)
+                elif ch == ')' and brace_depth == 0 and not in_quote:
+                    return i
+            return -1
+
+        return -1
+
+    def _parse_field_value(self, text: str, pos: int) -> Tuple[str, int]:
+        """Parse a BibTeX field value (braced, quoted, unbraced, or #-concatenated)."""
+        parts: List[str] = []
+        n = len(text)
+
+        while pos < n:
+            while pos < n and text[pos].isspace():
+                pos += 1
+            if pos >= n or text[pos] == ',':
+                break
+
+            ch = text[pos]
+            if ch == '{':
+                end = self._find_matching_delimiter(text, pos)
+                if end == -1:
+                    parts.append(text[pos + 1:])
+                    pos = n
+                    break
+                parts.append(text[pos + 1:end])
+                pos = end + 1
+            elif ch == '"':
+                start = pos + 1
+                i = start
+                brace_depth = 0
+                while i < n:
+                    c = text[i]
+                    if c == '{' and not self._is_escaped(text, i):
+                        brace_depth += 1
+                    elif c == '}' and not self._is_escaped(text, i):
+                        brace_depth = max(0, brace_depth - 1)
+                    elif c == '"' and brace_depth == 0 and not self._is_escaped(text, i):
+                        break
+                    i += 1
+                parts.append(text[start:i])
+                pos = i + 1 if i < n else n
+            else:
+                start = pos
+                while pos < n and not text[pos].isspace() and text[pos] not in ',#={}':
+                    pos += 1
+                atom = text[start:pos]
+                if atom:
+                    parts.append(atom)
+                else:
+                    break
+
+            look = pos
+            while look < n and text[look].isspace():
+                look += 1
+            if look < n and text[look] == '#':
+                pos = look + 1
+                continue
+            pos = look
+            break
+
+        return ''.join(parts).strip(), pos
+
+    def _parse_fields(self, fields_text: str) -> OrderedDict:
+        """Parse all key = value fields inside a BibTeX entry body."""
+        fields = OrderedDict()
+        pos = 0
+        n = len(fields_text)
+
+        while pos < n:
+            while pos < n and (fields_text[pos].isspace() or fields_text[pos] == ','):
+                pos += 1
+            if pos >= n:
+                break
+            if fields_text[pos] == '%':
+                nl = fields_text.find('\n', pos)
+                pos = nl + 1 if nl != -1 else n
+                continue
+
+            name_start = pos
+            while pos < n and (fields_text[pos].isalnum() or fields_text[pos] in '_:-'):
+                pos += 1
+            field_name = fields_text[name_start:pos].lower()
+            if not field_name:
+                pos += 1
+                continue
+
+            while pos < n and fields_text[pos].isspace():
+                pos += 1
+            if pos >= n or fields_text[pos] != '=':
+                next_comma = fields_text.find(',', pos)
+                if next_comma == -1:
+                    break
+                pos = next_comma + 1
+                continue
+
+            pos += 1  # skip '='
+            field_value, pos = self._parse_field_value(fields_text, pos)
+            fields[field_name] = field_value
+
+        return fields
+
+    def parse_bibtex(self, content: str) -> List[Dict]:
+        """
+        Parse BibTeX content string and extract entries using brace-depth tracking.
+
+        Args:
+            content: Raw BibTeX string
+
+        Returns:
+            List of entry dictionaries
+        """
+        entries: List[Dict] = []
+        pos = 0
+        n = len(content)
+
+        while pos < n:
+            at_pos = content.find('@', pos)
+            if at_pos == -1:
+                break
+
+            # Skip @ inside '%' line comments outside entries
+            line_start = content.rfind('\n', 0, at_pos) + 1
+            if content[line_start:at_pos].lstrip().startswith('%'):
+                nl = content.find('\n', at_pos)
+                pos = nl + 1 if nl != -1 else n
+                continue
+
+            i = at_pos + 1
+            while i < n and content[i].isspace():
+                i += 1
+            type_start = i
+            while i < n and (content[i].isalnum() or content[i] in '_-'):
+                i += 1
+            entry_type = content[type_start:i].lower()
+            if not entry_type:
+                pos = at_pos + 1
+                continue
+
+            while i < n and content[i].isspace():
+                i += 1
+            if i >= n or content[i] not in '{(':
+                pos = i
+                continue
+
+            end_pos = self._find_matching_delimiter(content, i)
+            if end_pos == -1:
+                pos = i + 1
+                continue
+
+            body = content[i + 1:end_pos]
+            pos = end_pos + 1
+
+            if entry_type in ('comment', 'preamble', 'string'):
+                continue
+
+            comma_idx = body.find(',')
+            if comma_idx == -1:
+                continue
+            citation_key = body[:comma_idx].strip()
+            if not citation_key:
+                continue
+
+            fields = self._parse_fields(body[comma_idx + 1:])
+            entries.append({
+                'type': entry_type,
+                'key': citation_key,
+                'fields': fields
+            })
+
+        return entries
+
     def parse_bibtex_file(self, filepath: str) -> List[Dict]:
         """
         Parse BibTeX file and extract entries.
@@ -41,39 +254,7 @@ class BibTeXFormatter:
             print(f'Error reading file: {e}', file=sys.stderr)
             return []
         
-        entries = []
-        
-        # Match BibTeX entries
-        pattern = r'@(\w+)\s*\{\s*([^,\s]+)\s*,(.*?)\n\}'
-        matches = re.finditer(pattern, content, re.DOTALL | re.IGNORECASE)
-        
-        for match in matches:
-            entry_type = match.group(1).lower()
-            citation_key = match.group(2).strip()
-            fields_text = match.group(3)
-            
-            # Parse fields
-            fields = OrderedDict()
-            field_pattern = r'(\w+)\s*=\s*\{([^}]*)\}|(\w+)\s*=\s*"([^"]*)"'
-            field_matches = re.finditer(field_pattern, fields_text)
-            
-            for field_match in field_matches:
-                if field_match.group(1):
-                    field_name = field_match.group(1).lower()
-                    field_value = field_match.group(2)
-                else:
-                    field_name = field_match.group(3).lower()
-                    field_value = field_match.group(4)
-                
-                fields[field_name] = field_value.strip()
-            
-            entries.append({
-                'type': entry_type,
-                'key': citation_key,
-                'fields': fields
-            })
-        
-        return entries
+        return self.parse_bibtex(content)
     
     def format_entry(self, entry: Dict) -> str:
         """
@@ -106,10 +287,13 @@ class BibTeXFormatter:
         for field_name, field_value in ordered_fields.items():
             # Pad field name for alignment
             padded_field = field_name.ljust(max_field_len)
-            lines.append(f'  {padded_field} = {{{field_value}}},')
+            if field_name == 'month' and field_value.lower() in self.BIBTEX_MONTH_MACROS:
+                lines.append(f'  {padded_field} = {field_value.lower()},')
+            else:
+                lines.append(f'  {padded_field} = {{{field_value}}},')
         
         # Remove trailing comma from last field
-        if lines[-1].endswith(','):
+        if ordered_fields and lines[-1].endswith(','):
             lines[-1] = lines[-1][:-1]
         
         lines.append('}')

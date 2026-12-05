@@ -373,12 +373,98 @@ class ResearchMixin(StoreMixinBase):
         order = (
             "tasks", "threads", "task_steps", "turns", "agent_items", "agent_runs", "research_items",
             "claims", "evidence", "evidence_links", "decisions", "research_runs",
-            "analysis_runs", "provenance_edges", "quality_items", "artifact_reviews",
-            "job_queue", "workflow_definitions", "workflow_triggers", "notifications", "agent_approvals",
+            "analysis_runs", "artifact_reviews", "job_queue", "workflow_definitions",
+            "workflow_triggers", "provenance_edges", "quality_items", "notifications", "agent_approvals",
         )
+        composite_pk_tables = {"task_steps", "evidence_links", "workflow_definitions"}
+        fk_table_map = {
+            "task_id": "tasks",
+            "source_task_id": "tasks",
+            "thread_id": "threads",
+            "parent_thread_id": "threads",
+            "turn_id": "turns",
+            "claim_id": "claims",
+            "evidence_id": "evidence",
+            "run_id": "research_runs",
+            "research_run_id": "research_runs",
+        }
+        non_null_fks: dict[str, set[str]] = {
+            "task_steps": {"task_id"},
+            "turns": {"thread_id"},
+            "agent_items": {"thread_id"},
+            "agent_runs": {"task_id"},
+            "evidence_links": {"claim_id", "evidence_id"},
+        }
+        poly_type_map = {
+            "task": "tasks",
+            "tasks": "tasks",
+            "thread": "threads",
+            "threads": "threads",
+            "turn": "turns",
+            "turns": "turns",
+            "agent_item": "agent_items",
+            "agent_items": "agent_items",
+            "agent_run": "agent_runs",
+            "agent_runs": "agent_runs",
+            "research_item": "research_items",
+            "research_items": "research_items",
+            "claim": "claims",
+            "claims": "claims",
+            "evidence": "evidence",
+            "decision": "decisions",
+            "decisions": "decisions",
+            "research_run": "research_runs",
+            "research_runs": "research_runs",
+            "analysis_run": "analysis_runs",
+            "analysis_runs": "analysis_runs",
+            "artifact_review": "artifact_reviews",
+            "artifact_reviews": "artifact_reviews",
+            "artifact": "artifact_reviews",
+            "job": "job_queue",
+            "job_queue": "job_queue",
+            "workflow_trigger": "workflow_triggers",
+            "workflow_triggers": "workflow_triggers",
+            "notification": "notifications",
+            "notifications": "notifications",
+            "quality_item": "quality_items",
+            "quality_items": "quality_items",
+            "provenance_edge": "provenance_edges",
+            "provenance_edges": "provenance_edges",
+            "agent_approval": "agent_approvals",
+            "agent_approvals": "agent_approvals",
+        }
+
+        def _row_owner_project(conn: sqlite3.Connection, target_table: str, ref_id: str) -> str | None:
+            if target_table == "turns":
+                owner = conn.execute(
+                    "SELECT th.project_id FROM turns t JOIN threads th ON th.id = t.thread_id WHERE t.id = ?",
+                    (ref_id,),
+                ).fetchone()
+            elif target_table in {"tasks", "threads", "claims", "evidence", "research_runs"}:
+                owner = conn.execute(
+                    f"SELECT project_id FROM {target_table} WHERE id = ?",
+                    (ref_id,),
+                ).fetchone()
+            else:
+                return None
+            return str(owner[0]) if owner is not None else None
+
         inserted: dict[str, int] = {}
+        remapped_by_table: dict[str, dict[str, str]] = {}
+        flat_id_map: dict[str, str] = {}
         with self._lock, self._connect() as conn:
             conn.execute("PRAGMA defer_foreign_keys = ON")
+            manifest_project = manifest.get("project")
+            source_project_id = (
+                str(manifest_project.get("id") or "")
+                if isinstance(manifest_project, dict)
+                else ""
+            )
+            cross_project_in_db = bool(
+                source_project_id
+                and source_project_id != str(project_id)
+                and self._project_exists(conn, source_project_id)
+            )
             for table in order:
                 rows = manifest.get(table)
                 if not isinstance(rows, list) or not rows:
@@ -406,10 +492,67 @@ class ResearchMixin(StoreMixinBase):
                         pending_rows = next_pending
                     rows = ordered_rows
                 columns = [str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")]
+                table_remap = remapped_by_table.setdefault(table, {})
                 for source in rows:
                     if not isinstance(source, dict):
                         continue
                     item = dict(source)
+                    skip_row = False
+                    for fk_col, target_table in fk_table_map.items():
+                        if fk_col not in columns or fk_col not in item:
+                            continue
+                        raw_ref = item.get(fk_col)
+                        if not raw_ref:
+                            continue
+                        ref_str = str(raw_ref)
+                        mapped_ref = remapped_by_table.get(target_table, {}).get(ref_str)
+                        if mapped_ref is not None:
+                            item[fk_col] = mapped_ref
+                        else:
+                            owner = _row_owner_project(conn, target_table, ref_str)
+                            if owner is not None and owner != str(project_id):
+                                if fk_col in non_null_fks.get(table, set()):
+                                    skip_row = True
+                                    break
+                                item[fk_col] = None
+                    if skip_row:
+                        continue
+
+                    for poly_col, type_col in (("from_id", "from_type"), ("to_id", "to_type"), ("object_id", "object_type")):
+                        if poly_col not in columns or poly_col not in item:
+                            continue
+                        raw_ref = item.get(poly_col)
+                        if not raw_ref:
+                            continue
+                        ref_str = str(raw_ref)
+                        poly_target_table = poly_type_map.get(str(item.get(type_col) or "").strip().lower())
+                        mapped_ref = (
+                            remapped_by_table.get(poly_target_table, {}).get(ref_str)
+                            if poly_target_table
+                            else None
+                        )
+                        if mapped_ref is None:
+                            mapped_ref = flat_id_map.get(ref_str)
+                        if mapped_ref is not None:
+                            item[poly_col] = mapped_ref
+
+                    old_id: str | None = None
+                    new_id: str | None = None
+                    if table not in composite_pk_tables and "id" in columns:
+                        raw_id = item.get("id")
+                        if not raw_id:
+                            new_id = uuid.uuid4().hex
+                            item["id"] = new_id
+                        else:
+                            old_id = str(raw_id)
+                            collides = (
+                                conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (old_id,)).fetchone()
+                                is not None
+                            )
+                            if collides or cross_project_in_db:
+                                new_id = uuid.uuid4().hex
+                                item["id"] = new_id
+
                     if table == "job_queue":
                         # 导入包内的排队/运行中作业不得在本地自动继续执行。
                         if str(item.get("status") or "") in {"queued", "running", "stopping"}:
@@ -434,7 +577,11 @@ class ResearchMixin(StoreMixinBase):
                         f"INSERT OR IGNORE INTO {table} ({','.join(row_columns)}) VALUES ({placeholders})",
                         values,
                     )
-                    inserted[table] = inserted.get(table, 0) + int(cursor.rowcount > 0)
+                    if cursor.rowcount > 0:
+                        inserted[table] = inserted.get(table, 0) + 1
+                        if old_id is not None and new_id is not None:
+                            table_remap[old_id] = new_id
+                            flat_id_map.setdefault(old_id, new_id)
         return inserted
 
     def index_task_artifacts(self, *, project_id: str, output_dir: str | Path,

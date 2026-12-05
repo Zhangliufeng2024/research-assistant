@@ -30,10 +30,13 @@ workspace.py 同一惯例）。测试通过覆写 ``app.state.env_file`` 指向�
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import math
 import os
+import socket
 import tempfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -110,6 +113,62 @@ ALL_KEYS: tuple[str, ...] = MANAGED_KEYS + tuple(EXTENDED_KEYS)
 #: /test 连接试探的超时秒数。
 TEST_TIMEOUT_S = 30
 
+#: /settings/test 禁止指向链路本地或云元数据网段（保留 localhost/私网以兼容本地 Ollama/vLLM）。
+_BLOCKED_METADATA_NETS = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("fd00:ec2::254/128"),
+)
+
+
+def _is_blocked_metadata_ip(addr: str) -> bool:
+    clean = addr.split("%", 1)[0]
+    ip = ipaddress.ip_address(clean)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        if any(ip.ipv4_mapped in net for net in _BLOCKED_METADATA_NETS):
+            return True
+    return any(ip in net for net in _BLOCKED_METADATA_NETS)
+
+
+def _validate_test_base_url(base_url: str) -> str:
+    """Validate LLM Base URL for /settings/test (scheme, no credentials, no metadata/link-local IPs)."""
+    parsed = urlparse(base_url)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("LLM Base URL 必须是 http 或 https 地址")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("LLM Base URL 不能包含内嵌凭据（@）")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("LLM Base URL 端口无效") from None
+    host = parsed.hostname.split("%", 1)[0].rstrip(".").lower()
+    if not host:
+        raise ValueError("LLM Base URL 主机名无效")
+    addresses: set[str] = set()
+    try:
+        ipaddress.ip_address(host)
+        addresses.add(host)
+    except ValueError:
+        try:
+            addresses.add(socket.inet_ntoa(socket.inet_aton(host)))
+        except OSError:
+            default_port = 443 if parsed.scheme.lower() == "https" else 80
+            try:
+                addresses = {
+                    str(item[4][0]).split("%", 1)[0]
+                    for item in socket.getaddrinfo(host, port or default_port)
+                }
+            except OSError:
+                addresses = set()
+    for addr in addresses:
+        try:
+            blocked = _is_blocked_metadata_ip(addr)
+        except ValueError:
+            continue
+        if blocked:
+            raise ValueError("LLM Base URL 禁止指向链路本地或云元数据地址")
+    return base_url
+
 
 def _is_secret(key: str) -> bool:
     """掩码规则作用于 *_API_KEY 及显式声明为 secret 的扩展键；其余键明文返回供表单预填。"""
@@ -118,9 +177,9 @@ def _is_secret(key: str) -> bool:
 
 class SettingsPayload(BaseModel):
     llm_api_key: str = ""
-    llm_base_url: str = ""
-    llm_model: str = ""
-    llm_provider: str = ""
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_provider: str | None = None
     # —— A2 扩展键：全部可选。None（payload 未携带）= 本次不动该键；
     # 显式空串 = 清除。两个 API Key 字段例外：空串同样表示「沿用已配置
     # 值」，与 LLM_API_KEY 的既有契约一致（GET 不回明文，无法回填空值语义）。
@@ -344,11 +403,8 @@ async def save_settings(payload: SettingsPayload, request: Request):
 
     try:
         api_key = _secret_or_keep(payload.llm_api_key, "LLM_API_KEY")
-        managed_updates = {
+        managed_updates: dict[str, str] = {
             "LLM_API_KEY": api_key,
-            "LLM_BASE_URL": _validate_env_value("LLM_BASE_URL", payload.llm_base_url),
-            "LLM_MODEL": _validate_env_value("LLM_MODEL", payload.llm_model),
-            "LLM_PROVIDER": _validate_env_value("LLM_PROVIDER", payload.llm_provider),
             "PARALLEL_API_KEY": _secret_or_keep(
                 payload.parallel_api_key, "PARALLEL_API_KEY", allow_clear=True
             ),
@@ -356,6 +412,14 @@ async def save_settings(payload: SettingsPayload, request: Request):
                 payload.image_api_key, "IMAGE_API_KEY", allow_clear=True
             ),
         }
+        for field_name, env_key in (
+            ("llm_base_url", "LLM_BASE_URL"),
+            ("llm_model", "LLM_MODEL"),
+            ("llm_provider", "LLM_PROVIDER"),
+        ):
+            raw_val = getattr(payload, field_name)
+            if raw_val is not None:
+                managed_updates[env_key] = _validate_env_value(env_key, raw_val)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -405,10 +469,30 @@ async def save_settings(payload: SettingsPayload, request: Request):
 @router.post("/settings/test")
 async def test_settings(payload: SettingsPayload, request: Request):
     """用表单当前值试连一次，不落盘（D4）；Key 留空则用已配置的。"""
-    api_key = payload.llm_api_key.strip()
-    if not api_key:
-        api_key = _read_managed(_env_path(request))["LLM_API_KEY"]
-    model = payload.llm_model.strip()
+    base_url = (payload.llm_base_url or "").strip()
+    if base_url:
+        try:
+            _validate_test_base_url(base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    current = _read_managed(_env_path(request))
+    explicit_api_key = (payload.llm_api_key or "").strip()
+    if explicit_api_key:
+        api_key = explicit_api_key
+    elif not current["LLM_API_KEY"]:
+        api_key = ""
+    else:
+        persisted_base_url = current["LLM_BASE_URL"].strip()
+        if base_url and base_url != persisted_base_url:
+            raise HTTPException(
+                status_code=400,
+                detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
+            )
+        api_key = current["LLM_API_KEY"]
+
+    model = (payload.llm_model or "").strip()
+    provider = (payload.llm_provider or "").strip()
     if not api_key:
         raise HTTPException(status_code=422, detail="请先填写 API Key")
     if not model:
@@ -418,9 +502,9 @@ async def test_settings(payload: SettingsPayload, request: Request):
 
     client = create_llm_client(
         api_key=api_key,
-        base_url=payload.llm_base_url.strip() or None,
+        base_url=base_url or None,
         model=model,
-        provider=payload.llm_provider.strip() or None,
+        provider=provider or None,
     )
     # R9：带 on_chunk 探测 → 走 stream:true 分支，与会话真实路径对称。
     # 旧实现测的是非流式——不少网关对流式表现不同（缓冲不出/挂起），

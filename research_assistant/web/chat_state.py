@@ -417,7 +417,26 @@ def _session_summary(run_dir: Path) -> dict:
     }
 
 
-def _sweep_zero_turn_sessions(root: Path, outputs_root: Path | None = None) -> None:
+def _is_session_in_registry(registry: Any, ws_key: str, sid: str) -> bool:
+    """Safely check whether *sid* is active in *registry* for *ws_key* or legacy bare key."""
+    if not registry:
+        return False
+    has_scoped = getattr(registry, "has_scoped", None)
+    if callable(has_scoped) and has_scoped(ws_key, sid):
+        return True
+    if isinstance(registry, dict):
+        return dict.__contains__(registry, (ws_key, sid)) or dict.__contains__(registry, sid)
+    return (ws_key, sid) in registry or sid in registry
+
+
+def _sweep_zero_turn_sessions(
+    root: Path,
+    outputs_root: Path | None = None,
+    *,
+    live: Any = None,
+    active: Any = None,
+    sessions: Any = None,
+) -> None:
     """列表前清退零轮次且过期的会话目录（§6.4 空会话治理）。
 
     安全性：用户消息在回合开始前先落盘（_run_turn），因此「history.json
@@ -432,6 +451,9 @@ def _sweep_zero_turn_sessions(root: Path, outputs_root: Path | None = None) -> N
         return
     if outputs_root is None:
         outputs_root = root.parent.parent / OUTPUTS_SUBDIR
+    live_reg = _LIVE if live is None else live
+    active_reg = _ACTIVE if active is None else active
+    sessions_reg = _SESSIONS if sessions is None else sessions
     now = time.time()
     ws_key = (
         os.path.normcase(str(root.resolve().parent.parent))
@@ -446,14 +468,38 @@ def _sweep_zero_turn_sessions(root: Path, outputs_root: Path | None = None) -> N
                 # 墓碑会话归删除端点负责（可能仍在等回合退出）：清退不得
                 # 介入，避免与 delete_session 的 rmtree 竞争同一目录。
                 continue
+            if (
+                _is_session_in_registry(live_reg, ws_key, child.name)
+                or _is_session_in_registry(active_reg, ws_key, child.name)
+                or _is_session_in_registry(sessions_reg, ws_key, child.name)
+            ):
+                continue
             state = _load_run_state(child)
             if state is None:
                 continue  # 与 list 的准入口径一致：无 run.json 不算会话
             age = now - (state.get("updated_at") or child.stat().st_mtime)
             if age <= ZERO_TURN_TTL_S:
                 continue
-            if any(m["role"] == "user" for m in _read_history(child)):
-                continue
+            hist_path = child / HISTORY_FILE
+            if hist_path.exists():
+                if not hist_path.is_file():
+                    continue
+                try:
+                    raw_hist = json.loads(hist_path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    # 读失败或损坏的 JSON 绝不伪装成空会话 []，保留现场供人工或后续读取排查
+                    continue
+                if isinstance(raw_hist, list):
+                    msgs = raw_hist
+                elif isinstance(raw_hist, dict):
+                    raw_msgs = raw_hist.get("messages")
+                    if not isinstance(raw_msgs, list):
+                        continue
+                    msgs = raw_msgs
+                else:
+                    continue
+                if any(isinstance(m, dict) and m.get("role") == "user" for m in msgs):
+                    continue
             shutil.rmtree(child, ignore_errors=True)
             shutil.rmtree(outputs_root / child.name, ignore_errors=True)
         except OSError:

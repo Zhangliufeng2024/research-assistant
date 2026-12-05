@@ -254,9 +254,11 @@ export function SettingsView() {
   const [instrStatus, setInstrStatus] = useState("");
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadingSettings, setLoadingSettings] = useState(true);
   const [statusBusy, setStatusBusy] = useState(false);
 
   const loadAll = useCallback(() => {
+    setLoadingSettings(true);
     setLoadError(null);
     Promise.allSettled([api.get<StatusInfo>("/api/status"), api.get<ExtendedSettings>("/api/settings")])
       .then(([r1, r2]) => {
@@ -290,6 +292,9 @@ export function SettingsView() {
           const msg = reason instanceof Error ? reason.message : String(reason || "无法加载当前配置");
           setLoadError(msg || "无法加载当前配置");
         }
+      })
+      .finally(() => {
+        setLoadingSettings(false);
       });
   }, []);
 
@@ -441,8 +446,8 @@ export function SettingsView() {
   }
 
   async function save() {
-    if (loadError !== null) return;
-    if (cfg?.configured) {
+    if (loadingSettings || cfg === null || busy !== "" || loadError !== null) return;
+    if (cfg.configured) {
       setConfirmOverwrite(true);
       return;
     }
@@ -897,7 +902,7 @@ export function SettingsView() {
             <button
               type="button"
               onClick={() => void save()}
-              disabled={busy !== "" || loadError !== null}
+              disabled={loadingSettings || cfg === null || busy !== "" || loadError !== null}
               className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
             >
               {busy === "save" ? "保存中…" : "保存配置"}

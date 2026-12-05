@@ -404,11 +404,38 @@ class AnthropicClient(LLMClient):
         current_tool_name = ""
         current_tool_json = ""
         in_tool_block = False
+        saw_message_stop = False
 
         async with self._client.stream("POST", url, headers=headers, json=body) as resp:
             if resp.status_code != 200:
                 await resp.aread()
                 raise classify_response(resp.status_code, dict(resp.headers), resp.text)
+
+            content_type = (resp.headers.get("content-type") or "").lower()
+            if "application/json" in content_type:
+                await resp.aread()
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    raise ServerError(
+                        f"Non-JSON response body (HTTP 200): {resp.text[:300]}"
+                    ) from exc
+                if isinstance(data, dict) and data.get("type") == "error":
+                    payload = data.get("error") or {}
+                    error_type = str(payload.get("type", ""))
+                    message = str(payload.get("message", "")) or json.dumps(
+                        data, ensure_ascii=False)
+                    exc_cls = _STREAM_ERROR_TYPES.get(error_type, BadRequestError)
+                    raise exc_cls(
+                        f"Anthropic stream error ({error_type}): {message[:300]}",
+                        provider_type=error_type,
+                    )
+                parsed = self._parse_response(data)
+                if parsed.content and on_chunk is not None:
+                    result = on_chunk(parsed.content)
+                    if asyncio.iscoroutine(result):
+                        await result
+                return parsed
 
             async for line in resp.aiter_lines():
                 if on_activity is not None:
@@ -512,8 +539,15 @@ class AnthropicClient(LLMClient):
                     raw_stop = delta.get("stop_reason", "")
                     if raw_stop:
                         stop_reason = ANTHROPIC_STOP_REASON_MAP.get(raw_stop, raw_stop)
+                        saw_message_stop = True
                     msg_usage = event.get("usage") or {}
                     usage.output_tokens = msg_usage.get("output_tokens", 0)
+
+                elif etype == "message_stop":
+                    saw_message_stop = True
+
+        if not saw_message_stop or in_tool_block:
+            raise ServerError("Premature EOF in Anthropic stream")
 
         return LLMResponse(
             content=content_text,

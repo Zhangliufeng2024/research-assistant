@@ -256,12 +256,16 @@ async def ws_generate(websocket: WebSocket):
             ):
                 queued = list(getattr(event_queue, "_queue", ()))
                 if not any(isinstance(ev, dict) and ev.get("type") == "done" for ev in queued):
-                    if not event_queue.full():
-                        event_queue.put_nowait({
-                            "type": "done",
-                            "status": task_record.get("status"),
-                            "task_id": task_id,
-                        })
+                    if event_queue.full():
+                        try:
+                            event_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    event_queue.put_nowait({
+                        "type": "done",
+                        "status": task_record.get("status"),
+                        "task_id": task_id,
+                    })
             await websocket.send_json({
                 "type": "connected", "task_id": task_id, "observing": True,
                 "background": True, "status": task_record.get("status"),
@@ -350,94 +354,98 @@ async def ws_generate(websocket: WebSocket):
             budget_limits = _merge_budget_limits(msg)
 
             async def _runner(handle):
-                from ..kernel.approval import QueueApprover
-
-                def _push_approval(request) -> None:
-                    task_record = hub.store.get_task(handle.task_id) or {}
-                    push_platform_approval(
-                        store=hub.store, hub=hub,
-                        handle=handle, project_id=handle.project_id,
-                        task_metadata=task_record.get("metadata"), request=request,
-                    )
-
-                approver = QueueApprover(
-                    handle.approvals, timeout=120.0, on_request=_push_approval,
-                    waiters=handle.pending_approvals,
-                )
-                retrieval_block = (
-                    await asyncio.to_thread(
-                        app_source_store.export_context_block,
-                        [query.strip()] if query.strip() else [],
-                    )
-                    if app_source_store is not None else ""
-                )
-                prior_block = await asyncio.to_thread(
-                    _stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
-                )
-                if prior_block:
-                    retrieval_block = (
-                        f"{retrieval_block}\n\n{prior_block}".strip()
-                        if retrieval_block
-                        else prior_block
-                    )
-                project_instructions = str(
-                    (
-                        app_project.get("instructions")
-                        if isinstance(app_project, dict)
-                        else getattr(app_project, "instructions", "")
-                    )
-                    or ""
-                )
-                if workflow_id == "paper":
-                    generation = generate_paper(
-                        query=query, cwd=str(cwd), model=msg.get("model"),
-                        provider=msg.get("provider"), multi_agent=True,
-                        data_files=safe_data_files, cancel_event=handle.cancel_event,
-                        budget_limits=budget_limits, approver=approver,
-                        track_token_usage=True, steer_queue=handle.steers,
-                        output_dir=output_dir,
-                        project_instructions=project_instructions,
-                        retrieval_block=retrieval_block,
-                        start_from_stage=start_from_stage,
-                        rerun_targets=rerun_targets,
-                        stage_instructions=stage_instructions,
-                        source_store=app_source_store,
-                    )
-                elif workflow_id == "single":
-                    generation = generate_paper(
-                        query=query, cwd=str(cwd), model=msg.get("model"),
-                        provider=msg.get("provider"), multi_agent=False,
-                        data_files=safe_data_files, cancel_event=handle.cancel_event,
-                        budget_limits=budget_limits, approver=approver,
-                        track_token_usage=True, steer_queue=handle.steers,
-                        output_dir=output_dir,
-                        project_instructions=project_instructions,
-                        retrieval_block=retrieval_block,
-                        source_store=app_source_store,
-                    )
-                else:
-                    generation = run_registered_workflow(
-                        workflow=workflow,
-                        query=query,
-                        model=resolve_model(msg.get("model")),
-                        work_dir=cwd,
-                        output_dir=Path(output_dir),
-                        provider=msg.get("provider"),
-                        data_files=safe_data_files,
-                        cancel_event=handle.cancel_event,
-                        budget_limits=budget_limits,
-                        approver=approver,
-                        steer_queue=handle.steers,
-                        project_instructions=project_instructions,
-                        retrieval_block=retrieval_block,
-                    )
+                generation = None
                 try:
+                    from ..kernel.approval import QueueApprover
+
+                    def _push_approval(request) -> None:
+                        task_record = hub.store.get_task(handle.task_id) or {}
+                        push_platform_approval(
+                            store=hub.store, hub=hub,
+                            handle=handle, project_id=handle.project_id,
+                            task_metadata=task_record.get("metadata"), request=request,
+                        )
+
+                    approver = QueueApprover(
+                        handle.approvals, timeout=120.0, on_request=_push_approval,
+                        waiters=handle.pending_approvals,
+                    )
+                    retrieval_block = (
+                        await asyncio.to_thread(
+                            app_source_store.export_context_block,
+                            [query.strip()] if query.strip() else [],
+                        )
+                        if app_source_store is not None else ""
+                    )
+                    prior_block = await asyncio.to_thread(
+                        _stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
+                    )
+                    if prior_block:
+                        retrieval_block = (
+                            f"{retrieval_block}\n\n{prior_block}".strip()
+                            if retrieval_block
+                            else prior_block
+                        )
+                    project_instructions = str(
+                        (
+                            app_project.get("instructions")
+                            if isinstance(app_project, dict)
+                            else getattr(app_project, "instructions", "")
+                        )
+                        or ""
+                    )
+                    if workflow_id == "paper":
+                        generation = generate_paper(
+                            query=query, cwd=str(cwd), model=msg.get("model"),
+                            provider=msg.get("provider"), multi_agent=True,
+                            data_files=safe_data_files, cancel_event=handle.cancel_event,
+                            budget_limits=budget_limits, approver=approver,
+                            track_token_usage=True, steer_queue=handle.steers,
+                            output_dir=output_dir,
+                            project_instructions=project_instructions,
+                            retrieval_block=retrieval_block,
+                            start_from_stage=start_from_stage,
+                            rerun_targets=rerun_targets,
+                            stage_instructions=stage_instructions,
+                            source_store=app_source_store,
+                        )
+                    elif workflow_id == "single":
+                        generation = generate_paper(
+                            query=query, cwd=str(cwd), model=msg.get("model"),
+                            provider=msg.get("provider"), multi_agent=False,
+                            data_files=safe_data_files, cancel_event=handle.cancel_event,
+                            budget_limits=budget_limits, approver=approver,
+                            track_token_usage=True, steer_queue=handle.steers,
+                            output_dir=output_dir,
+                            project_instructions=project_instructions,
+                            retrieval_block=retrieval_block,
+                            source_store=app_source_store,
+                        )
+                    else:
+                        generation = run_registered_workflow(
+                            workflow=workflow,
+                            query=query,
+                            model=resolve_model(msg.get("model")),
+                            work_dir=cwd,
+                            output_dir=Path(output_dir),
+                            provider=msg.get("provider"),
+                            data_files=safe_data_files,
+                            cancel_event=handle.cancel_event,
+                            budget_limits=budget_limits,
+                            approver=approver,
+                            steer_queue=handle.steers,
+                            project_instructions=project_instructions,
+                            retrieval_block=retrieval_block,
+                        )
                     async for update in generation:
                         yield update
                 finally:
-                    await generation.aclose()
-                    if isinstance(app_active_tasks, dict):
-                        app_active_tasks.pop(handle.task_id, None)
+                    try:
+                        if generation is not None:
+                            await generation.aclose()
+                    finally:
+                        if isinstance(app_active_tasks, dict):
+                            app_active_tasks.pop(handle.task_id, None)
 
             start_meta: dict[str, Any] = {
                 "resume_run": resume_name or None,

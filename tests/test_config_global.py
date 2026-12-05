@@ -2,12 +2,30 @@
 / load_project_env 的全局先行-工作区覆盖语义)."""
 
 import os
+from collections.abc import Iterator
+
+import pytest
 
 from research_assistant.config import (
     app_config_env_path,
     ensure_global_config,
     load_project_env,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_managed_env_keys() -> Iterator[None]:
+    """Ensure LLM_API_KEY / LLM_MODEL / RA_NOTE never leak out of tests."""
+    keys = ("LLM_API_KEY", "LLM_MODEL", "RA_NOTE")
+    saved = {key: os.environ.get(key) for key in keys}
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 class TestEnsureGlobalConfig:

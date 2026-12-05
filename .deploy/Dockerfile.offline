@@ -1,7 +1,8 @@
 # Research Assistant — 离线 Dockerfile（适配无外网的内网 Linux 服务器）
 #
 # 用法（Windows 本机构建）：
-#   docker build --provenance=false --sbom=false -f Dockerfile.offline -t research-assistant:3.7.4 .
+#   APP_VERSION=3.8.0
+#   docker build --provenance=false --sbom=false --build-arg APP_VERSION=${APP_VERSION} -f Dockerfile.offline -t research-assistant:${APP_VERSION} .
 #
 # 离线要点：
 #   - 依赖全部来自 ./wheels/（cp311 manylinux2014），全程不访问 PyPI；
@@ -11,9 +12,13 @@
 
 FROM python:3.11-slim
 
+ARG APP_VERSION=3.8.0
+LABEL org.opencontainers.image.version="${APP_VERSION}"
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    APP_VERSION=${APP_VERSION}
 
 # 运行期系统依赖：curl 仅用于 HEALTHCHECK（slim 默认没有）
 RUN apt-get update && apt-get install -y --no-install-recommends curl \

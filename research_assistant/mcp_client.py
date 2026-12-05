@@ -19,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -69,6 +70,7 @@ class McpServerConnection:
         self.startup_timeout = startup_timeout
         self.request_timeout = request_timeout
         self._proc: asyncio.subprocess.Process | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._next_id = 1
         self._reader_task: asyncio.Task[None] | None = None
@@ -121,6 +123,7 @@ class McpServerConnection:
             if creationflags:
                 exec_kwargs["creationflags"] = creationflags
         resolved_command = shutil.which(self.command) or self.command
+        self._loop = asyncio.get_running_loop()
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 resolved_command,
@@ -270,6 +273,14 @@ class McpServerConnection:
 
     async def list_tools(self) -> list[dict[str, Any]]:
         """tools/list：返回远端工具描述列表（name/description/inputSchema）。"""
+        if (
+            self._loop is not None
+            and self._loop.is_running()
+            and asyncio.get_running_loop() is not self._loop
+        ):
+            return await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(self.list_tools(), self._loop)
+            )
         result = await self._request("tools/list", {})
         tools = result.get("tools") if isinstance(result, dict) else None
         if not isinstance(tools, list):
@@ -278,6 +289,14 @@ class McpServerConnection:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         """tools/call：调用远端工具，把文本内容拼接为字符串返回。"""
+        if (
+            self._loop is not None
+            and self._loop.is_running()
+            and asyncio.get_running_loop() is not self._loop
+        ):
+            return await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(self.call_tool(name, arguments), self._loop)
+            )
         result = await self._request(
             "tools/call", {"name": name, "arguments": dict(arguments or {})},
         )
@@ -300,6 +319,15 @@ class McpServerConnection:
         terminate → 等待 → kill 兜底（Windows 下 terminate 即强杀，
         kill 兜底覆盖其余平台上的悬挂情况）。
         """
+        if (
+            self._loop is not None
+            and self._loop.is_running()
+            and asyncio.get_running_loop() is not self._loop
+        ):
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(self.close(), self._loop)
+            )
+            return
         self._eof = True
         for future in self._pending.values():
             if not future.done():
@@ -508,11 +536,56 @@ def parse_servers_config(raw: str) -> list[dict[str, Any]]:
     return servers
 
 
+_sync_loop_lock = threading.Lock()
+_sync_loop: asyncio.AbstractEventLoop | None = None
+_sync_loop_thread: threading.Thread | None = None
+
+
+def _ensure_sync_loop() -> asyncio.AbstractEventLoop:
+    """Return a long-lived daemon event loop thread for sync MCP wrappers."""
+    global _sync_loop, _sync_loop_thread
+    with _sync_loop_lock:
+        if (
+            _sync_loop is not None
+            and not _sync_loop.is_closed()
+            and _sync_loop_thread is not None
+            and _sync_loop_thread.is_alive()
+        ):
+            return _sync_loop
+        ready = threading.Event()
+        holder: dict[str, asyncio.AbstractEventLoop] = {}
+
+        def _runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            holder["loop"] = loop
+            ready.set()
+            try:
+                loop.run_forever()
+            finally:
+                loop.close()
+
+        thread = threading.Thread(target=_runner, name="mcp-sync-loop", daemon=True)
+        thread.start()
+        ready.wait()
+        _sync_loop = holder["loop"]
+        _sync_loop_thread = thread
+        return _sync_loop
+
+
 def connect_mcp_servers_sync(
     registry: ToolRegistry, servers: list[dict[str, Any]],
 ) -> list[McpServerConnection]:
-    """同步包装：供无事件循环的调用点使用（内部自建 asyncio.run）。"""
-    return asyncio.run(connect_mcp_servers(registry, servers))
+    """同步包装：在专用后台守护事件循环线程上连接 MCP 服务器。
+
+    子进程与 ``_reader_task`` 绑定在该常驻守护循环上，避免旧 ``asyncio.run``
+    返回即关闭事件循环导致连接、管道与读取任务失效。
+    """
+    loop = _ensure_sync_loop()
+    future = asyncio.run_coroutine_threadsafe(
+        connect_mcp_servers(registry, servers), loop,
+    )
+    return future.result()
 
 
 def get_env_servers() -> list[dict[str, Any]]:

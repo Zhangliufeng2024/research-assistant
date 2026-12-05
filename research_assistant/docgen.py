@@ -2478,27 +2478,45 @@ class PaperBuilder:
                         self._resolve_paragraph(para)
 
     def _resolve_paragraph(self, para) -> None:
-        has_cites = bool(self._cite_key_to_num or self._cite_key_to_apa)
-        for run in para.runs:
-            txt = run.text
-            if "{ref:" in txt:
-                txt = self._refs.resolve(txt)
-            if has_cites and ("[" in txt or "<<" in txt):
-                txt = self._resolve_citations_in_text(txt)
-            if txt != run.text:
-                run.text = txt
+        from docx.text.run import Run
 
-        # Fallback if a marker/citation was split across adjacent runs.
-        # Join the *run* texts (not para.text: python-docx includes hyperlink
-        # text there that para.runs cannot address, which would misalign
-        # offsets), then write back only the changed span.
-        runs = para.runs
-        full = "".join(r.text for r in runs)
-        if runs and ("{ref:" in full or (has_cites and ("[" in full or "<<" in full))):
-            resolved_full = self._refs.resolve(full) if "{ref:" in full else full
-            resolved_full = self._resolve_citations_in_text(resolved_full)
-            if resolved_full != full:
-                self._rewrite_changed_span(runs, full, resolved_full)
+        has_cites = bool(self._cite_key_to_num or self._cite_key_to_apa)
+        run_tag = qn("w:r")
+        groups: list[list[Any]] = []
+        current_group: list[Any] = []
+        elem = getattr(para, "_element", None)
+        if elem is not None:
+            for child in elem:
+                if child.tag == run_tag:
+                    current_group.append(Run(child, para))
+                elif current_group:
+                    groups.append(current_group)
+                    current_group = []
+            if current_group:
+                groups.append(current_group)
+        elif para.runs:
+            groups.append(list(para.runs))
+
+        for group in groups:
+            for run in group:
+                txt = run.text
+                if "{ref:" in txt:
+                    txt = self._refs.resolve(txt)
+                if has_cites and ("[" in txt or "<<" in txt):
+                    txt = self._resolve_citations_in_text(txt)
+                if txt != run.text:
+                    run.text = txt
+
+            # Fallback if a marker/citation was split across adjacent runs within
+            # the same contiguous <w:r> group (split at non-run elements such as
+            # <m:oMath>, <m:oMathPara>, <w:hyperlink> so post-equation text never
+            # teleports across an equation).
+            full = "".join(r.text for r in group)
+            if "{ref:" in full or (has_cites and ("[" in full or "<<" in full)):
+                resolved_full = self._refs.resolve(full) if "{ref:" in full else full
+                resolved_full = self._resolve_citations_in_text(resolved_full)
+                if resolved_full != full:
+                    self._rewrite_changed_span(group, full, resolved_full)
 
     @staticmethod
     def _rewrite_changed_span(runs, full: str, resolved: str) -> None:
@@ -2533,7 +2551,7 @@ class PaperBuilder:
                 continue
             before = txt[: max(0, start - run_start)]
             after = txt[min(len(txt), max(0, end_full - run_start)) :]
-            if not host_done and run_start <= start <= run_end:
+            if not host_done and run_start <= start < run_end:
                 run.text = before + replacement + after
                 host_done = True
                 inserted = True

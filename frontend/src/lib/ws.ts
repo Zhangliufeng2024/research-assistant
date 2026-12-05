@@ -38,27 +38,27 @@ export function wsSend(obj: unknown, channel: WsChannel = "task"): boolean {
   return true;
 }
 
-/** 关闭指定通道；不传参则全关。 */
-export function wsClose(channel?: WsChannel): void {
-  if (channel === undefined) {
-    for (const ch of [...socks.keys()]) wsClose(ch);
-    return;
-  }
+function closeSocket(channel: WsChannel, replacing: boolean): void {
   clearHeartbeat(channel);
   const s = socks.get(channel);
   if (s) {
     const wasConnecting = s.readyState === WebSocket.CONNECTING;
+    const shouldNotifyClosed =
+      wasConnecting ||
+      (!replacing &&
+        (s.readyState === WebSocket.OPEN || s.readyState === WebSocket.CLOSING));
     const onStatus = statusHandlers.get(channel);
     statusHandlers.delete(channel);
     // BUG-FE-3：关闭旧 socket 前清空回调，杜绝旧连接迟到帧污染新会话与 lastSeq；
     // onclose 在 close() 之后同步置 null（浏览器 close 永远异步派发，而单测
     // FakeWebSocket.close() 同步触发以验证有意关闭的 "closed" 上报）。
-    // 若连接尚在 CONNECTING 握手阶段即被主动关闭，同步清理 onclose 并上报 "closed"，
-    // 防止真实浏览器下异步派发被提前置 null 导致上层 connectSocket Promise 永久悬空。
+    // 主动调用 wsClose()（非 wsConnect 替换）关闭 CONNECTING/OPEN/CLOSING 连接时，
+    // 同步清理 onclose 并上报 "closed"，防止真实浏览器下异步派发被提前置 null
+    // 导致上层 connectSocket Promise 永久悬空或丢失 "closed" 状态回调。
     s.onopen = null;
     s.onmessage = null;
     s.onerror = null;
-    if (wasConnecting) {
+    if (shouldNotifyClosed) {
       s.onclose = null;
     }
     try {
@@ -68,11 +68,20 @@ export function wsClose(channel?: WsChannel): void {
     } finally {
       s.onclose = null;
       socks.delete(channel);
-      if (wasConnecting) {
+      if (shouldNotifyClosed) {
         onStatus?.("closed");
       }
     }
   }
+}
+
+/** 关闭指定通道；不传参则全关。 */
+export function wsClose(channel?: WsChannel): void {
+  if (channel === undefined) {
+    for (const ch of [...socks.keys()]) closeSocket(ch, false);
+    return;
+  }
+  closeSocket(channel, false);
 }
 
 export function wsConnect({
@@ -88,7 +97,7 @@ export function wsConnect({
   onStatus?: (status: ConnStatus) => void;
   heartbeatTimeoutMs?: number;
 }): WebSocket {
-  wsClose(channel);
+  closeSocket(channel, true);
   // P1-3：浏览器 API 无法给 WebSocket 设自定义请求头，token 只能走查询串。
   // 后端在守卫中间件里同时接受头（REST）与查询串（WS）两种携带方式。
   const token = apiToken();

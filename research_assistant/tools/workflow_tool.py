@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -43,7 +44,17 @@ def build_workflow_extension(
         if not code:
             return "Error: 'script' must be a non-empty Python orchestration script."
         ctx = ctx_factory()
-        timeout = float(timeout_seconds) if timeout_seconds and timeout_seconds > 0 else 600.0
+        raw_timeout = 600.0
+        if timeout_seconds is not None:
+            try:
+                parsed_timeout = float(timeout_seconds)
+            except (TypeError, ValueError):
+                parsed_timeout = 600.0
+            if math.isnan(parsed_timeout):
+                raw_timeout = 600.0
+            else:
+                raw_timeout = parsed_timeout
+        timeout = max(1.0, min(3600.0, raw_timeout))
         wf_result = await execute_dynamic_workflow(
             code,
             ctx,
@@ -81,7 +92,7 @@ def build_workflow_extension(
                 },
                 "timeout_seconds": {
                     "type": "number",
-                    "description": "Optional execution timeout in seconds (default 600).",
+                    "description": "Optional execution timeout in seconds (default 600, clamped to 1-3600).",
                 },
             },
             "required": ["script"],

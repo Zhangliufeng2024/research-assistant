@@ -370,4 +370,5 @@ def test_check_thresholds_always_enforces_expect_sections_against_docx_text(
     assert failures_b == [
         "missing sections: Discussion",
         "missing sections: Limitations",
+        "gates_passed is False",
     ]
