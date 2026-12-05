@@ -81,15 +81,11 @@ _DANGEROUS_PATTERNS: tuple[str, ...] = (
     # 等价），因此用前瞻断言判定开关、再向后扫路径——早先按「开关在前」
     # 写死的顺序假设漏掉了 `Remove-Item -Path X -Recurse -Force` 这类写法。
     # 裸盘符：del /s /q C:\  （旧规则在此处锚了 $，跟子目录即失效）
-    r"\bdel\s+(?=[^\n]*/[sq]\b)[^\n]*[a-zA-Z]:\\?(?:\s|$|')",
-    r"\brd\s+(?=[^\n]*/[sq]\b)[^\n]*[a-zA-Z]:\\?(?:\s|$|')",
+    r"\b(?:del|erase|rd|rmdir)\s+(?=[^\n]*/[sq]\b)[^\n]*[a-zA-Z]:[\\/]?(?:\s|$|['\"])",
     # 递归强删系统/用户目录，任意深度（裸盘符规则管不到的一律在此拦下）
-    r"\bdel\s+(?=[^\n]*/[sq]\b)[^\n]*[a-zA-Z]:\\"
+    r"\b(?:del|erase|rd|rmdir)\s+(?=[^\n]*/[sq]\b)[^\n]*[a-zA-Z]:[\\/]"
     r"(?:Windows|Users|Program Files|ProgramData|Documents and Settings)"
-    r"(?:\\|\s|$)",
-    r"\brd\s+(?=[^\n]*/[sq]\b)[^\n]*[a-zA-Z]:\\"
-    r"(?:Windows|Users|Program Files|ProgramData|Documents and Settings)"
-    r"(?:\\|\s|$)",
+    r"(?:[\\/\'\"\s]|$)",
     r"\bformat\s+[a-zA-Z]:",
     r"\bcipher\s+/w:",
     r"\bvssadmin\s+delete\s+shadows",
@@ -101,9 +97,9 @@ _DANGEROUS_PATTERNS: tuple[str, ...] = (
     r"\breg\s+delete\s+HK(LM|CR|CU|U|UY)\b",
     r"\bshutdown\s+(/r|/s|-r|-s)\b",
     # 同样用前瞻解耦顺序：只要出现 -Recurse，路径在前后任一位置都算
-    r"\bRemove-Item\s+(?=[^\n]*-Recurse)[^\n]*[A-Za-z]:\\?(?:\s|$|')",
-    r"\bRemove-Item\s+(?=[^\n]*-Recurse)[^\n]*[A-Za-z]:\\"
-    r"(?:Windows|Users|Program Files|ProgramData)(?:\\|\s|$)",
+    r"\b(?:Remove-Item|ri|del|erase|rd|rmdir)\s+(?=[^\n]*-Recurse\b)[^\n]*[A-Za-z]:[\\/]?(?:\s|$|['\"])",
+    r"\b(?:Remove-Item|ri|del|erase|rd|rmdir)\s+(?=[^\n]*-Recurse\b)[^\n]*[A-Za-z]:[\\/]"
+    r"(?:Windows|Users|Program Files|ProgramData|Documents and Settings)(?:[\\/\'\"\s]|$)",
     # ---- 远程代码执行 --------------------------------------------------
     r"curl\s+[^\|]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b",
     r"wget\s+[^\|]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b",

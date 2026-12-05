@@ -135,6 +135,7 @@ LOG = logging.getLogger("ra.web.chat")
 rest_router.include_router(_chat_history_router)
 PLAN_DECISION_TIMEOUT_S = 600.0
 _SKILL_MAX_CHARS = 8000
+_WS_HEARTBEAT_INTERVAL_S = 25.0
 
 
 def _is_safe_skill_name(name: str) -> bool:
@@ -821,6 +822,21 @@ async def get_session(session_id: str, request: Request):
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
     return {"id": session_id, "messages": _read_history(run_dir)}
+def _cancel_turn_handle(handle: _TurnHandle | None) -> None:
+    """Set cancel_event and wake any pending approval waiters immediately."""
+    if handle is None:
+        return
+    handle.cancel_event.set()
+    for fut in list(handle.approval_waiters.values()):
+        if not fut.done():
+            fut.set_result(False)
+    handle.approval_waiters.clear()
+    try:
+        handle.approvals.put_nowait(None)
+    except asyncio.QueueFull:
+        pass
+
+
 async def _settle_active_turn(handle: _TurnHandle | None) -> None:
     """等一轮回合真正收尾（上限 DELETE_SETTLE_TIMEOUT_S）。
 
@@ -834,7 +850,7 @@ async def _settle_active_turn(handle: _TurnHandle | None) -> None:
     if pending:
         LOG.warning("删除会话：回合 %.0fs 未收尾，硬取消兜底",
                     DELETE_SETTLE_TIMEOUT_S)
-        handle.cancel_event.set()
+        _cancel_turn_handle(handle)
         handle.task.cancel()
         await asyncio.wait({handle.task}, timeout=2.0)
 @rest_router.delete("/chat/sessions/{session_id}")
@@ -872,7 +888,7 @@ async def delete_session(session_id: str, request: Request):
 
     handle = _ACTIVE.get_scoped(ws_key, session_id)
     if handle is not None:
-        handle.cancel_event.set()
+        _cancel_turn_handle(handle)
         await _settle_active_turn(handle)
     # 会话级运行时一并出清：预算账本与帧缓冲随目录一起消亡。
     _ACTIVE.pop_scoped(ws_key, session_id, None)
@@ -996,11 +1012,12 @@ async def _orphan_reap(
         if _ACTIVE.get_scoped(ws_key, sid) is not handle:
             return
         LOG.info("孤儿回合宽限到期，协作停止 sid=%s", sid)
-        handle.cancel_event.set()
-        await asyncio.wait({handle.task}, timeout=ORPHAN_HARD_CANCEL_S)
-        if not handle.task.done():
-            LOG.warning("回合未响应协作停止，硬取消兜底 sid=%s", sid)
-            handle.task.cancel()
+        _cancel_turn_handle(handle)
+        if handle.task is not None:
+            await asyncio.wait({handle.task}, timeout=ORPHAN_HARD_CANCEL_S)
+            if not handle.task.done():
+                LOG.warning("回合未响应协作停止，硬取消兜底 sid=%s", sid)
+                handle.task.cancel()
     except asyncio.CancelledError:
         pass  # 控制流：定时器自身被取消即正常退出路径
 @ws_router.websocket("/ws/chat")
@@ -1062,6 +1079,18 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 break
 
     pump_task = asyncio.get_running_loop().create_task(_pump())
+    heartbeat_task: asyncio.Task[None] | None = None
+
+    async def _heartbeat() -> None:
+        """Send periodic heartbeat frames so idle/waiting clients stay connected."""
+        while not ws_closed and not pump_task.done():
+            interval = float(_WS_HEARTBEAT_INTERVAL_S)
+            if interval <= 0:
+                return
+            await asyncio.sleep(interval)
+            if ws_closed or pump_task.done():
+                break
+            _post({"type": "heartbeat"})
 
     def _post(frame: dict) -> None:
         """同步入箱（不 await）。事件循环协作式调度下，「快照→过滤→补发」
@@ -2003,8 +2032,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 else:
                     handle.steers.put_nowait(message)
             elif action == "stop":
-                if handle is not None:
-                    handle.cancel_event.set()
+                _cancel_turn_handle(handle)
             elif action == "plan_decision":
                 # 方案 1：Plan 门裁决。id 必须匹配当前待决计划——迟到/未知
                 # id 的回执直接忽略（与工具审批同口径，防残留答案串道）。
@@ -2056,6 +2084,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             "session_id": sid,
             "outputs_dir": store.state.outputs_dir,
         })
+        heartbeat_task = asyncio.get_running_loop().create_task(_heartbeat())
 
         # ---- 主循环：空闲期直接接收；user 触发回合（spawn 后立即返回） -----
         while True:
@@ -2128,6 +2157,12 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             _LIVE.pop_scoped(ws_key, sid, None)
         if sink_fn is not None and _SINKS.get_scoped(ws_key, sid) is sink_fn:
             _SINKS.pop_scoped(ws_key, sid, None)
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except asyncio.CancelledError:
+                pass
         pump_task.cancel()
         try:
             await pump_task

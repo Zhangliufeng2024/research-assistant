@@ -130,26 +130,37 @@ def check_thresholds(metrics: dict[str, Any], task: dict[str, Any]) -> list[str]
             f"{task['min_figures']}"
         )
     if task.get("expect_sections"):
-        # Section presence is enforced by DocGate during the run; surface its
-        # missing-section failures here when a gate report exists.  When no gate
-        # report exists (e.g. single-agent runs), fall back to checking the
-        # extracted .docx text directly so expect_sections is never skipped.
+        # Surface any missing-section failures recorded by DocGate during the
+        # run, AND always verify task["expect_sections"] against _docx_text
+        # when available so gates_report.json built from plan.sections can
+        # never mask missing benchmark sections.
+        section_failures: list[str] = []
+        reported_sections: set[str] = set()
         report = metrics.get("_gates_raw")
         if report is not None:
             doc: dict[str, Any] = next((r for r in report.get("results", [])
                                         if r.get("name") == "document"), {})
             for f in doc.get("failures", []):
                 if "missing sections" in f:
-                    failures.append(f)
-        else:
-            docx_text = str(metrics.get("_docx_text") or "")
-            lowered = re.sub(r"\s+", " ", docx_text).lower()
+                    section_failures.append(f)
+                    _, _, tail = f.partition("missing sections:")
+                    for part in tail.split(","):
+                        norm = re.sub(r"\s+", " ", part).strip().lower()
+                        if norm:
+                            reported_sections.add(norm)
+        docx_text = metrics.get("_docx_text")
+        if docx_text is not None or report is None:
+            lowered = re.sub(r"\s+", " ", str(docx_text or "")).lower()
             missing = [
                 str(s) for s in task["expect_sections"]
                 if re.sub(r"\s+", " ", str(s)).lower() not in lowered
+                and re.sub(r"\s+", " ", str(s)).strip().lower() not in reported_sections
             ]
             if missing:
-                failures.append(f"missing sections: {', '.join(missing)}")
+                msg = f"missing sections: {', '.join(missing)}"
+                if msg not in section_failures:
+                    section_failures.append(msg)
+        failures.extend(section_failures)
     max_wall = task.get("max_wall_seconds")
     duration = metrics.get("duration_seconds")
     if max_wall and duration is not None and _num(duration) > float(max_wall):

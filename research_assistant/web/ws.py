@@ -25,6 +25,7 @@ from .chat_state import _valid_session_id
 router = APIRouter()
 MAX_QUERY_LENGTH = 10_000
 MAX_STEER_LENGTH = 2_000
+_WS_HEARTBEAT_INTERVAL_S = 25.0
 
 
 def _validate_resume_dir(output_folder: object, name: str) -> tuple[Path | None, str]:
@@ -228,6 +229,12 @@ async def ws_generate(websocket: WebSocket):
     task_id = ""
     event_queue: asyncio.Queue | None = None
     pump: asyncio.Task | None = None
+    heartbeat_task: asyncio.Task | None = None
+    send_lock = asyncio.Lock()
+
+    async def _send_frame(payload: dict[str, Any]) -> None:
+        async with send_lock:
+            await websocket.send_json(payload)
     try:
         msg = await websocket.receive_json()
         action = msg.get("action")
@@ -488,21 +495,35 @@ async def ws_generate(websocket: WebSocket):
                     elif control == "steer":
                         message = str(reply.get("message") or "").strip()
                         if not message:
-                            await websocket.send_json(
+                            await _send_frame(
                                 {"type": "error", "message": "steer 内容不能为空"}
                             )
                         elif len(message) > MAX_STEER_LENGTH:
-                            await websocket.send_json({
+                            await _send_frame({
                                 "type": "error",
                                 "message": f"steer 过长(最大 {MAX_STEER_LENGTH} 字符)",
                             })
                         elif hub.steer(task_id, message):
-                            await websocket.send_json({"type": "steer_ok"})
+                            await _send_frame({"type": "steer_ok"})
                     elif control == "stop":
                         hub.stop(task_id)
             except Exception:
                 return
 
+        async def _heartbeat() -> None:
+            interval = float(_WS_HEARTBEAT_INTERVAL_S)
+            if interval <= 0:
+                return
+            try:
+                while True:
+                    await asyncio.sleep(interval)
+                    await _send_frame({"type": "heartbeat"})
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return
+
+        heartbeat_task = asyncio.create_task(_heartbeat())
         pump = asyncio.create_task(_pump())
         while True:
             waiter = asyncio.create_task(event_queue.get())
@@ -513,7 +534,7 @@ async def ws_generate(websocket: WebSocket):
                 waiter.cancel()
                 break
             frame = waiter.result()
-            await websocket.send_json(frame)
+            await _send_frame(frame)
             if frame.get("type") == "done":
                 break
     except WebSocketDisconnect:
@@ -534,9 +555,18 @@ async def ws_generate(websocket: WebSocket):
             legacy_task = legacy_handle.task if legacy_handle is not None else None
         if event_queue is not None and task_id:
             hub.unsubscribe(task_id, event_queue)
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except (asyncio.CancelledError, Exception):
+                pass
         if pump is not None:
             pump.cancel()
-            await asyncio.gather(pump, return_exceptions=True)
+            try:
+                await pump
+            except (asyncio.CancelledError, Exception):
+                pass
         if legacy_task is not None:
             try:
                 await asyncio.wait_for(asyncio.shield(legacy_task), timeout=2.0)

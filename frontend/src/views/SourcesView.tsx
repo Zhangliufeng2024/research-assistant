@@ -9,6 +9,7 @@ interface Source {
   chunks: number;
   created_at?: string;
   path?: string;
+  profile?: unknown;
 }
 
 interface SearchHit {
@@ -156,7 +157,12 @@ export function SourcesView() {
       const fileList = Array.from(files);
       const body = new FormData();
       fileList.forEach((file) => body.append("files", file));
-      const result = await api.upload<{ detail?: string; sources?: Source[] }>("/api/sources/upload", body);
+      const result = await api.upload<{
+        detail?: string;
+        path?: string;
+        profile?: unknown;
+        sources?: Source[];
+      }>("/api/sources/upload", body);
       setNotice(`已导入 ${result.sources?.length ?? fileList.length} 份资料，可立即被研究任务检索。`);
       load();
 
@@ -165,9 +171,21 @@ export function SourcesView() {
         const profiled = await Promise.all(
           tabularFiles.map(async (file) => {
             const matched = result.sources?.find((s) => s.name === file.name);
+            const inlineProfile =
+              matched?.profile ??
+              (result.profile &&
+              (tabularFiles.length === 1 ||
+                (typeof result.profile === "object" &&
+                  (result.profile as Record<string, unknown>).name === file.name))
+                ? result.profile
+                : undefined);
+            if (inlineProfile !== undefined) {
+              const direct = normalizeDatasetProfile(inlineProfile, file.name);
+              if (direct) return direct;
+            }
             const raw = await api
               .post<unknown>("/api/analysis/profile", {
-                path: matched?.path || file.name,
+                path: result.path || matched?.path || file.name,
                 name: file.name,
                 ...(matched?.id ? { source_id: matched.id } : {}),
               })

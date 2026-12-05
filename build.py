@@ -282,7 +282,7 @@ HIDDEN_IMPORTS = [
 # 冻结版 run_python 走进程内执行器（tools/frozen_exec.py），会话里能真正
 # 画图与跑数据分析。代价是体积增加约 60-90MB（压缩后）。cv2/深度
 # 学习框架仍然排除（体积失控且研究助手场景极少用到）。
-HIDDEN_IMPORTS += ["numpy", "pandas", "matplotlib", "PIL"]
+HIDDEN_IMPORTS += ["numpy", "pandas", "matplotlib", "PIL", "scipy"]
 
 # R13 打包瘦身：
 # - scipy 已保留（不再排除），供打包版统计检验与科学数据分析使用；

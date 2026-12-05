@@ -13,7 +13,6 @@ import shutil  # noqa: F401 - 保留供测试打桩 routes.shutil.rmtree
 import subprocess  # noqa: F401 - 保留供测试打桩 routes.subprocess.run
 import tempfile
 import time
-import uuid
 import zipfile
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -28,14 +27,11 @@ from fastapi.responses import Response
 
 from ..api import generate_paper
 from ..config import resolve_model
-from ..core import atomic_write_text, get_api_key, safe_resolve
-from ..docgen import parse_bibtex
+from ..core import get_api_key, safe_resolve
 from ..llm.factory import detect_provider
-from ..runtime.analysis import format_dataset_profile_markdown, profile_dataset
+from ..runtime.analysis import profile_dataset  # noqa: F401
 from ..runtime.stage_rerun import parse_rerun_options, start_paper_stage_rerun
 from ..runtime.task_hub import BackgroundTaskHub
-from ..tools.academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
-from ..tools.citation_verify import normalize_doi
 from ..workflows import get_workflow_registry
 from .chat_protocol import _fence_data_files
 from .routes_analysis import (
@@ -63,6 +59,11 @@ from .routes_papers import (
     _safe_run_dir,  # noqa: F401
 )
 from .routes_papers import router as _papers_router
+from .routes_sources import (
+    _TABULAR_EXTENSIONS,  # noqa: F401
+    _sync_project_bib,  # noqa: F401
+)
+from .routes_sources import router as _sources_router
 
 router = APIRouter()
 
@@ -1191,197 +1192,6 @@ async def list_agent_runs(request: Request, task_id: str | None = None, limit: i
     return await asyncio.to_thread(store.list_agent_runs, project_id, task_id=task_id, limit=limit)
 
 
-@router.post("/sources/upload")
-async def upload_source(request: Request):
-    """Ingest PDF/DOCX/MD/TXT into the project source library (FTS5)."""
-    store = getattr(request.app.state, "source_store", None)
-    if store is None:
-        raise HTTPException(status_code=503, detail="资料库不可用")
-    content_type = request.headers.get("content-type", "")
-    saved: list[dict] = []
-    replaced_source_ids: list[str] = []
-    platform_store = getattr(request.app.state, "platform_store", None)
-    project_id = getattr(request.app.state, "project", {}).get("id") if platform_store is not None else None
-
-    allowed = {".pdf", ".docx", ".md", ".txt", ".bib"}
-
-    async def ingest_with_change_tracking(path: Path, *, name: str | None = None) -> dict:
-        if name:
-            existing = await asyncio.to_thread(store.list_sources, limit=500)
-            for source_row in existing:
-                if str(source_row.get("name") or "") == name:
-                    if platform_store is not None and project_id:
-                        await asyncio.to_thread(platform_store.mark_source_stale, project_id=project_id, source_id=str(source_row["id"]), reason="资料已重新导入，原证据需要复审")
-                    await asyncio.to_thread(store.delete_source, str(source_row["id"]))
-                    replaced_source_ids.append(str(source_row["id"]))
-        return await asyncio.to_thread(store.ingest_file, path, name=name)
-    if "multipart/form-data" in content_type:
-        form = await request.form()
-        # Starlette returns ``starlette.datastructures.UploadFile`` instances;
-        # checking the upload protocol keeps this compatible with FastAPI's
-        # subclass and with lightweight test clients.
-        uploads = [v for v in form.values() if hasattr(v, "filename") and hasattr(v, "read")]
-        for up in uploads:
-            suffix = Path(up.filename or "").suffix.lower()
-            if suffix not in allowed:
-                raise HTTPException(
-                    status_code=415,
-                    detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib）",
-                )
-            data = await up.read()
-            if len(data) > 50 * 1024 * 1024:
-                raise HTTPException(status_code=413, detail="文件过大（>50MB）")
-            tmp_dir = request.app.state.cwd / ".ra" / "uploads"
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            target = tmp_dir / f"{uuid.uuid4().hex}{suffix}"
-            target.write_bytes(data)
-            try:
-                saved.append(await ingest_with_change_tracking(target, name=up.filename))
-            finally:
-                target.unlink(missing_ok=True)
-    else:
-        body = await _json_dict(request)
-        raw_path = str(body.get("path") or "").strip()
-        if not raw_path:
-            raise HTTPException(status_code=400, detail="path 不能为空")
-        root = Path(str(request.app.state.cwd))
-        candidate = Path(raw_path)
-        if not candidate.anchor and not candidate.drive:
-            candidate = root / candidate
-        try:
-            resolved = safe_resolve(candidate, root)
-        except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=400, detail="路径越界，只允许访问工作区内文件") from exc
-        if not resolved.is_file():
-            raise HTTPException(status_code=404, detail="文件不存在")
-        suffix = resolved.suffix.lower()
-        if suffix not in allowed:
-            raise HTTPException(
-                status_code=415,
-                detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib）",
-            )
-        saved.append(await ingest_with_change_tracking(resolved, name=resolved.name))
-    return {"ok": True, "sources": saved, "replaced_source_ids": replaced_source_ids}
-
-
-def _sync_project_bib(bib_path: Path, *, bib_key: str, doi: str, entry_text: str) -> tuple[str, bool]:
-    """Append a deduplicated BibTeX entry by normalized DOI or cite key."""
-    bib_path.parent.mkdir(parents=True, exist_ok=True)
-    existing_refs = parse_bibtex(str(bib_path)) if bib_path.is_file() else []
-    norm_doi = normalize_doi(doi).lower()
-    if norm_doi:
-        for ref in existing_refs:
-            if normalize_doi(ref.doi).lower() == norm_doi:
-                return ref.key or bib_key, False
-    norm_key = bib_key.strip().lower()
-    for ref in existing_refs:
-        if (ref.key or "").strip().lower() == norm_key:
-            return ref.key or bib_key, False
-    prefix = bib_path.read_text(encoding="utf-8", errors="replace").rstrip() if bib_path.is_file() else ""
-    atomic_write_text(bib_path, f"{prefix}\n\n{entry_text.strip()}\n" if prefix else f"{entry_text.strip()}\n")
-    return bib_key, True
-
-
-@router.post("/sources/import-paper")
-async def import_paper_source(request: Request):
-    """Ingest a discovered paper's summary into source_store and deduplicate into project_library.bib."""
-    store = getattr(request.app.state, "source_store", None)
-    if store is None:
-        raise HTTPException(status_code=503, detail="资料库不可用")
-    body = await _json_dict(request)
-    title = str(body.get("title") or "").strip()
-    if not title:
-        raise HTTPException(status_code=422, detail="title 不能为空")
-    authors = _coerce_authors(body.get("authors"))
-    year = body.get("year")
-    venue = str(body.get("venue") or body.get("journal") or "").strip()
-    doi = normalize_doi(str(body.get("doi") or ""))
-    abstract = str(body.get("abstract") or "").strip()
-    oa_pdf_url = str(body.get("oa_pdf_url") or "").strip()
-    item = {
-        "title": title, "authors": authors, "year": year, "venue": venue,
-        "doi": doi, "abstract": abstract, "oa_pdf_url": oa_pdf_url,
-    }
-    bib_key = _suggest_bib_key(item)
-    bib_entry = format_result_as_bibtex(item)
-    meta_rows = [
-        ("Authors", ", ".join(authors)),
-        ("Year", "" if year in (None, "", 0, "0") else str(year)),
-        ("Venue", venue), ("DOI", doi), ("OA PDF", oa_pdf_url), ("BibTeX Key", f"`{bib_key}`"),
-    ]
-    note_lines = [f"# {title}", "", *[f"- **{k}**: {v}" for k, v in meta_rows if v]]
-    if abstract:
-        note_lines.extend(["", "## Abstract", "", abstract])
-    root = _project_root(request)
-    tmp_dir = root / ".ra" / "uploads"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    tmp_note = tmp_dir / f"{uuid.uuid4().hex}.md"
-    tmp_note.write_text("\n".join(note_lines).strip() + "\n", encoding="utf-8")
-    try:
-        source = await asyncio.to_thread(store.ingest_file, tmp_note, name=f"{bib_key}.md")
-    finally:
-        tmp_note.unlink(missing_ok=True)
-    bib_path = root / "references" / "project_library.bib"
-    final_key, added_to_bib = await asyncio.to_thread(
-        _sync_project_bib, bib_path, bib_key=bib_key, doi=doi, entry_text=bib_entry,
-    )
-    return {"ok": True, "source": source, "bib_path": str(bib_path), "bib_key": final_key, "added_to_bib": added_to_bib}
-
-
-@router.post("/analysis/profile")
-async def profile_analysis_dataset(request: Request):
-    """Profile a workspace dataset file and return structured stats plus Markdown summary."""
-    body = await _json_dict(request)
-    raw_path = str(body.get("path") or "").strip()
-    if not raw_path:
-        raise HTTPException(status_code=422, detail="path 不能为空")
-    root = _project_root(request)
-    cand = Path(raw_path)
-    try:
-        resolved = safe_resolve(cand if cand.anchor or cand.drive else root / cand, root)
-    except (ValueError, OSError) as exc:
-        raise HTTPException(status_code=403, detail="路径越界，只允许访问工作区内文件") from exc
-    if not resolved.is_file():
-        raise HTTPException(status_code=404, detail="数据文件不存在")
-    try:
-        profile = await asyncio.to_thread(profile_dataset, resolved)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"ok": True, "profile": profile, "markdown": format_dataset_profile_markdown(profile)}
-
-
-@router.get("/sources")
-async def list_sources(request: Request, limit: int = 100):
-    store = getattr(request.app.state, "source_store", None)
-    if store is None:
-        return []
-    return await asyncio.to_thread(store.list_sources, limit=limit)
-
-
-@router.get("/sources/search")
-async def search_sources(
-    request: Request,
-    q: str,
-    limit: int = 8,
-    mode: str = "hybrid",
-):
-    """Hybrid source search with stable anchors (file/page/chunk/hash)."""
-    store = getattr(request.app.state, "source_store", None)
-    if store is None:
-        return []
-    return await asyncio.to_thread(store.search, q, limit=limit, mode=mode)
-
-
-@router.delete("/sources/{source_id}")
-async def delete_source(source_id: str, request: Request):
-    store = getattr(request.app.state, "source_store", None)
-    if store is None or not await asyncio.to_thread(store.delete_source, source_id):
-        raise HTTPException(status_code=404, detail="资料不存在")
-    platform_store, project_id = _research_store(request)
-    impact = await asyncio.to_thread(platform_store.mark_source_stale, project_id=project_id, source_id=source_id)
-    return {"ok": True, "source_id": source_id, "impact": impact}
-
-
 @router.get("/project/instructions")
 async def get_project_instructions(request: Request):
     """Long-term project instructions injected into every pipeline agent."""
@@ -1922,3 +1732,4 @@ async def get_platform_task_events(
 
 router.include_router(_analysis_router)
 router.include_router(_papers_router)
+router.include_router(_sources_router)

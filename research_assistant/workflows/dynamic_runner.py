@@ -39,7 +39,6 @@ _ALLOWED_IMPORT_MODULES: frozenset[str] = frozenset({
     "typing",
     "asyncio",
     "dataclasses",
-    "string",
     "textwrap",
 })
 
@@ -96,6 +95,22 @@ _FORBIDDEN_ATTRS: frozenset[str] = frozenset({
     "format_map",
     "system",
     "popen",
+    "cr_frame",
+    "gi_frame",
+    "ag_frame",
+    "f_globals",
+    "f_locals",
+    "f_builtins",
+    "f_back",
+    "f_code",
+    "tb_frame",
+    "tb_next",
+    "_task",
+    "_runner",
+    "_loop",
+    "get_field",
+    "vformat",
+    "Formatter",
 })
 
 
@@ -548,6 +563,10 @@ def _validate_workflow_ast(script: str) -> None:
             if node.attr.startswith("__"):
                 raise ValueError(
                     f"安全校验拒绝：禁止访问双下划线属性 '{node.attr}'（第 {node.lineno} 行）"
+                )
+            if node.attr.startswith("_"):
+                raise ValueError(
+                    f"安全校验拒绝：禁止访问私有属性 '{node.attr}'（第 {node.lineno} 行）"
                 )
             if node.attr in _FORBIDDEN_ATTRS:
                 raise ValueError(

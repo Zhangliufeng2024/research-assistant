@@ -28,13 +28,18 @@ export const useApprovalSignalStore = create<ApprovalSignalState>()(() => ({
   last: null,
 }));
 
-/** 记录一次新到达（同 id 重复推送不重复记录——服务端可能重发同一请求）。 */
-function recordArrival(
-  source: ApprovalSource,
-  prev: ApprovalInfo | null,
-  next: ApprovalInfo,
-): void {
-  if (prev && prev.id === next.id) return;
+function listApprovals(slice: {
+  approval: ApprovalInfo | null;
+  approvals?: ApprovalInfo[];
+}): ApprovalInfo[] {
+  if (slice.approvals && slice.approvals.length > 0) {
+    return slice.approvals;
+  }
+  return slice.approval ? [slice.approval] : [];
+}
+
+/** 记录一次新到达。 */
+function emitArrival(source: ApprovalSource, next: ApprovalInfo): void {
   const signal: ApprovalSignal = {
     id: next.id,
     at: Date.now(),
@@ -50,25 +55,32 @@ function recordArrival(
   );
 }
 
-function track(
+function trackChannel(
   source: ApprovalSource,
-  prevApproval: ApprovalInfo | null,
-  nextApproval: ApprovalInfo | null,
+  prevList: ApprovalInfo[],
+  nextList: ApprovalInfo[],
 ): void {
-  if (nextApproval) recordArrival(source, prevApproval, nextApproval);
+  const prevIds = new Set(prevList.map((item) => item.id));
+  for (const item of nextList) {
+    if (!prevIds.has(item.id)) {
+      emitArrival(source, item);
+    }
+  }
   const count =
-    (useChatStore.getState().chat.approval ? 1 : 0) +
-    (useTaskStore.getState().task.approval ? 1 : 0);
+    listApprovals(useChatStore.getState().chat).length +
+    listApprovals(useTaskStore.getState().task).length;
   if (useApprovalSignalStore.getState().count !== count) {
     useApprovalSignalStore.setState({ count });
   }
 }
 
 useChatStore.subscribe((s, prev) => {
-  track("chat", prev.chat.approval, s.chat.approval);
+  if (s.chat === prev.chat) return;
+  trackChannel("chat", listApprovals(prev.chat), listApprovals(s.chat));
 });
 useTaskStore.subscribe((s, prev) => {
-  track("task", prev.task.approval, s.task.approval);
+  if (s.task === prev.task) return;
+  trackChannel("task", listApprovals(prev.task), listApprovals(s.task));
 });
 
 /** 未决审批总数（React 订阅；无审批时为 0）。 */

@@ -9,6 +9,14 @@ const TEXT_OR_DOCX_EXT =
 
 type TextPayload = { kind: "text" | "markdown"; content: string; truncated: boolean; size: number };
 
+function isTextPayload(val: unknown): val is TextPayload {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    typeof (val as { content?: unknown }).content === "string"
+  );
+}
+
 /** 判断路径是否走文本 JSON 预览通道（与后端 _TEXT_EXTENSIONS + .docx + 无扩展名一致）。 */
 function isTextPreviewPath(p: string): boolean {
   const base = p.split(/[\\/]/).pop() ?? "";
@@ -25,12 +33,14 @@ export function FilePreview({ paths }: { paths: string[] }) {
   const key = paths.join("\n");
   const [idx, setIdx] = useState(0);
   const [payload, setPayload] = useState<TextPayload | null>(null);
+  const [binaryFallback, setBinaryFallback] = useState(false);
   const [error, setError] = useState("");
 
   // 候选序列变化：从头尝试
   useEffect(() => {
     setIdx(0);
     setPayload(null);
+    setBinaryFallback(false);
     setError("");
   }, [key]);
 
@@ -48,6 +58,7 @@ export function FilePreview({ paths }: { paths: string[] }) {
       if (idx + 1 < paths.length) {
         setIdx(idx + 1);
         setPayload(null);
+        setBinaryFallback(false);
         setError("");
       } else {
         setError(msg || "加载失败");
@@ -67,11 +78,17 @@ export function FilePreview({ paths }: { paths: string[] }) {
     if (!path || !isTextLike) return;
     let alive = true;
     setPayload(null);
+    setBinaryFallback(false);
     setError("");
     api
-      .get<TextPayload>(fileUrl)
+      .get<unknown>(fileUrl)
       .then((d) => {
-        if (alive) setPayload(d);
+        if (!alive) return;
+        if (isTextPayload(d)) {
+          setPayload(d);
+        } else {
+          setBinaryFallback(true);
+        }
       })
       .catch((e: Error) => {
         if (!alive) return;
@@ -108,7 +125,7 @@ export function FilePreview({ paths }: { paths: string[] }) {
           <div className="py-10 text-center text-sm text-ink-3">加载中…</div>
         )
       )}
-      {!error && isTextLike && payload && (
+      {!error && isTextLike && !binaryFallback && payload && (
         <>
           {payload.kind === "markdown" || /\.(md|markdown)$/i.test(path) ? (
             <div className="max-w-none overflow-auto">
@@ -126,10 +143,10 @@ export function FilePreview({ paths }: { paths: string[] }) {
           )}
         </>
       )}
-      {!error && isTextLike && !payload && (
+      {!error && isTextLike && !binaryFallback && !payload && (
         <div className="py-10 text-center text-sm text-ink-3">加载中…</div>
       )}
-      {!error && isBinaryDownloadOnly && (
+      {!error && (isBinaryDownloadOnly || binaryFallback) && (
         <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
           <div className="text-sm text-ink-2">
             该文件类型为二进制格式（<span className="font-mono">{path.split(/[\\/]/).pop()}</span>），不支持文本预览。

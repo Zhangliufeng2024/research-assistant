@@ -293,18 +293,22 @@ def _image_parts_from_entry(
     """从历史条目的 attachments 提取图片 → 统一内部表示的 image 部件。
 
     纯函数口径（可不经 WS 直接测）：读 attachments 里 mime 为图片的文件、
-    base64 编码；文件缺失 / 超过单图上限 / 非白名单 mime 的条目静默跳过
-    （留档的路径清单文本仍在，模型至少知道附件存在）。
+    base64 编码；文件缺失 / 超过单图上限 / 非白名单 mime / 超过单消息数量上限 /
+    禁用视觉的条目静默跳过（留档的路径清单文本仍在，模型至少知道附件存在）。
 
     ``fence_root`` 给定时（生产调用方传本会话 uploads 目录），每个路径先经
     ``safe_resolve`` 围栏，越界条目与缺失文件同样降级跳过——留档的
     attachments 是持久化数据，不能当作可信输入去读任意文件。
     """
+    if not _vision_enabled():
+        return []
     parts: list[dict] = []
     atts = entry.get("attachments")
     if not isinstance(atts, list):
         return parts
     for a in atts:
+        if len(parts) >= VISION_MAX_IMAGES:
+            break
         if not isinstance(a, dict):
             continue
         path = str(a.get("path") or "")
@@ -320,6 +324,8 @@ def _image_parts_from_entry(
             except ValueError:
                 continue  # 越界路径不进模型上下文（与 _validate_attachment_refs 同口径）
         try:
+            if not target.is_file() or target.stat().st_size > VISION_IMAGE_MAX_BYTES:
+                continue
             data = target.read_bytes()
         except OSError:
             continue  # 文件已清理/不可读：降级为无图片，不阻塞回合
@@ -424,6 +430,8 @@ def _validate_attachment_refs(cwd: Path, sid: str, raw: Any) -> list[dict] | str
             resolved = safe_resolve(Path(path), uploads_root)
         except ValueError:
             return f"附件路径越界（仅允许本会话 uploads 目录内的文件）：{path}"
+        if not resolved.is_file():
+            return f"附件不存在或不是文件：{path}"
         out.append({
             "name": str(item.get("name") or resolved.name)[:120],
             "path": str(resolved),
@@ -555,14 +563,43 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
 
 
 def _attachment_text_block(atts: Any) -> str:
-    """Format non-image attachment paths as a prompt block for the LLM."""
+    """Format non-image and un-inlined image attachment paths as a prompt block."""
     if not isinstance(atts, list) or not atts:
         return ""
-    lines = "\n".join(
-        f'- {a.get("name", "")}: {a.get("path", "")}（可用 read_file/grep 直接读取）'
-        for a in atts
-        if isinstance(a, dict) and a.get("path") and not a.get("mime_type")
-    )
+    vision_on = _vision_enabled()
+    vision_count = 0
+    items: list[str] = []
+    for a in atts:
+        if not isinstance(a, dict):
+            continue
+        path = str(a.get("path") or "")
+        if not path:
+            continue
+        name = str(a.get("name") or "")
+        mime = str(a.get("mime_type") or "")
+        if not mime:
+            items.append(f"- {name}: {path}（可用 read_file/grep 直接读取）")
+            continue
+        oversized = False
+        readable_file = False
+        try:
+            target = Path(path)
+            if target.is_file():
+                readable_file = True
+                oversized = target.stat().st_size > VISION_IMAGE_MAX_BYTES
+        except OSError:
+            readable_file = False
+        if not vision_on:
+            items.append(f"- {name}: {path}（图片附件，视觉输入已禁用，路径已保留）")
+        elif mime not in _IMAGE_MIME_ALLOW:
+            items.append(f"- {name}: {path}（图片附件，格式未内联视觉输入）")
+        elif oversized:
+            items.append(f"- {name}: {path}（图片附件超过 5MB 视觉上限，未内联）")
+        elif readable_file and vision_count < VISION_MAX_IMAGES:
+            vision_count += 1
+        elif readable_file:
+            items.append(f"- {name}: {path}（图片附件超过单条消息数量上限，未内联）")
+    lines = "\n".join(items)
     return f"\n\n[本条消息携带的附件]\n{lines}" if lines else ""
 
 
@@ -580,15 +617,9 @@ def _content_for_llm(entry: dict, fence_root: Path | None = None) -> dict:
     flat = {"role": entry.get("role", "user"), "content": str(entry.get("content", ""))}
     atts = entry.get("attachments")
     if isinstance(atts, list) and atts:
-        lines = "\n".join(
-            f'- {a.get("name", "")}: {a.get("path", "")}（可用 read_file/grep 直接读取）'
-            for a in atts
-            if isinstance(a, dict) and a.get("path") and not a.get("mime_type")
-        )
-        if lines:
-            flat["content"] = (
-                f'{flat["content"]}\n\n[本条消息携带的附件]\n{lines}'
-            )
+        att_block = _attachment_text_block(atts)
+        if att_block:
+            flat["content"] = f'{flat["content"]}{att_block}'
         image_parts = _image_parts_from_entry(entry, fence_root=fence_root)
         if image_parts:
             flat["content"] = [
@@ -600,7 +631,7 @@ def _content_for_llm(entry: dict, fence_root: Path | None = None) -> dict:
 
 OUTBOX_MAXSIZE = _outbox_maxsize()
 
-ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "dynamic")
+ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "rebuttal", "dynamic")
 
 IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
 现在准备将其交给自动化执行引擎去落地。请根据对话内容提炼一份结构化的可执行方案，
@@ -608,7 +639,7 @@ IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用�
 {
   "title": "不超过24字的简洁任务标题",
   "goal": "可直接交给 Agent 执行的清晰指令（150-350字，包含具体目标、关键数据/方法、交付产物）",
-  "workflow_id": "single | research_sprint | data_analysis | paper | dynamic",
+  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic",
   "reason": "不超过25字的推荐执行引擎理由"
 }
 工作流选择原则：
@@ -616,6 +647,7 @@ IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用�
 - research_sprint：需要多角度调研、澄清研究问题、汇总文献证据并给行动计划；
 - data_analysis：涉及数据文件统计、建模、显著性检验或图表绘制与解读；
 - paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）；
+- rebuttal：针对审稿意见逐条拆解、修订稿件并撰写返修回复信；
 - dynamic：需要运行时动态编排多 Agent 并行或流水线协同的复杂跨阶段科研任务。"""
 
 
@@ -672,6 +704,8 @@ def suggest_workflow_from_text(
 ) -> tuple[str, str]:
     """根据对话语义启发式推荐最合适的工作流及一句话理由。"""
     low = text.lower()
+    if any(k in low for k in ("审稿", "返修", "rebuttal", "reviewer", "revision")):
+        return "rebuttal", "适合逐条拆解审稿意见、修订稿件并撰写逐条回复信"
     if any(k in low for k in ("论文", "投稿", "imrad", "manuscript", "paper", "综述", "期刊", "arxiv")):
         return "paper", "适合需要文献核验与质量门禁的完整成稿流程"
     if has_attachments or any(

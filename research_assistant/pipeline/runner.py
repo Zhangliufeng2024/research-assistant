@@ -756,9 +756,12 @@ async def _run_pipeline_impl(
                 ):
                     yield frame
             except Exception as exc:
+                err_msg = f"Planning failed: {exc}"
                 session.mark_stage("plan", "failed", error=str(exc))
                 session.finish("failed", budget.snapshot())
-                raise
+                yield _t(err_msg)
+                yield {"type": "result", "status": "failed", "errors": [err_msg], "error": err_msg}
+                return
             result = box[0]
             if _cancelled():
                 session.finish("cancelled", budget.snapshot())

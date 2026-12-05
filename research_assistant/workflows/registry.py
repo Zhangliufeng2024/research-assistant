@@ -199,7 +199,9 @@ def get_workflow_registry() -> WorkflowRegistry:
     registry.register_role(AgentRole(
         "planner", "研究规划 Agent", "你是严谨的科研规划专家。", model_tier="fast",
         max_total_tokens=20_000, max_turns=12,
-        tool_allowlist=("read_file", "glob_files", "grep_search", "write_file", *_ledger_tools),
+        tool_allowlist=(
+            "read_file", "read_document", "glob_files", "grep_search", "write_file", *_ledger_tools,
+        ),
     ))
     registry.register_role(AgentRole(
         "literature_researcher", "证据检索 Agent", "你是文献检索与证据核验专家。", model_tier="fast",
@@ -223,9 +225,20 @@ def get_workflow_registry() -> WorkflowRegistry:
         "scientific_writer", "科研写作 Agent", "你是遵守引用和方法透明原则的科研写作者。", model_tier="strong",
         max_total_tokens=40_000, max_turns=20,
         tool_allowlist=(
-            "read_file", "glob_files", "grep_search",
-            "write_file", "edit_file", "apply_patch", *_ledger_tools,
+            "read_file", "read_document", "glob_files", "grep_search",
+            "write_file", "edit_file", "apply_patch", "run_python", "verify_citations",
+            *_ledger_tools,
         ),
+    ))
+    registry.register_role(AgentRole(
+        "rebuttal_writer", "审稿回复写作 Agent", "你是专业的同行评审回复撰写专家，能够对照审稿意见与稿件修订撰写逐条回应信。",
+        model_tier="strong",
+        max_total_tokens=35_000, max_turns=20,
+        tool_allowlist=(
+            "read_file", "read_document", "glob_files", "grep_search",
+            "write_file", "edit_file", "apply_patch", "verify_citations", *_ledger_tools,
+        ),
+        approval_tools=(),
     ))
     registry.register_role(AgentRole(
         "reviewer", "质量审阅 Agent", "你是严格的科研质量和同行评审专家。", model_tier="fast",
@@ -307,8 +320,8 @@ def get_workflow_registry() -> WorkflowRegistry:
             WorkflowStep(
                 "draft_response",
                 "撰写返修回复",
-                "reviewer",
-                ("revise_manuscript",),
+                "rebuttal_writer",
+                ("triage_comments", "revise_manuscript"),
                 prompt="核验稿件修订覆盖所有审稿意见，并撰写专业、逐条对应的审稿回复信。",
             ),
         ),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import importlib.metadata
+import inspect
 import json
 import math
 import platform
@@ -15,6 +16,9 @@ from typing import Any
 
 SUPPORTED_SCHEMA_SUFFIXES = {".csv", ".tsv", ".json", ".parquet", ".xlsx", ".xls"}
 _PROFILE_SUFFIXES = frozenset({".csv", ".tsv", ".xlsx", ".xls", ".parquet"})
+MAX_PROFILE_FILE_BYTES = 50 * 1024 * 1024
+MAX_PROFILE_ROWS = 50_000
+_CSV_ENCODINGS = ("utf-8-sig", "gb18030", "latin-1")
 
 
 def file_sha256(path: Path) -> str:
@@ -210,6 +214,41 @@ def _format_stat(value: Any) -> str:
     return f"{num:.6g}"
 
 
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return name in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _read_csv_with_fallback(path: Path, *, sep: str | None = None) -> Any:
+    import pandas as pd
+
+    kwargs: dict[str, Any] = {}
+    if sep is not None:
+        kwargs["sep"] = sep
+    if _supports_kwarg(pd.read_csv, "nrows"):
+        kwargs["nrows"] = MAX_PROFILE_ROWS + 1
+
+    supports_encoding = _supports_kwarg(pd.read_csv, "encoding")
+    last_exc: UnicodeDecodeError | None = None
+    for enc in _CSV_ENCODINGS if supports_encoding else (None,):
+        read_kwargs = dict(kwargs)
+        if enc is not None:
+            read_kwargs["encoding"] = enc
+        try:
+            return pd.read_csv(path, **read_kwargs)
+        except UnicodeDecodeError as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    return pd.read_csv(path, **kwargs)
+
+
 def profile_dataset(path: str | Path) -> dict[str, Any]:
     """Compute a structural and statistical summary of a tabular dataset via pandas."""
     target = Path(path)
@@ -218,24 +257,45 @@ def profile_dataset(path: str | Path) -> dict[str, Any]:
     suffix = target.suffix.lower()
     if suffix not in _PROFILE_SUFFIXES:
         raise ValueError(f"Unsupported dataset format: {suffix or '<none>'}")
+    if target.stat().st_size > MAX_PROFILE_FILE_BYTES:
+        raise ValueError("数据文件过大，超过 50 MB 画像上限")
 
+    import numpy as np
     import pandas as pd
 
-    if suffix == ".csv":
-        frame = pd.read_csv(target)
-    elif suffix == ".tsv":
-        frame = pd.read_csv(target, sep="\t")
-    elif suffix in {".xlsx", ".xls"}:
-        frame = pd.read_excel(target)
-    else:
-        frame = pd.read_parquet(target)
+    try:
+        if suffix == ".csv":
+            frame = _read_csv_with_fallback(target)
+        elif suffix == ".tsv":
+            frame = _read_csv_with_fallback(target, sep="\t")
+        elif suffix in {".xlsx", ".xls"}:
+            if _supports_kwarg(pd.read_excel, "nrows"):
+                frame = pd.read_excel(target, nrows=MAX_PROFILE_ROWS + 1)
+            else:
+                frame = pd.read_excel(target)
+        else:
+            frame = pd.read_parquet(target)
+    except pd.errors.EmptyDataError:
+        return {
+            "path": str(target),
+            "format": suffix.lstrip("."),
+            "row_count": 0,
+            "column_count": 0,
+            "columns": [],
+            "truncated": False,
+        }
+
+    truncated = False
+    if len(frame) > MAX_PROFILE_ROWS:
+        truncated = True
+        frame = frame.iloc[:MAX_PROFILE_ROWS]
 
     row_count = int(len(frame))
     column_count = int(len(frame.columns))
     columns: list[dict[str, Any]] = []
 
-    for col in frame.columns:
-        series = frame[col]
+    for idx, col in enumerate(frame.columns):
+        series = frame.iloc[:, idx]
         missing_count = int(series.isna().sum())
         missing_pct = round((missing_count / row_count) * 100.0, 2) if row_count > 0 else 0.0
         col_entry: dict[str, Any] = {
@@ -244,20 +304,26 @@ def profile_dataset(path: str | Path) -> dict[str, Any]:
             "missing_count": missing_count,
             "missing_pct": missing_pct,
         }
-        if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        if (
+            pd.api.types.is_numeric_dtype(series)
+            and not pd.api.types.is_bool_dtype(series)
+            and not pd.api.types.is_complex_dtype(series)
+        ):
             non_null = series.dropna()
             if not non_null.empty:
-                std_raw = 0.0 if len(non_null) == 1 else non_null.std()
-                for key, raw_val in (
-                    ("min", non_null.min()),
-                    ("max", non_null.max()),
-                    ("mean", non_null.mean()),
-                    ("std", std_raw),
-                ):
-                    if pd.notna(raw_val):
-                        fval = float(raw_val)
-                        if math.isfinite(fval):
-                            col_entry[key] = fval
+                finite = non_null[np.isfinite(non_null.to_numpy(dtype=float))]
+                if not finite.empty:
+                    std_raw = 0.0 if len(finite) == 1 else finite.std()
+                    for key, raw_val in (
+                        ("min", finite.min()),
+                        ("max", finite.max()),
+                        ("mean", finite.mean()),
+                        ("std", std_raw),
+                    ):
+                        if pd.notna(raw_val):
+                            fval = float(raw_val)
+                            if math.isfinite(fval):
+                                col_entry[key] = fval
         columns.append(col_entry)
 
     return {
@@ -266,6 +332,7 @@ def profile_dataset(path: str | Path) -> dict[str, Any]:
         "row_count": row_count,
         "column_count": column_count,
         "columns": columns,
+        "truncated": truncated,
     }
 
 

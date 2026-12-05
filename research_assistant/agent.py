@@ -1115,6 +1115,13 @@ async def _call_llm_turn(
     _accumulate_usage(state.total_usage, response)
     state.n_llm_calls += 1
     if env.budget is not None:
+        active_model = getattr(env.llm_client, "model", "")
+        if (
+            active_model
+            and active_model != getattr(env.budget, "model", "")
+            and hasattr(env.budget, "set_model")
+        ):
+            env.budget.set_model(active_model)
         if reservation is not None:
             env.budget.commit(reservation, response)
         else:
@@ -1154,11 +1161,17 @@ async def _compact_if_needed(
     if not env.cfg.compaction:
         return False
     try:
+        usage = response.usage
+        total_input_tokens = (
+            usage.input_tokens
+            + usage.cache_read_input_tokens
+            + usage.cache_creation_input_tokens
+        )
         state.messages, compacted, compact_info = await maybe_compact(
             state.messages,
             llm_client=env.llm_client,
             model=getattr(env.llm_client, "model", ""),
-            last_input_tokens=response.usage.input_tokens,
+            last_input_tokens=total_input_tokens,
             # 压缩用的摘要调用同样计入预算计量（缺陷 I）
             budget=env.budget,
             # 摘要调用复用主链路监督（看门狗/取消/重试）——否则挂死的

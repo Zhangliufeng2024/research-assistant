@@ -317,7 +317,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
     workflowId: IdeaWorkflowId;
     includeContext: boolean;
     attachments: Array<{ name: string; path: string }>;
-  }) => {
+  }): Promise<boolean> => {
     try {
       const sid = chat.sessionId;
       const contextLines = spec.includeContext
@@ -343,10 +343,10 @@ export function ChatView({ active = true }: { active?: boolean }) {
         if (jobId) {
           toast.success("已排入后台队列，完成后自动回传结果");
           void refreshDerived(sid);
-        } else {
-          toast.error("排入后台队列失败");
+          return true;
         }
-        return;
+        toast.error("排入后台队列失败");
+        return false;
       }
 
       const res = await startTask({
@@ -365,7 +365,9 @@ export function ChatView({ active = true }: { active?: boolean }) {
             toast.error(`刷新会话列表失败：${err instanceof Error ? err.message : String(err)}`);
           });
         }
-      } else if (sid) {
+        return true;
+      }
+      if (sid) {
         const jobId = await promoteSession(sid, {
           prompt: spec.goal,
           workflowId: spec.workflowId,
@@ -376,14 +378,16 @@ export function ChatView({ active = true }: { active?: boolean }) {
         if (jobId) {
           toast.success("已转交后台调度队列执行");
           void refreshDerived(sid);
-        } else {
-          toast.error("无法建立与服务端的连接");
+          return true;
         }
-      } else {
         toast.error("无法建立与服务端的连接");
+        return false;
       }
+      toast.error("无法建立与服务端的连接");
+      return false;
     } catch (err) {
       toast.error(`启动执行失败：${err instanceof Error ? err.message : String(err)}`);
+      return false;
     }
   };
 

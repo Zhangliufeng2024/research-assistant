@@ -5,6 +5,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from ..core import safe_resolve
+
 _MAX_PRIOR_CHAT_FILES = 30
 _ALLOWED_SUFFIXES = {".md", ".bib"}
 # 对话期上传的文献/数据附件（uploads/）也要随「一键落地」带入任务，
@@ -33,10 +35,14 @@ def _stage_chat_uploads(cwd: Path, source_session_id: str, dst_dir: Path) -> int
             if path.suffix.lower() not in _ATTACHMENT_SUFFIXES:
                 continue
             try:
-                if path.stat().st_size > _MAX_ATTACHMENT_BYTES:
+                resolved_path = safe_resolve(path, uploads)
+            except ValueError:
+                continue
+            try:
+                if resolved_path.stat().st_size > _MAX_ATTACHMENT_BYTES:
                     continue
                 target.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target / path.name)
+                shutil.copy2(resolved_path, target / path.name)
                 copied += 1
             except OSError:
                 continue
@@ -99,18 +105,27 @@ def stage_prior_chat_sources(
             (
                 p
                 for p in src_dir.rglob("*")
-                if p.is_file() and p.suffix.lower() in _ALLOWED_SUFFIXES and p.name != "INDEX.md"
+                if not p.is_symlink()
+                and p.is_file()
+                and p.suffix.lower() in _ALLOWED_SUFFIXES
+                and p.name != "INDEX.md"
             ),
             key=_safe_mtime,
             reverse=True,
         )
         for src in candidates[:_MAX_PRIOR_CHAT_FILES]:
+            if src.is_symlink():
+                continue
+            try:
+                resolved_src = safe_resolve(src, src_dir)
+            except ValueError:
+                continue
             rel = src.relative_to(src_dir)
             dst = dst_dir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             if not dst.exists():
                 try:
-                    shutil.copy2(src, dst)
+                    shutil.copy2(resolved_src, dst)
                 except OSError:
                     continue
             try:

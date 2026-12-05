@@ -38,6 +38,7 @@ MAX_VECTOR_CANDIDATES = 8_000
 
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+_MIXED_TOKEN_RE = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9._-]+")
 
 
 def _embedding(text: str) -> list[float]:
@@ -161,11 +162,16 @@ def query_terms(text: str, *, max_terms: int = 24) -> list[str]:
     terms: list[str] = []
     for word in raw.split():
         if _CJK_RE.search(word):
-            for run in _CJK_RE.findall(word):
-                if len(run) == 1:
-                    terms.append(run)
+            for tok in _MIXED_TOKEN_RE.findall(word):
+                if _CJK_RE.fullmatch(tok):
+                    if len(tok) == 1:
+                        terms.append(tok)
+                    else:
+                        terms.extend(tok[i : i + 2] for i in range(len(tok) - 1))
                 else:
-                    terms.extend(run[i : i + 2] for i in range(len(run) - 1))
+                    cleaned = tok.strip("._-")
+                    if cleaned:
+                        terms.append(cleaned)
         else:
             # 标点/引号切词：'alpha:"beta"' 应产出 alpha、beta 两个词，
             # 而不是拼成一个必然零命中的 'alphabeta'。
@@ -375,7 +381,7 @@ class SourceStore:
             raise ValueError("search mode must be keyword, semantic, or hybrid")
         limit = max(1, min(int(limit), 50))
         lexical_weight = max(0.0, min(1.0, float(lexical_weight)))
-        query_vectors = _query_vectors(query)
+        query_vectors = [] if mode == "keyword" else _query_vectors(query)
         with self._lock, self._connect() as conn:
             terms = query_terms(query)
             safe_query = " OR ".join(
@@ -422,15 +428,18 @@ class SourceStore:
                     f"WHERE {clauses} LIMIT ?",
                     (*params, max(limit * 4, 24)),
                 ).fetchall()
-            vector_rows = conn.execute(
-                """
-                SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
-                    c.text AS text, c.hash AS hash, c.embedding_json AS embedding,
-                    s.name AS name, s.kind AS kind
-                FROM source_chunks c JOIN sources s ON s.id = c.source_id
-                WHERE c.embedding_json != '' LIMIT ?""",
-                (MAX_VECTOR_CANDIDATES,),
-            ).fetchall()
+            if mode == "keyword":
+                vector_rows = []
+            else:
+                vector_rows = conn.execute(
+                    """
+                    SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
+                        c.text AS text, c.hash AS hash, c.embedding_json AS embedding,
+                        s.name AS name, s.kind AS kind
+                    FROM source_chunks c JOIN sources s ON s.id = c.source_id
+                    WHERE c.embedding_json != '' LIMIT ?""",
+                    (MAX_VECTOR_CANDIDATES,),
+                ).fetchall()
 
         candidates: dict[tuple[str, int], dict[str, Any]] = {}
         for rank, row in enumerate(lexical_rows):

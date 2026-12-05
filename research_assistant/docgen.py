@@ -1515,9 +1515,36 @@ def _make_omath_para(latex: str) -> Any:
     return omath_para
 
 
+_LEADING_NUMBER_RE = re.compile(r"^\d+(?:,\d{3})*(?:\.\d+)?")
 _CURRENCY_PREFIX_RE = re.compile(
-    r"^\d+(?:,\d{3})*(?:\.\d+)?\s+(?:[A-Za-z]{2,}|\()",
+    r"^\d+(?:,\d{3})*(?:\.\d+)?\s+(?P<rest>.+)$",
 )
+_MATH_OPERATORS = frozenset("+-=^_\\*/<>")
+_TRAILING_BRIDGE_PUNCT = ("(", "–", "—", "-", "/", ",")
+
+
+def _has_unmatched_open_paren(text: str) -> bool:
+    depth = 0
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+    return depth > 0
+
+
+def _is_currency_span(inner: str) -> bool:
+    """Return True when candidate ``$...$`` content looks like currency rather than math."""
+    if not _LEADING_NUMBER_RE.match(inner):
+        return False
+    if _has_unmatched_open_paren(inner) or inner.rstrip().endswith(_TRAILING_BRIDGE_PUNCT):
+        return True
+    match = _CURRENCY_PREFIX_RE.match(inner)
+    if match:
+        rest = match.group("rest")
+        if not any(op in rest for op in _MATH_OPERATORS) and re.search(r"[A-Za-z]{2,}", rest):
+            return True
+    return False
 
 
 def _split_math_and_text(text: str) -> list[tuple[str, str]]:
@@ -1611,7 +1638,7 @@ def _split_math_and_text(text: str) -> list[tuple[str, str]]:
                     ):
                         break
                     inner = text[i + 1 : k]
-                    if _CURRENCY_PREFIX_RE.match(inner):
+                    if _is_currency_span(inner):
                         break
                     matched_end = k
                     break
@@ -1632,6 +1659,30 @@ def _split_math_and_text(text: str) -> list[tuple[str, str]]:
 
     _flush()
     return segments
+
+
+_MD_TOKEN_SPLIT_RE = re.compile(r"(\*\*\*|\*\*|\*|\n)")
+
+
+def _is_infix_space_delim(tokens: list[tuple[str, str]], idx: int) -> bool:
+    prev_space = idx > 0 and tokens[idx - 1][0] == "text" and tokens[idx - 1][1][-1].isspace()
+    next_space = (
+        idx + 1 < len(tokens)
+        and tokens[idx + 1][0] == "text"
+        and tokens[idx + 1][1][0].isspace()
+    )
+    return prev_space and next_space
+
+
+def _find_closing_delim(tokens: list[tuple[str, str]], start: int, delim: str) -> int:
+    for j in range(start + 1, len(tokens)):
+        tk, tv = tokens[j]
+        if tk in ("newline", "display_math"):
+            return -1
+        if tk == "delim" and tv == delim and not _is_infix_space_delim(tokens, j):
+            if j > start + 1:
+                return j
+    return -1
 
 
 # ---------------------------------------------------------------------------
@@ -1814,28 +1865,63 @@ class PaperBuilder:
             )
             return
 
+        tokens: list[tuple[str, str]] = []
         for kind, segment in _split_math_and_text(text):
-            if kind == "inline_math":
-                paragraph._element.append(latex_to_omml_element(segment))
-            elif kind == "display_math":
-                paragraph._element.append(_make_omath_para(segment))
-            elif kind == "code":
-                r = paragraph.add_run(segment)
-                r.bold = base_bold
-                r.italic = base_italic
-                if font_size is not None:
-                    r.font.size = Pt(font_size)
-                self._apply_run_font(r, "Consolas", east_asia_font=east_asia_font)
-            else:
-                self._add_markdown_runs(
-                    paragraph,
-                    segment,
-                    font_size=font_size,
-                    base_bold=base_bold,
-                    base_italic=base_italic,
-                    latin_font=latin_font,
-                    east_asia_font=east_asia_font,
-                )
+            if kind != "text":
+                tokens.append((kind, segment))
+                continue
+            for part in _MD_TOKEN_SPLIT_RE.split(segment):
+                if not part:
+                    continue
+                if part in ("***", "**", "*"):
+                    tokens.append(("delim", part))
+                elif part == "\n":
+                    tokens.append(("newline", part))
+                else:
+                    tokens.append(("text", part))
+
+        def _emit_text_run(
+            chunk: str,
+            *,
+            bold: bool,
+            italic: bool,
+            font: str | None = None,
+        ) -> None:
+            r = paragraph.add_run(chunk)
+            r.bold = bold
+            r.italic = italic
+            if font_size is not None:
+                r.font.size = Pt(font_size)
+            self._apply_run_font(r, font or latin_font, east_asia_font=east_asia_font)
+
+        def _render_tokens(toks: list[tuple[str, str]], *, bold: bool, italic: bool) -> None:
+            idx = 0
+            while idx < len(toks):
+                tk, tv = toks[idx]
+                if tk == "delim" and not _is_infix_space_delim(toks, idx):
+                    close_idx = _find_closing_delim(toks, idx, tv)
+                    if close_idx != -1:
+                        _render_tokens(
+                            toks[idx + 1 : close_idx],
+                            bold=bold or (tv in ("**", "***")),
+                            italic=italic or (tv in ("*", "***")),
+                        )
+                        idx = close_idx + 1
+                        continue
+                    _emit_text_run(tv, bold=bold, italic=italic)
+                elif tk == "delim":
+                    _emit_text_run(tv, bold=bold, italic=italic)
+                elif tk == "inline_math":
+                    paragraph._element.append(latex_to_omml_element(tv))
+                elif tk == "display_math":
+                    paragraph._element.append(_make_omath_para(tv))
+                elif tk == "code":
+                    _emit_text_run(tv, bold=bold, italic=italic, font="Consolas")
+                else:
+                    _emit_text_run(tv, bold=bold, italic=italic)
+                idx += 1
+
+        _render_tokens(tokens, bold=base_bold, italic=base_italic)
 
     # -- styles --
 

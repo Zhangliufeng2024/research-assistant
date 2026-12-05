@@ -15,6 +15,7 @@ const DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000;
 
 const socks = new Map<WsChannel, WebSocket>();
 const heartbeatTimers = new Map<WsChannel, ReturnType<typeof setTimeout>>();
+const statusHandlers = new Map<WsChannel, (status: ConnStatus) => void>();
 
 function clearHeartbeat(channel: WsChannel): void {
   const timer = heartbeatTimers.get(channel);
@@ -46,12 +47,20 @@ export function wsClose(channel?: WsChannel): void {
   clearHeartbeat(channel);
   const s = socks.get(channel);
   if (s) {
+    const wasConnecting = s.readyState === WebSocket.CONNECTING;
+    const onStatus = statusHandlers.get(channel);
+    statusHandlers.delete(channel);
     // BUG-FE-3：关闭旧 socket 前清空回调，杜绝旧连接迟到帧污染新会话与 lastSeq；
     // onclose 在 close() 之后同步置 null（浏览器 close 永远异步派发，而单测
     // FakeWebSocket.close() 同步触发以验证有意关闭的 "closed" 上报）。
+    // 若连接尚在 CONNECTING 握手阶段即被主动关闭，同步清理 onclose 并上报 "closed"，
+    // 防止真实浏览器下异步派发被提前置 null 导致上层 connectSocket Promise 永久悬空。
     s.onopen = null;
     s.onmessage = null;
     s.onerror = null;
+    if (wasConnecting) {
+      s.onclose = null;
+    }
     try {
       s.close();
     } catch {
@@ -59,6 +68,9 @@ export function wsClose(channel?: WsChannel): void {
     } finally {
       s.onclose = null;
       socks.delete(channel);
+      if (wasConnecting) {
+        onStatus?.("closed");
+      }
     }
   }
 }
@@ -92,6 +104,8 @@ export function wsConnect({
   // 失败——会话/任务的帧根本发不出去（服务端握手成功却永远等不到首帧，
   // 前端则表现为「永久思考中」或「无法建立与服务端的连接」）。
   socks.set(channel, sock);
+  if (onStatus) statusHandlers.set(channel, onStatus);
+  else statusHandlers.delete(channel);
 
   const resetHeartbeat = () => {
     clearHeartbeat(channel);
@@ -131,6 +145,8 @@ export function wsConnect({
     } catch {
       return;
     }
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "heartbeat" || msg.type === "ping") return;
     onMessage?.(msg);
   };
   sock.onerror = () => {
@@ -143,6 +159,7 @@ export function wsConnect({
   sock.onclose = () => {
     if (socks.get(channel) !== sock) return;
     clearHeartbeat(channel);
+    statusHandlers.delete(channel);
     // 身份守卫：仅当表里仍是本 socket 才清除——重连竞态下旧 socket 的
     // onclose 迟到触发时，不能误删已接任的新连接。
     socks.delete(channel);

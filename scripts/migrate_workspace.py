@@ -1,6 +1,6 @@
 """工作区迁移脚本（R17 重构配套）。
 
-用途：对存量工作区执行结构性迁移（如 writing_outputs/ → .ra/outputs/）。
+用途：对存量工作区执行结构性迁移（如 outputs/ → .ra/outputs/）。
 安全模型：
 - 默认 dry-run：只打印将执行的动作，不碰任何文件；``--apply`` 才真实执行。
 - 执行前把受影响目录树复制到 ``.ra/migration_backup/<timestamp>/``。
@@ -56,11 +56,11 @@ def _backup(workspace: Path, targets: list[Path], apply: bool) -> Path:
 
 
 def step_outputs(workspace: Path, apply: bool) -> bool:
-    """writing_outputs/<id>/ → .ra/outputs/<id>/（阶段2 任务 2.5 正式实现）。"""
-    src = workspace / "writing_outputs"
+    """outputs/<id>/ → .ra/outputs/<id>/（迁移旧版聊天会话产物，不触碰 writing_outputs/）。"""
+    src = workspace / "outputs"
     dst = workspace / ".ra" / "outputs"
     if not src.exists():
-        print("  writing_outputs/ 不存在，跳过")
+        print("  outputs/ 不存在，跳过")
         return True
     entries = [p for p in src.iterdir() if p.is_dir()]
     print(f"  将迁移 {len(entries)} 个产物目录: {src} -> {dst}")

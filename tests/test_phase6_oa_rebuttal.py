@@ -175,15 +175,27 @@ class TestImportPaperEndpoint:
         assert r2.json()["bib_key"] == "smith2024physics"
         assert len(parse_bibtex(str(bib_path))) == 1
 
-        # Duplicate by cite key (same surname+year+word, empty DOI) -> no duplicate entry
+        # Duplicate by normalized (title, year) with empty DOI -> no duplicate entry
         r3 = client.post("/api/sources/import-paper", json={
-            "title": "Physics Based Bridge Models",
+            "title": "Physics Informed Neural Networks for Bridges",
             "authors": ["Alice Smith"],
             "year": 2024,
         })
         assert r3.status_code == 200
         assert r3.json()["added_to_bib"] is False
+        assert r3.json()["bib_key"] == "smith2024physics"
         assert len(parse_bibtex(str(bib_path))) == 1
+
+        # Different title with colliding cite key -> disambiguated with _2 suffix
+        r3b = client.post("/api/sources/import-paper", json={
+            "title": "Physics Based Bridge Models",
+            "authors": ["Alice Smith"],
+            "year": 2024,
+        })
+        assert r3b.status_code == 200
+        assert r3b.json()["added_to_bib"] is True
+        assert r3b.json()["bib_key"] == "smith2024physics_2"
+        assert len(parse_bibtex(str(bib_path))) == 2
 
         # Distinct second paper -> appended cleanly
         r4 = client.post("/api/sources/import-paper", json={
@@ -194,7 +206,7 @@ class TestImportPaperEndpoint:
         })
         assert r4.status_code == 200
         assert r4.json()["added_to_bib"] is True
-        assert len(parse_bibtex(str(bib_path))) == 2
+        assert len(parse_bibtex(str(bib_path))) == 3
 
     def test_import_paper_requires_source_store(self, tmp_path: Path):
         client = TestClient(_make_app(tmp_path, with_sources=False))
@@ -252,7 +264,7 @@ class TestRebuttalWorkflow:
         assert [(s.id, s.role, s.depends_on) for s in wf.steps] == [
             ("triage_comments", "planner", ()),
             ("revise_manuscript", "scientific_writer", ("triage_comments",)),
-            ("draft_response", "reviewer", ("revise_manuscript",)),
+            ("draft_response", "rebuttal_writer", ("triage_comments", "revise_manuscript")),
         ]
         wf.validate(registry.roles)
 

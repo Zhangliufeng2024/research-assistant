@@ -104,10 +104,11 @@ def _extract_crossref_year(item: dict[str, Any]) -> int:
 
 
 def _extract_crossref_oa_pdf_url(item: dict[str, Any]) -> str:
-    """Return the first application/pdf link URL from a Crossref work item."""
+    """Return the best application/pdf link URL from a Crossref work item."""
     links = item.get("link")
     if not isinstance(links, list):
         return ""
+    fallback_tdm = ""
     for link in links:
         if not isinstance(link, dict):
             continue
@@ -115,9 +116,17 @@ def _extract_crossref_oa_pdf_url(item: dict[str, Any]) -> str:
         if ctype != "application/pdf":
             continue
         url = str(link.get("URL") or link.get("url") or "").strip()
-        if url:
-            return url
-    return ""
+        if not url:
+            continue
+        intended = str(link.get("intended-application") or "").strip().lower()
+        if intended == "similarity-checking":
+            continue
+        if intended == "text-mining":
+            if not fallback_tdm:
+                fallback_tdm = url
+            continue
+        return url
+    return fallback_tdm
 
 
 def _extract_openalex_oa_pdf_url(item: dict[str, Any]) -> str:
@@ -329,8 +338,12 @@ def _merge_and_rank(
                     cur["authors"] = list(rec["authors"])
                 if not cur.get("year") and rec.get("year"):
                     cur["year"] = rec["year"]
-                if not cur.get("oa_pdf_url") and rec.get("oa_pdf_url"):
-                    cur["oa_pdf_url"] = rec["oa_pdf_url"]
+                rec_oa = rec.get("oa_pdf_url")
+                if rec_oa and (
+                    not cur.get("oa_pdf_url")
+                    or ("openalex" in (rec.get("sources") or []) and "openalex" not in cur["sources"])
+                ):
+                    cur["oa_pdf_url"] = rec_oa
                 for s in rec.get("sources") or []:
                     if s not in cur["sources"]:
                         cur["sources"].append(s)
@@ -422,7 +435,7 @@ def _suggest_bib_key(item: dict[str, Any]) -> str:
 
 def _escape_bibtex_value(value: Any) -> str:
     text = re.sub(r"\s+", " ", str(value or "")).strip()
-    return re.sub(r"(?<!\\)([{}])", r"\\\1", text)
+    return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
 
 def format_result_as_bibtex(item: dict[str, Any]) -> str:

@@ -1,6 +1,6 @@
 /* Idea 一键落地确认框：从当前对话自动提炼标题、可执行指令与推荐工作流，
  * 允许用户微调后直接启动后台执行并把进度/产物带回当前对话流。 */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import type { AttachmentRef, IdeaBrief, IdeaWorkflowId } from "@/lib/types";
@@ -154,7 +154,7 @@ export function IdeaExecuteModal({
     workflowId: IdeaWorkflowId;
     includeContext: boolean;
     attachments: AttachmentRef[];
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
 }) {
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
@@ -167,6 +167,7 @@ export function IdeaExecuteModal({
   const [extracting, setExtracting] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const userEditedRef = useRef(false);
 
   useEscapeStack(open, () => {
     if (!launching) onClose();
@@ -174,6 +175,7 @@ export function IdeaExecuteModal({
 
   useEffect(() => {
     if (!open) return;
+    userEditedRef.current = false;
     const local = buildLocalFallbackBrief(draftMessages, focusText, pendingAttachments);
     setTitle(local.title);
     setGoal(local.goal);
@@ -200,13 +202,15 @@ export function IdeaExecuteModal({
       )
       .then((res) => {
         if (cancelled) return;
-        if (res.title) setTitle(res.title);
-        if (res.goal) setGoal(res.goal);
-        if (res.workflow_id) {
-          setWorkflowId(res.workflow_id);
-          setRecommendedId(res.workflow_id);
-          if (res.workflow_id === "dynamic") setAdvancedOpen(true);
+        if (!userEditedRef.current) {
+          if (res.title) setTitle(res.title);
+          if (res.goal) setGoal(res.goal);
+          if (res.workflow_id) {
+            setWorkflowId(res.workflow_id);
+            if (res.workflow_id === "dynamic") setAdvancedOpen(true);
+          }
         }
+        if (res.workflow_id) setRecommendedId(res.workflow_id);
         if (res.reason) setReason(res.reason);
         if (typeof res.used_llm === "boolean") setUsedLlm(res.used_llm);
         if (Array.isArray(res.attachments)) {
@@ -238,14 +242,14 @@ export function IdeaExecuteModal({
     if (!cleanGoal || launching) return;
     setLaunching(true);
     try {
-      await onLaunch({
+      const ok = await onLaunch({
         title: title.trim() || "对话想法落地",
         goal: cleanGoal,
         workflowId: workflowId as IdeaWorkflowId,
         includeContext,
         attachments,
       });
-      onClose();
+      if (ok !== false) onClose();
     } finally {
       setLaunching(false);
     }
@@ -309,7 +313,10 @@ export function IdeaExecuteModal({
             <span className="mb-1.5 block text-[12px] font-medium text-ink-2">任务名称</span>
             <input
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                userEditedRef.current = true;
+                setTitle(e.target.value);
+              }}
               placeholder="简短概括这次要落地的目标…"
               className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 text-[14px] outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60"
             />
@@ -319,7 +326,10 @@ export function IdeaExecuteModal({
             <span className="mb-1.5 block text-[12px] font-medium text-ink-2">执行方案（可直接编辑）</span>
             <textarea
               value={goal}
-              onChange={(e) => setGoal(e.target.value)}
+              onChange={(e) => {
+                userEditedRef.current = true;
+                setGoal(e.target.value);
+              }}
               rows={5}
               placeholder="描述要完成的具体目标、方法、约束与期望产出文件…"
               className="w-full resize-y rounded-xl border border-edge bg-canvas px-3 py-2.5 text-[13px] leading-6 outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60"
@@ -344,7 +354,10 @@ export function IdeaExecuteModal({
                       key={group.intentId}
                       type="button"
                       data-workflow-id={opt.id}
-                      onClick={() => setWorkflowId(opt.id)}
+                      onClick={() => {
+                        userEditedRef.current = true;
+                        setWorkflowId(opt.id);
+                      }}
                       aria-pressed={selected}
                       className={`flex flex-col justify-between rounded-2xl border p-3 text-left transition-all ${
                         selected
@@ -415,7 +428,10 @@ export function IdeaExecuteModal({
                             key={opt.id}
                             type="button"
                             data-workflow-id={opt.id}
-                            onClick={() => setWorkflowId(opt.id)}
+                            onClick={() => {
+                              userEditedRef.current = true;
+                              setWorkflowId(opt.id);
+                            }}
                             aria-pressed={selected}
                             className={`rounded-xl border px-2.5 py-2 text-left transition-all ${
                               selected
@@ -477,7 +493,10 @@ export function IdeaExecuteModal({
                   <button
                     type="button"
                     data-workflow-id={ADVANCED_OPTION.id}
-                    onClick={() => setWorkflowId(ADVANCED_OPTION.id)}
+                    onClick={() => {
+                      userEditedRef.current = true;
+                      setWorkflowId(ADVANCED_OPTION.id);
+                    }}
                     aria-pressed={workflowId === ADVANCED_OPTION.id}
                     className={`w-full rounded-xl border px-3 py-2 text-left transition-all ${
                       workflowId === ADVANCED_OPTION.id

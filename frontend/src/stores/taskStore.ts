@@ -115,6 +115,7 @@ function cancelReconnect(): void {
 function giveUpReconnect(): void {
   useTaskStore.setState((s) => ({
     conn: "closed",
+    reconnectGaveUp: true,
     task:
       s.task.phase === "running"
         ? { ...s.task, phase: "error" }
@@ -215,7 +216,9 @@ function connectSocket(opts: { observeTaskId?: string; observeAfter?: number } =
         useTaskStore.setState((s) => ({ task: reduceTask(s.task, msg) }));
       },
       onStatus: (st: ConnStatus) => {
-        if (st === "closed" && reconnectTimer !== null) {
+        if (st === "open") {
+          useTaskStore.setState({ conn: "open", reconnectGaveUp: false });
+        } else if (st === "closed" && reconnectTimer !== null) {
           useTaskStore.setState({ conn: "reconnecting" });
         } else {
           useTaskStore.setState({ conn: st });
@@ -263,6 +266,7 @@ async function launch(
 
 interface TaskStore {
   conn: ConnStatus;
+  reconnectGaveUp: boolean;
   task: TaskState;
   lastSeq: number;
   runs: RunSummary[];
@@ -293,6 +297,7 @@ interface TaskStore {
 
 export const useTaskStore = create<TaskStore>()((set, get) => ({
   conn: "idle",
+  reconnectGaveUp: false,
   task: emptyTask(),
   lastSeq: 0,
   runs: [],
@@ -308,6 +313,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     saveActive(null, 0);
     set({
       lastSeq: 0,
+      reconnectGaveUp: false,
       task: { ...emptyTask(), query: opts.title?.trim() || q, mode: opts.multiAgent === false ? "single" : "pipeline" },
     });
     const r = await launch({
@@ -326,7 +332,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
 
   resume: async (name) => {
     saveActive(null, 0);
-    set({ lastSeq: 0, task: { ...emptyTask(), mode: `resume:${name}`, resumeRun: name } });
+    set({ lastSeq: 0, reconnectGaveUp: false, task: { ...emptyTask(), mode: `resume:${name}`, resumeRun: name } });
     return launch({ resume_run: name });
   },
 
@@ -372,6 +378,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
       saveActive(null, 0);
       set({
         lastSeq: 0,
+        reconnectGaveUp: false,
         task: {
           ...emptyTask(),
           query: opts.query?.trim() || "",
@@ -391,7 +398,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
   observe: async (taskId, after) => {
     const saved = loadActive();
     const startSeq = after ?? (saved.taskId === taskId ? saved.lastSeq : 0);
-    set({ task: { ...emptyTask(), taskId }, lastSeq: startSeq });
+    set({ reconnectGaveUp: false, task: { ...emptyTask(), taskId }, lastSeq: startSeq });
     saveActive(taskId, startSeq);
     // R13-E②：观察路径——onMessage 的零值覆盖分支必须跳过
     lastAction = "observe";
@@ -413,6 +420,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     saveActive(null, 0);
     set({
       lastSeq: 0,
+      reconnectGaveUp: false,
       task: {
         ...emptyTask(),
         query: q,
@@ -504,7 +512,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     cancelReconnect();
     wsClose("task");
     saveActive(null, 0);
-    set({ conn: "idle", task: emptyTask(), lastSeq: 0 });
+    set({ conn: "idle", reconnectGaveUp: false, task: emptyTask(), lastSeq: 0 });
   },
 
   reconnectNow: () => {
@@ -513,7 +521,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     cancelReconnect();
     reconnectAttempts = 0;
     lastAction = "observe";
-    set({ conn: "connecting" });
+    set({ conn: "connecting", reconnectGaveUp: false });
     connectSocket({ observeTaskId: task.taskId, observeAfter: lastSeq })
       .catch(() => giveUpReconnect());
   },

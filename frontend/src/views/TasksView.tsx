@@ -147,7 +147,19 @@ function normalizeGatesReport(raw: unknown): NormalizedGatesReport | null {
   return { passed, revisionRound, results };
 }
 
-function extractCitationBlameTargets(
+function sanitizeSectionToken(raw: string): string {
+  return raw.replace(/[^\p{L}\p{N}_.\-]/gu, "_");
+}
+
+function looseSectionToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+export function extractCitationBlameTargets(
   report: NormalizedGatesReport | null,
   availableSubTargets: Array<{ target: string; kind: string }>,
 ): string[] | null {
@@ -158,19 +170,36 @@ function extractCitationBlameTargets(
   if (!blameRouting || typeof blameRouting !== "object" || Array.isArray(blameRouting)) {
     return null;
   }
-  const availableSections = new Set(
-    availableSubTargets.filter((s) => s.kind === "section").map((s) => s.target),
-  );
+  const sectionTargets = availableSubTargets
+    .filter((s) => s.kind === "section")
+    .map((s) => s.target);
   const targets = new Set<string>();
   for (const files of Object.values(blameRouting as Record<string, unknown>)) {
     if (!Array.isArray(files)) continue;
     for (const f of files) {
       if (typeof f !== "string") continue;
-      const m = /bib_([^/\\]+)\.bib$/i.exec(f.trim());
+      const base = f.trim().split(/[\\/]/).pop() ?? "";
+      const m = /^bib_(.+)\.bib$/i.exec(base);
       if (!m?.[1]) continue;
-      const candidate = `research_${m[1]}`;
-      if (availableSections.size === 0 || availableSections.has(candidate)) {
+      const rawSection = m[1].trim();
+      if (!rawSection) continue;
+      const candidate = `research_${rawSection}`;
+      if (sectionTargets.length === 0) {
         targets.add(candidate);
+        continue;
+      }
+      const rawSanitized = sanitizeSectionToken(rawSection);
+      const rawLoose = looseSectionToken(rawSection);
+      const matched =
+        sectionTargets.find((t) => t === candidate) ??
+        sectionTargets.find(
+          (t) => sanitizeSectionToken(t.replace(/^research_/, "")) === rawSanitized,
+        ) ??
+        sectionTargets.find(
+          (t) => looseSectionToken(t.replace(/^research_/, "")) === rawLoose,
+        );
+      if (matched) {
+        targets.add(matched);
       }
     }
   }
@@ -604,6 +633,7 @@ function LogDrawer({
 export function TasksView() {
   const {
     conn,
+    reconnectGaveUp,
     task,
     runs,
     runsLoading,
@@ -624,6 +654,7 @@ export function TasksView() {
   } = useTaskStore(
     useShallow((s) => ({
       conn: s.conn,
+      reconnectGaveUp: s.reconnectGaveUp,
       task: s.task,
       runs: s.runs,
       runsLoading: s.runsLoading,
@@ -1004,6 +1035,12 @@ export function TasksView() {
   // 旧运行（无 workflow_id）按论文流水线处理，保持向后兼容。
   const isPaperWorkflow = selectedWorkflowId === "paper" || selectedWorkflowId === "";
 
+  // 切换选中运行/dockRoot 时立即清空旧的门控与引文报告，防止跨运行残留
+  useEffect(() => {
+    setGatesReport(null);
+    setCitationReport(null);
+  }, [dockRoot]);
+
   // 论文运行选中时拉取 gates_report.json 与 sources/CITATION_VERIFICATION.md
   useEffect(() => {
     let alive = true;
@@ -1094,12 +1131,16 @@ export function TasksView() {
   const rfSubTargets = stages.find((s) => s.key === "research_figures")?.subTargets ?? [];
 
   // 是否支持阶段重跑
-  const canRerun = Boolean((effectiveTaskId || effectiveRunName) && !isSelectedRunning && !running);
-  const rerunDisabledReason = isSelectedRunning || running
-    ? "任务正在运行中，请先停止后再重跑阶段"
-    : !effectiveTaskId && !effectiveRunName
-      ? "请先选择一个已创建的运行记录"
-      : null;
+  const canRerun = Boolean(
+    (effectiveTaskId || effectiveRunName) && !isSelectedRunning && !running && !reconnectGaveUp,
+  );
+  const rerunDisabledReason = reconnectGaveUp
+    ? "任务连接已断开，请先点击「立即重连」恢复观察"
+    : isSelectedRunning || running
+      ? "任务正在运行中，请先停止后再重跑阶段"
+      : !effectiveTaskId && !effectiveRunName
+        ? "请先选择一个已创建的运行记录"
+        : null;
 
   // 门控检查结果提取
   const gateHighlights = useMemo(() => {
@@ -1518,7 +1559,7 @@ export function TasksView() {
 
       {/* 右侧详情检查器 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {(conn === "reconnecting" || conn === "closed") && running && (
+        {(reconnectGaveUp || ((conn === "reconnecting" || conn === "closed") && running)) && (
           <div
             className={`flex shrink-0 items-center justify-center gap-3 px-4 py-1.5 text-[12px] ${
               conn === "reconnecting" ? "bg-warn/10 text-warn" : "bg-danger/10 text-danger"
@@ -1529,7 +1570,7 @@ export function TasksView() {
                 ? "任务连接中断，正在自动重连并回放遗漏事件…"
                 : "自动重连已暂停；后台任务仍可能继续运行。"}
             </span>
-            {conn === "closed" && (
+            {(conn === "closed" || reconnectGaveUp) && (
               <button
                 type="button"
                 onClick={reconnectNow}
@@ -1794,7 +1835,7 @@ export function TasksView() {
                   </div>
                   {isPaperWorkflow && canRerun && (
                     <div className="flex items-center gap-2.5">
-                      {gatesReport && (
+                      {gatesReport && gatesReport.results.some((g) => !g.passed) && (
                         <button
                           type="button"
                           onClick={() => {

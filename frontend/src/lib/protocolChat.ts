@@ -368,9 +368,9 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
       c.error = typeof msg.message === "string" && msg.message ? msg.message : "未知错误";
       // R17：可选 traceback 字段（L2 调试档展示堆栈；旧服务端无此字段归 null）
       c.errorTrace = typeof msg.traceback === "string" ? msg.traceback : null;
-      c.approval = null;
-      c.approvals = [];
       if (msg.reset_phase) {
+        c.approval = null;
+        c.approvals = [];
         c.plan = null;
         if (prev.phase === "running") {
           c.phase = "error";

@@ -3,6 +3,7 @@
 import os
 import shutil
 import sys
+import time
 import uuid
 import zipfile
 from collections import defaultdict
@@ -75,7 +76,14 @@ def atomic_write_text(
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, target)
+        for attempt in range(10):
+            try:
+                os.replace(temporary, target)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 9:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
     finally:
         try:
             temporary.unlink()

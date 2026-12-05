@@ -140,15 +140,24 @@ def _reject_windows_hazard(file_path: str) -> str | None:
     （拒绝 vs 降级）是调用方的策略，不该复制成两份实现。
     """
     clean = _unquote_path(file_path)
+    normalized = clean.replace("\\", "/")
+    if normalized.startswith(("//./", "//?/")) or normalized in ("//.", "//?"):
+        return (
+            f"Error: '{clean}' 使用了 Windows 设备/扩展路径前缀（\\\\.\\ / \\\\?\\），"
+            "无法作为普通文件写入。请使用普通文件路径。"
+        )
     raw = Path(clean)
     for part in raw.parts:
-        if _WINDOWS_RESERVED_RE.fullmatch(part):
+        stripped = part.rstrip(" .")
+        stem = stripped.split(".", 1)[0].rstrip(" .") if stripped else ""
+        if (stripped and _WINDOWS_RESERVED_RE.fullmatch(stripped)) or (
+            stem and _WINDOWS_RESERVED_RE.fullmatch(stem)
+        ):
             return (
                 f"Error: '{part}' 是 Windows 保留设备名，无法作为普通文件写入"
                 "（内容会被设备吞掉导致静默丢失）。请换一个文件名。"
             )
     if ":" in clean:
-        normalized = clean.replace("\\", "/")
         head = normalized.split("/", 1)[0]
         # 仅允许首段出现一次盘符冒号（D:\... / D:/...）；其余位置或数量的
         # 冒号均为 ADS 形态（或驱动器相对路径 C:foo.txt / 非法前缀 1:stream）。

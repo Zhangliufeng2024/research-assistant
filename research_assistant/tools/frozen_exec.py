@@ -21,6 +21,7 @@ import os
 import sys
 import tempfile
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 from ..constants import truncate_tool_output
@@ -32,14 +33,21 @@ _JOIN_GRACE_S = 10
 logger = logging.getLogger(__name__)
 
 
-def _make_script_runner():
+def _normalize_exit_code(code: object) -> int:
+    """Normalize a ``SystemExit.code`` payload into an integer process exit code."""
+    if isinstance(code, int):
+        return int(code)
+    return 1 if code else 0
+
+
+def _make_script_runner(on_exit: Callable[[int], None] | None = None):
     """构造注入给用户代码的 ``run_script(path, argv=None)`` 助手。
 
     冻结态没有独立解释器，技能脚本（generate_schematic.py 等）不能再经
     subprocess 跑——本助手在子进程内就地执行脚本文件：正确设置
     ``sys.argv`` / ``__name__`` / ``__file__`` 并把脚本目录插到
-    ``sys.path[0]``（兄弟模块可导入），结束后全部恢复。脚本内 SystemExit
-    与异常按 _child_main 同样口径汇报、不炸外层代码。
+    ``sys.path[0]``（兄弟模块可导入），结束后全部恢复。脚本内非零
+    SystemExit 与异常按 _child_main 同样口径汇报并透传退出码、不炸外层代码。
     """
 
     def run_script(path, argv=None):  # noqa: ANN001, ANN202
@@ -63,8 +71,12 @@ def _make_script_runner():
                 exec(compile(source, str(resolved), "exec"), globs)  # noqa: S102
             except SystemExit as e:
                 print(f"(exit: {e.code})")
+                if on_exit is not None:
+                    on_exit(_normalize_exit_code(e.code))
             except BaseException:
                 traceback.print_exc(file=sys.stderr)
+                if on_exit is not None:
+                    on_exit(1)
         finally:
             sys.argv = old_argv
             sys.path[:] = old_path
@@ -93,6 +105,12 @@ def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") ->
     os.environ.setdefault("MPLBACKEND", "Agg")  # 无头：savefig 可用，show 不阻塞
     os.chdir(cwd)
     exit_code = 0
+
+    def _record_script_exit(code: int) -> None:
+        nonlocal exit_code
+        if code:
+            exit_code = code
+
     with open(out_path, "w", encoding="utf-8") as fh:
         old_out, old_err = sys.stdout, sys.stderr
         sys.stdout = fh
@@ -104,16 +122,13 @@ def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") ->
                 # R12 P1：打包态执行契约的运行时半边——WS=工作区根常量，
                 # run_script 就地执行 .py 脚本（替代被禁的 bash python）
                 "WS": workspace_root,
-                "run_script": _make_script_runner(),
+                "run_script": _make_script_runner(on_exit=_record_script_exit),
             }
             try:
                 exec(compile(code, "_ra_exec.py", "exec"), globs)  # noqa: S102
             except SystemExit as e:  # 用户脚本 sys.exit：汇报退出码并透传非零状态
                 print(f"(exit: {e.code})")
-                if isinstance(e.code, int):
-                    exit_code = int(e.code)
-                elif e.code:
-                    exit_code = 1
+                exit_code = _normalize_exit_code(e.code)
             except BaseException:
                 traceback.print_exc(file=sys.stderr)
                 exit_code = 1

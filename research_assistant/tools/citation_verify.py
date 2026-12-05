@@ -24,6 +24,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import urllib.parse
 import weakref
 from dataclasses import asdict, dataclass, field
@@ -32,7 +33,7 @@ from pathlib import Path
 import httpx
 
 from ..core import safe_resolve
-from ..docgen import Reference, parse_bibtex
+from ..docgen import Reference, _clean_bibtex_text, _split_author_names, parse_bibtex
 
 # ---------------------------------------------------------------------------
 # Thresholds and constants
@@ -265,45 +266,79 @@ def _extract_candidate_author_name(author: dict) -> tuple[str, bool]:
     return raw, False
 
 
+_AUTHOR_SUFFIXES: frozenset[str] = frozenset({
+    "jr", "sr", "ii", "iii", "iv", "phd", "md",
+})
+_PHD_RE = re.compile(r"\bph\s*\.\s*d\.?", re.IGNORECASE)
+_MD_RE = re.compile(r"\bm\s*\.\s*d\.?", re.IGNORECASE)
+
+
+def _fold_diacritics(text: str) -> str:
+    """Fold Unicode combining diacritics (e.g. ``'Müller'`` -> ``'Muller'``)."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _normalize_author_text(text: str) -> str:
+    """Clean BibTeX LaTeX accents, fold diacritics, and normalize author text."""
+    cleaned = _clean_bibtex_text(text or "", is_authors=True)
+    cleaned = _PHD_RE.sub("phd", cleaned)
+    cleaned = _MD_RE.sub("md", cleaned)
+    return _normalize(_fold_diacritics(cleaned))
+
+
 def _candidate_surname_token(raw: str) -> str:
     """Extract normalized surname token from ``'Alice Smith'`` or ``'Smith, Alice'``."""
-    if "," in raw:
-        tokens = _normalize(raw.split(",", 1)[0]).split()
-        return tokens[-1] if tokens else ""
-    tokens = _normalize(raw).split()
+    cleaned = _clean_bibtex_text(raw or "", is_authors=True)
+    target = cleaned.split(",", 1)[0] if "," in cleaned else cleaned
+    tokens = _normalize_author_text(target).split()
+    while tokens and tokens[-1] in _AUTHOR_SUFFIXES:
+        tokens.pop()
     return tokens[-1] if tokens else ""
 
 
 def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
     """Return True when both sides have authors and no surname/name overlaps."""
-    norm_expected = _normalize(expected_authors)
+    norm_expected = _normalize_author_text(expected_authors)
     if not norm_expected or not isinstance(candidate_authors, list) or not candidate_authors:
         return False
-    expected_tokens = set(norm_expected.split())
-    candidates: list[tuple[str, str, bool]] = []
+
+    expected_chunks, _ = _split_author_names(expected_authors)
+    expected_surnames: set[str] = set()
+    expected_cjk: list[str] = []
+    for chunk in expected_chunks:
+        norm_chunk = _normalize_author_text(chunk)
+        if not norm_chunk:
+            continue
+        if _CJK_RUN_RE.search(norm_chunk):
+            expected_cjk.append(norm_chunk)
+        surname = _candidate_surname_token(chunk)
+        if surname:
+            expected_surnames.add(surname)
+
+    if not expected_surnames and not expected_cjk:
+        return False
+
+    saw_candidate = False
     for author in candidate_authors:
         if not isinstance(author, dict):
             continue
-        raw, is_family_only = _extract_candidate_author_name(author)
-        norm_name = _normalize(raw)
-        if norm_name:
-            candidates.append((raw, norm_name, is_family_only))
-    if not candidates:
-        return False
-    for raw, name, is_family_only in candidates:
-        if _CJK_RUN_RE.search(name):
-            if name in norm_expected:
+        raw, _is_family_only = _extract_candidate_author_name(author)
+        norm_name = _normalize_author_text(raw)
+        if not norm_name:
+            continue
+        saw_candidate = True
+        if _CJK_RUN_RE.search(norm_name):
+            if any(
+                norm_name == cjk or norm_name in cjk or cjk in norm_name
+                for cjk in expected_cjk
+            ) or (expected_cjk and norm_name in norm_expected):
                 return False
-        elif " " in name:
-            if name in norm_expected:
+        else:
+            surname = _candidate_surname_token(raw)
+            if surname and surname in expected_surnames:
                 return False
-            if not is_family_only:
-                surname = _candidate_surname_token(raw)
-                if surname and surname in expected_tokens:
-                    return False
-        elif name in expected_tokens:
-            return False
-    return True
+    return saw_candidate
 
 
 def _metadata_discrepancies(

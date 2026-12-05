@@ -94,7 +94,7 @@ def record_analysis_run(
     if not callable(create):
         return None
     try:
-        return create(
+        run = create(
             project_id=project_id,
             script_path=str(script_path),
             # cwd 由留存路径反推：scripts/ 恒直接挂在执行 cwd 之下。
@@ -105,6 +105,18 @@ def record_analysis_run(
             parameters={},
             task_id=task_id,
         )
+        finish = getattr(store, "finish_analysis_run", None)
+        run_id = run.get("id") if isinstance(run, dict) else None
+        if succeeded and callable(finish) and run_id:
+            finished = finish(
+                run_id,
+                status="complete",
+                outputs=dict(outputs) if isinstance(outputs, dict) else {},
+                exit_code=0,
+            )
+            if isinstance(finished, dict):
+                return finished
+        return run
     except Exception:  # noqa: BLE001 — 旁路可观测性，失败不阻断工具调用
         _LOG.warning(
             "分析运行登记失败 project_id=%s script=%s", project_id, script_path,
