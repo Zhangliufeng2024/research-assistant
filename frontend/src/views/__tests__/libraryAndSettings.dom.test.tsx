@@ -66,6 +66,12 @@ function installMockFetch() {
         llm_api_key: "sk-1***9",
         ra_fast_model: "gpt-4o-mini",
         ra_context_window: 128000,
+        openalex_email: "scholar@univ.edu",
+        elsevier_api_key_masked: "elsv***9999",
+        elsevier_insttoken_masked: "",
+        springer_api_key_masked: "spri***8888",
+        semantic_scholar_api_key_masked: "",
+        tavily_api_key_masked: "",
       });
     }
     if (url === "/api/status") {
@@ -186,6 +192,14 @@ describe("SettingsView（4 标签设置页 + 唯一吸底保存栏）", () => {
 
     expect(await screen.findByDisplayValue("gpt-4o-mini")).toBeTruthy();
     expect(screen.getByDisplayValue("128000")).toBeTruthy();
+    expect(screen.getByText("学术文献检索与防限流增强（可选）")).toBeTruthy();
+    expect(screen.getByText("图像生成与视觉审阅")).toBeTruthy();
+    expect(screen.getByDisplayValue("scholar@univ.edu")).toBeTruthy();
+    expect(screen.getByLabelText(/爱思唯尔 API Key/)).toBeTruthy();
+    expect(screen.getByLabelText(/爱思唯尔机构令牌/)).toBeTruthy();
+    expect(screen.getByLabelText(/Springer Nature API Key/)).toBeTruthy();
+    expect(screen.getByLabelText(/Semantic Scholar API Key/)).toBeTruthy();
+    expect(screen.getByLabelText(/TAVILY_API_KEY/)).toBeTruthy();
     expect(screen.getAllByTestId("settings-save-bar")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("tab", { name: "预算与安全" }));
@@ -197,6 +211,60 @@ describe("SettingsView（4 标签设置页 + 唯一吸底保存栏）", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "运行状态" }));
     expect(screen.getByText("模型与端点")).toBeTruthy();
+  });
+
+  it("支持切换清除已保存的可选学术检索密钥并随表单保存 __CLEAR__", async () => {
+    const postBodies: Array<Record<string, unknown>> = [];
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/settings" && init?.method === "POST") {
+        postBodies.push(JSON.parse(String(init.body || "{}")));
+        return jsonResp({
+          ok: true,
+          env_file: ".env",
+          llm_api_key_masked: "sk-1***9",
+          elsevier_api_key_masked: "",
+          springer_api_key_masked: "spri***8888",
+        });
+      }
+      return baseFetch(input, init);
+    }) as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter>
+        <SettingsView />
+      </MemoryRouter>,
+    );
+
+    await screen.findByDisplayValue("scholar@univ.edu");
+    const clearButtons = screen.getAllByRole("button", { name: "清除" });
+    expect(clearButtons.length).toBeGreaterThanOrEqual(2);
+
+    // 切换清除再撤销再清除第一个（Elsevier API Key）
+    fireEvent.click(clearButtons[0]);
+    expect(screen.getByRole("button", { name: "撤销清除" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "撤销清除" }));
+    expect(screen.queryByRole("button", { name: "撤销清除" })).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "清除" })[0]);
+
+    const s2Input = screen.getByLabelText(/Semantic Scholar API Key/) as HTMLInputElement;
+    fireEvent.change(s2Input, { target: { value: "s2-new-key-123456" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    fireEvent.click(await screen.findByRole("button", { name: "覆盖保存" }));
+
+    await waitFor(() => {
+      expect(postBodies).toHaveLength(1);
+    });
+    expect(postBodies[0].openalex_email).toBe("scholar@univ.edu");
+    expect(postBodies[0].elsevier_api_key).toBe("__CLEAR__");
+    expect(postBodies[0].springer_api_key).toBe("");
+    expect(postBodies[0].semantic_scholar_api_key).toBe("s2-new-key-123456");
+    await waitFor(() => {
+      expect(s2Input.value).toBe("");
+      expect(screen.queryByRole("button", { name: "撤销清除" })).toBeNull();
+    });
   });
 });
 

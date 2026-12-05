@@ -1,14 +1,16 @@
-"""BibTeX citation verification via Crossref, Semantic Scholar, and OpenAlex.
+"""BibTeX citation verification via Crossref, OpenAlex, Semantic Scholar, and Elsevier.
 
 Provides ``verify_citations()`` -- an async tool registered in ToolRegistry
 that checks each BibTeX entry against real publication databases and produces
 a structured Markdown verification report.
 
-Verification strategy (four-tier fallback):
+Verification strategy (multi-tier fallback):
   1. DOI direct lookup on Crossref     -- deterministic, most reliable
   2. Title+author search on Crossref   -- fuzzy, word-level Jaccard similarity
-  3. Title search on Semantic Scholar  -- fallback for non-Crossref publishers
-  4. Title search on OpenAlex          -- final fallback
+  3. Title search on OpenAlex / Semantic Scholar (when ``SEMANTIC_SCHOLAR_API_KEY``
+     is unset, OpenAlex runs before anonymous Semantic Scholar to avoid 429s)
+  4. Remaining title tier (Semantic Scholar or OpenAlex)
+  5. Title search on Elsevier Scopus   -- optional fallback when ``ELSEVIER_API_KEY`` is set
 
 Status labels
 -------------
@@ -45,6 +47,12 @@ _MAX_CONCURRENT: int = 4
 _REQUEST_DELAY: float = 0.35   # polite inter-request gap (seconds per slot)
 _HTTP_TIMEOUT: float = 12.0
 _CACHE_TTL_SECONDS: float = 30 * 24 * 60 * 60
+_429_COOLDOWN_SECONDS: float = 30.0
+_429_DEFAULT_RETRY_SLEEP: float = 1.2
+_429_MAX_RETRY_SLEEP: float = 3.0
+
+# Per-provider monotonic timestamp until which HTTP 429 cooldown skips requests.
+_COOLDOWN_UNTIL: dict[str, float] = {}
 
 # Keep one connection pool per running event loop.  A module-global client
 # cannot safely be shared across ``asyncio.run`` loops (as used by the desktop
@@ -56,16 +64,72 @@ _SHARED_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.Asyn
 )
 
 
+def reset_provider_cooldowns() -> None:
+    """Clear per-provider HTTP 429 cooldown timestamps."""
+    _COOLDOWN_UNTIL.clear()
+
+
+def _polite_user_agent(email: str = "") -> str:
+    resolved = (email or os.getenv("OPENALEX_EMAIL", "")).strip()
+    if resolved:
+        return f"ResearchAssistant/3.8 (citation-verifier; mailto:{resolved})"
+    return "ResearchAssistant/3.8 (citation-verifier)"
+
+
 def _shared_client() -> httpx.AsyncClient:
     loop = asyncio.get_running_loop()
     client = _SHARED_CLIENTS.get(loop)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(
-            headers={"User-Agent": "ResearchAssistant/3.0 (citation-verifier)"},
+            headers={"User-Agent": _polite_user_agent()},
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
         )
         _SHARED_CLIENTS[loop] = client
     return client
+
+
+def _parse_retry_after(resp: httpx.Response) -> float | None:
+    raw = resp.headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return None
+    return val if val > 0 else None
+
+
+async def _get_with_429_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    provider: str,
+    params: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = _HTTP_TIMEOUT,
+) -> httpx.Response | None:
+    """Perform GET with per-provider HTTP 429 cooldown and one-shot retry."""
+    now = time.monotonic()
+    until = _COOLDOWN_UNTIL.get(provider, 0.0)
+    if until > now:
+        return None
+    if until:
+        _COOLDOWN_UNTIL.pop(provider, None)
+
+    resp = await client.get(url, params=params, headers=headers, timeout=timeout)
+    if resp.status_code != 429:
+        return resp
+
+    retry_after = _parse_retry_after(resp)
+    if isinstance(getattr(client, "_transport", None), httpx.AsyncHTTPTransport):
+        sleep_s = min(retry_after or _429_DEFAULT_RETRY_SLEEP, _429_MAX_RETRY_SLEEP)
+        await asyncio.sleep(sleep_s)
+        resp = await client.get(url, params=params, headers=headers, timeout=timeout)
+        if resp.status_code != 429:
+            return resp
+
+    _COOLDOWN_UNTIL[provider] = time.monotonic() + _429_COOLDOWN_SECONDS
+    return None
 
 
 async def close_shared_clients() -> None:
@@ -398,8 +462,18 @@ async def _crossref_doi(
         return None
     encoded_doi = urllib.parse.quote(doi, safe="/")
     url = f"https://api.crossref.org/works/{encoded_doi}"
+    email = os.getenv("OPENALEX_EMAIL", "").strip()
+    headers = (
+        {"User-Agent": f"ResearchAssistant/3.8 (citation-verifier; mailto:{email})"}
+        if email
+        else None
+    )
     try:
-        resp = await client.get(url, timeout=_HTTP_TIMEOUT)
+        resp = await _get_with_429_retry(
+            client, url, provider="crossref", headers=headers, timeout=_HTTP_TIMEOUT,
+        )
+        if resp is None:
+            return None
         if resp.status_code == 200:
             try:
                 payload = resp.json()
@@ -508,17 +582,28 @@ async def _crossref_title(
         words = part.split()
         first_surname = words[-1] if words else ""
     query = f"{title} {first_surname}".strip()
+    email = os.getenv("OPENALEX_EMAIL", "").strip()
     params = {
         "query.bibliographic": query,
         "rows": "5",
         "select": "DOI,title,author,issued,published-print,published-online",
-        "mailto": "citation-verify@research-assistant.local",
+        "mailto": email or "citation-verify@research-assistant.local",
     }
+    headers = (
+        {"User-Agent": f"ResearchAssistant/3.8 (citation-verifier; mailto:{email})"}
+        if email
+        else None
+    )
     try:
-        resp = await client.get(
-            "https://api.crossref.org/works", params=params, timeout=_HTTP_TIMEOUT
+        resp = await _get_with_429_retry(
+            client,
+            "https://api.crossref.org/works",
+            provider="crossref",
+            params=params,
+            headers=headers,
+            timeout=_HTTP_TIMEOUT,
         )
-        if resp.status_code != 200:
+        if resp is None or resp.status_code != 200:
             return None
         try:
             payload = resp.json()
@@ -574,11 +659,15 @@ async def _semantic_scholar_title(
     if ss_api_key:
         headers["x-api-key"] = ss_api_key
     try:
-        resp = await client.get(
+        resp = await _get_with_429_retry(
+            client,
             "https://api.semanticscholar.org/graph/v1/paper/search",
-            params=params, headers=headers, timeout=_HTTP_TIMEOUT,
+            provider="semantic_scholar",
+            params=params,
+            headers=headers or None,
+            timeout=_HTTP_TIMEOUT,
         )
-        if resp.status_code != 200:
+        if resp is None or resp.status_code != 200:
             return None
         try:
             payload = resp.json()
@@ -635,10 +724,14 @@ async def _openalex_title(
     if email:
         params["mailto"] = email
     try:
-        resp = await client.get(
-            "https://api.openalex.org/works", params=params, timeout=_HTTP_TIMEOUT
+        resp = await _get_with_429_retry(
+            client,
+            "https://api.openalex.org/works",
+            provider="openalex",
+            params=params,
+            timeout=_HTTP_TIMEOUT,
         )
-        if resp.status_code != 200:
+        if resp is None or resp.status_code != 200:
             return None
         try:
             payload = resp.json()
@@ -667,6 +760,119 @@ async def _openalex_title(
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
                 source="openalex", note=note,
+            )
+    except (httpx.TimeoutException, httpx.RequestError):
+        pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Tier 5: Elsevier Scopus title search (optional)
+# ---------------------------------------------------------------------------
+
+def _extract_elsevier_authors(entry: dict) -> list[dict[str, str]]:
+    """Normalize Scopus author list or ``dc:creator`` into conflict-check dicts."""
+    raw_authors = entry.get("author")
+    normalized: list[dict[str, str]] = []
+    if isinstance(raw_authors, list):
+        for a in raw_authors:
+            if not isinstance(a, dict):
+                continue
+            surname = str(a.get("surname") or a.get("family") or "").strip()
+            authname = str(
+                a.get("authname") or a.get("display_name") or a.get("name") or ""
+            ).strip()
+            if surname:
+                normalized.append({"family": surname})
+            elif authname:
+                normalized.append({"name": authname})
+    if normalized:
+        return normalized
+
+    creator = str(entry.get("dc:creator") or "").strip()
+    if not creator:
+        return []
+    if "," in creator:
+        return [{"name": creator}]
+    parts = creator.split()
+    if len(parts) >= 2 and (parts[-1].endswith(".") or len(parts[-1]) == 1):
+        return [{"family": parts[0]}]
+    return [{"name": creator}]
+
+
+async def _elsevier_title(
+    title: str,
+    elsevier_key: str,
+    client: httpx.AsyncClient,
+    expected_authors: str = "",
+    expected_year: int = 0,
+) -> CitationResult | None:
+    """Search Elsevier Scopus by title."""
+    if not title or not elsevier_key:
+        return None
+    clean_title = re.sub(
+        r"\s+", " ", _clean_bibtex_text(title).replace('"', " ")
+    ).strip()
+    if not clean_title:
+        return None
+
+    headers: dict[str, str] = {
+        "X-ELS-APIKey": elsevier_key,
+        "Accept": "application/json",
+    }
+    insttoken = os.getenv("ELSEVIER_INSTTOKEN", "").strip()
+    if insttoken:
+        headers["X-ELS-Insttoken"] = insttoken
+
+    params = {
+        "query": f'TITLE("{clean_title}")',
+        "count": "5",
+        "view": "STANDARD",
+    }
+    try:
+        resp = await _get_with_429_retry(
+            client,
+            "https://api.elsevier.com/content/search/scopus",
+            provider="elsevier",
+            params=params,
+            headers=headers,
+            timeout=_HTTP_TIMEOUT,
+        )
+        if resp is None or resp.status_code != 200:
+            return None
+        try:
+            payload = resp.json()
+        except ValueError:
+            return None
+        search_results = payload.get("search-results") if isinstance(payload, dict) else None
+        entries = search_results.get("entry", []) if isinstance(search_results, dict) else []
+        if not isinstance(entries, list):
+            return None
+        best_sim, best_item = 0.0, None
+        for item in entries:
+            if not isinstance(item, dict) or item.get("error"):
+                continue
+            sim = _jaccard(title, item.get("dc:title", "") or "")
+            if sim > best_sim:
+                best_sim, best_item = sim, item
+        if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
+            found_title = best_item.get("dc:title", "") or ""
+            found_doi = normalize_doi(best_item.get("prism:doi", "") or "")
+            cover_date = str(best_item.get("prism:coverDate") or "").strip()
+            found_year = _safe_int_year(cover_date[:4]) if len(cover_date) >= 4 else 0
+            status, confidence, note = _apply_title_match_conflicts(
+                round(best_sim, 3),
+                f"Title match on Elsevier Scopus (similarity {best_sim:.2f})",
+                expected_authors,
+                _extract_elsevier_authors(best_item),
+                expected_year,
+                found_year,
+            )
+            return CitationResult(
+                key="", title=title, doi="", year=expected_year, authors=expected_authors,
+                status=status, confidence=confidence,
+                matched_title=found_title, matched_doi=found_doi,
+                source="elsevier", note=note,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：来源链最后一层，失败即按 unverified 处理
@@ -712,8 +918,9 @@ async def _verify_one(
     client: httpx.AsyncClient,
     ss_api_key: str,
     openalex_email: str,
+    elsevier_api_key: str = "",
 ) -> CitationResult:
-    """Four-tier verification for a single BibTeX reference."""
+    """Multi-tier verification for a single BibTeX reference."""
     base = CitationResult(
         key=ref.key,
         title=ref.title or "",
@@ -721,6 +928,9 @@ async def _verify_one(
         year=ref.year or 0,
         authors=ref.authors or "",
     )
+    resolved_elsevier_key = (
+        elsevier_api_key or os.getenv("ELSEVIER_API_KEY", "")
+    ).strip()
 
     # A 404 on the DOI must not short-circuit the title tiers: the paper may
     # be real while the DOI field is malformed or stale (see _merge_doi_404).
@@ -740,42 +950,72 @@ async def _verify_one(
             doi_404 = result
 
     if base.title:
-        result = await _crossref_title(
-            base.title, base.authors, client, expected_year=base.year,
-        )
-        if result and result.confidence >= _UNCERTAIN_THRESHOLD:
-            result.key, result.year, result.authors = base.key, base.year, base.authors
-            return _merge_doi_404(result, doi_404)
-
-    if base.title:
-        result = await _semantic_scholar_title(
-            base.title,
-            ss_api_key,
-            client,
-            expected_authors=base.authors,
-            expected_year=base.year,
-        )
-        if result and result.confidence >= _UNCERTAIN_THRESHOLD:
-            result.key, result.year, result.authors = base.key, base.year, base.authors
-            return _merge_doi_404(result, doi_404)
-
-    if base.title:
-        result = await _openalex_title(
-            base.title,
-            openalex_email,
-            client,
-            expected_authors=base.authors,
-            expected_year=base.year,
-        )
-        if result and result.confidence >= _UNCERTAIN_THRESHOLD:
-            result.key, result.year, result.authors = base.key, base.year, base.authors
-            return _merge_doi_404(result, doi_404)
+        tiers = [
+            lambda: _crossref_title(
+                base.title, base.authors, client, expected_year=base.year,
+            ),
+        ]
+        # Without a Semantic Scholar API key, prefer OpenAlex (10 req/s Polite
+        # Pool) before touching the congested anonymous Semantic Scholar pool.
+        if ss_api_key.strip():
+            tiers.extend([
+                lambda: _semantic_scholar_title(
+                    base.title,
+                    ss_api_key,
+                    client,
+                    expected_authors=base.authors,
+                    expected_year=base.year,
+                ),
+                lambda: _openalex_title(
+                    base.title,
+                    openalex_email,
+                    client,
+                    expected_authors=base.authors,
+                    expected_year=base.year,
+                ),
+            ])
+        else:
+            tiers.extend([
+                lambda: _openalex_title(
+                    base.title,
+                    openalex_email,
+                    client,
+                    expected_authors=base.authors,
+                    expected_year=base.year,
+                ),
+                lambda: _semantic_scholar_title(
+                    base.title,
+                    ss_api_key,
+                    client,
+                    expected_authors=base.authors,
+                    expected_year=base.year,
+                ),
+            ])
+        if resolved_elsevier_key:
+            tiers.append(
+                lambda: _elsevier_title(
+                    base.title,
+                    resolved_elsevier_key,
+                    client,
+                    expected_authors=base.authors,
+                    expected_year=base.year,
+                )
+            )
+        for run_tier in tiers:
+            result = await run_tier()
+            if result and result.confidence >= _UNCERTAIN_THRESHOLD:
+                result.key, result.year, result.authors = base.key, base.year, base.authors
+                return _merge_doi_404(result, doi_404)
 
     if doi_404 is not None:
         return doi_404
 
     base.status = "unverified"
-    base.note = "Not found on Crossref, Semantic Scholar, or OpenAlex"
+    base.note = (
+        "Not found on Crossref, OpenAlex, Semantic Scholar, or Elsevier Scopus"
+        if resolved_elsevier_key
+        else "Not found on Crossref, Semantic Scholar, or OpenAlex"
+    )
     return base
 
 
@@ -783,6 +1023,7 @@ async def _verify_batch(
     refs: list,
     ss_api_key: str,
     openalex_email: str,
+    elsevier_api_key: str = "",
 ) -> list:
     """Verify all refs with bounded concurrency and polite rate limiting."""
     semaphore = asyncio.Semaphore(_MAX_CONCURRENT)
@@ -794,7 +1035,13 @@ async def _verify_batch(
             # bounds load without turning the batch into a staircase.
             if idx:
                 await asyncio.sleep(_REQUEST_DELAY)
-            return await _verify_one(ref, client, ss_api_key, openalex_email)
+            return await _verify_one(
+                ref,
+                client,
+                ss_api_key,
+                openalex_email,
+                elsevier_api_key=elsevier_api_key,
+            )
 
     # Reuse the per-event-loop pool so a multi-agent paper run does not create
     # a fresh TCP/TLS connection for every citation batch.
@@ -971,8 +1218,9 @@ async def verify_bibtex_file(
     if not refs:
         raise ValueError(f"No citations found in {bib_file}.")
 
-    ss_api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY", "")
-    openalex_email = os.getenv("OPENALEX_EMAIL", "")
+    ss_api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY", "").strip()
+    openalex_email = os.getenv("OPENALEX_EMAIL", "").strip()
+    elsevier_api_key = os.getenv("ELSEVIER_API_KEY", "").strip()
     resolved_cache_path = Path(cache_path) if cache_path else _default_cache_path(bib_path)
     cache = _load_cache(resolved_cache_path)
     now = time.time()
@@ -1001,7 +1249,12 @@ async def verify_bibtex_file(
         missing.append((idx, ref))
 
     fresh = (
-        await _verify_batch([ref for _, ref in missing], ss_api_key, openalex_email)
+        await _verify_batch(
+            [ref for _, ref in missing],
+            ss_api_key,
+            openalex_email,
+            elsevier_api_key=elsevier_api_key,
+        )
         if missing else []
     )
     cache_dirty = False

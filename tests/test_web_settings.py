@@ -485,3 +485,172 @@ class TestModelTiersAndEnvInjection:
         assert r.status_code == 400
         assert gpath.read_text(encoding="utf-8") == before
 
+
+ACADEMIC_EMAIL = "researcher@university.edu"
+ELSEVIER_KEY = "elsv-secret-1234567890"
+ELSEVIER_INSTTOKEN = "inst-token-abcdef1234"
+SPRINGER_KEY = "spri-secret-abcdefgh12"
+SEMANTIC_SCHOLAR_KEY = "s2-secret-key-98765432"
+TAVILY_KEY = "tvly-secret-key-567890"
+
+
+class TestAcademicSearchSettings:
+    def test_openalex_email_roundtrip(self, tmp_path):
+        import os
+
+        c = _app(tmp_path)
+        r = c.post("/api/settings", json=_payload(openalex_email=ACADEMIC_EMAIL))
+        assert r.status_code == 200, r.text
+        env = app_config_env_path().read_text(encoding="utf-8")
+        assert f"OPENALEX_EMAIL={ACADEMIC_EMAIL}" in env
+        assert os.environ["OPENALEX_EMAIL"] == ACADEMIC_EMAIL
+        assert c.get("/api/settings").json()["openalex_email"] == ACADEMIC_EMAIL
+
+    @pytest.mark.parametrize(
+        "bad_email",
+        [
+            "not-an-email",
+            "bad email@university.edu",
+            "@university.edu",
+            "researcher@",
+            "researcher@nodot",
+            "researcher@.university.edu",
+            "researcher@university.edu.",
+        ],
+    )
+    def test_invalid_openalex_email_rejected_400_chinese(self, tmp_path, bad_email):
+        gpath = app_config_env_path()
+        gpath.parent.mkdir(parents=True, exist_ok=True)
+        gpath.write_text("LLM_MODEL=keep-me\n", encoding="utf-8")
+        before = gpath.read_text(encoding="utf-8")
+
+        r = _app(tmp_path).post("/api/settings", json=_payload(openalex_email=bad_email))
+        assert r.status_code == 400
+        detail = r.json()["detail"]
+        assert detail and any("一" <= ch <= "鿿" for ch in detail)
+        assert gpath.read_text(encoding="utf-8") == before
+
+    def test_openalex_email_explicit_empty_clears(self, tmp_path):
+        import os
+
+        c = _app(tmp_path)
+        c.post("/api/settings", json=_payload(openalex_email=ACADEMIC_EMAIL))
+        assert os.environ["OPENALEX_EMAIL"] == ACADEMIC_EMAIL
+
+        r = c.put("/api/settings", json=_payload(openalex_email=""))
+        assert r.status_code == 200
+        env = app_config_env_path().read_text(encoding="utf-8")
+        assert "OPENALEX_EMAIL=" in env and ACADEMIC_EMAIL not in env
+        assert "OPENALEX_EMAIL" not in os.environ
+        assert c.get("/api/settings").json()["openalex_email"] == ""
+
+    def test_academic_and_tavily_secrets_save_env_and_masking(self, tmp_path):
+        import os
+
+        c = _app(tmp_path)
+        r = c.put(
+            "/api/settings",
+            json=_payload(
+                elsevier_api_key=ELSEVIER_KEY,
+                elsevier_insttoken=ELSEVIER_INSTTOKEN,
+                springer_api_key=SPRINGER_KEY,
+                semantic_scholar_api_key=SEMANTIC_SCHOLAR_KEY,
+                tavily_api_key=TAVILY_KEY,
+            ),
+        )
+        assert r.status_code == 200, r.text
+        save_body = r.json()
+        assert save_body["elsevier_api_key_masked"] == "elsv***7890"
+        assert save_body["elsevier_insttoken_masked"] == "inst***1234"
+        assert save_body["springer_api_key_masked"] == "spri***gh12"
+        assert save_body["semantic_scholar_api_key_masked"] == "s2-s***5432"
+        assert save_body["tavily_api_key_masked"] == "tvly***7890"
+
+        env = app_config_env_path().read_text(encoding="utf-8")
+        expected = {
+            "ELSEVIER_API_KEY": ELSEVIER_KEY,
+            "ELSEVIER_INSTTOKEN": ELSEVIER_INSTTOKEN,
+            "SPRINGER_API_KEY": SPRINGER_KEY,
+            "SEMANTIC_SCHOLAR_API_KEY": SEMANTIC_SCHOLAR_KEY,
+            "TAVILY_API_KEY": TAVILY_KEY,
+        }
+        for env_key, secret in expected.items():
+            assert f"{env_key}={secret}" in env
+            assert os.environ[env_key] == secret
+
+        get_resp = c.get("/api/settings")
+        for secret in expected.values():
+            assert secret not in get_resp.text
+        body = get_resp.json()
+        assert body["elsevier_api_key_masked"] == "elsv***7890"
+        assert body["elsevier_insttoken_masked"] == "inst***1234"
+        assert body["springer_api_key_masked"] == "spri***gh12"
+        assert body["semantic_scholar_api_key_masked"] == "s2-s***5432"
+        assert body["tavily_api_key_masked"] == "tvly***7890"
+
+    def test_academic_and_tavily_secrets_empty_keeps_existing(self, tmp_path):
+        import os
+
+        c = _app(tmp_path)
+        c.post(
+            "/api/settings",
+            json=_payload(
+                elsevier_api_key=ELSEVIER_KEY,
+                elsevier_insttoken=ELSEVIER_INSTTOKEN,
+                springer_api_key=SPRINGER_KEY,
+                semantic_scholar_api_key=SEMANTIC_SCHOLAR_KEY,
+                tavily_api_key=TAVILY_KEY,
+            ),
+        )
+        r = c.put(
+            "/api/settings",
+            json=_payload(
+                elsevier_api_key="",
+                elsevier_insttoken="",
+                springer_api_key="",
+                semantic_scholar_api_key="",
+                tavily_api_key="",
+            ),
+        )
+        assert r.status_code == 200
+        env = app_config_env_path().read_text(encoding="utf-8")
+        assert f"ELSEVIER_API_KEY={ELSEVIER_KEY}" in env
+        assert f"ELSEVIER_INSTTOKEN={ELSEVIER_INSTTOKEN}" in env
+        assert f"SPRINGER_API_KEY={SPRINGER_KEY}" in env
+        assert f"SEMANTIC_SCHOLAR_API_KEY={SEMANTIC_SCHOLAR_KEY}" in env
+        assert f"TAVILY_API_KEY={TAVILY_KEY}" in env
+        assert os.environ["ELSEVIER_API_KEY"] == ELSEVIER_KEY
+        assert os.environ["TAVILY_API_KEY"] == TAVILY_KEY
+
+    @pytest.mark.parametrize(
+        ("field", "env_key", "secret"),
+        [
+            ("parallel_api_key", "PARALLEL_API_KEY", PARALLEL_KEY),
+            ("image_api_key", "IMAGE_API_KEY", IMAGE_KEY),
+            ("elsevier_api_key", "ELSEVIER_API_KEY", ELSEVIER_KEY),
+            ("elsevier_insttoken", "ELSEVIER_INSTTOKEN", ELSEVIER_INSTTOKEN),
+            ("springer_api_key", "SPRINGER_API_KEY", SPRINGER_KEY),
+            ("semantic_scholar_api_key", "SEMANTIC_SCHOLAR_API_KEY", SEMANTIC_SCHOLAR_KEY),
+            ("tavily_api_key", "TAVILY_API_KEY", TAVILY_KEY),
+        ],
+    )
+    def test_clear_sentinel_removes_optional_secret_from_env_and_environ(
+        self, tmp_path, field, env_key, secret
+    ):
+        import os
+
+        c = _app(tmp_path)
+        c.post("/api/settings", json=_payload(**{field: secret}))
+        assert os.environ[env_key] == secret
+        assert c.get("/api/settings").json()[f"{field}_masked"] != ""
+
+        r = c.put("/api/settings", json=_payload(**{field: "__CLEAR__"}))
+        assert r.status_code == 200, r.text
+        assert r.json()[f"{field}_masked"] == ""
+
+        env = app_config_env_path().read_text(encoding="utf-8")
+        assert secret not in env
+        assert f"{env_key}=" in env
+        assert env_key not in os.environ
+        assert c.get("/api/settings").json()[f"{field}_masked"] == ""
+

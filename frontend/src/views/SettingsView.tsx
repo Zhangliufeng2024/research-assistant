@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { api } from "@/lib/api";
 import type { SettingsData } from "@/lib/types";
@@ -24,6 +24,8 @@ const SETTINGS_TABS: ReadonlyArray<{ key: SettingsTab; label: string }> = [
 
 type StatusInfo = Record<string, any>;
 
+const SECRET_CLEAR_SENTINEL = "__CLEAR__";
+
 type ExtendedSettings = SettingsData & {
   parallel_api_key_masked?: string;
   image_api_key_masked?: string;
@@ -40,6 +42,12 @@ type ExtendedSettings = SettingsData & {
   ra_llm_first_byte_timeout?: number | string | null;
   ra_approval_mode?: string;
   ra_permission_mode?: string;
+  openalex_email?: string;
+  elsevier_api_key_masked?: string;
+  elsevier_insttoken_masked?: string;
+  springer_api_key_masked?: string;
+  semantic_scholar_api_key_masked?: string;
+  tavily_api_key_masked?: string;
 };
 
 type SavePayload = {
@@ -62,6 +70,12 @@ type SavePayload = {
   ra_llm_first_byte_timeout: string;
   ra_approval_mode: string;
   ra_permission_mode: string;
+  openalex_email: string;
+  elsevier_api_key: string;
+  elsevier_insttoken: string;
+  springer_api_key: string;
+  semantic_scholar_api_key: string;
+  tavily_api_key: string;
 };
 
 const inputCls =
@@ -78,6 +92,65 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 function Hint({ children }: { children: React.ReactNode }) {
   return <p className="text-[12px] leading-5 text-ink-3">{children}</p>;
+}
+
+function SecretField({
+  label,
+  value,
+  onChange,
+  masked,
+  cleared,
+  onToggleClear,
+  defaultPlaceholder,
+  hint,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  masked?: string;
+  cleared: boolean;
+  onToggleClear: () => void;
+  defaultPlaceholder: string;
+  hint?: React.ReactNode;
+}) {
+  const id = useId();
+  const placeholder = cleared
+    ? "已标记清除，点击保存后将移除"
+    : masked
+      ? `已配置（${masked}），留空则沿用现有`
+      : defaultPlaceholder;
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <label htmlFor={id} className="text-[13px] font-medium text-ink-2">
+          {label}
+        </label>
+        {masked && (
+          <button
+            type="button"
+            onClick={onToggleClear}
+            className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+              cleared
+                ? "bg-accent-tint text-accent hover:brightness-95"
+                : "text-ink-3 hover:bg-surface-2 hover:text-danger"
+            }`}
+          >
+            {cleared ? "撤销清除" : "清除"}
+          </button>
+        )}
+      </div>
+      <input
+        id={id}
+        type="password"
+        value={cleared ? "" : value}
+        disabled={cleared}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={`${inputCls} disabled:cursor-not-allowed disabled:opacity-60`}
+      />
+      {hint && <div className="mt-1.5">{hint}</div>}
+    </div>
+  );
 }
 
 function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
@@ -149,8 +222,15 @@ export function SettingsView() {
   const [fastModel, setFastModel] = useState("");
   const [writingModel, setWritingModel] = useState("");
   const [contextWindow, setContextWindow] = useState("");
-  // —— 联网检索 ——
+  // —— 学术文献检索与联网研究 ——
+  const [openalexEmail, setOpenalexEmail] = useState("");
+  const [elsevierKey, setElsevierKey] = useState("");
+  const [elsevierInsttoken, setElsevierInsttoken] = useState("");
+  const [springerKey, setSpringerKey] = useState("");
+  const [semanticScholarKey, setSemanticScholarKey] = useState("");
   const [parallelKey, setParallelKey] = useState("");
+  const [tavilyKey, setTavilyKey] = useState("");
+  const [clearedSecrets, setClearedSecrets] = useState<Record<string, boolean>>({});
   // —— 图像生成 ——
   const [imageKey, setImageKey] = useState("");
   const [imageBase, setImageBase] = useState("");
@@ -192,6 +272,8 @@ export function SettingsView() {
           setFastModel(c.ra_fast_model || "");
           setWritingModel(c.ra_writing_model || "");
           setContextWindow(fmt(c.ra_context_window));
+          setOpenalexEmail(c.openalex_email || "");
+          setClearedSecrets({});
           setImageBase(c.image_base_url || "");
           setImageModel(c.image_model || "");
           setMaxCost(fmt(c.ra_max_cost_usd));
@@ -254,6 +336,13 @@ export function SettingsView() {
     setProvider(p.provider);
   }
 
+  const toggleClearSecret = (field: string) => {
+    setClearedSecrets((prev) => ({ ...prev, [field]: !prev[field] }));
+  };
+
+  const secretPayloadVal = (field: string, value: string) =>
+    clearedSecrets[field] ? SECRET_CLEAR_SENTINEL : value.trim();
+
   const formValues = (): SavePayload => ({
     llm_base_url: base.trim(),
     llm_model: model.trim(),
@@ -262,8 +351,8 @@ export function SettingsView() {
     ra_fast_model: fastModel.trim(),
     ra_writing_model: writingModel.trim(),
     ra_context_window: contextWindow.trim(),
-    parallel_api_key: parallelKey.trim(),
-    image_api_key: imageKey.trim(),
+    parallel_api_key: secretPayloadVal("parallel_api_key", parallelKey),
+    image_api_key: secretPayloadVal("image_api_key", imageKey),
     image_base_url: imageBase.trim(),
     image_model: imageModel.trim(),
     ra_max_cost_usd: maxCost.trim(),
@@ -274,6 +363,12 @@ export function SettingsView() {
     ra_llm_first_byte_timeout: firstByteTimeout.trim(),
     ra_approval_mode: approvalMode,
     ra_permission_mode: permissionMode,
+    openalex_email: openalexEmail.trim(),
+    elsevier_api_key: secretPayloadVal("elsevier_api_key", elsevierKey),
+    elsevier_insttoken: secretPayloadVal("elsevier_insttoken", elsevierInsttoken),
+    springer_api_key: secretPayloadVal("springer_api_key", springerKey),
+    semantic_scholar_api_key: secretPayloadVal("semantic_scholar_api_key", semanticScholarKey),
+    tavily_api_key: secretPayloadVal("tavily_api_key", tavilyKey),
   });
 
   async function testConn() {
@@ -300,14 +395,38 @@ export function SettingsView() {
   async function performSave() {
     setBusy("save");
     try {
-      const r = await api.post<{ env_file: string; llm_api_key_masked: string }>(
+      const r = await api.post<
+        { env_file: string; llm_api_key_masked: string } & Partial<ExtendedSettings>
+      >(
         "/api/settings",
         formValues(),
       );
-      setCfg((prev) => (prev ? { ...prev, configured: true } : prev));
+      setCfg((prev) => {
+        if (!prev) return prev;
+        const next: ExtendedSettings = { ...prev, configured: true };
+        for (const k of [
+          "llm_api_key_masked",
+          "parallel_api_key_masked",
+          "image_api_key_masked",
+          "elsevier_api_key_masked",
+          "elsevier_insttoken_masked",
+          "springer_api_key_masked",
+          "semantic_scholar_api_key_masked",
+          "tavily_api_key_masked",
+        ] as const) {
+          if (typeof r[k] === "string") next[k] = r[k];
+        }
+        return next;
+      });
       setKey("");
       setParallelKey("");
       setImageKey("");
+      setElsevierKey("");
+      setElsevierInsttoken("");
+      setSpringerKey("");
+      setSemanticScholarKey("");
+      setTavilyKey("");
+      setClearedSecrets({});
       setStatus({ kind: "ok", text: `✓ 已保存到 ${r.env_file}，即刻生效（${r.llm_api_key_masked}）` });
       toast.success(`配置已保存到 ${r.env_file}，即刻生效`);
       window.dispatchEvent(new CustomEvent("ra:settings-updated"));
@@ -333,20 +452,14 @@ export function SettingsView() {
   const keyPlaceholder = cfg?.configured
     ? `已配置（${cfg.llm_api_key_masked || "***"}），留空则沿用现有`
     : "sk-…";
-  const parallelPlaceholder = cfg?.parallel_api_key_masked
-    ? `已配置（${cfg.parallel_api_key_masked}），留空则沿用现有`
-    : "留空 = 不启用联网检索";
-  const imageKeyPlaceholder = cfg?.image_api_key_masked
-    ? `已配置（${cfg.image_api_key_masked}），留空则沿用现有`
-    : "nvapi-… 或 sk-…";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* 顶部标签栏 */}
-      <header className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-3 border-b border-edge bg-canvas/95 px-6 py-2.5 backdrop-blur">
-        <h1 className="text-[15px] font-semibold tracking-tight text-ink">系统设置</h1>
+      <header className="sticky top-0 z-10 flex min-h-[52px] shrink-0 flex-wrap items-center gap-3 border-b border-edge/80 bg-canvas/85 px-6 py-2 backdrop-blur-md">
+        <h1 className="text-[14px] font-semibold tracking-[-0.015em] text-ink">系统设置</h1>
         <div
-          className="flex gap-1 rounded-xl bg-surface-2 p-1"
+          className="flex flex-wrap gap-1"
           role="tablist"
           aria-label="设置分类"
         >
@@ -357,10 +470,10 @@ export function SettingsView() {
               role="tab"
               aria-selected={tab === t.key}
               onClick={() => setTab(t.key)}
-              className={`rounded-lg px-3 py-1 text-[13px] font-medium transition-colors ${
+              className={`rounded-lg px-3 py-1.5 text-[13px] font-medium transition-all duration-150 ${
                 tab === t.key
-                  ? "bg-surface text-ink shadow-sm"
-                  : "text-ink-2 hover:text-ink"
+                  ? "bg-accent-tint font-semibold text-accent ring-1 ring-accent/15"
+                  : "text-ink-2 hover:bg-surface-2 hover:text-ink"
               }`}
             >
               {t.label}
@@ -503,27 +616,107 @@ export function SettingsView() {
                 </div>
               </Card>
 
-              <Card title="图像生成与联网检索">
+              <Card title="学术文献检索与防限流增强（可选）">
                 <div className="space-y-4">
-                  <Field label="PARALLEL_API_KEY（联网检索）">
+                  <div className="rounded-xl border border-accent/20 bg-accent-tint/55 px-3.5 py-2.5 text-[12px] leading-5 text-ink">
+                    OpenAlex、Crossref 与 arXiv 无需配置即可开箱即用，内置结果缓存、礼貌节流与 429 冷却熔断保护；
+                    填写下方免费个人凭证可解锁 SCI 核心数据库与 Polite Pool 高速通道。
+                  </div>
+
+                  <Field label="学术联系邮箱 · OPENALEX_EMAIL">
                     <input
-                      type="password"
-                      value={parallelKey}
-                      onChange={(e) => setParallelKey(e.target.value)}
-                      placeholder={parallelPlaceholder}
+                      value={openalexEmail}
+                      onChange={(e) => setOpenalexEmail(e.target.value)}
+                      placeholder="researcher@university.edu"
                       className={inputCls}
                     />
+                    <div className="mt-1.5">
+                      <Hint>
+                        用于 OpenAlex / Crossref Polite Pool 高速通道（最高 10万次/天）与 Unpaywall OA 开放获取全文链接解析。
+                      </Hint>
+                    </div>
                   </Field>
+
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="IMAGE_API_KEY">
-                      <input
-                        type="password"
-                        value={imageKey}
-                        onChange={(e) => setImageKey(e.target.value)}
-                        placeholder={imageKeyPlaceholder}
-                        className={inputCls}
+                    <SecretField
+                      label="爱思唯尔 API Key · ELSEVIER_API_KEY"
+                      value={elsevierKey}
+                      onChange={setElsevierKey}
+                      masked={cfg?.elsevier_api_key_masked}
+                      cleared={Boolean(clearedSecrets.elsevier_api_key)}
+                      onToggleClear={() => toggleClearSecret("elsevier_api_key")}
+                      defaultPlaceholder="填个人 API Key（留空 = 不启用）"
+                      hint={<Hint>dev.elsevier.com 免费申请，Scopus / ScienceDirect 工科 SCI 核心库</Hint>}
+                    />
+                    <SecretField
+                      label="爱思唯尔机构令牌 · ELSEVIER_INSTTOKEN"
+                      value={elsevierInsttoken}
+                      onChange={setElsevierInsttoken}
+                      masked={cfg?.elsevier_insttoken_masked}
+                      cleared={Boolean(clearedSecrets.elsevier_insttoken)}
+                      onToggleClear={() => toggleClearSecret("elsevier_insttoken")}
+                      defaultPlaceholder="留空 = 仅使用 API Key"
+                      hint={<Hint>可选，校外网络获取全量摘要令牌</Hint>}
+                    />
+                    <SecretField
+                      label="Springer Nature API Key · SPRINGER_API_KEY"
+                      value={springerKey}
+                      onChange={setSpringerKey}
+                      masked={cfg?.springer_api_key_masked}
+                      cleared={Boolean(clearedSecrets.springer_api_key)}
+                      onToggleClear={() => toggleClearSecret("springer_api_key")}
+                      defaultPlaceholder="填个人 API Key（留空 = 不启用）"
+                      hint={<Hint>dev.springernature.com 免费申请，Springer / Nature 摘要</Hint>}
+                    />
+                    <SecretField
+                      label="Semantic Scholar API Key · SEMANTIC_SCHOLAR_API_KEY"
+                      value={semanticScholarKey}
+                      onChange={setSemanticScholarKey}
+                      masked={cfg?.semantic_scholar_api_key_masked}
+                      cleared={Boolean(clearedSecrets.semantic_scholar_api_key)}
+                      onToggleClear={() => toggleClearSecret("semantic_scholar_api_key")}
+                      defaultPlaceholder="填个人 API Key（留空 = 匿名公共池）"
+                      hint={<Hint>独立配额与论文 TLDR，规避匿名池 429</Hint>}
+                    />
+                  </div>
+
+                  <div className="border-t border-edge/60 pt-4">
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <SecretField
+                        label="PARALLEL_API_KEY（深度联网研究）"
+                        value={parallelKey}
+                        onChange={setParallelKey}
+                        masked={cfg?.parallel_api_key_masked}
+                        cleared={Boolean(clearedSecrets.parallel_api_key)}
+                        onToggleClear={() => toggleClearSecret("parallel_api_key")}
+                        defaultPlaceholder="留空 = 不启用联网检索"
                       />
-                    </Field>
+                      <SecretField
+                        label="TAVILY_API_KEY（网页与行业报告检索）"
+                        value={tavilyKey}
+                        onChange={setTavilyKey}
+                        masked={cfg?.tavily_api_key_masked}
+                        cleared={Boolean(clearedSecrets.tavily_api_key)}
+                        onToggleClear={() => toggleClearSecret("tavily_api_key")}
+                        defaultPlaceholder="留空 = 不启用 Tavily 检索"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </Card>
+
+              <Card title="图像生成与视觉审阅">
+                <div className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <SecretField
+                      label="IMAGE_API_KEY"
+                      value={imageKey}
+                      onChange={setImageKey}
+                      masked={cfg?.image_api_key_masked}
+                      cleared={Boolean(clearedSecrets.image_api_key)}
+                      onToggleClear={() => toggleClearSecret("image_api_key")}
+                      defaultPlaceholder="nvapi-… 或 sk-…"
+                    />
                     <Field label="IMAGE_MODEL">
                       <input
                         value={imageModel}
@@ -716,7 +909,7 @@ export function SettingsView() {
       <ConfirmDialog
         open={confirmOverwrite}
         title="覆盖现有配置？"
-        description="当前已保存过配置。保存将整体替换现有的模型接入设置，并按本页表单更新模型分级、联网检索、图像生成、预算与审批配置，旧值不会保留；进行中的任务不受影响，新任务即刻使用新配置。"
+        description="当前已保存过配置。保存将整体替换现有的模型接入设置，并按本页表单更新模型分级、学术检索、联网检索、图像生成、预算与审批配置，旧值不会保留；进行中的任务不受影响，新任务即刻使用新配置。"
         confirmLabel="覆盖保存"
         danger
         busy={busy === "save"}

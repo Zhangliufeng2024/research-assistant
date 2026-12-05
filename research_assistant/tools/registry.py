@@ -214,11 +214,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "academic_search",
         "description": (
-            "Search Crossref and OpenAlex concurrently for real, peer-reviewed academic "
-            "papers by query, with optional year filtering, DOI/title deduplication, and "
-            "in-memory/disk caching. Returns titles, authors, years, venues, DOIs, "
-            "citation counts, and abstracts. Prefer this over web scraping or bash "
-            "scripts for literature discovery."
+            "Search Crossref, OpenAlex, and configured academic providers (Elsevier Scopus, "
+            "Springer Nature, Semantic Scholar, arXiv) concurrently for real, peer-reviewed "
+            "academic papers by query, with optional year filtering, DOI/title deduplication, "
+            "anti-429 rate limiting, and in-memory/disk caching. Returns titles, authors, "
+            "years, venues, DOIs, citation counts, OA PDF links, TLDRs, and abstracts. "
+            "Prefer this over web scraping or bash scripts for literature discovery."
         ),
         "parameters": {
             "type": "object",
@@ -242,8 +243,22 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "sources": {
                     "type": "string",
-                    "enum": ["both", "crossref", "openalex"],
-                    "description": "Which academic APIs to query. Default 'both'.",
+                    "enum": [
+                        "both",
+                        "auto",
+                        "crossref",
+                        "openalex",
+                        "elsevier",
+                        "springer",
+                        "semantic_scholar",
+                        "arxiv",
+                    ],
+                    "description": (
+                        "Which academic APIs to query. 'both'/'auto' (default 'both') queries "
+                        "Crossref and OpenAlex plus any configured Elsevier/Springer/Semantic Scholar "
+                        "API keys; or target a single provider ('crossref', 'openalex', 'elsevier', "
+                        "'springer', 'semantic_scholar', 'arxiv')."
+                    ),
                     "default": "both",
                 },
             },

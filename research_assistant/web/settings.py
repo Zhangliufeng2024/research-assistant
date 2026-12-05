@@ -89,7 +89,20 @@ EXTENDED_KEYS: dict[str, dict] = {
     },
     "RA_APPROVAL_MODE": {"type": "choice", "choices": ("off", "interactive")},
     "RA_PERMISSION_MODE": {"type": "choice", "choices": ("deny_dangerous", "off")},
+    # 学术文献检索与防 429 增强配置（可选，均不硬编码进安装包）
+    "OPENALEX_EMAIL": {
+        "type": "email",
+        "error": "学术联系邮箱格式不正确（须包含 @ 且不含空白字符）",
+    },
+    "ELSEVIER_API_KEY": {"type": "secret"},
+    "ELSEVIER_INSTTOKEN": {"type": "secret"},
+    "SPRINGER_API_KEY": {"type": "secret"},
+    "SEMANTIC_SCHOLAR_API_KEY": {"type": "secret"},
+    "TAVILY_API_KEY": {"type": "secret"},
 }
+
+#: 显式清除已保存可选密钥的哨兵值（空串仍按既定契约沿用原值）。
+CLEAR_SECRET_SENTINEL = "__CLEAR__"
 
 #: 托管 + 扩展的全集（读取/落盘/环境变量同步都以此为准）。
 ALL_KEYS: tuple[str, ...] = MANAGED_KEYS + tuple(EXTENDED_KEYS)
@@ -99,8 +112,8 @@ TEST_TIMEOUT_S = 30
 
 
 def _is_secret(key: str) -> bool:
-    """掩码规则只作用于 *_API_KEY；其余键明文返回供表单预填。"""
-    return key.endswith("_API_KEY")
+    """掩码规则作用于 *_API_KEY 及显式声明为 secret 的扩展键；其余键明文返回供表单预填。"""
+    return key.endswith("_API_KEY") or EXTENDED_KEYS.get(key, {}).get("type") == "secret"
 
 
 class SettingsPayload(BaseModel):
@@ -127,6 +140,13 @@ class SettingsPayload(BaseModel):
     ra_llm_first_byte_timeout: float | str | None = None
     ra_approval_mode: str | None = None
     ra_permission_mode: str | None = None
+    # —— 学术文献检索与防 429 增强（可选） ——
+    openalex_email: str | None = None
+    elsevier_api_key: str | None = None
+    elsevier_insttoken: str | None = None
+    springer_api_key: str | None = None
+    semantic_scholar_api_key: str | None = None
+    tavily_api_key: str | None = None
 
 
 def _env_path(request: Request) -> Path:
@@ -198,6 +218,13 @@ def _normalize_extended(key: str, raw) -> str:
         ):
             raise ValueError(spec["error"])
         return str(num)
+    if spec["type"] == "email":
+        if any(ch.isspace() for ch in text) or "@" not in text:
+            raise ValueError(spec["error"])
+        local, _, domain = text.partition("@")
+        if not local or not domain or "." not in domain or domain.startswith(".") or domain.endswith("."):
+            raise ValueError(spec["error"])
+        return text
     return text  # str 型：原样（已 strip）
 
 
@@ -307,9 +334,12 @@ async def save_settings(payload: SettingsPayload, request: Request):
     path = _env_path(request)
     current = _read_managed(path)
 
-    def _secret_or_keep(new: str | None, env_key: str) -> str:
-        # 空 Key = 沿用已配置值（出于安全 GET 只回掩码，不逼用户重输）
+    def _secret_or_keep(new: str | None, env_key: str, *, allow_clear: bool = False) -> str:
+        # 空 Key = 沿用已配置值（出于安全 GET 只回掩码，不逼用户重输）；
+        # 可选密钥收到 CLEAR_SECRET_SENTINEL 时显式清空。
         cleaned = _validate_env_value(env_key, new) if new is not None else ""
+        if allow_clear and cleaned == CLEAR_SECRET_SENTINEL:
+            return ""
         return cleaned or current[env_key]
 
     try:
@@ -319,8 +349,12 @@ async def save_settings(payload: SettingsPayload, request: Request):
             "LLM_BASE_URL": _validate_env_value("LLM_BASE_URL", payload.llm_base_url),
             "LLM_MODEL": _validate_env_value("LLM_MODEL", payload.llm_model),
             "LLM_PROVIDER": _validate_env_value("LLM_PROVIDER", payload.llm_provider),
-            "PARALLEL_API_KEY": _secret_or_keep(payload.parallel_api_key, "PARALLEL_API_KEY"),
-            "IMAGE_API_KEY": _secret_or_keep(payload.image_api_key, "IMAGE_API_KEY"),
+            "PARALLEL_API_KEY": _secret_or_keep(
+                payload.parallel_api_key, "PARALLEL_API_KEY", allow_clear=True
+            ),
+            "IMAGE_API_KEY": _secret_or_keep(
+                payload.image_api_key, "IMAGE_API_KEY", allow_clear=True
+            ),
         }
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -336,7 +370,10 @@ async def save_settings(payload: SettingsPayload, request: Request):
         if raw is None:  # 未携带 = 本次不动
             continue
         try:
-            updates[env_key] = _normalize_extended(env_key, raw)
+            if EXTENDED_KEYS[env_key]["type"] == "secret":
+                updates[env_key] = _secret_or_keep(raw, env_key, allow_clear=True)
+            else:
+                updates[env_key] = _normalize_extended(env_key, raw)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -357,6 +394,11 @@ async def save_settings(payload: SettingsPayload, request: Request):
         "llm_api_key_masked": _mask(api_key),
         "parallel_api_key_masked": _mask(values["PARALLEL_API_KEY"]),
         "image_api_key_masked": _mask(values["IMAGE_API_KEY"]),
+        "elsevier_api_key_masked": _mask(values["ELSEVIER_API_KEY"]),
+        "elsevier_insttoken_masked": _mask(values["ELSEVIER_INSTTOKEN"]),
+        "springer_api_key_masked": _mask(values["SPRINGER_API_KEY"]),
+        "semantic_scholar_api_key_masked": _mask(values["SEMANTIC_SCHOLAR_API_KEY"]),
+        "tavily_api_key_masked": _mask(values["TAVILY_API_KEY"]),
     }
 
 

@@ -12,12 +12,14 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
 import httpx
 import pytest
 
+from research_assistant.docgen import Reference
 from research_assistant.tools import academic_search as search_mod
 from research_assistant.tools import citation_verify as cv_mod
 
@@ -342,3 +344,246 @@ class TestNoNegativeCachePoisoning:
 
         assert report.verified == 1
         assert report.unverified == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Rate-limit hardening, smart tier ordering, Polite Pool, Elsevier fallback
+# ---------------------------------------------------------------------------
+
+
+class TestRateLimitHardeningAndTierOrdering:
+    @pytest.mark.asyncio
+    async def test_anonymous_ss_prefers_openalex_without_touching_semanticscholar(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
+        monkeypatch.delenv("ELSEVIER_API_KEY", raising=False)
+        cv_mod.reset_provider_cooldowns()
+        seen_hosts: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_hosts.append(request.url.host)
+            if "crossref.org" in request.url.host:
+                return httpx.Response(200, json={"message": {"items": []}})
+            if "semanticscholar.org" in request.url.host:
+                raise AssertionError("api.semanticscholar.org must not be called")
+            if "openalex.org" in request.url.host:
+                return httpx.Response(200, json={
+                    "results": [{
+                        "title": "Bridge Crack Detection via Vision Transformers",
+                        "doi": "https://doi.org/10.1000/oa-bridge",
+                        "authorships": [{"author": {"display_name": "Alice Smith"}}],
+                        "publication_year": 2024,
+                    }],
+                })
+            return httpx.Response(404)
+
+        ref = Reference(
+            key="smith2024bridge",
+            authors="Smith, Alice",
+            title="Bridge Crack Detection via Vision Transformers",
+            year=2024,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            res = await cv_mod._verify_one(ref, client, "", "user@example.edu")
+
+        assert res.status == "verified"
+        assert res.source == "openalex"
+        assert res.matched_doi == "10.1000/oa-bridge"
+        assert "api.semanticscholar.org" not in seen_hosts
+        assert seen_hosts == ["api.crossref.org", "api.openalex.org"]
+
+    @pytest.mark.asyncio
+    async def test_elsevier_scopus_fallback_resolves_when_earlier_tiers_miss(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("ELSEVIER_API_KEY", "els-test-key")
+        monkeypatch.setenv("ELSEVIER_INSTTOKEN", "els-inst-token")
+        cv_mod.reset_provider_cooldowns()
+        seen_hosts: list[str] = []
+        captured_elsevier: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_hosts.append(request.url.host)
+            if "crossref.org" in request.url.host:
+                return httpx.Response(200, json={"message": {"items": []}})
+            if "openalex.org" in request.url.host:
+                return httpx.Response(200, json={"results": []})
+            if "semanticscholar.org" in request.url.host:
+                return httpx.Response(200, json={"data": []})
+            if "api.elsevier.com" in request.url.host:
+                captured_elsevier["api_key"] = request.headers.get("X-ELS-APIKey")
+                captured_elsevier["insttoken"] = request.headers.get("X-ELS-Insttoken")
+                captured_elsevier["query"] = request.url.params.get("query")
+                captured_elsevier["count"] = request.url.params.get("count")
+                captured_elsevier["view"] = request.url.params.get("view")
+                return httpx.Response(200, json={
+                    "search-results": {
+                        "entry": [{
+                            "dc:title": "Seismic Fragility Analysis of Concrete Bridges",
+                            "dc:creator": "Smith A.",
+                            "prism:coverDate": "2023-06-15",
+                            "prism:doi": "10.1016/j.engstruct.2023.115000",
+                        }],
+                    },
+                })
+            return httpx.Response(404)
+
+        ref = Reference(
+            key="smith2023seismic",
+            authors="Smith, Alice",
+            title="Seismic Fragility Analysis of Concrete Bridges",
+            year=2023,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            res = await cv_mod._verify_one(ref, client, "", "")
+
+        assert res.status == "verified"
+        assert res.source == "elsevier"
+        assert res.matched_doi == "10.1016/j.engstruct.2023.115000"
+        assert captured_elsevier == {
+            "api_key": "els-test-key",
+            "insttoken": "els-inst-token",
+            "query": 'TITLE("Seismic Fragility Analysis of Concrete Bridges")',
+            "count": "5",
+            "view": "STANDARD",
+        }
+        assert seen_hosts == [
+            "api.crossref.org",
+            "api.openalex.org",
+            "api.semanticscholar.org",
+            "api.elsevier.com",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_crossref_polite_pool_headers_and_mailto_without_doi_query_params(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("OPENALEX_EMAIL", "researcher@university.edu")
+        cv_mod.reset_provider_cooldowns()
+        doi_headers: dict[str, str] = {}
+        title_mailto: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.startswith("/works/"):
+                assert request.url.query == b""
+                doi_headers["ua"] = request.headers.get("User-Agent", "")
+                return httpx.Response(200, json={
+                    "message": {
+                        "title": ["Polite Pool Paper"],
+                        "issued": {"date-parts": [[2024]]},
+                    },
+                })
+            title_mailto.append(request.url.params.get("mailto", ""))
+            return httpx.Response(200, json={"message": {"items": []}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            res_doi = await cv_mod._crossref_doi("10.1000/polite", "Polite Pool Paper", client)
+            await cv_mod._crossref_title("Polite Pool Paper", "Smith, Alice", client)
+
+        assert res_doi is not None and res_doi.status == "verified"
+        assert "mailto:researcher@university.edu" in doi_headers["ua"]
+        assert title_mailto == ["researcher@university.edu"]
+
+    @pytest.mark.asyncio
+    async def test_429_cooldown_skips_subsequent_requests_and_resets(self, monkeypatch):
+        cv_mod.reset_provider_cooldowns()
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(429, headers={"Retry-After": "2"})
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                r1 = await cv_mod._get_with_429_retry(
+                    client,
+                    "https://api.semanticscholar.org/graph/v1/paper/search",
+                    provider="semantic_scholar",
+                )
+                r2 = await cv_mod._get_with_429_retry(
+                    client,
+                    "https://api.semanticscholar.org/graph/v1/paper/search",
+                    provider="semantic_scholar",
+                )
+            assert r1 is None
+            assert r2 is None
+            assert calls == 1
+            assert "semantic_scholar" in cv_mod._COOLDOWN_UNTIL
+        finally:
+            cv_mod.reset_provider_cooldowns()
+
+    @pytest.mark.asyncio
+    async def test_keyed_ss_prefers_semanticscholar_before_openalex(
+        self, monkeypatch
+    ):
+        monkeypatch.delenv("ELSEVIER_API_KEY", raising=False)
+        cv_mod.reset_provider_cooldowns()
+        seen_hosts: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_hosts.append(request.url.host)
+            if "crossref.org" in request.url.host:
+                return httpx.Response(200, json={"message": {"items": []}})
+            if "semanticscholar.org" in request.url.host:
+                return httpx.Response(200, json={
+                    "data": [{
+                        "title": "Bridge Crack Detection via Vision Transformers",
+                        "externalIds": {"DOI": "10.1000/s2-bridge"},
+                        "authors": [{"name": "Alice Smith"}],
+                        "year": 2024,
+                    }],
+                })
+            raise AssertionError("openalex.org should not be called when keyed S2 hits")
+
+        ref = Reference(
+            key="smith2024bridge",
+            authors="Smith, Alice",
+            title="Bridge Crack Detection via Vision Transformers",
+            year=2024,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            res = await cv_mod._verify_one(ref, client, "ss-user-key", "user@example.edu")
+
+        assert res.status == "verified"
+        assert res.source == "semantic_scholar"
+        assert seen_hosts == ["api.crossref.org", "api.semanticscholar.org"]
+
+    @pytest.mark.asyncio
+    async def test_429_retries_once_with_capped_sleep_on_async_http_transport(
+        self, monkeypatch
+    ):
+        cv_mod.reset_provider_cooldowns()
+        slept: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+        class _FakeAsyncTransport(httpx.AsyncHTTPTransport):
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                self.calls += 1
+                if self.calls == 1:
+                    return httpx.Response(429, headers={"Retry-After": "10"})
+                return httpx.Response(200, json={"ok": True})
+
+        transport = _FakeAsyncTransport()
+        try:
+            async with httpx.AsyncClient(transport=transport) as client:
+                resp = await cv_mod._get_with_429_retry(
+                    client,
+                    "https://api.openalex.org/works",
+                    provider="openalex",
+                )
+            assert resp is not None and resp.status_code == 200
+            assert transport.calls == 2
+            assert slept == [3.0]
+            assert "openalex" not in cv_mod._COOLDOWN_UNTIL
+        finally:
+            cv_mod.reset_provider_cooldowns()
