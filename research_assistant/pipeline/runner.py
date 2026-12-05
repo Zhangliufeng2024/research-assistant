@@ -213,11 +213,13 @@ async def _run_stage_agent(
                 api_key=api_key, base_url=base_url, model=model, provider=provider,
             )
             owns_client = True
-    tools = _tools_for(work_dir, write_anchor, source_store=source_store)
+    tools = _tools_for(
+        work_dir, write_anchor, source_store=source_store, stage_name=stage_name,
+    )
     from ..mcp_client import attach_configured_mcp
 
     await attach_configured_mcp(tools)
-    _sync_allowed_tools(tools)
+    _sync_allowed_tools(tools, stage_name=stage_name)
     try:
         # 工具已注册就必须让模型知道（否则第一轮不会想到调用）。资料库检索
         # 只在 research 阶段有实际价值：先搜资料库再补外网检索。
@@ -248,28 +250,43 @@ async def _run_stage_agent(
         await tools.close()
 
 
-def _sync_allowed_tools(registry: Any) -> None:
-    """Exclude ``browser`` when Playwright is absent without dropping extensions.
+_READONLY_STAGE_EXCLUDED_TOOLS = frozenset({"bash", "run_python"})
+
+
+def _sync_allowed_tools(registry: Any, *, stage_name: str | None = None) -> None:
+    """Sync ``registry.allowed_tools`` for Playwright availability and stage role.
+
+    Excludes ``browser`` when Playwright is absent and excludes ``bash`` and
+    ``run_python`` during read-only ``plan`` and ``review`` stages, without
+    dropping declarative/MCP extensions.
 
     Must run after ``attach_configured_mcp(registry)`` as well as in
     ``_tools_for``, because computing a static ``allowed_tools`` set from
     ``TOOL_DEFINITIONS`` before MCP tools attach silently hides all
     ``mcp_*`` extensions.
     """
+    excluded: set[str] = set()
     if importlib.util.find_spec("playwright") is None:
+        excluded.add("browser")
+    if stage_name in ("plan", "review"):
+        excluded.update(_READONLY_STAGE_EXCLUDED_TOOLS)
+    if excluded:
         from ..tools.registry import TOOL_DEFINITIONS
 
         allowed = {
-            str(td["name"]) for td in TOOL_DEFINITIONS if td.get("name") != "browser"
+            str(td["name"]) for td in TOOL_DEFINITIONS if td.get("name") not in excluded
         }
         allowed.update(registry.extensions.keys())
         registry.allowed_tools = frozenset(allowed)
+    else:
+        registry.allowed_tools = None
 
 
 def _tools_for(
     work_dir: Path,
     write_anchor: str | None = None,
     source_store: Any | None = None,
+    stage_name: str | None = None,
 ):
     """阶段工具集：sandbox 恒为工作区根；write_anchor 与 exec_cwd 均归巢论文目录。
 
@@ -287,7 +304,7 @@ def _tools_for(
     )
     if source_store is not None:
         registry.register_extension(build_source_store_extension(source_store))
-    _sync_allowed_tools(registry)
+    _sync_allowed_tools(registry, stage_name=stage_name)
     return registry
 
 
@@ -1468,6 +1485,26 @@ async def _run_pipeline_impl(
             inputs_hash=final_hash,
             depends_on=final_deps,
         )
+
+        platform_db = work_dir / ".ra" / "platform.sqlite3"
+        if platform_db.is_file():
+            try:
+                from ..runtime.evidence_trace import generate_evidence_trace
+                from ..runtime.platform_store import PlatformStore
+
+                platform_store = PlatformStore(platform_db)
+                project = platform_store.ensure_project(work_dir)
+                generate_evidence_trace(
+                    platform_store,
+                    str(project["id"]),
+                    output_dir,
+                )
+            except Exception as exc:
+                LOG.warning(
+                    "生成证据溯源矩阵 EVIDENCE_TRACE.md 失败: %s",
+                    exc,
+                    exc_info=True,
+                )
 
         if run_review and not _cancelled():
             try:

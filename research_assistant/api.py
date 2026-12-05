@@ -372,11 +372,13 @@ async def generate_paper(
             stage="complete",
         ).to_dict()
 
-        # A durable task allocates its artifact root before entering the
-        # generator.  Never guess from child-directory mtimes in that case;
-        # guessing can select ``drafts/`` or ``figures/`` after a restart.
+        # Prefer deterministic ``paper_output_dir`` when an explicit ``output_dir``
+        # was given or the session directory already exists; only fall back to
+        # mtime scanning when ``paper_output_dir`` is absent.
         output_directory = (
-            paper_output_dir if output_dir else _find_most_recent_output(output_folder, start_time)
+            paper_output_dir
+            if (output_dir or paper_output_dir.is_dir())
+            else _find_most_recent_output(output_folder, start_time)
         )
 
         if not output_directory:

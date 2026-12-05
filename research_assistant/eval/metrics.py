@@ -10,6 +10,7 @@ judgment involved, so numbers are reproducible:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +55,9 @@ def document_metrics(run_dir: Path) -> dict[str, Any]:
     if docx.exists():
         out["has_final_docx"] = (run_dir / "final" / "manuscript.docx").exists()
         try:
-            out["word_count"] = count_words(extract_docx_text(docx))
+            text = extract_docx_text(docx)
+            out["word_count"] = count_words(text)
+            out["_docx_text"] = text
         except Exception:  # noqa: BLE001 — 尽力而为：评估指标统计失败不计入，不影响评估主流程
             pass
 
@@ -128,7 +131,9 @@ def check_thresholds(metrics: dict[str, Any], task: dict[str, Any]) -> list[str]
         )
     if task.get("expect_sections"):
         # Section presence is enforced by DocGate during the run; surface its
-        # missing-section failures here when a gate report exists.
+        # missing-section failures here when a gate report exists.  When no gate
+        # report exists (e.g. single-agent runs), fall back to checking the
+        # extracted .docx text directly so expect_sections is never skipped.
         report = metrics.get("_gates_raw")
         if report is not None:
             doc: dict[str, Any] = next((r for r in report.get("results", [])
@@ -136,6 +141,19 @@ def check_thresholds(metrics: dict[str, Any], task: dict[str, Any]) -> list[str]
             for f in doc.get("failures", []):
                 if "missing sections" in f:
                     failures.append(f)
+        else:
+            docx_text = str(metrics.get("_docx_text") or "")
+            lowered = re.sub(r"\s+", " ", docx_text).lower()
+            missing = [
+                str(s) for s in task["expect_sections"]
+                if re.sub(r"\s+", " ", str(s)).lower() not in lowered
+            ]
+            if missing:
+                failures.append(f"missing sections: {', '.join(missing)}")
+    max_wall = task.get("max_wall_seconds")
+    duration = metrics.get("duration_seconds")
+    if max_wall and duration is not None and _num(duration) > float(max_wall):
+        failures.append(f"duration_seconds {_num(duration):.1f} > max_wall_seconds {max_wall}")
     max_cost = task.get("budget_usd")
     cost = metrics.get("cost_usd")
     if max_cost and cost is not None and _num(cost) > max_cost:

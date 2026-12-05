@@ -103,6 +103,38 @@ def _extract_crossref_year(item: dict[str, Any]) -> int:
     return 0
 
 
+def _extract_crossref_oa_pdf_url(item: dict[str, Any]) -> str:
+    """Return the first application/pdf link URL from a Crossref work item."""
+    links = item.get("link")
+    if not isinstance(links, list):
+        return ""
+    for link in links:
+        if not isinstance(link, dict):
+            continue
+        ctype = str(link.get("content-type") or "").strip().lower()
+        if ctype != "application/pdf":
+            continue
+        url = str(link.get("URL") or link.get("url") or "").strip()
+        if url:
+            return url
+    return ""
+
+
+def _extract_openalex_oa_pdf_url(item: dict[str, Any]) -> str:
+    """Return OA PDF/landing URL from OpenAlex best_oa_location or open_access."""
+    best_oa = item.get("best_oa_location")
+    if isinstance(best_oa, dict):
+        pdf_url = str(best_oa.get("pdf_url") or "").strip()
+        if pdf_url:
+            return pdf_url
+    oa = item.get("open_access")
+    if isinstance(oa, dict):
+        oa_url = str(oa.get("oa_url") or "").strip()
+        if oa_url:
+            return oa_url
+    return ""
+
+
 def _format_crossref_authors(raw_authors: Any) -> list[str]:
     if not isinstance(raw_authors, list):
         return []
@@ -129,7 +161,7 @@ async def _search_crossref(
     params: dict[str, str] = {
         "query.bibliographic": query,
         "rows": str(rows),
-        "select": "DOI,title,author,container-title,published-print,published-online,issued,is-referenced-by-count,abstract",
+        "select": "DOI,title,author,container-title,published-print,published-online,issued,is-referenced-by-count,abstract,link",
         "mailto": mailto,
     }
     filters: list[str] = []
@@ -171,6 +203,7 @@ async def _search_crossref(
             "doi": str(item.get("DOI") or "").strip(),
             "citations": int(item.get("is-referenced-by-count") or 0),
             "abstract": _strip_tags(str(item.get("abstract") or ""))[:400],
+            "oa_pdf_url": _extract_crossref_oa_pdf_url(item),
             "sources": ["crossref"],
             "score": 1.0 / (rank + 1),
         })
@@ -187,7 +220,7 @@ async def _search_openalex(
     params: dict[str, str] = {
         "search": query,
         "per_page": str(rows),
-        "select": "id,doi,title,authorships,publication_year,primary_location,cited_by_count,abstract_inverted_index",
+        "select": "id,doi,title,authorships,publication_year,primary_location,cited_by_count,abstract_inverted_index,best_oa_location,open_access",
     }
     email = (os.getenv("OPENALEX_EMAIL") or "").strip()
     if email:
@@ -238,6 +271,7 @@ async def _search_openalex(
             "doi": doi,
             "citations": int(item.get("cited_by_count") or 0),
             "abstract": abstract,
+            "oa_pdf_url": _extract_openalex_oa_pdf_url(item),
             "sources": ["openalex"],
             "score": 1.0 / (rank + 1),
         })
@@ -295,6 +329,8 @@ def _merge_and_rank(
                     cur["authors"] = list(rec["authors"])
                 if not cur.get("year") and rec.get("year"):
                     cur["year"] = rec["year"]
+                if not cur.get("oa_pdf_url") and rec.get("oa_pdf_url"):
+                    cur["oa_pdf_url"] = rec["oa_pdf_url"]
                 for s in rec.get("sources") or []:
                     if s not in cur["sources"]:
                         cur["sources"].append(s)
@@ -341,17 +377,78 @@ def _store_memory_cache(mem_key: str, records: list[dict[str, Any]], now: float)
     _MEMORY_CACHE[mem_key] = (now, records)
 
 
+def _coerce_authors(raw_authors: Any) -> list[str]:
+    if isinstance(raw_authors, list):
+        return [str(a).strip() for a in raw_authors if str(a or "").strip()]
+    if isinstance(raw_authors, str):
+        text = raw_authors.strip()
+        if not text:
+            return []
+        if " and " in text:
+            return [part.strip() for part in text.split(" and ") if part.strip()]
+        if ";" in text:
+            return [part.strip() for part in text.split(";") if part.strip()]
+        if "," in text and all(" " in part.strip() for part in text.split(",")):
+            return [part.strip() for part in text.split(",") if part.strip()]
+        return [text]
+    return []
+
+
+def _extract_first_surname(author: str) -> str:
+    text = (author or "").strip()
+    if not text:
+        return "anon"
+    # "Last, First" BibTeX form puts surname before the comma.
+    target = text.split(",", 1)[0] if "," in text else text
+    parts = re.findall(r"[a-zA-Z]+", target)
+    if parts:
+        return parts[-1].lower()
+    return "anon"
+
+
 def _suggest_bib_key(item: dict[str, Any]) -> str:
-    authors = item.get("authors") or []
-    surname = "anon"
-    if authors:
-        parts = re.findall(r"[a-zA-Z]+", authors[0])
-        if parts:
-            surname = parts[-1].lower()
-    year = item.get("year") or "nd"
-    words = [w for w in re.findall(r"[a-zA-Z]+", (item.get("title") or "").lower()) if len(w) > 3]
+    authors = _coerce_authors(item.get("authors"))
+    surname = _extract_first_surname(authors[0]) if authors else "anon"
+    raw_year = item.get("year")
+    year_digits = re.sub(r"[^0-9]", "", str(raw_year or ""))
+    year = year_digits if year_digits and year_digits != "0" else "nd"
+    title_text = (item.get("title") or "").lower()
+    words = [w for w in re.findall(r"[a-zA-Z]+", title_text) if len(w) > 3]
+    if not words:
+        words = re.findall(r"[a-zA-Z0-9]+", title_text)
     kw = words[0] if words else "paper"
     return f"{surname}{year}{kw}"
+
+
+def _escape_bibtex_value(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    return re.sub(r"(?<!\\)([{}])", r"\\\1", text)
+
+
+def format_result_as_bibtex(item: dict[str, Any]) -> str:
+    """Format an academic search/paper metadata dict as a valid ``@article`` BibTeX entry."""
+    key = _suggest_bib_key(item)
+    authors = _coerce_authors(item.get("authors"))
+    title = _escape_bibtex_value(item.get("title") or "Untitled") or "Untitled"
+    raw_year = item.get("year")
+    year_str = str(raw_year).strip() if raw_year not in (None, "", 0, "0") else ""
+    journal = _escape_bibtex_value(item.get("venue") or item.get("journal") or "")
+    raw_doi = str(item.get("doi") or "").strip()
+    doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.IGNORECASE).strip()
+
+    fields: list[tuple[str, str]] = []
+    if authors:
+        fields.append(("author", " and ".join(_escape_bibtex_value(a) for a in authors)))
+    fields.append(("title", title))
+    if year_str:
+        fields.append(("year", _escape_bibtex_value(year_str)))
+    if journal:
+        fields.append(("journal", journal))
+    if doi:
+        fields.append(("doi", _escape_bibtex_value(doi)))
+
+    body = ",\n".join(f"  {name} = {{{val}}}" for name, val in fields)
+    return f"@article{{{key},\n{body}\n}}"
 
 
 def _format_results(query: str, items: list[dict[str, Any]], *, cached: bool = False) -> str:
@@ -372,6 +469,8 @@ def _format_results(query: str, items: list[dict[str, Any]], *, cached: bool = F
         lines.append(f"- Year: {year} | Venue: {venue} | Citations: {citations} | Source: {sources_label}")
         if doi:
             lines.append(f"- DOI: `{doi}` (https://doi.org/{doi})")
+        if item.get("oa_pdf_url"):
+            lines.append(f"- OA PDF: {item['oa_pdf_url']}")
         lines.append(f"- Suggested BibTeX key: `{_suggest_bib_key(item)}`")
         if item.get("abstract"):
             lines.append(f"- Abstract: {item['abstract']}")

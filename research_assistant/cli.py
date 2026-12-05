@@ -126,126 +126,132 @@ MID-EXECUTION STEERING:
         nonlocal total_input_tokens, total_output_tokens
         nonlocal total_cache_creation_tokens, total_cache_read_tokens
 
-        llm_client = build_llm_client(model=model)
-        tool_registry = ToolRegistry(work_dir=str(cwd))
+        while True:
+            llm_client = build_llm_client(model=model)
+            tool_registry = ToolRegistry(work_dir=str(cwd))
 
-        # G-2：MCP 外部工具接入——RA_MCP_SERVERS 非空时连接并注册远端工具。
-        # 失败的服务器内部已记录并跳过（部分可用优于全或无），接入本身是
-        # 增强能力，整体失败也不阻断会话。
-        mcp_connections: list[McpServerConnection] = []
-        raw_servers = os.getenv("RA_MCP_SERVERS", "")
-        if raw_servers.strip():
+            # G-2：MCP 外部工具接入——RA_MCP_SERVERS 非空时连接并注册远端工具。
+            # 失败的服务器内部已记录并跳过（部分可用优于全或无），接入本身是
+            # 增强能力，整体失败也不阻断会话。
+            mcp_connections: list[McpServerConnection] = []
+            raw_servers = os.getenv("RA_MCP_SERVERS", "")
+            if raw_servers.strip():
+                try:
+                    mcp_connections = await connect_mcp_servers(
+                        tool_registry, parse_servers_config(raw_servers),
+                    )
+                    if mcp_connections:
+                        print(f"MCP: 已接入 {len(mcp_connections)} 个服务器", flush=True)
+                except Exception as exc:  # noqa: BLE001 — 增强能力失败不阻断主流程
+                    print(f"MCP 服务器接入失败（忽略）: {exc}", flush=True)
+
+            async def _on_text(text: str) -> None:
+                if not silent:
+                    print(text, end="", flush=True)
+
+            async def _on_tool_start(name: str, args: dict) -> None:
+                if not silent:
+                    line = format_tool_start(name, args)
+                    print(f"\n  {line}", end="", flush=True)
+
+            async def _on_tool_use(name: str, args: dict, result: str) -> None:
+                if not silent:
+                    tag = format_tool_result_tag(result)
+                    print(tag, flush=True)
+
+            async def _on_turn_start(turn: int, elapsed: float, usage: TokenUsage) -> None:
+                if not silent:
+                    status = format_status_line(turn, elapsed, usage)
+                    print(f"\n{status}", flush=True)
+
+            async def _on_steer_injected(msg: str) -> None:
+                print(f'\n  >> Steer: "{msg}"', flush=True)
+
+            steer_queue: asyncio.Queue = asyncio.Queue()
+            steer_reader = SteerReader()
+            if not silent and sys.stdin.isatty():
+                steer_reader.start(steer_queue, asyncio.get_event_loop())
+
+            # Interactive approvals ride the same stdin channel as steering:
+            # a PRE_TOOL_USE ask prints the request; the next typed line
+            # (y/yes = allow, anything else = deny) answers it.
+            approver = None
+            if (os.environ.get("RA_APPROVAL_MODE", "off").strip().lower()
+                    == "interactive"):
+                from .kernel.approval import QueueApprover
+
+                def _print_approval(text: str) -> None:
+                    print(f"\n  ⚠ {text}\n    允许执行? 输入 y 允许，其他任意内容拒绝",
+                          flush=True)
+
+                approver = QueueApprover(steer_queue, timeout=120.0,
+                                         printer=_print_approval)
+
+            retry = False
             try:
-                mcp_connections = await connect_mcp_servers(
-                    tool_registry, parse_servers_config(raw_servers),
+                result = await run_agent(
+                    prompt=prompt,
+                    system_prompt=system_instructions,
+                    llm_client=llm_client,
+                    tools=tool_registry,
+                    config=RunConfig(
+                        auto_continue=auto_continue,
+                        approver=approver,
+                    ),
+                    on_text=_on_text,
+                    on_tool_start=_on_tool_start,
+                    on_tool_use=_on_tool_use,
+                    on_turn_start=_on_turn_start,
+                    steer_queue=steer_queue,
+                    on_steer_injected=_on_steer_injected,
                 )
-                if mcp_connections:
-                    print(f"MCP: 已接入 {len(mcp_connections)} 个服务器", flush=True)
-            except Exception as exc:  # noqa: BLE001 — 增强能力失败不阻断主流程
-                print(f"MCP 服务器接入失败（忽略）: {exc}", flush=True)
 
-        async def _on_text(text: str) -> None:
-            if not silent:
-                print(text, end="", flush=True)
+                if track_token_usage:
+                    total_input_tokens += result.token_usage.input_tokens
+                    total_output_tokens += result.token_usage.output_tokens
+                    total_cache_creation_tokens += result.token_usage.cache_creation_input_tokens
+                    total_cache_read_tokens += result.token_usage.cache_read_input_tokens
 
-        async def _on_tool_start(name: str, args: dict) -> None:
-            if not silent:
-                line = format_tool_start(name, args)
-                print(f"\n  {line}", end="", flush=True)
+            except HeartbeatTimeoutError as exc:
+                steer_reader.stop()
+                print(
+                    f"\n\nAgent appears stuck: no output for {exc.timeout:.0f}s "
+                    f"(after {get_max_retries()} auto-retries).",
+                    flush=True,
+                )
+                print("Options:")
+                print("  [r] Retry the query from scratch")
+                print("  [c] Continue with a new prompt")
+                print("  [q] Quit")
+                try:
+                    choice = input("Choice [r/c/q]: ").strip().lower()
+                except EOFError:
+                    choice = "q"
+                if choice == "r":
+                    print("\nRetrying...\n")
+                    retry = True
+                elif choice == "q":
+                    raise SystemExit(0) from None
 
-        async def _on_tool_use(name: str, args: dict, result: str) -> None:
-            if not silent:
-                tag = format_tool_result_tag(result)
-                print(tag, flush=True)
+            except ContextLimitError:
+                print(
+                    "\n\nThe conversation has exceeded the model's context limit.\n"
+                    "Start a new session or reduce input size.\n",
+                    flush=True,
+                )
 
-        async def _on_turn_start(turn: int, elapsed: float, usage: TokenUsage) -> None:
-            if not silent:
-                status = format_status_line(turn, elapsed, usage)
-                print(f"\n{status}", flush=True)
+            except ModelConfigError as exc:
+                print(f"\n\nModel configuration error: {exc}\n", flush=True)
 
-        async def _on_steer_injected(msg: str) -> None:
-            print(f'\n  >> Steer: "{msg}"', flush=True)
+            finally:
+                steer_reader.stop()
+                await llm_client.close()
+                for conn in mcp_connections:
+                    await conn.close()
+                await tool_registry.close()
 
-        steer_queue: asyncio.Queue = asyncio.Queue()
-        steer_reader = SteerReader()
-        if not silent and sys.stdin.isatty():
-            steer_reader.start(steer_queue, asyncio.get_event_loop())
-
-        # Interactive approvals ride the same stdin channel as steering:
-        # a PRE_TOOL_USE ask prints the request; the next typed line
-        # (y/yes = allow, anything else = deny) answers it.
-        approver = None
-        if (os.environ.get("RA_APPROVAL_MODE", "off").strip().lower()
-                == "interactive"):
-            from .kernel.approval import QueueApprover
-
-            def _print_approval(text: str) -> None:
-                print(f"\n  ⚠ {text}\n    允许执行? 输入 y 允许，其他任意内容拒绝",
-                      flush=True)
-
-            approver = QueueApprover(steer_queue, timeout=120.0,
-                                     printer=_print_approval)
-
-        try:
-            result = await run_agent(
-                prompt=prompt,
-                system_prompt=system_instructions,
-                llm_client=llm_client,
-                tools=tool_registry,
-                config=RunConfig(
-                    auto_continue=auto_continue,
-                    approver=approver,
-                ),
-                on_text=_on_text,
-                on_tool_start=_on_tool_start,
-                on_tool_use=_on_tool_use,
-                on_turn_start=_on_turn_start,
-                steer_queue=steer_queue,
-                on_steer_injected=_on_steer_injected,
-            )
-
-            if track_token_usage:
-                total_input_tokens += result.token_usage.input_tokens
-                total_output_tokens += result.token_usage.output_tokens
-                total_cache_creation_tokens += result.token_usage.cache_creation_input_tokens
-                total_cache_read_tokens += result.token_usage.cache_read_input_tokens
-
-        except HeartbeatTimeoutError as exc:
-            print(
-                f"\n\nAgent appears stuck: no output for {exc.timeout:.0f}s "
-                f"(after {get_max_retries()} auto-retries).",
-                flush=True,
-            )
-            print("Options:")
-            print("  [r] Retry the query from scratch")
-            print("  [c] Continue with a new prompt")
-            print("  [q] Quit")
-            try:
-                choice = input("Choice [r/c/q]: ").strip().lower()
-            except EOFError:
-                choice = "q"
-            if choice == "r":
-                print("\nRetrying...\n")
-                await _run_query(prompt, silent=silent)
-            elif choice == "q":
-                raise SystemExit(0) from None
-
-        except ContextLimitError:
-            print(
-                "\n\nThe conversation has exceeded the model's context limit.\n"
-                "Start a new session or reduce input size.\n",
-                flush=True,
-            )
-
-        except ModelConfigError as exc:
-            print(f"\n\nModel configuration error: {exc}\n", flush=True)
-
-        finally:
-            steer_reader.stop()
-            await llm_client.close()
-            for conn in mcp_connections:
-                await conn.close()
-            await tool_registry.close()
+            if not retry:
+                break
 
     async def _run_multi_agent_query(prompt: str) -> None:
         nonlocal current_paper_path

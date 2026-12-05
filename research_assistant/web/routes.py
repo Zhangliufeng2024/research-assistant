@@ -9,71 +9,64 @@ import math
 import mimetypes
 import os
 import platform
-import shutil
-import subprocess
-import sys
+import shutil  # noqa: F401 - 保留供测试打桩 routes.shutil.rmtree
+import subprocess  # noqa: F401 - 保留供测试打桩 routes.subprocess.run
 import tempfile
 import time
 import uuid
 import zipfile
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from ..runtime.platform_store import PlatformStore
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 
 from ..api import generate_paper
 from ..config import resolve_model
-from ..core import get_api_key, safe_resolve
+from ..core import atomic_write_text, get_api_key, safe_resolve
+from ..docgen import parse_bibtex
 from ..llm.factory import detect_provider
-from ..runtime.analysis import runtime_environment, schema_changes, snapshot_input_files
+from ..runtime.analysis import format_dataset_profile_markdown, profile_dataset
 from ..runtime.stage_rerun import parse_rerun_options, start_paper_stage_rerun
 from ..runtime.task_hub import BackgroundTaskHub
-from ..session.store import load_run_state as _load_run_state
-from ..utils import (
-    count_citations_in_bib,
-    count_words_in_docx,
-    count_words_in_tex,
-    extract_title_from_docx,
-    extract_title_from_tex,
-    find_existing_papers,
-    scan_paper_directory,
-)
+from ..tools.academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
+from ..tools.citation_verify import normalize_doi
 from ..workflows import get_workflow_registry
 from .chat_protocol import _fence_data_files
+from .routes_analysis import (
+    _frozen_reproduce_bootstrap,  # noqa: F401
+    _is_frozen,  # noqa: F401
+    _reproduce_analysis,  # noqa: F401
+    _run_reproduce_script,  # noqa: F401
+    _run_reproduce_script_frozen,  # noqa: F401
+    _ScriptResult,  # noqa: F401
+)
+from .routes_analysis import router as _analysis_router
+from .routes_papers import (
+    _EXPORT_SENSITIVE_PREFIXES,  # noqa: F401
+    _EXPORT_SENSITIVE_SUFFIXES,  # noqa: F401
+    _EXPORT_SKIP_DIRS,  # noqa: F401
+    DEFAULT_TAIL_EVENTS,  # noqa: F401
+    MAX_TAIL_EVENTS,  # noqa: F401
+    _build_paper_export_bytes,  # noqa: F401
+    _content_disposition,
+    _is_sensitive_export_path,
+    _paper_summary,  # noqa: F401
+    _parse_events_file,  # noqa: F401
+    _rel,  # noqa: F401
+    _run_summary,  # noqa: F401
+    _safe_run_dir,  # noqa: F401
+)
+from .routes_papers import router as _papers_router
 
 router = APIRouter()
 
 LOG = logging.getLogger(__name__)
-
-#: B2: events tail-read bounds (first-load default / hard cap).
-DEFAULT_TAIL_EVENTS = 500
-MAX_TAIL_EVENTS = 2000
-
-#: B6: internal directories excluded from the export zip.
-_EXPORT_SKIP_DIRS = {"__pycache__", ".ra", ".git", "node_modules"}
-
-_EXPORT_SENSITIVE_PREFIXES = (
-    ".env",
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".npmrc",
-    ".netrc",
-    ".pypirc",
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "id_dsa",
-)
-_EXPORT_SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 
 
 async def _json_dict(request: Request) -> dict[str, Any]:
@@ -86,42 +79,6 @@ async def _json_dict(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="请求体必须是合法的 JSON 对象")
     return body
 
-
-def _content_disposition(disposition: str, filename: str) -> str:
-    """Build RFC 5987 Content-Disposition header safe for Unicode filenames and header injection."""
-    clean = filename.replace("\r", "").replace("\n", "").replace("\x00", "").strip() or "download"
-    ascii_chars = [
-        ch if (32 <= ord(ch) < 127 and ch not in {'"', "\\", ";", "/"}) else "_"
-        for ch in clean
-    ]
-    ascii_fallback = "".join(ascii_chars).strip()
-    if not ascii_fallback or not ascii_fallback.strip("_."):
-        suffix = Path(clean).suffix
-        safe_suffix = (
-            suffix
-            if suffix and all(32 <= ord(c) < 127 and c not in {'"', "\\", ";", "/"} for c in suffix)
-            else ""
-        )
-        ascii_fallback = f"download{safe_suffix}"
-    if ascii_fallback == clean:
-        # 纯 ASCII 文件名无需 RFC 5987 扩展，保持与旧契约（及既有单测）一致。
-        return f'{disposition}; filename="{ascii_fallback}"'
-    encoded = quote(clean, safe="")
-    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
-
-
-def _is_sensitive_export_path(rel: Path) -> bool:
-    """Return True if *rel* is a hidden, dotenv, private key, or credential path."""
-    for part in rel.parts:
-        low = part.lower()
-        if part.startswith(".") or low.startswith(_EXPORT_SENSITIVE_PREFIXES):
-            return True
-    name_low = rel.name.lower()
-    if name_low == ".env" or name_low.startswith(".env."):
-        return True
-    if rel.suffix.lower() in _EXPORT_SENSITIVE_SUFFIXES:
-        return True
-    return False
 
 _SCHEDULER_PAYLOAD_KEYS = {
     "query", "model", "provider", "output_dir", "data_files",
@@ -208,58 +165,6 @@ def _safe_scheduler_payload(value: object, *, cwd: Path) -> dict:
 def _workspace_root(request: Request) -> Path:
     """data_files 围栏根：与 ws.py 同口径，取工作区根目录。"""
     return Path(str(request.app.state.cwd)).resolve()
-
-
-def _paper_summary(paper_dir: Path) -> dict:
-    """Build a summary dict for a single paper directory."""
-    name = paper_dir.name
-    parts = name.split("_", 2)
-    topic = parts[2].replace("_", " ") if len(parts) >= 3 else name
-
-    date_str = ""
-    if len(parts) >= 2:
-        try:
-            d, t = parts[0], parts[1]
-            date_str = f"{d[:4]}-{d[4:6]}-{d[6:8]} {t[:2]}:{t[2:4]}"
-        except (IndexError, ValueError):
-            pass  # 尽力而为：目录名日期段不规范时留空，不影响其余摘要字段
-
-    info = scan_paper_directory(paper_dir)
-
-    docx_file = info.get("docx_final") or (
-        info.get("docx_drafts", [None])[0] if info.get("docx_drafts") else None
-    )
-    tex_file = info.get("tex_final") or (
-        info.get("tex_drafts", [None])[0] if info.get("tex_drafts") else None
-    )
-
-    title = None
-    word_count = None
-    if docx_file:
-        title = extract_title_from_docx(docx_file)
-        word_count = count_words_in_docx(docx_file)
-    elif tex_file:
-        title = extract_title_from_tex(tex_file)
-        word_count = count_words_in_tex(tex_file)
-
-    has_final = info.get("pdf_final") or info.get("docx_final")
-    has_draft = (
-        info.get("tex_final")
-        or info.get("docx_drafts")
-        or info.get("tex_drafts")
-    )
-    status = "success" if has_final else ("partial" if has_draft else "empty")
-
-    return {
-        "name": name,
-        "topic": topic,
-        "date": date_str,
-        "status": status,
-        "title": title,
-        "word_count": word_count,
-        "figures_count": len(info.get("figures", [])),
-        "citations_count": count_citations_in_bib(info.get("bibliography")),
-    }
 
 
 def _llm_provider() -> str | None:
@@ -1359,6 +1264,92 @@ async def upload_source(request: Request):
     return {"ok": True, "sources": saved, "replaced_source_ids": replaced_source_ids}
 
 
+def _sync_project_bib(bib_path: Path, *, bib_key: str, doi: str, entry_text: str) -> tuple[str, bool]:
+    """Append a deduplicated BibTeX entry by normalized DOI or cite key."""
+    bib_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_refs = parse_bibtex(str(bib_path)) if bib_path.is_file() else []
+    norm_doi = normalize_doi(doi).lower()
+    if norm_doi:
+        for ref in existing_refs:
+            if normalize_doi(ref.doi).lower() == norm_doi:
+                return ref.key or bib_key, False
+    norm_key = bib_key.strip().lower()
+    for ref in existing_refs:
+        if (ref.key or "").strip().lower() == norm_key:
+            return ref.key or bib_key, False
+    prefix = bib_path.read_text(encoding="utf-8", errors="replace").rstrip() if bib_path.is_file() else ""
+    atomic_write_text(bib_path, f"{prefix}\n\n{entry_text.strip()}\n" if prefix else f"{entry_text.strip()}\n")
+    return bib_key, True
+
+
+@router.post("/sources/import-paper")
+async def import_paper_source(request: Request):
+    """Ingest a discovered paper's summary into source_store and deduplicate into project_library.bib."""
+    store = getattr(request.app.state, "source_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="资料库不可用")
+    body = await _json_dict(request)
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="title 不能为空")
+    authors = _coerce_authors(body.get("authors"))
+    year = body.get("year")
+    venue = str(body.get("venue") or body.get("journal") or "").strip()
+    doi = normalize_doi(str(body.get("doi") or ""))
+    abstract = str(body.get("abstract") or "").strip()
+    oa_pdf_url = str(body.get("oa_pdf_url") or "").strip()
+    item = {
+        "title": title, "authors": authors, "year": year, "venue": venue,
+        "doi": doi, "abstract": abstract, "oa_pdf_url": oa_pdf_url,
+    }
+    bib_key = _suggest_bib_key(item)
+    bib_entry = format_result_as_bibtex(item)
+    meta_rows = [
+        ("Authors", ", ".join(authors)),
+        ("Year", "" if year in (None, "", 0, "0") else str(year)),
+        ("Venue", venue), ("DOI", doi), ("OA PDF", oa_pdf_url), ("BibTeX Key", f"`{bib_key}`"),
+    ]
+    note_lines = [f"# {title}", "", *[f"- **{k}**: {v}" for k, v in meta_rows if v]]
+    if abstract:
+        note_lines.extend(["", "## Abstract", "", abstract])
+    root = _project_root(request)
+    tmp_dir = root / ".ra" / "uploads"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_note = tmp_dir / f"{uuid.uuid4().hex}.md"
+    tmp_note.write_text("\n".join(note_lines).strip() + "\n", encoding="utf-8")
+    try:
+        source = await asyncio.to_thread(store.ingest_file, tmp_note, name=f"{bib_key}.md")
+    finally:
+        tmp_note.unlink(missing_ok=True)
+    bib_path = root / "references" / "project_library.bib"
+    final_key, added_to_bib = await asyncio.to_thread(
+        _sync_project_bib, bib_path, bib_key=bib_key, doi=doi, entry_text=bib_entry,
+    )
+    return {"ok": True, "source": source, "bib_path": str(bib_path), "bib_key": final_key, "added_to_bib": added_to_bib}
+
+
+@router.post("/analysis/profile")
+async def profile_analysis_dataset(request: Request):
+    """Profile a workspace dataset file and return structured stats plus Markdown summary."""
+    body = await _json_dict(request)
+    raw_path = str(body.get("path") or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=422, detail="path 不能为空")
+    root = _project_root(request)
+    cand = Path(raw_path)
+    try:
+        resolved = safe_resolve(cand if cand.anchor or cand.drive else root / cand, root)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=403, detail="路径越界，只允许访问工作区内文件") from exc
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="数据文件不存在")
+    try:
+        profile = await asyncio.to_thread(profile_dataset, resolved)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, "profile": profile, "markdown": format_dataset_profile_markdown(profile)}
+
+
 @router.get("/sources")
 async def list_sources(request: Request, limit: int = 100):
     store = getattr(request.app.state, "source_store", None)
@@ -1665,315 +1656,6 @@ async def list_research_runs(request: Request, limit: int = 100):
     return await asyncio.to_thread(store.list_research_runs, project_id, limit=limit)
 
 
-@router.get("/analysis/runs")
-async def list_analysis_runs(request: Request, limit: int = 100):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_analysis_runs, project_id, limit=limit)
-
-
-@router.get("/analysis/environment")
-async def analysis_environment(request: Request):
-    """Return the project runtime/dependency lock used by reproducible runs."""
-    return {"environment": await asyncio.to_thread(runtime_environment, _project_root(request))}
-
-
-@router.get("/analysis/runs/compare")
-async def compare_analysis_runs(request: Request, left_id: str, right_id: str):
-    store, project_id = _research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    left = next((item for item in runs if str(item.get("id")) == left_id), None)
-    right = next((item for item in runs if str(item.get("id")) == right_id), None)
-    if left is None or right is None:
-        raise HTTPException(status_code=404, detail="分析运行不存在")
-    def changes(a: dict, b: dict) -> dict[str, Any]:
-        keys = ("script_sha256", "inputs", "parameters", "environment", "outputs", "status", "exit_code")
-        return {key: {"left": a.get(key), "right": b.get(key)} for key in keys if a.get(key) != b.get(key)}
-    return {"left": left, "right": right, "changes": changes(left, right)}
-
-
-@router.post("/analysis/runs")
-async def create_analysis_run(request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    raw_inputs = body.get("inputs")
-    inputs = dict(raw_inputs) if isinstance(raw_inputs, dict) else {}
-    raw_input_files = body.get("input_files")
-    input_files = raw_input_files if isinstance(raw_input_files, list) else []
-    if input_files:
-        snapshot = await asyncio.to_thread(snapshot_input_files, _project_root(request), [str(item) for item in input_files[:200]])
-        inputs["__input_files__"] = snapshot["files"]
-        inputs["__schemas__"] = snapshot["schemas"]
-    raw_env = body.get("environment")
-    environment = dict(raw_env) if isinstance(raw_env, dict) else {}
-    if "__runtime__" not in environment:
-        environment["__runtime__"] = await asyncio.to_thread(runtime_environment, _project_root(request))
-    raw_script = body.get("script_path")
-    script_path_val: str | None = None
-    if isinstance(raw_script, str) and raw_script.strip():
-        root = _project_root(request)
-        cand = Path(raw_script.strip())
-        try:
-            script_path_val = str(safe_resolve(cand if cand.is_absolute() else (root / cand), root))
-        except ValueError as exc:
-            raise HTTPException(status_code=403, detail="脚本路径越界") from exc
-    return await asyncio.to_thread(store.create_analysis_run, project_id=project_id, script_path=script_path_val, inputs=inputs, parameters=body.get("parameters") if isinstance(body.get("parameters"), dict) else {}, environment=environment, research_run_id=body.get("research_run_id"), task_id=body.get("task_id"))
-
-
-@router.patch("/analysis/runs/{run_id}")
-async def finish_analysis_run(run_id: str, request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    if not any(item.get("id") == run_id for item in runs):
-        raise HTTPException(status_code=404, detail="分析运行不存在")
-    try:
-        return await asyncio.to_thread(store.finish_analysis_run, run_id, status=str(body.get("status") or "complete"), outputs=body.get("outputs") if isinstance(body.get("outputs"), dict) else {}, stdout=str(body.get("stdout") or ""), stderr=str(body.get("stderr") or ""), exit_code=body.get("exit_code"))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/analysis/runs/{run_id}/evidence")
-async def attach_analysis_run_evidence(run_id: str, request: Request):
-    body = await _json_dict(request)
-    claim_id = str((body or {}).get("claim_id") or "").strip()
-    if not claim_id:
-        raise HTTPException(status_code=422, detail="claim_id 不能为空")
-    store, project_id = _research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    run = next((item for item in runs if str(item.get("id")) == run_id), None)
-    if run is None:
-        raise HTTPException(status_code=404, detail="分析运行不存在")
-    try:
-        evidence = await asyncio.to_thread(
-            store.create_evidence, project_id=project_id, kind="analysis_run",
-            source_anchor=f"analysis_run:{run_id}", excerpt=str(body.get("excerpt") or "分析运行输出"),
-            artifact_path=(run.get("outputs") or {}).get("artifact_path") if isinstance(run.get("outputs"), dict) else None,
-            metadata={"analysis_run_id": run_id, "script_sha256": run.get("script_sha256"), "outputs": run.get("outputs") or {}},
-        )
-        link = await asyncio.to_thread(store.link_evidence, project_id=project_id, claim_id=claim_id, evidence_id=evidence["id"], relation=str(body.get("relation") or "supports"), strength=body.get("strength"))
-        await asyncio.to_thread(store.add_provenance_edge, project_id=project_id, from_type="analysis_run", from_id=run_id, to_type="evidence", to_id=evidence["id"], relation="produced")
-        return {"evidence": evidence, "link": link}
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-def _is_frozen() -> bool:
-    """PyInstaller 冻结态判定（独立小函数，便于测试打桩）。"""
-    return bool(getattr(sys, "frozen", False))
-
-
-class _ScriptResult(NamedTuple):
-    """跨冻结/开发两种执行路径的统一脚本执行结果。"""
-
-    returncode: int
-    stdout: str
-    stderr: str
-
-
-def _frozen_reproduce_bootstrap(script: Path, env_updates: dict[str, str], marker: Path) -> str:
-    """生成冻结态引导代码：注入运行环境变量 → runpy 就地执行 → 回传退出码。
-
-    frozen_exec 执行器只回传合并后的输出文本，拿不到退出码；这里用标记文件把
-    SystemExit 的整型退出码带回父进程，语义对齐开发态 CompletedProcess。
-    """
-    lines = ["import os, runpy, sys", f"_ra_marker = {str(marker)!r}"]
-    for key, value in env_updates.items():
-        lines.append(f"os.environ[{key!r}] = {value!r}")
-    lines += [
-        f"sys.argv = [{str(script)!r}]",
-        "_ra_code = 0",
-        "try:",
-        f"    runpy.run_path({str(script)!r}, run_name='__main__')",
-        "except SystemExit as _exc:",
-        "    _ra_code = _exc.code if isinstance(_exc.code, int) else (0 if _exc.code is None else 1)",
-        "except BaseException:",
-        "    import traceback",
-        "    traceback.print_exc()",
-        "    _ra_code = 1",
-        "try:",
-        "    from pathlib import Path as _Path",
-        "    _Path(_ra_marker).write_text(str(_ra_code), encoding='ascii')",
-        "except OSError:",
-        "    pass",
-    ]
-    return "\n".join(lines)
-
-
-async def _run_reproduce_script_frozen(*, script: Path, cwd: Path,
-                                       env: dict[str, str], timeout: int) -> _ScriptResult:
-    """冻结态薄适配：经 tools.frozen_exec 的 spawn 子进程执行器跑分析脚本。
-
-    冻结版 sys.executable 是应用自身 exe，subprocess 它等于二次启动整个桌面
-    应用并弹原生错误框——必须改走进程内执行器（与 tools.python_exec 同一套
-    分流模式）。执行器只提供合并输出流，stdout/stderr 统一并入 stdout 返回；
-    cwd 即脚本工作目录（同时注入为子进程内 WS 常量）。
-    """
-    from ..tools.frozen_exec import run_python_inprocess
-
-    marker = Path(cwd) / f"_ra_repro_exit_{uuid.uuid4().hex[:8]}.txt"
-    output = await run_python_inprocess(
-        _frozen_reproduce_bootstrap(script, env, marker),
-        timeout=timeout, cwd=str(cwd), workspace_root=str(cwd),
-    )
-    exit_code = -1  # 标记未落盘：引导代码被杀（如超时），按失败口径
-    try:
-        exit_code = int(marker.read_text(encoding="ascii").strip())
-    except (OSError, ValueError):
-        pass  # 合理降级：标记未落盘即维持上方 -1 失败口径
-    try:
-        marker.unlink(missing_ok=True)
-    except OSError:
-        pass  # 尽力而为：标记清理失败不影响脚本结果返回
-    return _ScriptResult(exit_code, output, "")
-
-
-async def _run_reproduce_script(*, script: Path, cwd: Path,
-                                env: dict[str, str], timeout: int) -> _ScriptResult:
-    """复现脚本统一执行入口：开发态子进程 / 冻结态 frozen_exec 适配层。"""
-    if _is_frozen():
-        return await _run_reproduce_script_frozen(script=script, cwd=cwd, env=env, timeout=timeout)
-    completed = await asyncio.to_thread(
-        subprocess.run, [sys.executable, str(script)], cwd=str(cwd), env=env,
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False,
-        # CREATE_NO_WINDOW：Windows 下防子进程弹终端窗口（其它平台为 0）
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return _ScriptResult(completed.returncode, completed.stdout or "", completed.stderr or "")
-
-
-async def _reproduce_analysis(*, store, run_id: str, project_id: str, script: Path, root: Path,
-                              inputs: dict, parameters: dict, environment: dict) -> None:
-    """Run a recorded script off the request path using a stable env contract."""
-    from ..tools.exec_provider import sanitized_exec_env
-
-    # 复现产物落到 .ra/analysis_runs/<run_id>，避免 GET /api/runs 扫描 writing_outputs/
-    # 时把分析复现目录误当成无 run.json 的「legacy」论文运行。
-    output_dir = root / ".ra" / "analysis_runs" / run_id
-    output_dir.mkdir(parents=True, exist_ok=True)
-    env = sanitized_exec_env()
-    env.update({
-        "RA_ANALYSIS_RUN_ID": run_id,
-        "RA_ANALYSIS_OUTPUT_DIR": str(output_dir),
-        "RA_ANALYSIS_INPUTS_JSON": json.dumps(inputs, ensure_ascii=False),
-        "RA_ANALYSIS_PARAMETERS_JSON": json.dumps(parameters, ensure_ascii=False),
-    })
-    try:
-        completed = await _run_reproduce_script(script=script, cwd=root, env=env, timeout=3600)
-        raw_input_files = inputs.get("__input_files__")
-        input_files: list[Any] = raw_input_files if isinstance(raw_input_files, list) else []
-        current_snapshot = await asyncio.to_thread(snapshot_input_files, root, [str(item.get("path")) for item in input_files if isinstance(item, dict)])
-        raw_prev_schemas = inputs.get("__schemas__")
-        previous_schemas: dict[str, Any] = raw_prev_schemas if isinstance(raw_prev_schemas, dict) else {}
-        raw_curr_schemas = current_snapshot.get("schemas")
-        current_schemas: dict[str, Any] = raw_curr_schemas if isinstance(raw_curr_schemas, dict) else {}
-        changes = schema_changes(previous_schemas, current_schemas)
-        previous_files = {str(item.get("path")): item.get("sha256") for item in input_files if isinstance(item, dict)}
-        raw_curr_files = current_snapshot.get("files")
-        curr_file_list: list[Any] = raw_curr_files if isinstance(raw_curr_files, list) else []
-        current_files = {str(item.get("path")): item.get("sha256") for item in curr_file_list if isinstance(item, dict)}
-        file_changes = [{"path": path, "before": previous_files.get(path), "after": current_files.get(path)} for path in sorted(set(previous_files) | set(current_files)) if previous_files.get(path) != current_files.get(path)]
-        raw_recorded_rt = environment.get("__runtime__")
-        recorded_runtime: dict[str, Any] = raw_recorded_rt if isinstance(raw_recorded_rt, dict) else {}
-        current_runtime = runtime_environment(root)
-        environment_changes = schema_changes(recorded_runtime, current_runtime)
-        outputs: dict[str, Any] = {"artifact_dir": str(output_dir.relative_to(root)).replace("\\", "/"), "input_schema_changes": changes, "input_file_changes": file_changes, "environment_changes": environment_changes}
-
-        # A+ 阶段 2 / F-3：把复现产物纳入版本历史。
-        #
-        # 复现脚本经 subprocess 在请求循环之外写文件，**完全绕开 ToolRegistry**
-        # ——产物此前只出现在 outputs_json 里，出错后无法 diff 也无法恢复。
-        # 这里走显式 opt-in 的 record_tree（不采用 atomic_write_text 全局钩子：
-        # 版本存储自身用它写 index.json，会造成「写索引→记变更→又写索引」的
-        # 递归）。缺口如实上报，不留静默。
-        try:
-            from ..artifacts.versioning import ArtifactVersionStore
-
-            scan = await asyncio.to_thread(
-                ArtifactVersionStore(root).record_tree,
-                output_dir, tool=f"analysis:{run_id}",
-            )
-            if scan.get("skipped_oversized") or scan.get("truncated"):
-                LOG.warning(
-                    "复现产物版本登记存在缺口 run=%s %s", run_id[:8], scan,
-                )
-            outputs["versioned_artifacts"] = scan
-        except Exception:  # noqa: BLE001 —— 版本登记失败不能影响复现结果本身
-            LOG.warning("复现产物版本登记失败 run=%s", run_id[:8], exc_info=True)
-
-        await asyncio.to_thread(
-            store.finish_analysis_run, run_id,
-            status="complete" if completed.returncode == 0 else "failed", outputs=outputs,
-            stdout=completed.stdout or "", stderr=completed.stderr or "", exit_code=completed.returncode,
-        )
-        if completed.returncode != 0:
-            await asyncio.to_thread(
-                store.create_quality_item, project_id=project_id, object_type="analysis_run",
-                object_id=run_id, gate="reproducibility", severity="error",
-                message="复现脚本退出码非零", details={"exit_code": completed.returncode},
-            )
-        if changes or file_changes or environment_changes:
-            await asyncio.to_thread(
-                store.create_quality_item, project_id=project_id, object_type="analysis_run",
-                object_id=run_id, gate="input_schema", severity="warning",
-                message="复现时输入、schema 或运行环境已变化", details={"schema_changes": changes, "file_changes": file_changes, "environment_changes": environment_changes},
-            )
-        await asyncio.to_thread(
-            store.create_notification, project_id=project_id,
-            kind="analysis_complete" if completed.returncode == 0 else "analysis_failed",
-            title="分析复现已完成" if completed.returncode == 0 else "分析复现失败",
-            message=f"运行 {run_id[:8]} · exit={completed.returncode}",
-            object_type="analysis_run", object_id=run_id,
-        )
-    except Exception as exc:
-        await asyncio.to_thread(
-            store.finish_analysis_run, run_id, status="failed", outputs={},
-            stderr=str(exc), exit_code=-1,
-        )
-        await asyncio.to_thread(
-            store.create_quality_item, project_id=project_id, object_type="analysis_run",
-            object_id=run_id, gate="reproducibility", severity="error", message=f"复现执行失败：{exc}",
-        )
-
-
-@router.post("/analysis/runs/{run_id}/rerun")
-async def rerun_analysis_run(run_id: str, request: Request):
-    store, project_id = _research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    original = next((item for item in runs if str(item.get("id")) == run_id), None)
-    if original is None:
-        raise HTTPException(status_code=404, detail="分析运行不存在")
-    script_raw = str(original.get("script_path") or "")
-    if not script_raw:
-        raise HTTPException(status_code=422, detail="该运行没有可复现脚本")
-    root = _project_root(request)
-    try:
-        candidate = Path(script_raw)
-        script = safe_resolve(candidate if candidate.is_absolute() else (root / candidate), root)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="脚本路径越界，拒绝执行") from exc
-    if not script.is_file() or script.suffix.lower() != ".py":
-        raise HTTPException(status_code=422, detail="复现脚本不存在或不是 Python 文件")
-    fresh = await asyncio.to_thread(
-        store.create_analysis_run, project_id=project_id, script_path=str(script),
-        inputs=original.get("inputs") if isinstance(original.get("inputs"), dict) else {},
-        parameters=original.get("parameters") if isinstance(original.get("parameters"), dict) else {},
-        environment=original.get("environment") if isinstance(original.get("environment"), dict) else {},
-    )
-    await asyncio.to_thread(
-        store.add_provenance_edge, project_id=project_id, from_type="analysis_run", from_id=run_id,
-        to_type="analysis_run", to_id=fresh["id"], relation="reproduced_from",
-    )
-    task = asyncio.create_task(_reproduce_analysis(
-        store=store, run_id=fresh["id"], project_id=project_id, script=script, root=root,
-        inputs=fresh.get("inputs") or {}, parameters=fresh.get("parameters") or {}, environment=fresh.get("environment") or {},
-    ))
-    request.app.state.analysis_tasks = getattr(request.app.state, "analysis_tasks", set())
-    request.app.state.analysis_tasks.add(task)
-    task.add_done_callback(request.app.state.analysis_tasks.discard)
-    return {"run": fresh, "source_run_id": run_id, "status": "queued"}
-
-
 @router.post("/research/runs")
 async def create_research_run(request: Request):
     body = await _json_dict(request)
@@ -2029,7 +1711,7 @@ async def save_scheduler_workflow(request: Request):
     saved = await asyncio.to_thread(store.save_workflow_definition, project_id=project_id, workflow_id=workflow_id, definition=definition, enabled=enabled, version=body.get("version"))
     scheduler = getattr(request.app.state, "scheduler", None)
     scheduler_dispatch = getattr(request.app.state, "scheduler_dispatch", None)
-    if scheduler is not None and scheduler_dispatch is not None and workflow_id not in {"single", "paper", "research_sprint", "data_analysis"}:
+    if scheduler is not None and scheduler_dispatch is not None and workflow_id not in {"single", "paper", "research_sprint", "data_analysis", "rebuttal", "dynamic"}:
         if enabled:
             scheduler.register(workflow_id, scheduler_dispatch)
         else:
@@ -2238,319 +1920,5 @@ async def get_platform_task_events(
     return {"events": events, "last_seq": events[-1]["seq"] if events else after}
 
 
-@router.get("/papers")
-async def list_papers(request: Request):
-    output_folder = request.app.state.output_folder
-
-    def _collect() -> list[dict]:
-        papers = find_existing_papers(output_folder)
-        return [_paper_summary(p["path"]) for p in papers]
-
-    # 每个 paper 目录都要同步解析 docx 数词/标题，属重 IO——放线程池，
-    # 避免论文多时卡死事件循环（全部 WS 流一起断）。
-    return await asyncio.to_thread(_collect)
-
-
-# ---------------------------------------------------------------------------
-# Run history (B1) + events tail-read (B2)
-# ---------------------------------------------------------------------------
-
-def _safe_run_dir(output_folder: Path, name: str) -> Path:
-    """Resolve a run directory name inside *output_folder*, rejecting escapes."""
-    if (not name or name in (".", "..") or "/" in name or "\\" in name
-            or ":" in name):
-        raise ValueError(f"目录名不合法: {name!r}")
-    return safe_resolve(output_folder / name, output_folder)
-
-
-def _run_summary(paper_dir: Path) -> dict:
-    """Merge a paper directory summary with its run.json state (B1)."""
-    state = _load_run_state(paper_dir)
-    stat = paper_dir.stat()
-    summary: dict = {
-        "name": paper_dir.name,
-        "query": "",
-        "mode": None,
-        "status": "legacy",  # 无（或损坏的）run.json 的旧目录
-        "stage": None,
-        "stages": {},
-        "budget": None,
-        "created_at": stat.st_ctime,
-        "updated_at": stat.st_mtime,
-        "paper": _paper_summary(paper_dir),
-    }
-    if state is None:
-        # legacy：尽力用目录名解析出的 topic 充当查询摘要
-        summary["query"] = str(summary["paper"].get("topic") or "")[:200]
-        return summary
-
-    budget_full = state.get("budget") or {}
-    stages_raw = state.get("stages") or {}
-    summary.update({
-        "query": str(state.get("query") or "")[:200],
-        "mode": state.get("mode") or None,
-        # 枚举: running|complete|failed|cancelled（未知值原样透传，消费方需容忍）
-        "status": state.get("status") or "running",
-        "stage": state.get("stage") or None,
-        # 精简为 {阶段名: 状态}，前端时间轴只需要状态
-        "stages": {
-            name: rec.get("status", "pending")
-            for name, rec in stages_raw.items() if isinstance(rec, dict)
-        },
-        "budget": {
-            "cost_usd": budget_full.get("cost_usd"),
-            "total_tokens": budget_full.get("total_tokens"),
-            "turns": budget_full.get("turns"),
-        } if budget_full else None,
-        "created_at": state.get("created_at") or stat.st_ctime,
-        "updated_at": state.get("updated_at") or stat.st_mtime,
-    })
-    return summary
-
-
-@router.get("/runs")
-async def list_runs(request: Request):
-    """List every paper directory merged with its run.json state, newest first.
-
-    Only direct subdirectories of ``output_folder`` are listed; entries whose
-    resolved path would escape it (e.g. symlinks) are skipped.
-    """
-    output_folder = Path(request.app.state.output_folder)
-
-    def _scan_runs() -> list[dict]:
-        runs: list[dict] = []
-        if not output_folder.is_dir():
-            return runs
-        for child in sorted(output_folder.iterdir(), key=lambda p: p.name, reverse=True):
-            if not child.is_dir() or child.name.startswith("."):
-                continue
-            try:
-                safe_resolve(child, output_folder)
-            except ValueError:
-                continue  # 越界条目（符号链接等）直接跳过
-            runs.append(_run_summary(child))
-        return runs
-
-    return await asyncio.to_thread(_scan_runs)
-
-
-def _parse_events_file(events_file: Path) -> list[dict]:
-    """整份读入并逐行解析 events.jsonl，坏行跳过（同步函数，端点经线程池调用）。
-
-    TODO(B2+): 大文件应记录字节偏移做增量读取，避免每次整份载入内存。
-    """
-    parsed: list[dict] = []
-    if not events_file.is_file():  # 文件不存在时返回空集而非报错
-        return parsed
-    text = events_file.read_text(encoding="utf-8", errors="replace")
-    for line in text.splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue  # 跳过坏行
-        if isinstance(event, dict):
-            parsed.append(event)
-    return parsed
-
-
-@router.get("/runs/{run_name}/events")
-async def get_run_events(
-    run_name: str,
-    request: Request,
-    after: int = 0,
-    tail: int = DEFAULT_TAIL_EVENTS,
-):
-    """Incremental tail-read of a run's ``events.jsonl`` (B2).
-
-    ``after`` is the number of events the client already holds — only newer
-    events are returned. ``tail`` limits first-load size (default 500, capped
-    at 2000); incremental reads are capped at the same hard limit so clients
-    can catch up in batches. Lines that fail to parse are skipped and ``total``
-    counts only parseable events.
-    """
-    output_folder = Path(request.app.state.output_folder)
-    if not output_folder.is_dir():
-        raise HTTPException(status_code=404, detail="输出目录不存在")
-    try:
-        run_dir = _safe_run_dir(output_folder, run_name)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="路径不合法") from exc
-    if not run_dir.is_dir():
-        raise HTTPException(status_code=404, detail="运行不存在")
-
-    events_file = run_dir / "events.jsonl"
-    # 整份 read_text + 逐行 parse 是同步重 IO，放线程池避免卡事件循环
-    parsed: list[dict] = await asyncio.to_thread(_parse_events_file, events_file)
-
-    total = len(parsed)
-    start = max(after, 0)
-    if start > 0:
-        selected = parsed[start:start + MAX_TAIL_EVENTS]
-    else:
-        limit = max(min(tail, MAX_TAIL_EVENTS), 0)
-        selected = parsed[-limit:] if limit else []
-    return {"total": total, "events": selected}
-
-
-@router.get("/papers/{paper_name}")
-async def get_paper(paper_name: str, request: Request):
-    output_folder = Path(request.app.state.output_folder)
-
-    try:
-        paper_dir = _safe_run_dir(output_folder, paper_name)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="路径不合法") from exc
-
-    if not paper_dir.is_dir():
-        raise HTTPException(status_code=404, detail="文档不存在")
-
-    info = scan_paper_directory(paper_dir)
-    summary = _paper_summary(paper_dir)
-
-    summary_content = ""
-    if info.get("summary"):
-        try:
-            summary_content = Path(info["summary"]).read_text(encoding="utf-8")
-        except Exception:
-            # 真实错误上报：文件登记在案却读不出，静默返回空内容会误导前端
-            LOG.warning("summary 文件读取失败: %s", info["summary"], exc_info=True)
-
-    progress_content = ""
-    if info.get("progress_log"):
-        try:
-            progress_content = Path(info["progress_log"]).read_text(encoding="utf-8")
-        except Exception:
-            LOG.warning("progress_log 文件读取失败: %s", info["progress_log"], exc_info=True)
-
-    return {
-        **summary,
-        "files": {
-            "pdf_final": _rel(info.get("pdf_final"), paper_dir),
-            "docx_final": _rel(info.get("docx_final"), paper_dir),
-            "tex_final": _rel(info.get("tex_final"), paper_dir),
-            "pdf_drafts": [_rel(f, paper_dir) for f in info.get("pdf_drafts", [])],
-            "docx_drafts": [_rel(f, paper_dir) for f in info.get("docx_drafts", [])],
-            "tex_drafts": [_rel(f, paper_dir) for f in info.get("tex_drafts", [])],
-            "figures": [_rel(f, paper_dir) for f in info.get("figures", [])],
-            "bibliography": _rel(info.get("bibliography"), paper_dir),
-            "data": [_rel(f, paper_dir) for f in info.get("data", [])],
-            "sources": [_rel(f, paper_dir) for f in info.get("sources", [])],
-        },
-        "summary_content": summary_content,
-        "progress_content": progress_content,
-    }
-
-
-@router.get("/papers/{paper_name}/files/{file_path:path}")
-async def serve_file(paper_name: str, file_path: str, request: Request):
-    output_folder = Path(request.app.state.output_folder)
-
-    try:
-        paper_dir = _safe_run_dir(output_folder, paper_name)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="路径不合法") from exc
-
-    full_path = paper_dir / file_path
-    try:
-        safe_resolve(full_path, paper_dir)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="路径不合法") from exc
-
-    if not full_path.is_file():
-        raise HTTPException(status_code=404, detail="文件不存在")
-
-    mime, _ = mimetypes.guess_type(str(full_path))
-    if mime is None:
-        ext = full_path.suffix.lower()
-        mime = {
-            ".tex": "text/plain",
-            ".bib": "text/plain",
-            ".md": "text/plain",
-            ".log": "text/plain",
-        }.get(ext, "application/octet-stream")
-
-    # image/svg+xml 可内嵌 <script>，属 XSS 载体，绝不允许 inline 渲染——
-    # 一律走 attachment 下载（浏览器直接打开才会执行其中的脚本）。
-    inline_types = {"application/pdf", "image/png", "image/jpeg", "image/gif"}
-    disposition = "inline" if mime in inline_types else "attachment"
-
-    return FileResponse(
-        path=str(full_path),
-        media_type=mime,
-        headers={"Content-Disposition": _content_disposition(disposition, full_path.name)},
-    )
-
-
-def _build_paper_export_bytes(paper_dir: Path) -> bytes:
-    """内存打包整个论文目录（同步重 IO，由端点经线程池调用）。
-
-    Internal ``.ra`` state, ``__pycache__``, symlinks, hidden sensitive
-    directories, dotenv files, and private keys are excluded.
-    """
-    base = paper_dir.resolve()
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(base.rglob("*")):
-            if path.is_symlink():
-                continue
-            try:
-                resolved = safe_resolve(path, base)
-            except (ValueError, OSError):
-                continue
-            if not resolved.is_file():
-                continue
-            rel = path.relative_to(base)
-            if any(part in _EXPORT_SKIP_DIRS for part in rel.parts) or _is_sensitive_export_path(rel):
-                continue
-            zf.write(resolved, arcname=rel.as_posix())
-    return buf.getvalue()
-
-
-@router.get("/papers/{paper_name}/export")
-async def export_paper(paper_name: str, request: Request):
-    """Zip the entire paper directory for download (B6)."""
-    output_folder = Path(request.app.state.output_folder)
-    if not output_folder.is_dir():
-        raise HTTPException(status_code=404, detail="输出目录不存在")
-    try:
-        paper_dir = _safe_run_dir(output_folder, paper_name)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="路径不合法") from exc
-    if not paper_dir.is_dir():
-        raise HTTPException(status_code=404, detail="文档不存在")
-
-    # rglob + zip 压缩是同步重 IO，放线程池避免卡死事件循环
-    payload = await asyncio.to_thread(_build_paper_export_bytes, paper_dir)
-    zip_name = f"{paper_dir.name}.zip"
-    return Response(
-        content=payload,
-        media_type="application/zip",
-        headers={"Content-Disposition": _content_disposition("attachment", zip_name)},
-    )
-
-
-@router.delete("/papers/{paper_name}")
-async def delete_paper(paper_name: str, request: Request):
-    output_folder = Path(request.app.state.output_folder)
-
-    try:
-        paper_dir = _safe_run_dir(output_folder, paper_name)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="路径不合法") from exc
-
-    if not paper_dir.is_dir():
-        raise HTTPException(status_code=404, detail="文档不存在")
-
-    # 递归删除可能很慢（大量产物文件），放线程池避免卡死事件循环
-    await asyncio.to_thread(shutil.rmtree, paper_dir)
-    return {"ok": True}
-
-
-def _rel(path: str | None, base: Path) -> str | None:
-    """Convert absolute path to relative path string, using forward slashes."""
-    if not path:
-        return None
-    try:
-        return str(Path(path).relative_to(base)).replace("\\", "/")
-    except ValueError:
-        return None
+router.include_router(_analysis_router)
+router.include_router(_papers_router)

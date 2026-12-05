@@ -149,7 +149,7 @@ async def record_research_evidence(
     source_id: str = "",
     workspace: str | None = None,
 ) -> str:
-    """为目标主张挂一条证据并建立 supports/contradicts/inconclusive 链接。"""
+    """为目标主张挂一条证据并建立 supports/contradicts/context 链接。"""
     cid = str(claim_id or "").strip()
     title = " ".join(str(source_title or "").split())
     if not cid:
@@ -157,9 +157,9 @@ async def record_research_evidence(
     if not title:
         return "Error: source_title 不能为空——请给出证据出处名称（论文标题、报告名等）。"
     rel = str(relation or "supports").strip().lower()
-    if rel not in {"supports", "contradicts", "inconclusive"}:
+    if rel not in {"supports", "contradicts", "context"}:
         return (
-            "Error: relation 只能是 supports / contradicts / inconclusive"
+            "Error: relation 只能是 supports / contradicts / context"
             "（记录反驳证据用 contradicts）。"
         )
     linked_source = str(source_id or "").strip()

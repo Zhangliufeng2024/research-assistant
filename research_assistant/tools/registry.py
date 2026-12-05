@@ -305,8 +305,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "record_research_evidence",
         "description": (
-            "为已有主张挂一条支撑证据并自动建立 supports 链接。每条主张至少需要"
-            "一条证据才能满足 Project Home 的综合写作门禁。返回 evidence_id。"
+            "为已有主张挂一条证据并建立 supports / contradicts / context 链接。"
+            "每条主张至少需要一条 supports 证据才能满足 Project Home 的综合写作门禁。"
+            "返回 evidence_id。"
         ),
         "parameters": {
             "type": "object",
@@ -327,6 +328,17 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "note": {
                     "type": "string",
                     "description": "证据摘录或说明文字，可省略。",
+                    "default": "",
+                },
+                "relation": {
+                    "type": "string",
+                    "enum": ["supports", "contradicts", "context"],
+                    "description": "证据与主张的关系：supports（支持，默认）/ contradicts（反驳）/ context（背景上下文）。",
+                    "default": "supports",
+                },
+                "source_id": {
+                    "type": "string",
+                    "description": "关联项目资料库的 source_id，可省略。",
                     "default": "",
                 },
             },

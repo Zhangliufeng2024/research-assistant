@@ -65,27 +65,25 @@ function tabFromPath(
 }
 
 function LibraryOverviewPanel({
+  home,
+  error,
+  exporting,
+  onExport,
   onGoSources,
   onGoEvidence,
 }: {
+  home: ProjectHomeData | null;
+  error: string;
+  exporting: boolean;
+  onExport: () => void;
   onGoSources: () => void;
   onGoEvidence: () => void;
 }) {
-  const [home, setHome] = useState<ProjectHomeData | null>(null);
-  const [error, setError] = useState("");
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [recentProjects, setRecentProjects] = useState<
     Array<{ name: string; root: string; pinned?: boolean }>
   >([]);
 
-  const refresh = useCallback(
-    () =>
-      api
-        .get<ProjectHomeData>("/api/project/home")
-        .then(setHome)
-        .catch((e: Error) => setError(e.message)),
-    [],
-  );
   const refreshApprovals = useCallback(
     () =>
       api
@@ -96,9 +94,8 @@ function LibraryOverviewPanel({
   );
 
   useEffect(() => {
-    void refresh();
     void refreshApprovals();
-  }, [refresh, refreshApprovals]);
+  }, [refreshApprovals]);
 
   const projectRoot = home?.project?.root;
   const projectName = home?.project?.name;
@@ -139,16 +136,7 @@ function LibraryOverviewPanel({
     }
   }
 
-  async function exportProjectPackage() {
-    try {
-      const baseName = (home?.project.name || "project").replace(/[\\/]/g, "_");
-      await api.download("/api/project/export", `${baseName}.research.zip`);
-    } catch (e) {
-      toast.error(`导出研究包失败：${e instanceof Error ? e.message : "未知错误"}`);
-    }
-  }
-
-  if (!home) {
+  if (!home || !home.project) {
     return (
       <div className="flex h-64 items-center justify-center text-sm text-ink-3">
         {error || "正在加载项目概览…"}
@@ -232,8 +220,9 @@ function LibraryOverviewPanel({
 
         <button
           type="button"
-          onClick={() => void exportProjectPackage()}
-          className="group rounded-2xl border border-edge bg-surface p-4 text-left shadow-card transition-all hover:border-accent/50"
+          disabled={exporting}
+          onClick={onExport}
+          className="group rounded-2xl border border-edge bg-surface p-4 text-left shadow-card transition-all hover:border-accent/50 disabled:opacity-50"
         >
           <div className="flex items-center justify-between">
             <span className="text-[14px] font-semibold text-ink group-hover:text-accent">
@@ -355,6 +344,9 @@ export function LibraryView({
   const { pathname } = useLocation();
   const initial = tabFromPath(pathname, defaultTab);
   const [tab, setTab] = useState<LibraryTabKey>(initial);
+  const [home, setHome] = useState<ProjectHomeData | null>(null);
+  const [homeError, setHomeError] = useState("");
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     const resolved = tabFromPath(pathname, defaultTab);
@@ -365,38 +357,90 @@ export function LibraryView({
     document.title = "研究助手 · 资料";
   }, []);
 
+  useEffect(() => {
+    api
+      .get<ProjectHomeData>("/api/project/home")
+      .then(setHome)
+      .catch((e: Error) => setHomeError(e.message));
+  }, []);
+
+  const exportProjectPackage = useCallback(async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const baseName = (home?.project?.name || "project").replace(/[\\/]/g, "_");
+      await api.download("/api/project/export", `${baseName}.research.zip`);
+    } catch (e) {
+      toast.error(`导出研究包失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, home?.project?.name]);
+
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-3 border-b border-edge bg-canvas/95 px-6 py-2.5 backdrop-blur">
-        <h1 className="text-[15px] font-semibold tracking-tight text-ink">资料中心</h1>
-        <div
-          className="flex gap-1 rounded-xl bg-surface-2 p-1"
-          role="tablist"
-          aria-label="资料中心视图"
-        >
-          {TABS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.key}
-              onClick={() => setTab(item.key)}
-              className={`rounded-lg px-3 py-1 text-[13px] font-medium transition-colors ${
-                tab === item.key
-                  ? "bg-surface text-ink shadow-sm"
-                  : "text-ink-2 hover:text-ink"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+      <header className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-edge bg-canvas/95 px-6 py-2.5 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-[15px] font-semibold tracking-tight text-ink">资料中心</h1>
+          <div
+            className="flex gap-1 rounded-xl bg-surface-2 p-1"
+            role="tablist"
+            aria-label="资料中心视图"
+          >
+            {TABS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.key}
+                onClick={() => setTab(item.key)}
+                className={`rounded-lg px-3 py-1 text-[13px] font-medium transition-colors ${
+                  tab === item.key
+                    ? "bg-surface text-ink shadow-sm"
+                    : "text-ink-2 hover:text-ink"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
 
+        <div className="flex min-w-0 items-center gap-2" data-testid="library-header-workspace">
+          {home?.project?.name && (
+            <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px]">
+              <span className="max-w-32 truncate font-medium text-ink" title={home.project.name}>
+                {home.project.name}
+              </span>
+              {home.project.root && (
+                <span
+                  className="hidden max-w-44 truncate font-mono text-[11px] text-ink-3 md:inline"
+                  title={home.project.root}
+                >
+                  {home.project.root}
+                </span>
+              )}
+            </div>
+          )}
+          <button
+            type="button"
+            data-testid="library-header-export"
+            disabled={exporting}
+            onClick={() => void exportProjectPackage()}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-edge bg-surface px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+          >
+            <span>{exporting ? "导出中…" : "导出 .research.zip"}</span>
+          </button>
+        </div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tab === "overview" && (
           <LibraryOverviewPanel
+            home={home}
+            error={homeError}
+            exporting={exporting}
+            onExport={() => void exportProjectPackage()}
             onGoSources={() => setTab("sources")}
             onGoEvidence={() => setTab("evidence")}
           />

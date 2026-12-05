@@ -9,10 +9,12 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
@@ -836,6 +838,803 @@ def _apply_three_line_borders(table) -> None:
 
 
 # ---------------------------------------------------------------------------
+# LaTeX to Word OMML converter
+# ---------------------------------------------------------------------------
+
+_LATEX_GREEK_MAP: dict[str, str] = {
+    "alpha": "\u03b1",
+    "beta": "\u03b2",
+    "gamma": "\u03b3",
+    "delta": "\u03b4",
+    "epsilon": "\u03f5",
+    "varepsilon": "\u03b5",
+    "zeta": "\u03b6",
+    "eta": "\u03b7",
+    "theta": "\u03b8",
+    "vartheta": "\u03d1",
+    "iota": "\u03b9",
+    "kappa": "\u03ba",
+    "lambda": "\u03bb",
+    "mu": "\u03bc",
+    "nu": "\u03bd",
+    "xi": "\u03be",
+    "omicron": "\u03bf",
+    "pi": "\u03c0",
+    "varpi": "\u03d6",
+    "rho": "\u03c1",
+    "varrho": "\u03f1",
+    "sigma": "\u03c3",
+    "varsigma": "\u03c2",
+    "tau": "\u03c4",
+    "upsilon": "\u03c5",
+    "phi": "\u03d5",
+    "varphi": "\u03c6",
+    "chi": "\u03c7",
+    "psi": "\u03c8",
+    "omega": "\u03c9",
+    "Alpha": "\u0391",
+    "Beta": "\u0392",
+    "Gamma": "\u0393",
+    "Delta": "\u0394",
+    "Epsilon": "\u0395",
+    "Zeta": "\u0396",
+    "Eta": "\u0397",
+    "Theta": "\u0398",
+    "Iota": "\u0399",
+    "Kappa": "\u039a",
+    "Lambda": "\u039b",
+    "Mu": "\u039c",
+    "Nu": "\u039d",
+    "Xi": "\u039e",
+    "Omicron": "\u039f",
+    "Pi": "\u03a0",
+    "Rho": "\u03a1",
+    "Sigma": "\u03a3",
+    "Tau": "\u03a4",
+    "Upsilon": "\u03a5",
+    "Phi": "\u03a6",
+    "Chi": "\u03a7",
+    "Psi": "\u03a8",
+    "Omega": "\u03a9",
+}
+
+_LATEX_OPERATOR_MAP: dict[str, str] = {
+    "pm": "\u00b1",
+    "mp": "\u2213",
+    "times": "\u00d7",
+    "div": "\u00f7",
+    "cdot": "\u00b7",
+    "ast": "\u2217",
+    "star": "\u22c6",
+    "circ": "\u2218",
+    "bullet": "\u2022",
+    "leq": "\u2264",
+    "le": "\u2264",
+    "geq": "\u2265",
+    "ge": "\u2265",
+    "neq": "\u2260",
+    "ne": "\u2260",
+    "approx": "\u2248",
+    "equiv": "\u2261",
+    "sim": "\u223c",
+    "simeq": "\u2243",
+    "cong": "\u2245",
+    "propto": "\u221d",
+    "ll": "\u226a",
+    "gg": "\u226b",
+    "infty": "\u221e",
+    "sum": "\u2211",
+    "prod": "\u220f",
+    "int": "\u222b",
+    "iint": "\u222c",
+    "iiint": "\u222d",
+    "oint": "\u222e",
+    "partial": "\u2202",
+    "nabla": "\u2207",
+    "in": "\u2208",
+    "notin": "\u2209",
+    "ni": "\u220b",
+    "subset": "\u2282",
+    "subseteq": "\u2286",
+    "supset": "\u2283",
+    "supseteq": "\u2287",
+    "cup": "\u222a",
+    "cap": "\u2229",
+    "emptyset": "\u2205",
+    "varnothing": "\u2205",
+    "forall": "\u2200",
+    "exists": "\u2203",
+    "neg": "\u00ac",
+    "lnot": "\u00ac",
+    "land": "\u2227",
+    "wedge": "\u2227",
+    "lor": "\u2228",
+    "vee": "\u2228",
+    "to": "\u2192",
+    "rightarrow": "\u2192",
+    "leftarrow": "\u2190",
+    "leftrightarrow": "\u2194",
+    "Rightarrow": "\u21d2",
+    "Leftarrow": "\u21d0",
+    "Leftrightarrow": "\u21d4",
+    "mapsto": "\u21a6",
+    "implies": "\u27f9",
+    "iff": "\u27fa",
+    "dots": "\u2026",
+    "ldots": "\u2026",
+    "cdots": "\u22ef",
+    "vdots": "\u22ee",
+    "ddots": "\u22f1",
+    "prime": "\u2032",
+    "angle": "\u2220",
+    "perp": "\u22a5",
+    "parallel": "\u2225",
+    "triangle": "\u25b3",
+    "degree": "\u00b0",
+    "langle": "\u27e8",
+    "rangle": "\u27e9",
+    "lceil": "\u2308",
+    "rceil": "\u2309",
+    "lfloor": "\u230a",
+    "rfloor": "\u230b",
+    "hbar": "\u210f",
+    "ell": "\u2113",
+    "Re": "\u211c",
+    "Im": "\u2111",
+    "wp": "\u2118",
+    "aleph": "\u2135",
+}
+
+_LATEX_SYMBOL_MAP: dict[str, str] = {**_LATEX_GREEK_MAP, **_LATEX_OPERATOR_MAP}
+
+_LATEX_ESCAPED_SYMBOLS: dict[str, str] = {
+    "{": "{",
+    "}": "}",
+    "%": "%",
+    "&": "&",
+    "_": "_",
+    "$": "$",
+    "#": "#",
+    "|": "\u2016",
+    ",": " ",
+    ";": " ",
+    ":": " ",
+    " ": " ",
+    "!": "",
+    "\\": " ",
+}
+
+_MATH_FUNCTIONS: frozenset[str] = frozenset({
+    "sin", "cos", "tan", "cot", "sec", "csc",
+    "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+    "log", "ln", "exp", "lim", "max", "min", "sup", "inf",
+    "arg", "det", "dim", "gcd", "Pr", "mod", "bmod", "pmod",
+})
+
+_BLACKBOARD_BOLD: dict[str, str] = {
+    "R": "\u211d",
+    "N": "\u2115",
+    "Z": "\u2124",
+    "Q": "\u211a",
+    "C": "\u2102",
+    "E": "\U0001d53c",
+    "P": "\u2119",
+}
+
+_ACCENT_CHARS: dict[str, str] = {
+    "hat": "\u0302",
+    "widehat": "\u0302",
+    "tilde": "\u0303",
+    "widetilde": "\u0303",
+    "vec": "\u20d7",
+    "dot": "\u0307",
+    "ddot": "\u0308",
+    "check": "\u030c",
+    "breve": "\u0306",
+    "acute": "\u0301",
+    "grave": "\u0300",
+}
+
+_SPACE_OP_CHARS: frozenset[str] = frozenset("=+-<>,;")
+_SPACE_OP_COMMANDS: frozenset[str] = frozenset({
+    "pm", "mp", "times", "div", "cdot", "leq", "le", "geq", "ge",
+    "neq", "ne", "approx", "equiv", "sim", "simeq", "cong", "propto",
+    "ll", "gg", "in", "notin", "ni", "subset", "subseteq", "supset",
+    "supseteq", "cup", "cap", "to", "rightarrow", "leftarrow",
+    "leftrightarrow", "Rightarrow", "Leftarrow", "Leftrightarrow",
+    "mapsto", "implies", "iff", "land", "wedge", "lor", "vee",
+})
+
+_OMML_R_TAG = qn("m:r")
+_OMML_RPR_TAG = qn("m:rPr")
+_OMML_T_TAG = qn("m:t")
+_OMML_STY_TAG = qn("m:sty")
+_OMML_VAL_ATTR = qn("m:val")
+_XML_SPACE_ATTR = qn("xml:space")
+
+
+def _make_m_run(text: str, style: str | None = None) -> Any:
+    """Build an OMML ``<m:r>`` run element containing ``<m:t>text</m:t>``."""
+    r = OxmlElement("m:r")
+    if style is not None:
+        rpr = OxmlElement("m:rPr")
+        sty = OxmlElement("m:sty")
+        sty.set(_OMML_VAL_ATTR, style)
+        rpr.append(sty)
+        r.append(rpr)
+    t = OxmlElement("m:t")
+    t.text = text
+    if text and (text[0].isspace() or text[-1].isspace()):
+        t.set(_XML_SPACE_ATTR, "preserve")
+    r.append(t)
+    return r
+
+
+def _run_style(el: Any) -> str | None:
+    rpr = el.find(_OMML_RPR_TAG)
+    if rpr is None:
+        return None
+    sty = rpr.find(_OMML_STY_TAG)
+    return sty.get(_OMML_VAL_ATTR) if sty is not None else None
+
+
+def _coalesce_omml_runs(nodes: list[Any]) -> list[Any]:
+    """Merge adjacent ``<m:r>`` elements sharing identical ``<m:rPr>`` styling."""
+    out: list[Any] = []
+    for node in nodes:
+        if (
+            out
+            and node.tag == _OMML_R_TAG
+            and out[-1].tag == _OMML_R_TAG
+            and _run_style(out[-1]) == _run_style(node)
+        ):
+            prev_t = out[-1].find(_OMML_T_TAG)
+            cur_t = node.find(_OMML_T_TAG)
+            if prev_t is not None and cur_t is not None:
+                merged = (prev_t.text or "") + (cur_t.text or "")
+                prev_t.text = merged
+                if merged and (merged[0].isspace() or merged[-1].isspace()):
+                    prev_t.set(_XML_SPACE_ATTR, "preserve")
+                continue
+        out.append(node)
+    return out
+
+
+def _append_omml_children(parent: Any, nodes: list[Any]) -> None:
+    for child in _coalesce_omml_runs(nodes):
+        parent.append(child)
+
+
+def _apply_style_to_nodes(nodes: list[Any], style: str) -> list[Any]:
+    out: list[Any] = []
+    for node in nodes:
+        if node.tag == _OMML_R_TAG and _run_style(node) is None:
+            t_el = node.find(_OMML_T_TAG)
+            txt = (t_el.text or "") if t_el is not None else ""
+            out.append(_make_m_run(txt, style=style))
+        else:
+            out.append(node)
+    return out
+
+
+def _build_script_element(
+    base: list[Any],
+    sub: list[Any] | None,
+    sup: list[Any] | None,
+) -> Any:
+    """Wrap *base* with subscript and/or superscript in ``<m:sSub>`` / ``<m:sSup>`` / ``<m:sSubSup>``."""
+    if sub is not None and sup is not None:
+        el = OxmlElement("m:sSubSup")
+        e = OxmlElement("m:e")
+        _append_omml_children(e, base)
+        sub_el = OxmlElement("m:sub")
+        _append_omml_children(sub_el, sub)
+        sup_el = OxmlElement("m:sup")
+        _append_omml_children(sup_el, sup)
+        el.append(e)
+        el.append(sub_el)
+        el.append(sup_el)
+        return el
+    if sub is not None:
+        el = OxmlElement("m:sSub")
+        e = OxmlElement("m:e")
+        _append_omml_children(e, base)
+        sub_el = OxmlElement("m:sub")
+        _append_omml_children(sub_el, sub)
+        el.append(e)
+        el.append(sub_el)
+        return el
+    el = OxmlElement("m:sSup")
+    e = OxmlElement("m:e")
+    _append_omml_children(e, base)
+    sup_el = OxmlElement("m:sup")
+    _append_omml_children(sup_el, sup or [])
+    el.append(e)
+    el.append(sup_el)
+    return el
+
+
+class _LatexOmmlParser:
+    """Minimal recursive-descent parser converting LaTeX math into OMML XML nodes."""
+
+    def __init__(self, src: str) -> None:
+        self.src = src
+        self.n = len(src)
+        self.pos = 0
+
+    def parse(self) -> list[Any]:
+        return _coalesce_omml_runs(self._parse_sequence(stop_at=None))
+
+    def _skip_ws(self) -> bool:
+        skipped = False
+        while self.pos < self.n and self.src[self.pos].isspace():
+            self.pos += 1
+            skipped = True
+        return skipped
+
+    def _peek_is_operator(self) -> bool:
+        if self.pos >= self.n:
+            return False
+        ch = self.src[self.pos]
+        if ch in _SPACE_OP_CHARS:
+            return True
+        if ch == "\\":
+            j = self.pos + 1
+            while j < self.n and self.src[j].isalpha():
+                j += 1
+            return self.src[self.pos + 1 : j] in _SPACE_OP_COMMANDS
+        return False
+
+    def _read_braced_literal(self) -> str:
+        """Read ``{...}`` verbatim (preserving whitespace) or one non-brace char."""
+        self._skip_ws()
+        if self.pos >= self.n:
+            return ""
+        if self.src[self.pos] != "{":
+            ch = self.src[self.pos]
+            self.pos += 1
+            return ch
+        self.pos += 1
+        start = self.pos
+        depth = 1
+        while self.pos < self.n and depth > 0:
+            c = self.src[self.pos]
+            if c == "\\":
+                self.pos += 2
+                continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    txt = self.src[start:self.pos]
+                    self.pos += 1
+                    return txt
+            self.pos += 1
+        return self.src[start : self.pos]
+
+    def _parse_sequence(self, stop_at: str | None = None) -> list[Any]:
+        items: list[Any] = []
+        pending_space = False
+        prev_was_alpha_cmd = False
+        prev_is_op = False
+
+        while self.pos < self.n:
+            ch = self.src[self.pos]
+            if stop_at is not None and ch == stop_at:
+                self.pos += 1
+                break
+            if ch.isspace():
+                self._skip_ws()
+                if items:
+                    pending_space = True
+                continue
+            if ch == "}" and stop_at is None:
+                # Stray closing brace in mildly malformed input: skip without aborting.
+                self.pos += 1
+                continue
+
+            next_is_op = self._peek_is_operator()
+            if (
+                pending_space
+                and items
+                and ch not in ("_", "^", "{", "}", "]")
+                and (not prev_was_alpha_cmd or prev_is_op or next_is_op)
+            ):
+                items.append(_make_m_run(" "))
+            pending_space = False
+
+            nodes, was_alpha_cmd, is_op = self._parse_atom_with_scripts()
+            items.extend(nodes)
+            prev_was_alpha_cmd = was_alpha_cmd
+            prev_is_op = is_op
+
+        return items
+
+    def _parse_atom_with_scripts(self) -> tuple[list[Any], bool, bool]:
+        base, was_alpha_cmd, is_op = self._parse_atom()
+
+        # Handle attached _sub and ^sup (in either order, plus chained scripts).
+        while True:
+            sub_nodes: list[Any] | None = None
+            sup_nodes: list[Any] | None = None
+            consumed_script = False
+
+            while True:
+                saved_pos = self.pos
+                self._skip_ws()
+                if self.pos >= self.n:
+                    self.pos = saved_pos
+                    break
+                op = self.src[self.pos]
+                if op == "_" and sub_nodes is None:
+                    self.pos += 1
+                    sub_nodes = self._parse_arg()
+                    consumed_script = True
+                elif op == "^" and sup_nodes is None:
+                    self.pos += 1
+                    sup_nodes = self._parse_arg()
+                    consumed_script = True
+                else:
+                    self.pos = saved_pos
+                    break
+
+            if not consumed_script:
+                break
+            base = [_build_script_element(base, sub_nodes, sup_nodes)]
+            was_alpha_cmd = False
+            is_op = False
+
+        return base, was_alpha_cmd, is_op
+
+    def _parse_arg(self) -> list[Any]:
+        self._skip_ws()
+        if self.pos >= self.n:
+            return []
+        ch = self.src[self.pos]
+        if ch == "{":
+            self.pos += 1
+            return self._parse_sequence(stop_at="}")
+        if ch == "\\":
+            nodes, _, _ = self._parse_atom()
+            return nodes
+        self.pos += 1
+        return [_make_m_run(ch)]
+
+    def _parse_delimiter_token(self) -> str:
+        self._skip_ws()
+        if self.pos >= self.n:
+            return ""
+        ch = self.src[self.pos]
+        if ch == ".":
+            self.pos += 1
+            return ""
+        if ch == "\\":
+            self.pos += 1
+            if self.pos >= self.n:
+                return ""
+            nxt = self.src[self.pos]
+            if not nxt.isalpha():
+                self.pos += 1
+                return _LATEX_ESCAPED_SYMBOLS.get(nxt, nxt)
+            start = self.pos
+            while self.pos < self.n and self.src[self.pos].isalpha():
+                self.pos += 1
+            cmd = self.src[start:self.pos]
+            return _LATEX_SYMBOL_MAP.get(cmd, cmd)
+        self.pos += 1
+        return ch
+
+    def _parse_atom(self) -> tuple[list[Any], bool, bool]:
+        if self.pos >= self.n:
+            return [], False, False
+        ch = self.src[self.pos]
+
+        if ch == "{":
+            self.pos += 1
+            return self._parse_sequence(stop_at="}"), False, False
+
+        if ch in ("_", "^"):
+            # Script without preceding base atom: attach to empty base.
+            return [], False, False
+
+        if ch == "\\":
+            self.pos += 1
+            if self.pos >= self.n:
+                return [], False, False
+            nxt = self.src[self.pos]
+            if not nxt.isalpha():
+                self.pos += 1
+                sym = _LATEX_ESCAPED_SYMBOLS.get(nxt, nxt)
+                return ([_make_m_run(sym)] if sym else []), False, False
+
+            start = self.pos
+            while self.pos < self.n and self.src[self.pos].isalpha():
+                self.pos += 1
+            cmd = self.src[start:self.pos]
+
+            if cmd in ("frac", "dfrac", "tfrac", "cfrac"):
+                num = self._parse_arg()
+                den = self._parse_arg()
+                f = OxmlElement("m:f")
+                num_el = OxmlElement("m:num")
+                _append_omml_children(num_el, num)
+                den_el = OxmlElement("m:den")
+                _append_omml_children(den_el, den)
+                f.append(num_el)
+                f.append(den_el)
+                return [f], False, False
+
+            if cmd == "binom":
+                num = self._parse_arg()
+                den = self._parse_arg()
+                d = OxmlElement("m:d")
+                e = OxmlElement("m:e")
+                f = OxmlElement("m:f")
+                fpr = OxmlElement("m:fPr")
+                ftype = OxmlElement("m:type")
+                ftype.set(_OMML_VAL_ATTR, "noBar")
+                fpr.append(ftype)
+                f.append(fpr)
+                num_el = OxmlElement("m:num")
+                _append_omml_children(num_el, num)
+                den_el = OxmlElement("m:den")
+                _append_omml_children(den_el, den)
+                f.append(num_el)
+                f.append(den_el)
+                e.append(f)
+                d.append(e)
+                return [d], False, False
+
+            if cmd == "sqrt":
+                saved = self.pos
+                self._skip_ws()
+                deg: list[Any] | None = None
+                if self.pos < self.n and self.src[self.pos] == "[":
+                    self.pos += 1
+                    deg = self._parse_sequence(stop_at="]")
+                else:
+                    self.pos = saved
+                expr = self._parse_arg()
+                rad = OxmlElement("m:rad")
+                if deg is None:
+                    rad_pr = OxmlElement("m:radPr")
+                    deg_hide = OxmlElement("m:degHide")
+                    deg_hide.set(_OMML_VAL_ATTR, "1")
+                    rad_pr.append(deg_hide)
+                    rad.append(rad_pr)
+                deg_el = OxmlElement("m:deg")
+                if deg is not None:
+                    _append_omml_children(deg_el, deg)
+                e_el = OxmlElement("m:e")
+                _append_omml_children(e_el, expr)
+                rad.append(deg_el)
+                rad.append(e_el)
+                return [rad], False, False
+
+            if cmd in ("text", "textrm", "mbox"):
+                txt = self._read_braced_literal()
+                return ([_make_m_run(txt, style="p")] if txt else []), False, False
+
+            if cmd in ("mathrm", "operatorname", "mathsf", "mathtt"):
+                inner = self._parse_arg()
+                return _apply_style_to_nodes(inner, "p"), False, False
+
+            if cmd in ("mathbf", "boldsymbol", "textbf"):
+                inner = self._parse_arg()
+                return _apply_style_to_nodes(inner, "b"), False, False
+
+            if cmd == "mathbb":
+                raw = self._read_braced_literal()
+                mapped = "".join(_BLACKBOARD_BOLD.get(c, c) for c in raw)
+                return ([_make_m_run(mapped)] if mapped else []), False, False
+
+            if cmd in ("mathcal", "mathit", "emph", "textit"):
+                return self._parse_arg(), False, False
+
+            if cmd in ("left", "right"):
+                delim = self._parse_delimiter_token()
+                return ([_make_m_run(delim)] if delim else []), False, False
+
+            if cmd in ("big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr"):
+                return [], False, False
+
+            if cmd in _ACCENT_CHARS:
+                inner = self._parse_arg()
+                acc = OxmlElement("m:acc")
+                acc_pr = OxmlElement("m:accPr")
+                chr_el = OxmlElement("m:chr")
+                chr_el.set(_OMML_VAL_ATTR, _ACCENT_CHARS[cmd])
+                acc_pr.append(chr_el)
+                acc.append(acc_pr)
+                e_el = OxmlElement("m:e")
+                _append_omml_children(e_el, inner)
+                acc.append(e_el)
+                return [acc], False, False
+
+            if cmd in ("bar", "overline", "underline"):
+                inner = self._parse_arg()
+                bar = OxmlElement("m:bar")
+                bar_pr = OxmlElement("m:barPr")
+                pos_el = OxmlElement("m:pos")
+                pos_el.set(_OMML_VAL_ATTR, "bot" if cmd == "underline" else "top")
+                bar_pr.append(pos_el)
+                bar.append(bar_pr)
+                e_el = OxmlElement("m:e")
+                _append_omml_children(e_el, inner)
+                bar.append(e_el)
+                return [bar], False, False
+
+            if cmd in ("quad", "qquad"):
+                return [_make_m_run("  " if cmd == "quad" else "    ")], False, False
+
+            if cmd in _LATEX_SYMBOL_MAP:
+                return [_make_m_run(_LATEX_SYMBOL_MAP[cmd])], True, (cmd in _SPACE_OP_COMMANDS)
+
+            if cmd in _MATH_FUNCTIONS:
+                return [_make_m_run(cmd, style="p")], True, False
+
+            return [_make_m_run(cmd)], True, False
+
+        if ch.isdigit():
+            start = self.pos
+            while self.pos < self.n and self.src[self.pos].isdigit():
+                self.pos += 1
+            return [_make_m_run(self.src[start:self.pos])], False, False
+
+        self.pos += 1
+        return [_make_m_run(ch)], False, (ch in _SPACE_OP_CHARS)
+
+
+def latex_to_omml_element(latex: str) -> Any:
+    """Convert a LaTeX math expression into a Word OMML ``<m:oMath>`` XML element.
+
+    Emits elements in the ``http://schemas.openxmlformats.org/officeDocument/2006/math``
+    (``m:``) namespace without external dependencies. Supports fractions (``\\frac``),
+    roots (``\\sqrt``), superscripts/subscripts/combined scripts, Greek letters,
+    common math operators, text/font commands, and plain tokens.
+    """
+    omath = OxmlElement("m:oMath")
+    src = (latex or "").strip()
+    if not src:
+        return omath
+    nodes = _LatexOmmlParser(src).parse()
+    _append_omml_children(omath, nodes)
+    return omath
+
+
+def _make_omath_para(latex: str) -> Any:
+    """Wrap a LaTeX expression in a centered ``<m:oMathPara><m:oMath>...</m:oMath></m:oMathPara>``."""
+    omath_para = OxmlElement("m:oMathPara")
+    omath_para_pr = OxmlElement("m:oMathParaPr")
+    jc = OxmlElement("m:jc")
+    jc.set(_OMML_VAL_ATTR, "center")
+    omath_para_pr.append(jc)
+    omath_para.append(omath_para_pr)
+    omath_para.append(latex_to_omml_element(latex))
+    return omath_para
+
+
+_CURRENCY_PREFIX_RE = re.compile(
+    r"^\d+(?:,\d{3})*(?:\.\d+)?\s+(?:[A-Za-z]{2,}|\()",
+)
+
+
+def _split_math_and_text(text: str) -> list[tuple[str, str]]:
+    """Split *text* into ``('text'|'code'|'inline_math'|'display_math', content)`` segments.
+
+    Preserves escaped ``\\$`` (rendered as literal ``$``) and currency amounts
+    such as ``$100`` or ``$50.5`` (including pairs like ``$100 to $200`` or
+    ``$50.5 ($x$ items)``) while extracting valid ``$...$`` and ``$$...$$`` spans.
+    """
+    segments: list[tuple[str, str]] = []
+    buf: list[str] = []
+    n = len(text)
+    i = 0
+
+    def _flush() -> None:
+        if buf:
+            segments.append(("text", "".join(buf)))
+            buf.clear()
+
+    while i < n:
+        ch = text[i]
+
+        # Backtick code span: keep literal without interpreting $ inside it.
+        if ch == "`":
+            end_bt = text.find("`", i + 1)
+            if end_bt != -1 and "\n" not in text[i + 1 : end_bt]:
+                _flush()
+                segments.append(("code", text[i + 1 : end_bt]))
+                i = end_bt + 1
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+
+        # Escaped dollar sign (\$ -> literal $) or escaped backslash (\\).
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "$":
+                buf.append("$")
+                i += 2
+                continue
+            if nxt == "\\":
+                buf.append("\\\\")
+                i += 2
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+
+        # Inline $$...$$ display math span.
+        if text.startswith("$$", i):
+            k = i + 2
+            found_end = -1
+            while k < n - 1:
+                if text[k] == "\\":
+                    k += 2
+                    continue
+                if text.startswith("$$", k):
+                    found_end = k
+                    break
+                k += 1
+            if found_end > i + 2:
+                _flush()
+                segments.append(("display_math", text[i + 2 : found_end].strip()))
+                i = found_end + 2
+                continue
+            buf.append("$$")
+            i += 2
+            continue
+
+        # Candidate inline $...$ span.
+        if ch == "$":
+            if i + 1 >= n or text[i + 1].isspace():
+                buf.append(ch)
+                i += 1
+                continue
+
+            k = i + 1
+            matched_end = -1
+            while k < n:
+                ck = text[k]
+                if ck == "\\":
+                    k += 2
+                    continue
+                if ck == "$":
+                    # Double $$ or whitespace before $ or digit after $ -> not a valid closer.
+                    if (
+                        text.startswith("$$", k)
+                        or text[k - 1].isspace()
+                        or (k + 1 < n and text[k + 1].isdigit())
+                    ):
+                        break
+                    inner = text[i + 1 : k]
+                    if _CURRENCY_PREFIX_RE.match(inner):
+                        break
+                    matched_end = k
+                    break
+                k += 1
+
+            if matched_end != -1:
+                _flush()
+                segments.append(("inline_math", text[i + 1 : matched_end]))
+                i = matched_end + 1
+                continue
+
+            buf.append(ch)
+            i += 1
+            continue
+
+        buf.append(ch)
+        i += 1
+
+    _flush()
+    return segments
+
+
+# ---------------------------------------------------------------------------
 # PaperBuilder
 # ---------------------------------------------------------------------------
 
@@ -888,6 +1687,7 @@ class PaperBuilder:
         self.doc = Document()
         self._figure_count = 0
         self._table_count = 0
+        self._equation_count = 0
         self._section_counters: list[int] = [0, 0, 0]  # level 1, 2, 3
         self._refs = CrossReferenceManager()
         self._cite_key_to_num: dict[str, int] = {}
@@ -932,7 +1732,7 @@ class PaperBuilder:
         if ea:
             _set_east_asia_font(run, ea)
 
-    def _add_formatted_runs(
+    def _add_markdown_runs(
         self,
         paragraph,
         text: str,
@@ -943,7 +1743,7 @@ class PaperBuilder:
         latin_font: str | None = None,
         east_asia_font: str | None = None,
     ) -> None:
-        """Render simple inline Markdown (`**bold**`, `*italic*`, `` `code` ``) to Word runs."""
+        """Render inline Markdown (``**bold**``, ``*italic*``, `` `code` ``) to Word runs."""
         pos = 0
         for m in _INLINE_MD_RE.finditer(text):
             if m.start() > pos:
@@ -989,6 +1789,53 @@ class PaperBuilder:
                 if font_size is not None:
                     r.font.size = Pt(font_size)
                 self._apply_run_font(r, latin_font, east_asia_font=east_asia_font)
+
+    def _add_formatted_runs(
+        self,
+        paragraph,
+        text: str,
+        *,
+        font_size: float | None = None,
+        base_bold: bool = False,
+        base_italic: bool = False,
+        latin_font: str | None = None,
+        east_asia_font: str | None = None,
+    ) -> None:
+        """Render inline Markdown (``**bold**``, ``*italic*``, `` `code` ``) and LaTeX OMML math."""
+        if not text:
+            self._add_markdown_runs(
+                paragraph,
+                "",
+                font_size=font_size,
+                base_bold=base_bold,
+                base_italic=base_italic,
+                latin_font=latin_font,
+                east_asia_font=east_asia_font,
+            )
+            return
+
+        for kind, segment in _split_math_and_text(text):
+            if kind == "inline_math":
+                paragraph._element.append(latex_to_omml_element(segment))
+            elif kind == "display_math":
+                paragraph._element.append(_make_omath_para(segment))
+            elif kind == "code":
+                r = paragraph.add_run(segment)
+                r.bold = base_bold
+                r.italic = base_italic
+                if font_size is not None:
+                    r.font.size = Pt(font_size)
+                self._apply_run_font(r, "Consolas", east_asia_font=east_asia_font)
+            else:
+                self._add_markdown_runs(
+                    paragraph,
+                    segment,
+                    font_size=font_size,
+                    base_bold=base_bold,
+                    base_italic=base_italic,
+                    latin_font=latin_font,
+                    east_asia_font=east_asia_font,
+                )
 
     # -- styles --
 
@@ -1124,7 +1971,85 @@ class PaperBuilder:
                 self._apply_run_font(r_val, t.body_font)
                 kp.paragraph_format.space_after = Pt(12)
 
-    # -- sections --
+    # -- paragraphs, equations & sections --
+
+    def add_paragraph(
+        self,
+        text: str,
+        *,
+        alignment: WD_ALIGN_PARAGRAPH | None = None,
+        indent: bool | None = None,
+    ) -> Any:
+        """Add a paragraph supporting inline Markdown and LaTeX OMML math.
+
+        If the trimmed text is a standalone display equation ``$$...$$``,
+        emits a centered ``<m:oMathPara><m:oMath>...</m:oMath></m:oMathPara>``.
+        Otherwise, inline ``$...$`` spans are converted to inline ``<m:oMath>``
+        while preserving escaped ``\\$`` and currency amounts like ``$100`` or
+        ``$50.5``.
+        """
+        t = self._template
+        stripped = text.strip()
+        if (
+            stripped.startswith("$$")
+            and stripped.endswith("$$")
+            and len(stripped) > 4
+            and "$$" not in stripped[2:-2]
+        ):
+            p = self.doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p._element.append(_make_omath_para(stripped[2:-2].strip()))
+            return p
+
+        p = self.doc.add_paragraph()
+        p.alignment = alignment if alignment is not None else WD_ALIGN_PARAGRAPH.JUSTIFY
+        should_indent = (
+            indent
+            if indent is not None
+            else (self._lang == "zh" and not stripped.startswith(("注：", "Note:")))
+        )
+        if should_indent:
+            p.paragraph_format.first_line_indent = Pt(t.body_font_size * 2)
+        self._add_formatted_runs(p, text, font_size=t.body_font_size, latin_font=t.body_font)
+        return p
+
+    def add_equation(self, latex: str, label: str = "") -> Any:
+        """Add a centered display equation as ``<m:oMathPara>`` with an optional label.
+
+        Args:
+            latex: LaTeX math expression (with or without outer ``$`` / ``$$``).
+            label: Optional equation number label (e.g. ``"(1)"`` or ``"eq:energy"``).
+        """
+        self._equation_count += 1
+        expr = latex.strip()
+        if expr.startswith("$$") and expr.endswith("$$") and len(expr) >= 4:
+            expr = expr[2:-2].strip()
+        elif expr.startswith("$") and expr.endswith("$") and len(expr) >= 2:
+            expr = expr[1:-1].strip()
+
+        p = self.doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.space_before = Pt(4)
+        p.paragraph_format.space_after = Pt(6)
+        p._element.append(_make_omath_para(expr))
+
+        clean_label = label.strip()
+        if clean_label:
+            if ":" in clean_label:
+                self._refs.register(clean_label, "Equation", self._equation_count)
+                display_label = f"({self._equation_count})"
+            elif clean_label.startswith("(") and clean_label.endswith(")"):
+                display_label = clean_label
+            elif re.fullmatch(r"\d+(?:\.\d+)*[a-zA-Z]?", clean_label):
+                display_label = f"({clean_label})"
+            else:
+                display_label = clean_label
+                self._refs.register(clean_label, "Equation", self._equation_count)
+            run = p.add_run(f"   {display_label}")
+            run.font.size = Pt(self._template.body_font_size)
+            self._apply_run_font(run, self._template.body_font)
+
+        return p
 
     def add_section(
         self,
@@ -1137,7 +2062,7 @@ class PaperBuilder:
 
         Args:
             title: Section heading text.
-            content: Body text (inline Markdown supported; double-newlines become new paragraphs).
+            content: Body text (inline Markdown & LaTeX math supported; double-newlines become new paragraphs).
             level: Heading level (1, 2, or 3).
             label: Optional label for cross-referencing (e.g. ``"sec:intro"``).
         """
@@ -1163,11 +2088,7 @@ class PaperBuilder:
             para_text = para_text.strip()
             if not para_text:
                 continue
-            p = self.doc.add_paragraph()
-            p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-            if self._lang == "zh" and not para_text.startswith(("注：", "Note:")):
-                p.paragraph_format.first_line_indent = Pt(t.body_font_size * 2)
-            self._add_formatted_runs(p, para_text, font_size=t.body_font_size, latin_font=t.body_font)
+            self.add_paragraph(para_text)
 
     # -- figures --
 

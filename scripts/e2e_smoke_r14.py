@@ -5,7 +5,7 @@ Run from the repository root after ``cd frontend; npm run build``::
     python scripts/e2e_smoke_r14.py
 
 Covers this round's risk surface (App shell rewrite / ChatView rewiring /
-SessionList rewrite / stream coalescing): first-run wizard, 6-item nav, a
+SessionList rewrite / stream coalescing): first-run wizard, 3-surface nav, a
 REAL WebSocket chat turn (the exact blind spot that let the R7-R9 ws.ts bug
 escape three rounds of protocol-level tests), message actions, session
 search/rename, grouped-page tabs and Ctrl+K search.
@@ -28,14 +28,14 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 REPO = Path(__file__).resolve().parents[1]
-EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+EDGE = Path(os.environ.get("EDGE_EXE") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 
 APP_PORT = 18801
 MOCK_PORT = 18802
 BASE = f"http://127.0.0.1:{APP_PORT}"
 
 REPLY = "冒烟通过：这是来自 mock 模型的回复 R14-SMOKE-OK"
-NAV_LABELS = ["总览", "会话", "任务中心", "研究工作台", "资料库", "设置"]
+NAV_LABELS = ["对话", "任务", "资料"]
 
 
 def _require_free_port(port: int, name: str) -> None:
@@ -52,10 +52,12 @@ class _MockLLMHandler(BaseHTTPRequestHandler):
 
     #: 收到的请求记录；收尾断言非空——防止静默回落到真机配置打真实 API
     hits: list[str] = []
+    hits_lock = threading.Lock()
 
     def do_POST(self):  # noqa: N802 (http.server 接口)
         length = int(self.headers.get("Content-Length") or 0)
-        self.hits.append(self.path)
+        with self.hits_lock:
+            self.hits.append(self.path)
         raw = self.rfile.read(length) if length else b""
         try:
             body = json.loads(raw or b"{}")
@@ -68,6 +70,7 @@ class _MockLLMHandler(BaseHTTPRequestHandler):
 
             def _chunk(payload: dict) -> None:
                 self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+                self.wfile.flush()
 
             _chunk({"id": "cm-mock", "choices": [{"index": 0, "delta": {"role": "assistant", "content": REPLY}}]})
             _chunk({"id": "cm-mock", "choices": [{"index": 0, "delta": {}}],
@@ -151,11 +154,11 @@ def main() -> None:
             page.reload(wait_until="domcontentloaded")
             expect(page.get_by_text("配置模型 API", exact=True)).to_have_count(0)
 
-            # --- 侧栏恰好六项 ---
-            nav = page.locator("aside nav a")
+            # --- 侧栏恰好三项（Phase 5 3 工作面：对话 / 任务 / 资料）---
+            nav = page.locator("aside nav a, aside nav button")
             expect(nav).to_have_count(len(NAV_LABELS))
             for label in NAV_LABELS:
-                expect(page.locator("aside nav a", has_text=label)).to_have_count(1)
+                expect(page.locator("aside nav a, aside nav button", has_text=label)).to_have_count(1)
 
             # --- 真实 WS 聊天往返（核心断言）---
             page.goto(f"{BASE}/#/chat", wait_until="domcontentloaded")
@@ -176,8 +179,10 @@ def main() -> None:
             assistant_bubble.get_by_role("button", name="重新生成").click()
             expect(page.get_by_text(REPLY, exact=True)).to_have_count(1, timeout=30000)
 
-            # --- 会话列表：出现、搜索过滤、重命名（列表列容器 bg-canvas，区别于壳层侧栏 bg-rail）---
-            session_list = page.locator("div.w-60.bg-canvas")
+            # --- 会话列表（SessionDrawer aside）：打开抽屉、出现、搜索过滤、重命名 ---
+            page.get_by_role("button", name="会话列表").click()
+            session_list = page.locator('aside[aria-label="会话列表"]')
+            expect(session_list).to_be_visible(timeout=10000)
             session_row = session_list.locator("div.group", has_text="这是一条冒烟测试消息").first
             expect(session_row).to_be_visible(timeout=15000)
             search = page.get_by_label("搜索会话")
@@ -193,22 +198,26 @@ def main() -> None:
             rename_input.fill("冒烟改名后的会话")
             rename_input.press("Enter")
             expect(session_list.get_by_text("冒烟改名后的会话", exact=True)).to_be_visible(timeout=10000)
+            page.keyboard.press("Escape")
+            expect(session_list).to_have_count(0)
 
             # --- 聚合页二级 tab 条 ---
             page.goto(f"{BASE}/#/tasks", wait_until="domcontentloaded")
-            queue_tab = page.get_by_role("link", name="运行队列")
-            expect(queue_tab).to_be_visible()
-            queue_tab.click()
-            page.wait_for_url("**/#/scheduler", timeout=10000)
-            expect(page.get_by_role("link", name="任务", exact=True)).to_be_visible()
+            analysis_tab = page.get_by_role("link", name="分析运行", exact=True)
+            expect(analysis_tab).to_be_visible()
+            analysis_tab.click()
+            page.wait_for_url("**/#/analysis", timeout=10000)
+            expect(page.get_by_role("link", name="运行工作台", exact=True)).to_be_visible()
 
             # --- Ctrl+K 全局搜索 ---
             page.keyboard.press("Control+k")
-            expect(page.get_by_placeholder("搜索项目对象…")).to_be_visible()
+            expect(page.get_by_placeholder("搜索命令、会话与项目对象…")).to_be_visible()
 
             # mock 必须被真实命中：若为空说明后端绕过注入配置打了真 API
-            assert _MockLLMHandler.hits, "mock LLM 未被调用——后端疑似使用了本机真实配置"
-            print(f"[mock-hits] {len(_MockLLMHandler.hits)} request(s)")
+            with _MockLLMHandler.hits_lock:
+                hits_count = len(_MockLLMHandler.hits)
+            assert hits_count, "mock LLM 未被调用——后端疑似使用了本机真实配置"
+            print(f"[mock-hits] {hits_count} request(s)")
 
             print("[UI-E2E-SMOKE-R14] PASS")
             browser.close()

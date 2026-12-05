@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { toast } from "@/stores/toastStore";
 
 interface Source {
   id: string;
@@ -7,11 +8,113 @@ interface Source {
   kind: string;
   chunks: number;
   created_at?: string;
+  path?: string;
 }
 
 interface SearchHit {
   anchor?: { source_id: string; file: string; kind: string; page?: number | null; chunk?: number; hash: string };
   snippet?: string;
+}
+
+interface ProfileColumnSummary {
+  name: string;
+  dtype: string;
+  missing: number;
+  min?: number | null;
+  mean?: number | null;
+  max?: number | null;
+}
+
+interface DatasetProfile {
+  name: string;
+  rowCount: number;
+  columnCount: number;
+  columns: ProfileColumnSummary[];
+}
+
+const TABULAR_EXT_RE = /\.(csv|tsv|xlsx|xls|parquet)$/i;
+
+function toFiniteNum(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function formatStat(val: number | null | undefined): string {
+  if (typeof val !== "number" || !Number.isFinite(val)) return "—";
+  return Number.isInteger(val) ? String(val) : Number(val.toFixed(4)).toString();
+}
+
+function normalizeDatasetProfile(raw: unknown, fallbackName: string): DatasetProfile | null {
+  if (!raw || typeof raw !== "object") return null;
+  const root = raw as Record<string, unknown>;
+  const data = (root.profile && typeof root.profile === "object" ? root.profile : root) as Record<string, unknown>;
+
+  const dtypesMap = (data.dtypes && typeof data.dtypes === "object" ? data.dtypes : {}) as Record<string, unknown>;
+  const missingMap = (
+    (data.missing_counts && typeof data.missing_counts === "object" && data.missing_counts) ||
+    (data.missing && typeof data.missing === "object" && data.missing) ||
+    (data.null_counts && typeof data.null_counts === "object" && data.null_counts) ||
+    {}
+  ) as Record<string, unknown>;
+  const numericMap = (
+    (data.numeric_summary && typeof data.numeric_summary === "object" && data.numeric_summary) ||
+    (data.numeric_stats && typeof data.numeric_stats === "object" && data.numeric_stats) ||
+    (data.summary && typeof data.summary === "object" && data.summary) ||
+    {}
+  ) as Record<string, Record<string, unknown>>;
+
+  const columns: ProfileColumnSummary[] = [];
+  if (Array.isArray(data.columns)) {
+    for (const item of data.columns) {
+      if (typeof item === "string") {
+        const stats = numericMap[item] ?? {};
+        columns.push({
+          name: item,
+          dtype: String(dtypesMap[item] ?? "unknown"),
+          missing: Number(missingMap[item] ?? 0) || 0,
+          min: toFiniteNum(stats.min),
+          mean: toFiniteNum(stats.mean),
+          max: toFiniteNum(stats.max),
+        });
+      } else if (item && typeof item === "object") {
+        const col = item as Record<string, unknown>;
+        const colName = String(col.name ?? col.column ?? "");
+        if (!colName) continue;
+        const nestedNum = (col.numeric && typeof col.numeric === "object" ? col.numeric : numericMap[colName] ?? {}) as Record<string, unknown>;
+        columns.push({
+          name: colName,
+          dtype: String(col.dtype ?? col.type ?? dtypesMap[colName] ?? "unknown"),
+          missing: Number(col.missing ?? col.missing_count ?? col.null_count ?? missingMap[colName] ?? 0) || 0,
+          min: toFiniteNum(col.min ?? nestedNum.min),
+          mean: toFiniteNum(col.mean ?? nestedNum.mean),
+          max: toFiniteNum(col.max ?? nestedNum.max),
+        });
+      }
+    }
+  } else {
+    const names = Array.from(new Set([...Object.keys(dtypesMap), ...Object.keys(missingMap), ...Object.keys(numericMap)]));
+    for (const name of names) {
+      const stats = numericMap[name] ?? {};
+      columns.push({
+        name,
+        dtype: String(dtypesMap[name] ?? "unknown"),
+        missing: Number(missingMap[name] ?? 0) || 0,
+        min: toFiniteNum(stats.min),
+        mean: toFiniteNum(stats.mean),
+        max: toFiniteNum(stats.max),
+      });
+    }
+  }
+
+  const rowCount = toFiniteNum(data.row_count ?? data.rows ?? data.n_rows);
+  const columnCount = toFiniteNum(data.column_count ?? data.cols ?? data.n_cols) ?? (columns.length > 0 ? columns.length : null);
+  if (rowCount === null && columnCount === null && columns.length === 0) return null;
+
+  return {
+    name: typeof data.name === "string" && data.name.trim() ? data.name : fallbackName,
+    rowCount: rowCount ?? 0,
+    columnCount: columnCount ?? columns.length,
+    columns,
+  };
 }
 
 const inputCls =
@@ -26,6 +129,15 @@ export function SourcesView() {
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [profiles, setProfiles] = useState<DatasetProfile[]>([]);
+
+  const [paperOpen, setPaperOpen] = useState(false);
+  const [paperTitle, setPaperTitle] = useState("");
+  const [paperAuthors, setPaperAuthors] = useState("");
+  const [paperYear, setPaperYear] = useState("");
+  const [paperDoi, setPaperDoi] = useState("");
+  const [paperPdfUrl, setPaperPdfUrl] = useState("");
+  const [importingPaper, setImportingPaper] = useState(false);
 
   const load = useCallback(() => {
     api.get<Source[]>("/api/sources").then(setSources).catch((e: Error) => setNotice(e.message));
@@ -41,16 +153,77 @@ export function SourcesView() {
     setBusy(true);
     setNotice("");
     try {
+      const fileList = Array.from(files);
       const body = new FormData();
-      Array.from(files).forEach((file) => body.append("files", file));
+      fileList.forEach((file) => body.append("files", file));
       const result = await api.upload<{ detail?: string; sources?: Source[] }>("/api/sources/upload", body);
-      setNotice(`已导入 ${result.sources?.length ?? files.length} 份资料，可立即被研究任务检索。`);
+      setNotice(`已导入 ${result.sources?.length ?? fileList.length} 份资料，可立即被研究任务检索。`);
       load();
+
+      const tabularFiles = fileList.filter((file) => TABULAR_EXT_RE.test(file.name));
+      if (tabularFiles.length > 0) {
+        const profiled = await Promise.all(
+          tabularFiles.map(async (file) => {
+            const matched = result.sources?.find((s) => s.name === file.name);
+            const raw = await api
+              .post<unknown>("/api/analysis/profile", {
+                path: matched?.path || file.name,
+                name: file.name,
+                ...(matched?.id ? { source_id: matched.id } : {}),
+              })
+              .catch(() => null);
+            return normalizeDatasetProfile(raw, file.name);
+          }),
+        );
+        const valid = profiled.filter((item): item is DatasetProfile => item !== null);
+        if (valid.length > 0) {
+          setProfiles((prev) => {
+            const nextNames = new Set(valid.map((v) => v.name));
+            return [...valid, ...prev.filter((p) => !nextNames.has(p.name))];
+          });
+        }
+      }
     } catch (e) {
       setNotice(`导入失败：${(e as Error).message}`);
     } finally {
       setBusy(false);
       if (input.current) input.current.value = "";
+    }
+  }
+
+  async function importPaper() {
+    if (importingPaper) return;
+    const title = paperTitle.trim();
+    const doi = paperDoi.trim();
+    if (!title && !doi) return;
+    setImportingPaper(true);
+    setNotice("");
+    try {
+      const yearRaw = paperYear.trim();
+      const year = yearRaw ? (/^\d+$/.test(yearRaw) ? Number(yearRaw) : yearRaw) : null;
+      const res = await api.post<{ bib_key?: string; detail?: string }>("/api/sources/import-paper", {
+        title,
+        authors: paperAuthors.trim(),
+        year,
+        doi,
+        oa_pdf_url: paperPdfUrl.trim(),
+      });
+      const bibKey = res?.bib_key?.trim();
+      const msg = bibKey ? `已导入论文并同步 .bib（bib_key: ${bibKey}）` : "已导入论文并同步 .bib";
+      toast.success(msg);
+      setNotice(msg);
+      setPaperTitle("");
+      setPaperAuthors("");
+      setPaperYear("");
+      setPaperDoi("");
+      setPaperPdfUrl("");
+      load();
+    } catch (e) {
+      const errMsg = `导入论文失败：${(e as Error).message}`;
+      toast.error(errMsg);
+      setNotice(errMsg);
+    } finally {
+      setImportingPaper(false);
     }
   }
 
@@ -93,15 +266,153 @@ export function SourcesView() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-[14px] font-semibold">导入资料</h2>
-            <p className="mt-1 text-[13px] text-ink-3">支持 PDF、DOCX、Markdown、TXT 和 BibTeX；单个文件最大 50 MB。</p>
+            <p className="mt-1 text-[13px] text-ink-3">支持 PDF、DOCX、Markdown、TXT、BibTeX 及表格数据（CSV、TSV、Excel、Parquet）；单个文件最大 50 MB。</p>
           </div>
-          <input ref={input} type="file" multiple accept=".pdf,.docx,.md,.txt,.bib" className="hidden" onChange={(event) => void upload(event.target.files)} />
+          <input ref={input} type="file" multiple accept=".pdf,.docx,.md,.txt,.bib,.csv,.tsv,.xlsx,.xls,.parquet" className="hidden" onChange={(event) => void upload(event.target.files)} />
           <button type="button" onClick={() => input.current?.click()} disabled={busy} className="rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50">
             {busy ? "处理中…" : "选择文件"}
           </button>
         </div>
         {notice && <p className="mt-3 text-[13px] text-ink-2">{notice}</p>}
+
+        <div className="mt-4 border-t border-edge/60 pt-3">
+          <button
+            type="button"
+            aria-expanded={paperOpen}
+            onClick={() => setPaperOpen((prev) => !prev)}
+            className="flex items-center gap-2 text-[13px] font-medium text-accent transition-colors hover:text-accent-hover"
+          >
+            <span>导入论文并同步 .bib</span>
+            <span className="text-[11px] text-ink-3">{paperOpen ? "收起" : "展开"}</span>
+          </button>
+          {paperOpen && (
+            <form
+              className="mt-3 grid gap-2.5 sm:grid-cols-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void importPaper();
+              }}
+            >
+              <label className="block sm:col-span-2">
+                <span className="mb-1 block text-[12px] text-ink-2">论文标题</span>
+                <input
+                  className={inputCls}
+                  value={paperTitle}
+                  onChange={(e) => setPaperTitle(e.target.value)}
+                  placeholder="输入论文标题"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-ink-2">作者</span>
+                <input
+                  className={inputCls}
+                  value={paperAuthors}
+                  onChange={(e) => setPaperAuthors(e.target.value)}
+                  placeholder="如 Alice Smith, Bob Lee"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-ink-2">年份</span>
+                <input
+                  className={inputCls}
+                  value={paperYear}
+                  onChange={(e) => setPaperYear(e.target.value)}
+                  placeholder="2024"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-ink-2">DOI</span>
+                <input
+                  className={inputCls}
+                  value={paperDoi}
+                  onChange={(e) => setPaperDoi(e.target.value)}
+                  placeholder="10.1000/xyz123"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-ink-2">OA PDF 链接</span>
+                <input
+                  className={inputCls}
+                  value={paperPdfUrl}
+                  onChange={(e) => setPaperPdfUrl(e.target.value)}
+                  placeholder="https://.../paper.pdf"
+                />
+              </label>
+              <div className="flex items-center justify-end gap-2 sm:col-span-2">
+                <button
+                  type="submit"
+                  disabled={importingPaper || (!paperTitle.trim() && !paperDoi.trim())}
+                  className="rounded-xl bg-accent-solid px-4 py-1.5 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {importingPaper ? "同步导入中…" : "确认导入并同步 .bib"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </section>
+
+      {profiles.length > 0 && (
+        <section className="mt-5 space-y-3" aria-label="数据集自动画像">
+          {profiles.map((profile) => (
+            <div
+              key={profile.name}
+              data-testid="dataset-profile-card"
+              className="rounded-2xl border border-edge bg-surface p-5 shadow-card"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-[14px] font-semibold">数据集自动画像卡片</h2>
+                  <span className="rounded-md bg-surface-2 px-2 py-0.5 font-mono text-[12px] text-ink-2">
+                    {profile.name}
+                  </span>
+                  <span className="rounded-md bg-accent-tint px-2 py-0.5 text-[12px] font-medium text-accent-hover dark:text-accent">
+                    {profile.rowCount} × {profile.columnCount}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProfiles((prev) => prev.filter((p) => p.name !== profile.name))}
+                  className="rounded-lg px-2 py-1 text-[12px] text-ink-3 hover:bg-surface-2 hover:text-ink"
+                >
+                  关闭
+                </button>
+              </div>
+              {profile.columns.length > 0 && (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-[12px]">
+                    <thead>
+                      <tr className="border-b border-edge text-ink-3">
+                        <th className="py-1.5 pr-3 font-medium">列名</th>
+                        <th className="py-1.5 pr-3 font-medium">类型</th>
+                        <th className="py-1.5 pr-3 font-medium">缺失数</th>
+                        <th className="py-1.5 font-medium">数值摘要 (min / mean / max)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {profile.columns.map((col) => {
+                        const hasNumeric = col.min != null || col.mean != null || col.max != null;
+                        return (
+                          <tr key={col.name} className="border-b border-edge/50 last:border-0">
+                            <td className="py-1.5 pr-3 font-mono font-medium text-ink">{col.name}</td>
+                            <td className="py-1.5 pr-3 font-mono text-ink-2">{col.dtype}</td>
+                            <td className="py-1.5 pr-3 text-ink-2">{col.missing}</td>
+                            <td className="py-1.5 font-mono text-ink-2">
+                              {hasNumeric
+                                ? `${formatStat(col.min)} / ${formatStat(col.mean)} / ${formatStat(col.max)}`
+                                : "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
 
       <section className="mt-5 rounded-2xl border border-edge bg-surface p-5 shadow-card">
         <h2 className="text-[14px] font-semibold">证据检索</h2>

@@ -1,0 +1,505 @@
+"""REST API sub-router for analysis runs, comparison, evidence linking, and reproduction."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, NamedTuple
+
+from fastapi import APIRouter, HTTPException, Request
+
+from ..core import safe_resolve
+from ..runtime.analysis import runtime_environment, schema_changes, snapshot_input_files
+from .routes_papers import _routes_override
+
+router = APIRouter()
+
+LOG = logging.getLogger(__name__)
+
+
+@router.get("/analysis/runs")
+async def list_analysis_runs(request: Request, limit: int = 100):
+    from . import routes as _routes
+
+    store, project_id = _routes._research_store(request)
+    return await asyncio.to_thread(store.list_analysis_runs, project_id, limit=limit)
+
+
+@router.get("/analysis/environment")
+async def analysis_environment(request: Request):
+    """Return the project runtime/dependency lock used by reproducible runs."""
+    from . import routes as _routes
+
+    return {"environment": await asyncio.to_thread(runtime_environment, _routes._project_root(request))}
+
+
+@router.get("/analysis/runs/compare")
+async def compare_analysis_runs(request: Request, left_id: str, right_id: str):
+    from . import routes as _routes
+
+    store, project_id = _routes._research_store(request)
+    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
+    left = next((item for item in runs if str(item.get("id")) == left_id), None)
+    right = next((item for item in runs if str(item.get("id")) == right_id), None)
+    if left is None or right is None:
+        raise HTTPException(status_code=404, detail="分析运行不存在")
+
+    def changes(a: dict, b: dict) -> dict[str, Any]:
+        keys = ("script_sha256", "inputs", "parameters", "environment", "outputs", "status", "exit_code")
+        return {key: {"left": a.get(key), "right": b.get(key)} for key in keys if a.get(key) != b.get(key)}
+
+    return {"left": left, "right": right, "changes": changes(left, right)}
+
+
+@router.post("/analysis/runs")
+async def create_analysis_run(request: Request):
+    from . import routes as _routes
+
+    body = await _routes._json_dict(request)
+    store, project_id = _routes._research_store(request)
+    root = _routes._project_root(request)
+    raw_inputs = body.get("inputs")
+    inputs = dict(raw_inputs) if isinstance(raw_inputs, dict) else {}
+    raw_input_files = body.get("input_files")
+    input_files = raw_input_files if isinstance(raw_input_files, list) else []
+    if input_files:
+        snapshot = await asyncio.to_thread(snapshot_input_files, root, [str(item) for item in input_files[:200]])
+        inputs["__input_files__"] = snapshot["files"]
+        inputs["__schemas__"] = snapshot["schemas"]
+    raw_env = body.get("environment")
+    environment = dict(raw_env) if isinstance(raw_env, dict) else {}
+    if "__runtime__" not in environment:
+        environment["__runtime__"] = await asyncio.to_thread(runtime_environment, root)
+    raw_script = body.get("script_path")
+    script_path_val: str | None = None
+    if isinstance(raw_script, str) and raw_script.strip():
+        cand = Path(raw_script.strip())
+        try:
+            script_path_val = str(safe_resolve(cand if cand.is_absolute() else (root / cand), root))
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="脚本路径越界") from exc
+    return await asyncio.to_thread(
+        store.create_analysis_run,
+        project_id=project_id,
+        script_path=script_path_val,
+        inputs=inputs,
+        parameters=body.get("parameters") if isinstance(body.get("parameters"), dict) else {},
+        environment=environment,
+        research_run_id=body.get("research_run_id"),
+        task_id=body.get("task_id"),
+    )
+
+
+@router.patch("/analysis/runs/{run_id}")
+async def finish_analysis_run(run_id: str, request: Request):
+    from . import routes as _routes
+
+    body = await _routes._json_dict(request)
+    store, project_id = _routes._research_store(request)
+    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
+    if not any(item.get("id") == run_id for item in runs):
+        raise HTTPException(status_code=404, detail="分析运行不存在")
+    try:
+        return await asyncio.to_thread(
+            store.finish_analysis_run,
+            run_id,
+            status=str(body.get("status") or "complete"),
+            outputs=body.get("outputs") if isinstance(body.get("outputs"), dict) else {},
+            stdout=str(body.get("stdout") or ""),
+            stderr=str(body.get("stderr") or ""),
+            exit_code=body.get("exit_code"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/analysis/runs/{run_id}/evidence")
+async def attach_analysis_run_evidence(run_id: str, request: Request):
+    from . import routes as _routes
+
+    body = await _routes._json_dict(request)
+    claim_id = str((body or {}).get("claim_id") or "").strip()
+    if not claim_id:
+        raise HTTPException(status_code=422, detail="claim_id 不能为空")
+    store, project_id = _routes._research_store(request)
+    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
+    run = next((item for item in runs if str(item.get("id")) == run_id), None)
+    if run is None:
+        raise HTTPException(status_code=404, detail="分析运行不存在")
+    try:
+        evidence = await asyncio.to_thread(
+            store.create_evidence,
+            project_id=project_id,
+            kind="analysis_run",
+            source_anchor=f"analysis_run:{run_id}",
+            excerpt=str(body.get("excerpt") or "分析运行输出"),
+            artifact_path=(run.get("outputs") or {}).get("artifact_path") if isinstance(run.get("outputs"), dict) else None,
+            metadata={"analysis_run_id": run_id, "script_sha256": run.get("script_sha256"), "outputs": run.get("outputs") or {}},
+        )
+        link = await asyncio.to_thread(
+            store.link_evidence,
+            project_id=project_id,
+            claim_id=claim_id,
+            evidence_id=evidence["id"],
+            relation=str(body.get("relation") or "supports"),
+            strength=body.get("strength"),
+        )
+        await asyncio.to_thread(
+            store.add_provenance_edge,
+            project_id=project_id,
+            from_type="analysis_run",
+            from_id=run_id,
+            to_type="evidence",
+            to_id=evidence["id"],
+            relation="produced",
+        )
+        return {"evidence": evidence, "link": link}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _is_frozen() -> bool:
+    """PyInstaller 冻结态判定（独立小函数，便于测试打桩）。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+_ORIG_IS_FROZEN = _is_frozen
+
+
+class _ScriptResult(NamedTuple):
+    """跨冻结/开发两种执行路径的统一脚本执行结果。"""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def _frozen_reproduce_bootstrap(script: Path, env_updates: dict[str, str], marker: Path) -> str:
+    """生成冻结态引导代码：注入运行环境变量 → runpy 就地执行 → 回传退出码。
+
+    frozen_exec 执行器只回传合并后的输出文本，拿不到退出码；这里用标记文件把
+    SystemExit 的整型退出码带回父进程，语义对齐开发态 CompletedProcess。
+    """
+    lines = ["import os, runpy, sys", f"_ra_marker = {str(marker)!r}"]
+    for key, value in env_updates.items():
+        lines.append(f"os.environ[{key!r}] = {value!r}")
+    lines += [
+        f"sys.argv = [{str(script)!r}]",
+        "_ra_code = 0",
+        "try:",
+        f"    runpy.run_path({str(script)!r}, run_name='__main__')",
+        "except SystemExit as _exc:",
+        "    _ra_code = _exc.code if isinstance(_exc.code, int) else (0 if _exc.code is None else 1)",
+        "except BaseException:",
+        "    import traceback",
+        "    traceback.print_exc()",
+        "    _ra_code = 1",
+        "try:",
+        "    from pathlib import Path as _Path",
+        "    _Path(_ra_marker).write_text(str(_ra_code), encoding='ascii')",
+        "except OSError:",
+        "    pass",
+    ]
+    return "\n".join(lines)
+
+
+async def _run_reproduce_script_frozen(
+    *,
+    script: Path,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+) -> _ScriptResult:
+    """冻结态薄适配：经 tools.frozen_exec 的 spawn 子进程执行器跑分析脚本。
+
+    冻结版 sys.executable 是应用自身 exe，subprocess 它等于二次启动整个桌面
+    应用并弹原生错误框——必须改走进程内执行器（与 tools.python_exec 同一套
+    分流模式）。执行器只提供合并输出流，stdout/stderr 统一并入 stdout 返回；
+    cwd 即脚本工作目录（同时注入为子进程内 WS 常量）。
+    """
+    from ..tools.frozen_exec import run_python_inprocess
+
+    marker = Path(cwd) / f"_ra_repro_exit_{uuid.uuid4().hex[:8]}.txt"
+    output = await run_python_inprocess(
+        _frozen_reproduce_bootstrap(script, env, marker),
+        timeout=timeout,
+        cwd=str(cwd),
+        workspace_root=str(cwd),
+    )
+    exit_code = -1  # 标记未落盘：引导代码被杀（如超时），按失败口径
+    try:
+        exit_code = int(marker.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        pass  # 合理降级：标记未落盘即维持上方 -1 失败口径
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass  # 尽力而为：标记清理失败不影响脚本结果返回
+    return _ScriptResult(exit_code, output, "")
+
+
+_ORIG_RUN_REPRODUCE_SCRIPT_FROZEN = _run_reproduce_script_frozen
+
+
+async def _run_reproduce_script(
+    *,
+    script: Path,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+) -> _ScriptResult:
+    """复现脚本统一执行入口：开发态子进程 / 冻结态 frozen_exec 适配层。"""
+    if _routes_override("_is_frozen", _is_frozen, _ORIG_IS_FROZEN)():
+        frozen_runner = _routes_override(
+            "_run_reproduce_script_frozen",
+            _run_reproduce_script_frozen,
+            _ORIG_RUN_REPRODUCE_SCRIPT_FROZEN,
+        )
+        return await frozen_runner(script=script, cwd=cwd, env=env, timeout=timeout)
+    completed = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, str(script)],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+        # CREATE_NO_WINDOW：Windows 下防子进程弹终端窗口（其它平台为 0）
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return _ScriptResult(completed.returncode, completed.stdout or "", completed.stderr or "")
+
+
+_ORIG_RUN_REPRODUCE_SCRIPT = _run_reproduce_script
+
+
+async def _reproduce_analysis(
+    *,
+    store,
+    run_id: str,
+    project_id: str,
+    script: Path,
+    root: Path,
+    inputs: dict,
+    parameters: dict,
+    environment: dict,
+) -> None:
+    """Run a recorded script off the request path using a stable env contract."""
+    from ..tools.exec_provider import sanitized_exec_env
+
+    # 复现产物落到 .ra/analysis_runs/<run_id>，避免 GET /api/runs 扫描 writing_outputs/
+    # 时把分析复现目录误当成无 run.json 的「legacy」论文运行。
+    output_dir = root / ".ra" / "analysis_runs" / run_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    env = sanitized_exec_env()
+    env.update({
+        "RA_ANALYSIS_RUN_ID": run_id,
+        "RA_ANALYSIS_OUTPUT_DIR": str(output_dir),
+        "RA_ANALYSIS_INPUTS_JSON": json.dumps(inputs, ensure_ascii=False),
+        "RA_ANALYSIS_PARAMETERS_JSON": json.dumps(parameters, ensure_ascii=False),
+    })
+    try:
+        runner = _routes_override(
+            "_run_reproduce_script",
+            _run_reproduce_script,
+            _ORIG_RUN_REPRODUCE_SCRIPT,
+        )
+        completed = await runner(script=script, cwd=root, env=env, timeout=3600)
+        raw_input_files = inputs.get("__input_files__")
+        input_files: list[Any] = raw_input_files if isinstance(raw_input_files, list) else []
+        current_snapshot = await asyncio.to_thread(
+            snapshot_input_files,
+            root,
+            [str(item.get("path")) for item in input_files if isinstance(item, dict)],
+        )
+        raw_prev_schemas = inputs.get("__schemas__")
+        previous_schemas: dict[str, Any] = raw_prev_schemas if isinstance(raw_prev_schemas, dict) else {}
+        raw_curr_schemas = current_snapshot.get("schemas")
+        current_schemas: dict[str, Any] = raw_curr_schemas if isinstance(raw_curr_schemas, dict) else {}
+        changes = schema_changes(previous_schemas, current_schemas)
+        previous_files = {
+            str(item.get("path")): item.get("sha256")
+            for item in input_files
+            if isinstance(item, dict)
+        }
+        raw_curr_files = current_snapshot.get("files")
+        curr_file_list: list[Any] = raw_curr_files if isinstance(raw_curr_files, list) else []
+        current_files = {
+            str(item.get("path")): item.get("sha256")
+            for item in curr_file_list
+            if isinstance(item, dict)
+        }
+        file_changes = [
+            {"path": path, "before": previous_files.get(path), "after": current_files.get(path)}
+            for path in sorted(set(previous_files) | set(current_files))
+            if previous_files.get(path) != current_files.get(path)
+        ]
+        raw_recorded_rt = environment.get("__runtime__")
+        recorded_runtime: dict[str, Any] = raw_recorded_rt if isinstance(raw_recorded_rt, dict) else {}
+        current_runtime = runtime_environment(root)
+        environment_changes = schema_changes(recorded_runtime, current_runtime)
+        outputs: dict[str, Any] = {
+            "artifact_dir": str(output_dir.relative_to(root)).replace("\\", "/"),
+            "input_schema_changes": changes,
+            "input_file_changes": file_changes,
+            "environment_changes": environment_changes,
+        }
+
+        # A+ 阶段 2 / F-3：把复现产物纳入版本历史。
+        #
+        # 复现脚本经 subprocess 在请求循环之外写文件，**完全绕开 ToolRegistry**
+        # ——产物此前只出现在 outputs_json 里，出错后无法 diff 也无法恢复。
+        # 这里走显式 opt-in 的 record_tree（不采用 atomic_write_text 全局钩子：
+        # 版本存储自身用它写 index.json，会造成「写索引→记变更→又写索引」的
+        # 递归）。缺口如实上报，不留静默。
+        try:
+            from ..artifacts.versioning import ArtifactVersionStore
+
+            scan = await asyncio.to_thread(
+                ArtifactVersionStore(root).record_tree,
+                output_dir,
+                tool=f"analysis:{run_id}",
+            )
+            if scan.get("skipped_oversized") or scan.get("truncated"):
+                LOG.warning(
+                    "复现产物版本登记存在缺口 run=%s %s",
+                    run_id[:8],
+                    scan,
+                )
+            outputs["versioned_artifacts"] = scan
+        except Exception:  # noqa: BLE001 —— 版本登记失败不能影响复现结果本身
+            LOG.warning("复现产物版本登记失败 run=%s", run_id[:8], exc_info=True)
+
+        await asyncio.to_thread(
+            store.finish_analysis_run,
+            run_id,
+            status="complete" if completed.returncode == 0 else "failed",
+            outputs=outputs,
+            stdout=completed.stdout or "",
+            stderr=completed.stderr or "",
+            exit_code=completed.returncode,
+        )
+        if completed.returncode != 0:
+            await asyncio.to_thread(
+                store.create_quality_item,
+                project_id=project_id,
+                object_type="analysis_run",
+                object_id=run_id,
+                gate="reproducibility",
+                severity="error",
+                message="复现脚本退出码非零",
+                details={"exit_code": completed.returncode},
+            )
+        if changes or file_changes or environment_changes:
+            await asyncio.to_thread(
+                store.create_quality_item,
+                project_id=project_id,
+                object_type="analysis_run",
+                object_id=run_id,
+                gate="input_schema",
+                severity="warning",
+                message="复现时输入、schema 或运行环境已变化",
+                details={
+                    "schema_changes": changes,
+                    "file_changes": file_changes,
+                    "environment_changes": environment_changes,
+                },
+            )
+        await asyncio.to_thread(
+            store.create_notification,
+            project_id=project_id,
+            kind="analysis_complete" if completed.returncode == 0 else "analysis_failed",
+            title="分析复现已完成" if completed.returncode == 0 else "分析复现失败",
+            message=f"运行 {run_id[:8]} · exit={completed.returncode}",
+            object_type="analysis_run",
+            object_id=run_id,
+        )
+    except Exception as exc:
+        await asyncio.to_thread(
+            store.finish_analysis_run,
+            run_id,
+            status="failed",
+            outputs={},
+            stderr=str(exc),
+            exit_code=-1,
+        )
+        await asyncio.to_thread(
+            store.create_quality_item,
+            project_id=project_id,
+            object_type="analysis_run",
+            object_id=run_id,
+            gate="reproducibility",
+            severity="error",
+            message=f"复现执行失败：{exc}",
+        )
+
+
+_ORIG_REPRODUCE_ANALYSIS = _reproduce_analysis
+
+
+@router.post("/analysis/runs/{run_id}/rerun")
+async def rerun_analysis_run(run_id: str, request: Request):
+    from . import routes as _routes
+
+    store, project_id = _routes._research_store(request)
+    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
+    original = next((item for item in runs if str(item.get("id")) == run_id), None)
+    if original is None:
+        raise HTTPException(status_code=404, detail="分析运行不存在")
+    script_raw = str(original.get("script_path") or "")
+    if not script_raw:
+        raise HTTPException(status_code=422, detail="该运行没有可复现脚本")
+    root = _routes._project_root(request)
+    try:
+        candidate = Path(script_raw)
+        script = safe_resolve(candidate if candidate.is_absolute() else (root / candidate), root)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="脚本路径越界，拒绝执行") from exc
+    if not script.is_file() or script.suffix.lower() != ".py":
+        raise HTTPException(status_code=422, detail="复现脚本不存在或不是 Python 文件")
+    fresh = await asyncio.to_thread(
+        store.create_analysis_run,
+        project_id=project_id,
+        script_path=str(script),
+        inputs=original.get("inputs") if isinstance(original.get("inputs"), dict) else {},
+        parameters=original.get("parameters") if isinstance(original.get("parameters"), dict) else {},
+        environment=original.get("environment") if isinstance(original.get("environment"), dict) else {},
+    )
+    await asyncio.to_thread(
+        store.add_provenance_edge,
+        project_id=project_id,
+        from_type="analysis_run",
+        from_id=run_id,
+        to_type="analysis_run",
+        to_id=fresh["id"],
+        relation="reproduced_from",
+    )
+    repro_fn = _routes_override(
+        "_reproduce_analysis",
+        _reproduce_analysis,
+        _ORIG_REPRODUCE_ANALYSIS,
+    )
+    task = asyncio.create_task(
+        repro_fn(
+            store=store,
+            run_id=fresh["id"],
+            project_id=project_id,
+            script=script,
+            root=root,
+            inputs=fresh.get("inputs") or {},
+            parameters=fresh.get("parameters") or {},
+            environment=fresh.get("environment") or {},
+        )
+    )
+    request.app.state.analysis_tasks = getattr(request.app.state, "analysis_tasks", set())
+    request.app.state.analysis_tasks.add(task)
+    task.add_done_callback(request.app.state.analysis_tasks.discard)
+    return {"run": fresh, "source_run_id": run_id, "status": "queued"}

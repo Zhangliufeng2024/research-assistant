@@ -38,13 +38,13 @@ from playwright.sync_api import expect, sync_playwright
 from websockets.sync.client import connect as ws_connect
 
 REPO = Path(__file__).resolve().parents[1]
-EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+EDGE = Path(os.environ.get("EDGE_EXE") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 
 APP_PORT = 18803
 MOCK_PORT = 18804
 BASE = f"http://127.0.0.1:{APP_PORT}"
 
-NAV_LABELS = ["总览", "会话", "任务中心", "研究工作台", "资料库", "设置"]
+NAV_LABELS = ["对话", "任务", "资料"]
 
 #: 流被闸门扣住时先吐的前半段；放行后再吐的后半段（两段拼成完整回答）
 HALF1_TAIL = "·"
@@ -72,6 +72,7 @@ class _MockLLMHandler(BaseHTTPRequestHandler):
     """
 
     hits: list[str] = []
+    hits_lock = threading.Lock()
 
     def do_POST(self):  # noqa: N802 (http.server 接口)
         length = int(self.headers.get("Content-Length") or 0)
@@ -80,8 +81,9 @@ class _MockLLMHandler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except Exception:
             body = {}
-        self.hits.append(self.path)
-        n = len(self.hits)
+        with self.hits_lock:
+            self.hits.append(self.path)
+            n = len(self.hits)
         last_user = ""
         for m in reversed(body.get("messages") or []):
             if isinstance(m, dict) and m.get("role") == "user":
@@ -230,7 +232,7 @@ def main() -> None:
             page.get_by_role("button", name="开始使用").click()
             expect(page.get_by_text("配置模型 API", exact=True)).to_have_count(0)
 
-            nav = page.locator("aside nav a")
+            nav = page.locator("aside nav a, aside nav button")
             expect(nav).to_have_count(len(NAV_LABELS))
 
             # --- 会话页：第一轮（GATE 开）---
@@ -244,6 +246,7 @@ def main() -> None:
 
             def session_id() -> str:
                 res = page.request.get(f"{BASE}/api/chat/sessions")
+                assert res.ok, f"GET /api/chat/sessions failed: {res.status} {res.text()}"
                 data = res.json()
                 rows = data if isinstance(data, list) else data.get("sessions") or []
                 assert rows, "sessions 列表为空"
@@ -343,9 +346,9 @@ def main() -> None:
             rx_third = re.compile(r"^收到\[第三问带附件\]·第\d+次应答$")
             expect(page.get_by_text(rx_third)).to_be_visible(timeout=30000)
 
-            detail = page.request.get(
-                f"{BASE}/api/chat/sessions/{sid}"
-            ).json()
+            res = page.request.get(f"{BASE}/api/chat/sessions/{sid}")
+            assert res.ok, f"GET /api/chat/sessions/{sid} failed: {res.status} {res.text()}"
+            detail = res.json()
             msgs = detail.get("messages") or []
             print("[hist-tail]", json.dumps(msgs[-4:], ensure_ascii=False))
             assert msgs[-2].get("role") == "user", "倒数第二条应为 user 条目"
@@ -367,7 +370,9 @@ def main() -> None:
                 0, timeout=30000
             )
             expect(page.get_by_text(rx_third)).to_have_count(1)
-            detail2 = page.request.get(f"{BASE}/api/chat/sessions/{sid}").json()
+            res2 = page.request.get(f"{BASE}/api/chat/sessions/{sid}")
+            assert res2.ok, f"GET /api/chat/sessions/{sid} failed: {res2.status} {res2.text()}"
+            detail2 = res2.json()
             msgs2 = detail2.get("messages") or []
             atts2 = (msgs2[-2] or {}).get("attachments") or []
             assert atts2 and atts2[0].get("name") == "冒烟附件.txt", (
@@ -382,15 +387,19 @@ def main() -> None:
             expect(page.get_by_placeholder("输入消息，与助手讨论…")).to_be_visible(
                 timeout=15000
             )
-            session_list = page.locator("div.w-60.bg-canvas")
+            page.get_by_role("button", name="会话列表").click()
+            session_list = page.locator('aside[aria-label="会话列表"]')
+            expect(session_list).to_be_visible(timeout=10000)
             session_list.locator("div.group", has_text="第一问").first.click()
             expect(page.get_by_text(rx_third)).to_be_visible(timeout=15000)
             expect(page.get_by_text("冒烟附件.txt", exact=True)).to_be_visible()
             expect(page.get_by_text(rx_first)).to_be_visible()
             expect(page.get_by_text(rx_second)).to_be_visible()
 
-            assert _MockLLMHandler.hits, "mock LLM 未被调用——后端疑似使用了本机真实配置"
-            print(f"[mock-hits] {len(_MockLLMHandler.hits)} request(s)")
+            with _MockLLMHandler.hits_lock:
+                hits_count = len(_MockLLMHandler.hits)
+            assert hits_count, "mock LLM 未被调用——后端疑似使用了本机真实配置"
+            print(f"[mock-hits] {hits_count} request(s)")
             print("[UI-E2E-SMOKE-R16] PASS")
             browser.close()
     finally:

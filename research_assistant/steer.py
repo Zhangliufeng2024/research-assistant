@@ -49,9 +49,16 @@ class SteerReader:
         )
         self._thread.start()
 
-    def stop(self) -> None:
-        """Signal the reader thread to stop."""
+    def stop(self, timeout: float = 0.5) -> None:
+        """Signal the reader thread to stop and wait briefly for it to exit."""
         self._stop.set()
+        thread = self._thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=timeout)
         self._thread = None
 
 

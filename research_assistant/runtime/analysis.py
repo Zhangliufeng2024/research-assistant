@@ -6,6 +6,7 @@ import csv
 import hashlib
 import importlib.metadata
 import json
+import math
 import platform
 import re
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 SUPPORTED_SCHEMA_SUFFIXES = {".csv", ".tsv", ".json", ".parquet", ".xlsx", ".xls"}
+_PROFILE_SUFFIXES = frozenset({".csv", ".tsv", ".xlsx", ".xls", ".parquet"})
 
 
 def file_sha256(path: Path) -> str:
@@ -190,3 +192,126 @@ def runtime_environment(root: str | Path | None = None) -> dict[str, Any]:
         "dependency_lock_hash": lock["lock_hash"],
         "dependency_lock": lock,
     }
+
+
+def _escape_md_cell(text: str) -> str:
+    return " ".join(text.splitlines()).replace("|", "\\|")
+
+
+def _format_stat(value: Any) -> str:
+    if value is None:
+        return "-"
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    if not math.isfinite(num):
+        return "-"
+    return f"{num:.6g}"
+
+
+def profile_dataset(path: str | Path) -> dict[str, Any]:
+    """Compute a structural and statistical summary of a tabular dataset via pandas."""
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(str(target))
+    suffix = target.suffix.lower()
+    if suffix not in _PROFILE_SUFFIXES:
+        raise ValueError(f"Unsupported dataset format: {suffix or '<none>'}")
+
+    import pandas as pd
+
+    if suffix == ".csv":
+        frame = pd.read_csv(target)
+    elif suffix == ".tsv":
+        frame = pd.read_csv(target, sep="\t")
+    elif suffix in {".xlsx", ".xls"}:
+        frame = pd.read_excel(target)
+    else:
+        frame = pd.read_parquet(target)
+
+    row_count = int(len(frame))
+    column_count = int(len(frame.columns))
+    columns: list[dict[str, Any]] = []
+
+    for col in frame.columns:
+        series = frame[col]
+        missing_count = int(series.isna().sum())
+        missing_pct = round((missing_count / row_count) * 100.0, 2) if row_count > 0 else 0.0
+        col_entry: dict[str, Any] = {
+            "name": str(col),
+            "dtype": str(series.dtype),
+            "missing_count": missing_count,
+            "missing_pct": missing_pct,
+        }
+        if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+            non_null = series.dropna()
+            if not non_null.empty:
+                std_raw = 0.0 if len(non_null) == 1 else non_null.std()
+                for key, raw_val in (
+                    ("min", non_null.min()),
+                    ("max", non_null.max()),
+                    ("mean", non_null.mean()),
+                    ("std", std_raw),
+                ):
+                    if pd.notna(raw_val):
+                        fval = float(raw_val)
+                        if math.isfinite(fval):
+                            col_entry[key] = fval
+        columns.append(col_entry)
+
+    return {
+        "path": str(target),
+        "format": suffix.lstrip("."),
+        "row_count": row_count,
+        "column_count": column_count,
+        "columns": columns,
+    }
+
+
+def format_dataset_profile_markdown(profile: dict[str, Any]) -> str:
+    """Render a dataset profile dictionary as a readable Markdown summary."""
+    path = str(profile.get("path") or "")
+    fmt = str(profile.get("format") or "")
+    row_count = int(profile.get("row_count") or 0)
+    column_count = int(profile.get("column_count") or 0)
+    columns = profile.get("columns") or []
+
+    lines = [
+        f"## Dataset Profile: `{path}`" if path else "## Dataset Profile",
+        "",
+        f"- **Format**: `{fmt}`" if fmt else "- **Format**: unknown",
+        f"- **Rows**: {row_count}",
+        f"- **Columns**: {column_count}",
+        "",
+    ]
+    if not columns:
+        lines.append("_No columns found._")
+        return "\n".join(lines)
+
+    lines.extend([
+        "| Column | Dtype | Missing | Min | Max | Mean | Std |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    for col in columns:
+        if not isinstance(col, dict):
+            continue
+        name = _escape_md_cell(str(col.get("name") or ""))
+        dtype = _escape_md_cell(str(col.get("dtype") or ""))
+        missing_count = int(col.get("missing_count") or 0)
+        missing_pct = float(col.get("missing_pct") or 0.0)
+        missing_str = f"{missing_count} ({missing_pct:.2f}%)"
+        lines.append(
+            "| "
+            + " | ".join([
+                name,
+                dtype,
+                missing_str,
+                _format_stat(col.get("min")),
+                _format_stat(col.get("max")),
+                _format_stat(col.get("mean")),
+                _format_stat(col.get("std")),
+            ])
+            + " |"
+        )
+    return "\n".join(lines)

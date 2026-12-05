@@ -286,6 +286,33 @@ def get_workflow_registry() -> WorkflowRegistry:
             WorkflowStep("interpretation", "结果解释", "scientific_writer", ("analysis_run",), "解释统计结果、限制和科研含义，避免过度推断。"),
         ),
     ))
+    registry.register_workflow(WorkflowDefinition(
+        id="rebuttal",
+        title="审稿意见返修",
+        description="拆解审稿意见 → 修订稿件内容 → 撰写逐条回复信。",
+        steps=(
+            WorkflowStep(
+                "triage_comments",
+                "拆解审稿意见",
+                "planner",
+                prompt="将审稿人意见逐条拆解并分类（必须修改/补充实验/澄清说明），制定返修清单。",
+            ),
+            WorkflowStep(
+                "revise_manuscript",
+                "修订稿件内容",
+                "scientific_writer",
+                ("triage_comments",),
+                prompt="对照返修清单逐项修改稿件文本、图表引用与方法说明，保留修订依据。",
+            ),
+            WorkflowStep(
+                "draft_response",
+                "撰写返修回复",
+                "reviewer",
+                ("revise_manuscript",),
+                prompt="核验稿件修订覆盖所有审稿意见，并撰写专业、逐条对应的审稿回复信。",
+            ),
+        ),
+    ))
     return registry
 
 

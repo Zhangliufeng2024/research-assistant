@@ -21,7 +21,7 @@ from playwright.sync_api import expect, sync_playwright
 from research_assistant.runtime import PlatformStore
 
 REPO = Path(__file__).resolve().parents[1]
-EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+EDGE = Path(os.environ.get("EDGE_EXE") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 
 
 def wait_for_server(page, url: str) -> None:
@@ -58,7 +58,7 @@ def main() -> None:
             metadata={"sha256": store.file_sha256(artifact), "size": artifact.stat().st_size, "artifact_type": "md", "quality_gate_status": "passed"},
         )
         env = os.environ.copy()
-        env.update({"PYTHONPATH": str(REPO), "RA_RESEARCH_OS": "1", "RA_SCHEDULER_CONCURRENCY": "1", "RA_PROVIDER_CONCURRENCY": "1"})
+        env.update({"PYTHONPATH": str(REPO), "RA_SCHEDULER_CONCURRENCY": "1", "RA_PROVIDER_CONCURRENCY": "1"})
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "research_assistant.web.app:create_app", "--factory", "--host", "127.0.0.1", "--port", "18765", "--log-level", "error"],
             cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -70,9 +70,13 @@ def main() -> None:
             wait_for_server(page, base)
 
             # Live polling/WebSocket traffic means networkidle never settles.
-            page.goto(f"{base}/#/", wait_until="domcontentloaded")
+            page.goto(f"{base}/#/library", wait_until="domcontentloaded")
+            expect(page.locator("aside nav a, aside nav button")).to_have_count(3, timeout=15000)
+            start_btn = page.get_by_role("button", name="开始使用")
+            if start_btn.is_visible():
+                start_btn.click()
             expect(page.get_by_role("heading", name="Browser Research OS", exact=True)).to_be_visible()
-            expect(page.get_by_text("研究工作台", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="资料中心", exact=True)).to_be_visible()
 
             page.goto(f"{base}/#/research", wait_until="domcontentloaded")
             page.get_by_placeholder("例如：数据稀疏时方法是否仍稳健？").fill("浏览器验收研究问题")
@@ -101,9 +105,9 @@ def main() -> None:
             page.get_by_role("button", name="要求 Agent 修改", exact=True).click()
             expect(page.get_by_text("writing_outputs/draft.md", exact=True).first).to_be_visible()
 
-            page.goto(f"{base}/#/", wait_until="domcontentloaded")
+            page.goto(f"{base}/#/library", wait_until="domcontentloaded")
             with page.expect_download(timeout=10000) as download_info:
-                page.get_by_role("link", name="导出研究包", exact=True).click()
+                page.get_by_role("button", name="导出研究归档包").click()
             download = download_info.value
             assert download.suggested_filename.endswith(".research.zip")
             print("[UI-E2E-RESEARCH-OS] PASS")
