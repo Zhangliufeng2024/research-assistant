@@ -22,6 +22,7 @@ import { useChatScrollAnchors } from "@/hooks/useChatScrollAnchors";
 import { useChatSessionRouting } from "@/hooks/useChatSessionRouting";
 import { useChatSplitPeer } from "@/hooks/useChatSplitPeer";
 import { useChatWaitWatchdog } from "@/hooks/useChatWaitWatchdog";
+import { IconBolt, IconSparkle } from "@/components/icons";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { ArtifactsPanel } from "@/components/chat/ArtifactsPanel";
 import { BudgetBar } from "@/components/chat/BudgetBar";
@@ -443,7 +444,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
       {/* 主对话列 */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* 极简顶栏：会话列表开关 + 标题 + 工作区胶囊 ｜ 文件 + 一键落地 + 更多 */}
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-edge/80 px-4">
+        <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-edge/80 bg-canvas/85 px-5 backdrop-blur-md">
           <button
             type="button"
             onClick={() => setSessionDrawerOpen(!sessionDrawerOpen)}
@@ -462,7 +463,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
             <span className={`h-2 w-2 shrink-0 rounded-full ${PHASE_DOT[chat.phase]}`} />
           )}
 
-          <span className="min-w-0 truncate text-[14px] font-medium text-ink">
+          <span className="min-w-0 truncate text-[14px] font-semibold tracking-[-0.015em] text-ink">
             {title}
           </span>
 
@@ -471,9 +472,9 @@ export function ChatView({ active = true }: { active?: boolean }) {
               type="button"
               onClick={() => setWsOpen(true)}
               title={`工作目录：${wsInfo.root}（点击更换）`}
-              className="hidden max-w-[12rem] shrink-0 items-center gap-1 truncate rounded-lg bg-surface-2/80 px-2 py-0.5 text-[11px] text-ink-3 transition-colors hover:text-accent sm:inline-flex"
+              className="hidden max-w-[14rem] shrink-0 items-center gap-1.5 truncate rounded-full border border-edge bg-surface px-2.5 py-0.5 font-mono text-[11px] text-ink-2 transition-all hover:border-accent/40 hover:text-accent sm:inline-flex"
             >
-              <span aria-hidden>📁</span>
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
               <span className="truncate">{wsInfo.name}</span>
             </button>
           )}
@@ -485,15 +486,15 @@ export function ChatView({ active = true }: { active?: boolean }) {
               title="产出文件面板（Ctrl+I）"
               aria-label="产出文件"
               aria-pressed={filesActive}
-              className={`relative flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+              className={`relative flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition-all active:scale-[0.98] ${
                 filesActive
-                  ? "border-accent/50 bg-accent-tint text-accent-hover dark:text-accent"
+                  ? "border-accent/40 bg-accent-tint text-accent"
                   : "border-edge bg-surface text-ink-2 hover:border-accent/40 hover:text-ink"
               }`}
             >
               <span>文件</span>
               {derivedArtifactsCount > 0 && (
-                <span className="rounded-full bg-accent-tint px-1.5 text-[11px] text-accent-hover dark:text-accent">
+                <span className="rounded-md bg-accent-tint px-1.5 py-px font-mono text-[11px] font-semibold tabular-nums text-accent">
                   {derivedArtifactsCount}
                 </span>
               )}
@@ -507,9 +508,9 @@ export function ChatView({ active = true }: { active?: boolean }) {
                   setExecuteOpen(true);
                 }}
                 title="从当前对话提炼执行方案并一键启动落地"
-                className="flex items-center gap-1 rounded-lg bg-accent-solid px-3 py-1 text-[12px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
+                className="flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-[12px] font-semibold text-on-accent shadow-xs transition-all hover:bg-accent-solid-hover active:scale-[0.98]"
               >
-                <span aria-hidden>⚡</span>
+                <IconBolt className="h-3.5 w-3.5" />
                 <span>一键落地</span>
               </button>
             )}
@@ -747,9 +748,10 @@ export function ChatView({ active = true }: { active?: boolean }) {
         {/* 轻量化记忆建议条（收敛为单行胶囊，不堆叠多张大卡） */}
         {firstMemory && !chat.approval && !chat.plan && (
           <div className="mx-auto w-full max-w-3xl px-4 pb-2">
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-accent/25 bg-accent-tint/20 px-3 py-1.5 text-[12px]">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-accent/25 bg-accent-tint/55 px-3 py-1.5 text-[12px]">
+              <IconSparkle className="h-3.5 w-3.5 shrink-0 text-accent" />
               <span className="min-w-0 flex-1 truncate text-ink">
-                💡 建议记住：{firstMemory.text}
+                建议记住：{firstMemory.text}
                 {chat.memoryCandidates.length > 1 && `（另有 ${chat.memoryCandidates.length - 1} 条）`}
               </span>
               <button

@@ -30,14 +30,14 @@ export function SessionDrawer() {
 
   return (
     <div
-      className="fixed inset-0 z-30"
+      className="fixed inset-0 z-30 bg-ink/15 backdrop-blur-[1.5px]"
       data-testid="session-drawer"
       onMouseDown={() => setOpen(false)}
     >
       {/* 遮罩下的透明层承接点击关闭；面板本体阻止事件冒泡 */}
       <aside
         aria-label="会话列表"
-        className={`absolute bottom-0 ${railCollapsed ? "left-0" : "left-16"} top-0 w-72 border-r border-edge bg-canvas shadow-xl`}
+        className={`absolute bottom-0 ${railCollapsed ? "left-0" : "left-16"} top-0 w-72 border-r border-edge bg-surface shadow-composer`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <SessionList

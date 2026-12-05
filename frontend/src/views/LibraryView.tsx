@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import {
+  IconArchive,
+  IconBolt,
+  IconCoins,
+  IconCpu,
+  IconFileText,
+  IconFolder,
+  IconTasks,
+} from "@/components/icons";
 import { api } from "@/lib/api";
 import { toast } from "@/stores/toastStore";
 import { ArtifactReviewView } from "./ArtifactReviewView";
@@ -149,26 +158,29 @@ function LibraryOverviewPanel({
   ).length;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 px-6 py-6">
+    <div className="mx-auto max-w-6xl space-y-6 px-6 py-7">
       {/* 项目头与工作区切换 */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-accent">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-accent">
             Research Workspace
           </div>
-          <h2 className="mt-0.5 text-xl font-semibold tracking-tight text-ink">
+          <h2 className="mt-1 text-2xl font-bold tracking-[-0.025em] text-ink">
             {home.project.name}
           </h2>
-          <p className="mt-0.5 max-w-2xl truncate font-mono text-[12px] text-ink-3" title={home.project.root}>
-            {home.project.root}
-          </p>
+          <div className="mt-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-edge bg-surface px-2.5 py-1 shadow-2xs">
+            <IconFolder className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+            <p className="max-w-2xl truncate font-mono text-[12px] text-ink-2" title={home.project.root}>
+              {home.project.root}
+            </p>
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <select
             aria-label="最近项目"
             value=""
             onChange={(e) => void switchWorkspace(e.target.value)}
-            className="max-w-48 rounded-xl border border-edge bg-surface px-3 py-1.5 text-xs outline-none focus:border-accent/60"
+            className="max-w-52 rounded-full border border-edge bg-surface px-3.5 py-1.5 text-xs font-medium text-ink shadow-2xs outline-none transition-colors hover:border-accent/40 focus:border-accent/60"
           >
             <option value="">切换最近项目…</option>
             {recentProjects.map((item) => (
@@ -182,20 +194,24 @@ function LibraryOverviewPanel({
       </div>
 
       {/* 至多 3 个顶部行动卡 */}
-      <section className="grid grid-cols-1 gap-3 md:grid-cols-3" data-testid="library-action-cards">
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-3" data-testid="library-action-cards">
         <Link
           to="/runs"
-          className="group rounded-2xl border border-edge bg-surface p-4 shadow-card transition-all hover:border-accent/50"
+          className="group rounded-2xl border border-edge bg-surface p-5 shadow-card transition-all duration-150 hover:-translate-y-0.5 hover:border-accent/45"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[14px] font-semibold text-ink group-hover:text-accent">
-              发起或管理任务
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-tint text-accent">
+              <IconTasks className="h-[18px] w-[18px]" />
             </span>
-            <span className="rounded-md bg-accent-tint px-2 py-0.5 text-[11px] font-medium text-accent-hover dark:text-accent">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+              {runningCount > 0 && <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden />}
               {runningCount > 0 ? `${runningCount} 运行中` : "任务工作台"}
             </span>
           </div>
-          <p className="mt-1.5 text-[12px] text-ink-3">
+          <div className="mt-4 text-[15px] font-semibold tracking-[-0.01em] text-ink transition-colors group-hover:text-accent">
+            发起或管理任务
+          </div>
+          <p className="mt-1.5 text-[12.5px] leading-5 text-ink-2">
             查看流水线阶段进度、预览交付成果或从任意阶段重跑。
           </p>
         </Link>
@@ -203,17 +219,20 @@ function LibraryOverviewPanel({
         <button
           type="button"
           onClick={onGoSources}
-          className="group rounded-2xl border border-edge bg-surface p-4 text-left shadow-card transition-all hover:border-accent/50"
+          className="group rounded-2xl border border-edge bg-surface p-5 text-left shadow-card transition-all duration-150 hover:-translate-y-0.5 hover:border-accent/45"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[14px] font-semibold text-ink group-hover:text-accent">
-              导入与检索资料
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-surface-2 text-ink-2 transition-colors group-hover:bg-accent-tint group-hover:text-accent">
+              <IconFileText className="h-[18px] w-[18px]" />
             </span>
-            <span className="rounded-md bg-surface-2 px-2 py-0.5 text-[11px] text-ink-2">
+            <span className="rounded-full border border-edge bg-surface-2 px-2.5 py-0.5 font-mono text-[11px] text-ink-2">
               PDF / BibTeX
             </span>
           </div>
-          <p className="mt-1.5 text-[12px] text-ink-3">
+          <div className="mt-4 text-[15px] font-semibold tracking-[-0.01em] text-ink transition-colors group-hover:text-accent">
+            导入与检索资料
+          </div>
+          <p className="mt-1.5 text-[12.5px] leading-5 text-ink-2">
             上传文献与数据附件，为研究和引用核验提供可追溯锚点。
           </p>
         </button>
@@ -222,17 +241,20 @@ function LibraryOverviewPanel({
           type="button"
           disabled={exporting}
           onClick={onExport}
-          className="group rounded-2xl border border-edge bg-surface p-4 text-left shadow-card transition-all hover:border-accent/50 disabled:opacity-50"
+          className="group rounded-2xl border border-edge bg-surface p-5 text-left shadow-card transition-all duration-150 hover:-translate-y-0.5 hover:border-accent/45 disabled:opacity-50"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[14px] font-semibold text-ink group-hover:text-accent">
-              导出研究归档包
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-surface-2 text-ink-2 transition-colors group-hover:bg-accent-tint group-hover:text-accent">
+              <IconArchive className="h-[18px] w-[18px]" />
             </span>
-            <span className="rounded-md bg-surface-2 px-2 py-0.5 text-[11px] text-ink-2">
+            <span className="rounded-full border border-edge bg-surface-2 px-2.5 py-0.5 font-mono text-[11px] text-ink-2">
               .research.zip
             </span>
           </div>
-          <p className="mt-1.5 text-[12px] text-ink-3">
+          <div className="mt-4 text-[15px] font-semibold tracking-[-0.01em] text-ink transition-colors group-hover:text-accent">
+            导出研究归档包
+          </div>
+          <p className="mt-1.5 text-[12.5px] leading-5 text-ink-2">
             打包项目清单、资料索引与成果文件用于备份或迁移。
           </p>
         </button>
@@ -241,38 +263,43 @@ function LibraryOverviewPanel({
       {/* 综合写作门禁（Readiness Gate） */}
       <section
         data-testid="readiness-gate"
-        className={`rounded-2xl border p-4 ${
+        className={`rounded-2xl border bg-surface p-5 shadow-card ${
           home.quality.ready_for_synthesis
-            ? "border-ok/35 bg-ok/5"
-            : "border-warn/35 bg-warn/5"
+            ? "border-ok/35"
+            : "border-warn/35"
         }`}
       >
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-4">
           <div
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-bold ${
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
               home.quality.ready_for_synthesis
-                ? "bg-ok/15 text-ok"
-                : "bg-warn/15 text-warn"
+                ? "bg-ok/12 text-ok ring-1 ring-ok/25"
+                : "bg-warn/12 text-warn ring-1 ring-warn/25"
             }`}
           >
             {home.quality.ready_for_synthesis ? "✓" : "!"}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="text-[14px] font-semibold text-ink">
+            <div className="text-[15px] font-semibold tracking-[-0.01em] text-ink">
               {home.quality.ready_for_synthesis
                 ? "证据条件已就绪，可进入综合写作"
                 : "当前尚未满足综合写作就绪门禁"}
             </div>
-            <p className="mt-0.5 text-[12px] text-ink-2">
-              已覆盖主张 {home.quality.claims.supported}/{home.quality.claims.total} · 未覆盖{" "}
-              {home.quality.claims.uncovered} · 冲突 {home.quality.claims.conflicted ?? 0} · 过期证据{" "}
-              {home.quality.stale_evidence ?? 0} · 失败运行 {home.quality.failed_runs}
+            <p className="mt-1 text-[12.5px] text-ink-2">
+              已覆盖主张{" "}
+              <span className="font-mono font-semibold text-ink">
+                {home.quality.claims.supported}/{home.quality.claims.total}
+              </span>{" "}
+              · 未覆盖 <span className="font-mono font-medium text-ink">{home.quality.claims.uncovered}</span> · 冲突{" "}
+              <span className="font-mono font-medium text-ink">{home.quality.claims.conflicted ?? 0}</span> · 过期证据{" "}
+              <span className="font-mono font-medium text-ink">{home.quality.stale_evidence ?? 0}</span> · 失败运行{" "}
+              <span className="font-mono font-medium text-ink">{home.quality.failed_runs}</span>
             </p>
           </div>
           <button
             type="button"
             onClick={onGoEvidence}
-            className="rounded-lg border border-edge bg-surface px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:border-accent/50"
+            className="rounded-xl bg-accent-solid px-4 py-2 text-xs font-semibold text-on-accent shadow-xs transition-all hover:bg-accent-solid-hover active:scale-[0.98]"
           >
             查看证据矩阵 →
           </button>
@@ -280,20 +307,31 @@ function LibraryOverviewPanel({
       </section>
 
       {/* 精简指标与近期活动 */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="rounded-xl border border-edge bg-surface p-3.5">
-          <div className="text-[11px] text-ink-3">运行中任务</div>
-          <div className="mt-1 text-xl font-semibold text-ink">{runningCount}</div>
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
+          <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
+            <span>运行中任务</span>
+            <IconBolt className="h-4 w-4 text-ink-3" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-ink">
+            {runningCount}
+          </div>
         </div>
-        <div className="rounded-xl border border-edge bg-surface p-3.5">
-          <div className="text-[11px] text-ink-3">累计花费</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-ink">
+        <div className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
+          <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
+            <span>累计花费</span>
+            <IconCoins className="h-4 w-4 text-ink-3" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-ink">
             ${home.usage.summary.cost_usd.toFixed(3)}
           </div>
         </div>
-        <div className="rounded-xl border border-edge bg-surface p-3.5">
-          <div className="text-[11px] text-ink-3">总 Tokens</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-ink">
+        <div className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
+          <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
+            <span>总 Tokens</span>
+            <IconCpu className="h-4 w-4 text-ink-3" />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-ink">
             {home.usage.summary.total_tokens.toLocaleString()}
           </div>
         </div>
@@ -379,11 +417,11 @@ export function LibraryView({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-edge bg-canvas/95 px-6 py-2.5 backdrop-blur">
+      <header className="sticky top-0 z-10 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-edge/80 bg-canvas/85 px-6 py-2 backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-[15px] font-semibold tracking-tight text-ink">资料中心</h1>
+          <h1 className="text-[14px] font-semibold tracking-[-0.015em] text-ink">资料中心</h1>
           <div
-            className="flex gap-1 rounded-xl bg-surface-2 p-1"
+            className="flex flex-wrap gap-1"
             role="tablist"
             aria-label="资料中心视图"
           >
@@ -394,10 +432,10 @@ export function LibraryView({
                 role="tab"
                 aria-selected={tab === item.key}
                 onClick={() => setTab(item.key)}
-                className={`rounded-lg px-3 py-1 text-[13px] font-medium transition-colors ${
+                className={`rounded-lg px-3 py-1.5 text-[13px] font-medium transition-all duration-150 ${
                   tab === item.key
-                    ? "bg-surface text-ink shadow-sm"
-                    : "text-ink-2 hover:text-ink"
+                    ? "bg-accent-tint font-semibold text-accent ring-1 ring-accent/15"
+                    : "text-ink-2 hover:bg-surface-2 hover:text-ink"
                 }`}
               >
                 {item.label}
@@ -408,7 +446,8 @@ export function LibraryView({
 
         <div className="flex min-w-0 items-center gap-2" data-testid="library-header-workspace">
           {home?.project?.name && (
-            <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px]">
+            <div className="flex min-w-0 items-center gap-2 rounded-full border border-edge bg-surface px-3 py-1 text-[12px] shadow-2xs">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
               <span className="max-w-32 truncate font-medium text-ink" title={home.project.name}>
                 {home.project.name}
               </span>

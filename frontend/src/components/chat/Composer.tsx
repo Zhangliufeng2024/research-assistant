@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { IconFileText } from "@/components/icons";
 import { commandSuggestions, type CommandDef } from "@/lib/commands";
 import type { AttachmentRef } from "@/lib/types";
 import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
@@ -193,8 +194,8 @@ export function Composer({
     <div className="px-4 pb-4">
       <div className="mx-auto max-w-3xl">
         <div
-          className={`relative flex flex-col rounded-2xl border bg-surface p-2 shadow-card transition-colors focus-within:border-accent/50 ${
-            dragOver ? "border-accent bg-accent-tint" : "border-edge"
+          className={`relative flex flex-col rounded-[20px] border bg-surface p-2.5 shadow-composer transition-all duration-150 focus-within:border-accent/55 focus-within:ring-2 focus-within:ring-accent/15 ${
+            dragOver ? "border-accent bg-accent-tint/50" : "border-edge"
           }`}
           onDragEnter={(e) => {
             e.preventDefault();
@@ -265,15 +266,15 @@ export function Composer({
               {pendingAttachments.map((a) => (
                 <span
                   key={a.path}
-                  className="flex items-center gap-1 rounded-lg border border-edge bg-surface-2 px-2 py-0.5 text-[11px] text-ink-2"
+                  className="flex items-center gap-1.5 rounded-lg border border-accent/25 bg-accent-tint/70 px-2.5 py-1 font-mono text-[11px] font-medium text-accent"
                 >
-                  <span aria-hidden>📎</span>
-                  <span className="max-w-[10rem] truncate">{a.name}</span>
+                  <IconFileText className="h-3.5 w-3.5 shrink-0" />
+                  <span className="max-w-[12rem] truncate">{a.name}</span>
                   <button
                     type="button"
                     aria-label={`移除附件 ${a.name}`}
                     onClick={() => onRemoveAttachment(a.path)}
-                    className="text-ink-3 transition-colors hover:text-danger"
+                    className="ml-0.5 text-accent/70 transition-colors hover:text-danger"
                   >
                     ✕
                   </button>
@@ -389,9 +390,9 @@ export function Composer({
               onClick={submit}
               disabled={!value.trim() || disabled || attaching}
               aria-label={running ? "发送引导指令" : "发送消息"}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all duration-150 active:scale-95 ${
                 value.trim() && !disabled && !attaching
-                  ? "bg-accent text-white hover:bg-accent-hover"
+                  ? "bg-accent-solid text-on-accent shadow-xs hover:bg-accent-solid-hover"
                   : "bg-surface-2 text-ink-3"
               }`}
             >

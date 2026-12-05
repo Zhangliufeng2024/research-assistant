@@ -148,7 +148,7 @@ export const UserBubble = memo(function UserBubble({
 
   return (
     <motion.div {...ENTER_MOTION} className="group relative flex justify-end">
-      <div className="relative max-w-[min(85%,calc(100%-4.5rem))] rounded-2xl rounded-br-md bg-accent-tint px-4 py-2.5">
+      <div className="relative max-w-[min(85%,calc(100%-4.5rem))] rounded-2xl rounded-br-md border border-accent/20 bg-accent-tint/80 px-4 py-3 text-ink shadow-2xs">
         <div className="whitespace-pre-wrap break-words text-[15px] leading-6">
           {text}
         </div>

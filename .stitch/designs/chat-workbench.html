@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Research Studio — Seismic Fragility Analysis Framework</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "tertiary": "#7f4025",
+            "graphite-slate": "#4B5563",
+            "outline-variant": "#bdc9c6",
+            "obsidian-rail": "#0E1014",
+            "on-surface": "#191c1e",
+            "on-secondary-fixed-variant": "#00504b",
+            "on-tertiary-container": "#ffe5db",
+            "soft-mineral": "#F1F3F6",
+            "on-secondary-container": "#266d68",
+            "on-primary-fixed": "#00201d",
+            "obsidian-ink": "#111318",
+            "mineral-teal": "#0F766E",
+            "pure-paper": "#FFFFFF",
+            "primary": "#005c55",
+            "deep-teal-hover": "#115E59",
+            "tertiary-container": "#9c573a",
+            "obsidian-canvas": "#14171D",
+            "on-error-container": "#93000a",
+            "on-secondary-fixed": "#00201e",
+            "surface-variant": "#e1e2e4",
+            "surface": "#f8f9fb",
+            "luminous-mineral-teal": "#2DD4BF",
+            "on-tertiary": "#ffffff",
+            "cool-steel": "#64748B",
+            "inverse-surface": "#2e3132",
+            "error-container": "#ffdad6",
+            "outline": "#6e7977",
+            "inverse-on-surface": "#f0f1f3",
+            "primary-container": "#0f766e",
+            "secondary": "#216963",
+            "surface-dim": "#d9dadc",
+            "secondary-container": "#a8ece5",
+            "on-background": "#191c1e",
+            "surface-tint": "#006a63",
+            "surface-bright": "#f8f9fb",
+            "tertiary-fixed": "#ffdbce",
+            "deep-teal-wash": "#132E2D",
+            "forest-emerald": "#15803D",
+            "surface-container-low": "#f2f4f6",
+            "secondary-fixed-dim": "#8fd3cc",
+            "primary-fixed": "#9cf2e8",
+            "error": "#ba1a1a",
+            "background": "#f8f9fb",
+            "on-surface-variant": "#3e4947",
+            "rail-mist": "#EEF0F4",
+            "on-primary-container": "#a3faef",
+            "on-primary": "#ffffff",
+            "surface-container-highest": "#e1e2e4",
+            "mineral-wash": "#E6F4F1",
+            "inverse-primary": "#80d5cb",
+            "on-secondary": "#ffffff",
+            "slate-surface": "#1B1F27",
+            "canvas-alabaster": "#F7F8FA",
+            "alabaster-ink": "#F1F4F9",
+            "amber-ochre": "#B45309",
+            "on-tertiary-fixed": "#370e00",
+            "elevated-slate": "#242934",
+            "primary-fixed-dim": "#80d5cb",
+            "surface-container": "#edeef0",
+            "secondary-fixed": "#abefe8",
+            "whisper-hairline": "#E2E6ED",
+            "crimson-rose": "#BE123C",
+            "hairline-slate": "#2C3240",
+            "surface-container-lowest": "#ffffff",
+            "muted-slate": "#8893A6",
+            "on-tertiary-fixed-variant": "#72361b",
+            "on-primary-fixed-variant": "#00504a",
+            "on-error": "#ffffff",
+            "silver-mist": "#A8B2C2",
+            "surface-container-high": "#e7e8ea",
+            "tertiary-fixed-dim": "#ffb598"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+          "spacing": {
+            "space-md": "1rem",
+            "space-xl": "2.5rem",
+            "space-xs": "0.25rem",
+            "space-sm": "0.5rem",
+            "gutter": "1.5rem",
+            "space-lg": "1.5rem",
+            "margin": "2rem"
+          },
+          "fontFamily": {
+            "headline-lg": ["Plus Jakarta Sans"],
+            "code-mono": ["JetBrains Mono"],
+            "headline-md": ["Plus Jakarta Sans"],
+            "body-md": ["Plus Jakarta Sans"],
+            "label-sm": ["Plus Jakarta Sans"],
+            "headline-sm": ["Plus Jakarta Sans"],
+            "body-lg": ["Plus Jakarta Sans"],
+            "body-sm": ["Plus Jakarta Sans"],
+            "label-md": ["Plus Jakarta Sans"],
+            "display-lg": ["Plus Jakarta Sans"]
+          },
+          "fontSize": {
+            "headline-lg": ["24px", { "lineHeight": "1.3", "letterSpacing": "-0.025em", "fontWeight": "600" }],
+            "code-mono": ["13px", { "lineHeight": "1.5", "fontWeight": "400" }],
+            "headline-md": ["20px", { "lineHeight": "1.4", "letterSpacing": "-0.025em", "fontWeight": "600" }],
+            "body-md": ["15px", { "lineHeight": "1.75", "fontWeight": "400" }],
+            "label-sm": ["12px", { "lineHeight": "1.4", "fontWeight": "500" }],
+            "headline-sm": ["16px", { "lineHeight": "1.4", "letterSpacing": "-0.025em", "fontWeight": "600" }],
+            "body-lg": ["16px", { "lineHeight": "1.75", "fontWeight": "400" }],
+            "body-sm": ["14px", { "lineHeight": "1.5", "fontWeight": "400" }],
+            "label-md": ["13px", { "lineHeight": "1.4", "fontWeight": "500" }],
+            "display-lg": ["32px", { "lineHeight": "1.2", "letterSpacing": "-0.025em", "fontWeight": "700" }]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 350, 'GRAD' 0, 'opsz' 20;
+      user-select: none;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #E2E6ED;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #bdc9c6;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body-md text-body-md antialiased selection:bg-mineral-wash selection:text-mineral-teal">
+<!-- Left Navigation Rail (64px fixed vertical sidebar) -->
+<aside class="fixed left-0 top-0 h-screen w-16 z-40 border-r border-whisper-hairline dark:border-hairline-slate bg-rail-mist dark:bg-obsidian-rail flex flex-col justify-between items-center py-4">
+<!-- Top Brand & Primary Nav -->
+<div class="flex flex-col items-center gap-6 w-full">
+<!-- Mineral Teal geometric compass-star brand mark button -->
+<button aria-label="Geometric compass-star brand emblem" class="w-10 h-10 rounded-xl bg-pure-paper border border-whisper-hairline flex items-center justify-center text-mineral-teal hover:border-mineral-teal/40 active:scale-[0.98] transition-all duration-200" title="Research Studio — Workbench" type="button">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" viewbox="0 0 24 24">
+<polygon points="12 2 14.8 9.2 22 12 14.8 14.8 12 22 9.2 14.8 2 12 9.2 9.2 12 2"></polygon>
+<circle cx="12" cy="12" fill="currentColor" r="2" stroke="none"></circle>
+</svg>
+</button>
+<!-- Primary Navigation Items -->
+<nav aria-label="Primary Navigation" class="flex flex-col items-center gap-2 w-full px-2">
+<!-- Active: Chat -->
+<a class="flex flex-col items-center justify-center gap-1 w-full py-2 rounded-xl bg-mineral-wash text-mineral-teal dark:text-luminous-mineral-teal font-semibold active:scale-[0.98] transition-all duration-200" href="#chat">
+<span class="material-symbols-outlined text-[20px]">chat_bubble</span>
+<span class="font-label-sm text-label-sm">Chat</span>
+</a>
+<!-- Inactive: Tasks -->
+<a class="flex flex-col items-center justify-center gap-1 w-full py-2 rounded-xl text-cool-steel dark:text-muted-slate hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface dark:hover:text-alabaster-ink active:scale-[0.98] transition-all duration-200" href="#tasks">
+<span class="material-symbols-outlined text-[20px]">task_alt</span>
+<span class="font-label-sm text-label-sm">Tasks</span>
+</a>
+<!-- Inactive: Library -->
+<a class="flex flex-col items-center justify-center gap-1 w-full py-2 rounded-xl text-cool-steel dark:text-muted-slate hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface dark:hover:text-alabaster-ink active:scale-[0.98] transition-all duration-200" href="#library">
+<span class="material-symbols-outlined text-[20px]">library_books</span>
+<span class="font-label-sm text-label-sm">Library</span>
+</a>
+</nav>
+</div>
+<!-- Bottom Utility Icon Cluster -->
+<div class="flex flex-col items-center gap-1.5 w-full px-2">
+<button aria-label="Search" class="w-10 h-10 rounded-xl flex items-center justify-center text-cool-steel dark:text-muted-slate hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface dark:hover:text-alabaster-ink active:scale-[0.98] transition-all duration-200" title="Search" type="button">
+<span class="material-symbols-outlined text-[20px]">search</span>
+</button>
+<button aria-label="Notifications" class="relative w-10 h-10 rounded-xl flex items-center justify-center text-cool-steel dark:text-muted-slate hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface dark:hover:text-alabaster-ink active:scale-[0.98] transition-all duration-200" title="Notifications" type="button">
+<span class="material-symbols-outlined text-[20px]">notifications</span>
+<span class="absolute top-2 right-2 w-2 h-2 rounded-full bg-mineral-teal ring-2 ring-rail-mist"></span>
+</button>
+<button aria-label="Theme" class="w-10 h-10 rounded-xl flex items-center justify-center text-cool-steel dark:text-muted-slate hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface dark:hover:text-alabaster-ink active:scale-[0.98] transition-all duration-200" title="Theme" type="button">
+<span class="material-symbols-outlined text-[20px]">contrast</span>
+</button>
+<button aria-label="Settings" class="w-10 h-10 rounded-xl flex items-center justify-center text-cool-steel dark:text-muted-slate hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface dark:hover:text-alabaster-ink active:scale-[0.98] transition-all duration-200" title="Settings" type="button">
+<span class="material-symbols-outlined text-[20px]">settings</span>
+</button>
+</div>
+</aside>
+<!-- Main Workspace Wrapper -->
+<div class="pl-16 min-h-screen flex flex-col bg-surface">
+<!-- Top Header Bar (52px sticky frosted bar) -->
+<header class="sticky top-0 w-full h-[52px] z-30 border-b border-whisper-hairline dark:border-hairline-slate bg-surface/80 dark:bg-obsidian-canvas/80 backdrop-blur-md flex justify-between items-center px-6">
+<!-- Left: Drawer Toggle, Session Title, Workspace Pill -->
+<div class="flex items-center gap-3 min-w-0">
+<button aria-label="Toggle session drawer" class="w-8 h-8 rounded-lg flex items-center justify-center text-graphite-slate dark:text-silver-mist hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface active:scale-[0.98] transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[20px]">dock_to_left</span>
+</button>
+<h1 class="font-headline-sm text-headline-sm text-on-surface dark:text-alabaster-ink truncate">
+          Seismic Fragility Analysis Framework
+        </h1>
+<button class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-pure-paper border border-whisper-hairline text-graphite-slate font-code-mono text-code-mono hover:border-mineral-teal/40 hover:text-on-surface active:scale-[0.98] transition-all duration-200" type="button">
+<span class="w-1.5 h-1.5 rounded-full bg-forest-emerald"></span>
+<span>workspace/seismic-v2</span>
+</button>
+</div>
+<!-- Right: Files Toggle, Execute Plan Primary CTA, Overflow Menu -->
+<div class="flex items-center gap-2.5 shrink-0">
+<button class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-pure-paper border border-whisper-hairline text-on-surface font-label-md text-label-md hover:bg-soft-mineral active:scale-[0.98] transition-all duration-200" type="button">
+<span>Files</span>
+<span class="px-1.5 py-0.5 rounded-md bg-mineral-wash text-mineral-teal font-label-sm text-label-sm tabular-nums">4</span>
+</button>
+<button class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-mineral-teal text-on-primary font-label-md text-label-md hover:bg-deep-teal-hover active:scale-[0.98] transition-all duration-200" type="button">
+<span>Execute Plan</span>
+</button>
+<button aria-label="More options" class="w-8 h-8 rounded-lg flex items-center justify-center text-graphite-slate dark:text-silver-mist hover:bg-soft-mineral dark:hover:bg-slate-surface hover:text-on-surface active:scale-[0.98] transition-all duration-200" type="button">
+<span class="material-symbols-outlined text-[20px]">more_horiz</span>
+</button>
+</div>
+</header>
+<!-- Primary Conversation Area -->
+<main class="flex-1 w-full max-w-[48rem] mx-auto px-6 pt-10 pb-48 flex flex-col gap-10">
+<!-- User Prompt Bubble (Aligned Right) -->
+<div class="flex justify-end">
+<div class="max-w-[85%] bg-mineral-wash border border-mineral-teal/20 rounded-2xl px-5 py-4 text-on-surface font-body-md text-body-md">
+          Formulate a lognormal seismic fragility function for reinforced concrete bridge piers and outline the Monte Carlo simulation parameters using our <span class="font-code-mono text-code-mono text-mineral-teal bg-pure-paper/70 px-1.5 py-0.5 rounded border border-mineral-teal/15">pier_ground_motions.csv</span> record set.
+        </div>
+</div>
+<!-- Assistant Response (Aligned Left) -->
+<article class="flex flex-col gap-5 group">
+<!-- Collapsible Process Steps Pill -->
+<div>
+<button aria-expanded="false" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-pure-paper border border-whisper-hairline text-graphite-slate font-label-md text-label-md hover:border-mineral-teal/35 hover:text-on-surface active:scale-[0.98] transition-all duration-200" id="process-toggle" type="button">
+<span class="w-2 h-2 rounded-full bg-forest-emerald"></span>
+<span>View 3 process steps</span>
+<span class="material-symbols-outlined text-[18px] transition-transform duration-200" id="process-chevron">expand_more</span>
+</button>
+<!-- Collapsible Process Details -->
+<div class="hidden mt-3 pl-4 border-l-2 border-whisper-hairline flex flex-col gap-2 text-cool-steel font-body-sm text-body-sm" id="process-details">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[16px] text-forest-emerald">check_circle</span>
+<span>Parsed 42 ground motion records from <span class="font-code-mono text-code-mono text-on-surface">pier_ground_motions.csv</span></span>
+</div>
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[16px] text-forest-emerald">check_circle</span>
+<span>Calibrated lognormal median (θ) and dispersion (β) for 4 damage states</span>
+</div>
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[16px] text-forest-emerald">check_circle</span>
+<span>Configured Latin Hypercube &amp; Monte Carlo sampling bounds (N = 10,000)</span>
+</div>
+</div>
+</div>
+<!-- Section 1: Lognormal Fragility Formulation -->
+<section class="flex flex-col gap-3">
+<h2 class="font-headline-md text-headline-md text-on-surface">
+            1. Lognormal Fragility Formulation
+          </h2>
+<p class="font-body-md text-body-md text-on-surface">
+            For reinforced concrete bridge piers subjected to bidirectional seismic excitation, the conditional probability of reaching or exceeding a discrete damage state <span class="font-code-mono text-code-mono text-on-surface">DS ≥ ds</span> given an intensity measure <span class="font-code-mono text-code-mono text-on-surface">IM = im</span> (spectral acceleration at the fundamental period, <span class="font-code-mono text-code-mono text-on-surface">Sa(T1)</span>) is modeled via a two-parameter lognormal cumulative distribution function:
+          </p>
+<!-- Formula Well -->
+<div class="relative rounded-xl bg-pure-paper border border-whisper-hairline px-5 py-4 flex items-center justify-between gap-4">
+<code class="font-code-mono text-code-mono text-on-surface overflow-x-auto">
+              P(DS ≥ ds | IM = im) = Φ( ln(im / θ_ds) / β_ds )
+            </code>
+<button class="shrink-0 p-1.5 rounded-lg text-cool-steel hover:bg-soft-mineral hover:text-on-surface active:scale-[0.98] transition-all duration-200" id="copy-formula-btn" title="Copy formula" type="button">
+<span class="material-symbols-outlined text-[18px]">content_copy</span>
+</button>
+</div>
+<p class="font-body-md text-body-md text-graphite-slate">
+            Here, <span class="font-code-mono text-code-mono text-on-surface">Φ(·)</span> denotes the standard normal cumulative distribution function, <span class="font-code-mono text-code-mono text-on-surface">θ_ds</span> is the median capacity in units of <span class="font-code-mono text-code-mono text-on-surface">g</span>, and <span class="font-code-mono text-code-mono text-on-surface">β_ds</span> represents the total lognormal standard deviation combining record-to-record variability (<span class="font-code-mono text-code-mono text-on-surface">β_RTR</span>) and epistemic modeling uncertainty (<span class="font-code-mono text-code-mono text-on-surface">β_U</span>).
+          </p>
+</section>
+<!-- Section 2: Parameter Calibration & Monte Carlo Setup -->
+<section class="flex flex-col gap-3 mt-2">
+<h2 class="font-headline-md text-headline-md text-on-surface">
+            2. Parameter Calibration &amp; Monte Carlo Setup
+          </h2>
+<p class="font-body-md text-body-md text-on-surface">
+            Using the 42 scaled ground motion records in <span class="font-code-mono text-code-mono text-on-surface">pier_ground_motions.csv</span>, maximum likelihood estimation (MLE) yields the following baseline fragility parameters and Monte Carlo sampling priors for <span class="font-code-mono text-code-mono text-on-surface">N = 10,000</span> realizations:
+          </p>
+<!-- Clean Tabular-Nums Parameter Table -->
+<div class="rounded-xl bg-pure-paper border border-whisper-hairline overflow-hidden">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="border-b border-whisper-hairline bg-surface-container-low/60">
+<th class="px-4 py-2.5 font-label-sm text-label-sm text-cool-steel">Damage State</th>
+<th class="px-4 py-2.5 font-label-sm text-label-sm text-cool-steel">Drift Limit (δ)</th>
+<th class="px-4 py-2.5 font-label-sm text-label-sm text-cool-steel text-right">Median θ_ds (g)</th>
+<th class="px-4 py-2.5 font-label-sm text-label-sm text-cool-steel text-right">Dispersion β_ds</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-whisper-hairline font-code-mono text-code-mono tabular-nums text-on-surface">
+<tr class="hover:bg-soft-mineral/50 transition-colors">
+<td class="px-4 py-2.5 font-body-sm text-body-sm font-medium">DS1 · Slight</td>
+<td class="px-4 py-2.5 text-graphite-slate">0.70%</td>
+<td class="px-4 py-2.5 text-right">0.284</td>
+<td class="px-4 py-2.5 text-right">0.34</td>
+</tr>
+<tr class="hover:bg-soft-mineral/50 transition-colors">
+<td class="px-4 py-2.5 font-body-sm text-body-sm font-medium">DS2 · Moderate</td>
+<td class="px-4 py-2.5 text-graphite-slate">1.50%</td>
+<td class="px-4 py-2.5 text-right">0.512</td>
+<td class="px-4 py-2.5 text-right">0.38</td>
+</tr>
+<tr class="hover:bg-soft-mineral/50 transition-colors">
+<td class="px-4 py-2.5 font-body-sm text-body-sm font-medium">DS3 · Extensive</td>
+<td class="px-4 py-2.5 text-graphite-slate">2.50%</td>
+<td class="px-4 py-2.5 text-right">0.796</td>
+<td class="px-4 py-2.5 text-right">0.42</td>
+</tr>
+<tr class="hover:bg-soft-mineral/50 transition-colors">
+<td class="px-4 py-2.5 font-body-sm text-body-sm font-medium">DS4 · Collapse</td>
+<td class="px-4 py-2.5 text-graphite-slate">4.00%</td>
+<td class="px-4 py-2.5 text-right">1.148</td>
+<td class="px-4 py-2.5 text-right">0.46</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<!-- Subtle Hover Action Icons at Bottom of Response -->
+<div class="flex items-center gap-1 pt-1 opacity-75 group-hover:opacity-100 transition-opacity duration-200">
+<button class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-cool-steel hover:bg-soft-mineral hover:text-on-surface font-label-sm text-label-sm active:scale-[0.98] transition-all duration-200" title="Copy response" type="button">
+<span class="material-symbols-outlined text-[16px]">content_copy</span>
+<span>Copy</span>
+</button>
+<button class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-cool-steel hover:bg-soft-mineral hover:text-on-surface font-label-sm text-label-sm active:scale-[0.98] transition-all duration-200" title="Regenerate response" type="button">
+<span class="material-symbols-outlined text-[16px]">refresh</span>
+<span>Regenerate</span>
+</button>
+<button class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-mineral-teal hover:bg-mineral-wash font-label-sm text-label-sm active:scale-[0.98] transition-all duration-200" title="Launch Execution" type="button">
+<span class="material-symbols-outlined text-[16px]">play_arrow</span>
+<span>Launch Execution</span>
+</button>
+</div>
+</article>
+</main>
+<!-- Floating Bottom Composer Dock -->
+<div class="fixed bottom-0 left-16 right-0 z-20 px-6 pb-5 pt-6 bg-gradient-to-t from-surface via-surface/95 to-transparent pointer-events-none">
+<div class="max-w-[48rem] mx-auto pointer-events-auto">
+<!-- Elevated Rounded (20px) Pure Paper Input Container -->
+<div class="rounded-[20px] bg-pure-paper border border-whisper-hairline focus-within:border-mineral-teal/50 focus-within:ring-2 focus-within:ring-mineral-teal/15 shadow-[0_1px_2px_rgb(15_23_42_/_0.04),0_8px_24px_-6px_rgb(15_23_42_/_0.06)] transition-all duration-200">
+<!-- Attachment Chip Bar -->
+<div class="px-4 pt-3 pb-1 flex flex-wrap items-center gap-2" id="attachment-bar">
+<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-mineral-wash border border-mineral-teal/20 text-mineral-teal font-code-mono text-code-mono" id="file-chip">
+<span class="material-symbols-outlined text-[15px]">description</span>
+<span>pier_ground_motions.csv</span>
+<button aria-label="Remove attachment" class="ml-0.5 p-0.5 rounded hover:bg-mineral-teal/15 active:scale-[0.95] transition-all" id="remove-chip-btn" type="button">
+<span class="material-symbols-outlined text-[14px]">close</span>
+</button>
+</div>
+</div>
+<!-- Input Row -->
+<div class="flex items-end gap-2 px-3 py-2.5">
+<!-- Left: Prompt Enhance & Attach File -->
+<div class="flex items-center gap-1 pb-0.5">
+<button aria-label="Prompt Enhance" class="w-9 h-9 rounded-xl flex items-center justify-center text-cool-steel hover:bg-soft-mineral hover:text-on-surface active:scale-[0.98] transition-all duration-200" title="Prompt Enhance" type="button">
+<span class="material-symbols-outlined text-[20px]">auto_awesome</span>
+</button>
+<button aria-label="Attach File" class="w-9 h-9 rounded-xl flex items-center justify-center text-cool-steel hover:bg-soft-mineral hover:text-on-surface active:scale-[0.98] transition-all duration-200" title="Attach File" type="button">
+<span class="material-symbols-outlined text-[20px]">attach_file</span>
+</button>
+</div>
+<!-- Center: Multi-line Text Input -->
+<textarea class="flex-1 resize-none border-0 bg-transparent py-2 px-1 text-on-surface placeholder:text-cool-steel font-body-md text-body-md focus:ring-0 focus:outline-none max-h-36" placeholder="Ask a research question or describe an analysis..." rows="1"></textarea>
+<!-- Right: Solid Mineral Teal Send Button -->
+<button aria-label="Send message" class="w-9 h-9 rounded-xl bg-mineral-teal text-on-primary flex items-center justify-center hover:bg-deep-teal-hover active:scale-[0.98] transition-all duration-200 shrink-0 mb-0.5" title="Send message" type="button">
+<span class="material-symbols-outlined text-[20px]">arrow_upward</span>
+</button>
+</div>
+</div>
+<!-- Minimal Keyboard Hint Line -->
+<p class="text-center mt-2 font-label-sm text-label-sm text-cool-steel">
+          Enter to send · / for commands · Drop or paste files
+        </p>
+</div>
+</div>
+</div>
+<script>
+    // Toggle collapsible process steps
+    const processToggle = document.getElementById('process-toggle');
+    const processDetails = document.getElementById('process-details');
+    const processChevron = document.getElementById('process-chevron');
+
+    if (processToggle && processDetails && processChevron) {
+      processToggle.addEventListener('click', () => {
+        const isHidden = processDetails.classList.contains('hidden');
+        processDetails.classList.toggle('hidden');
+        processToggle.setAttribute('aria-expanded', String(isHidden));
+        processChevron.style.transform = isHidden ? 'rotate(180deg)' : 'rotate(0deg)';
+      });
+    }
+
+    // Remove attachment chip
+    const removeChipBtn = document.getElementById('remove-chip-btn');
+    const attachmentBar = document.getElementById('attachment-bar');
+    if (removeChipBtn && attachmentBar) {
+      removeChipBtn.addEventListener('click', () => {
+        attachmentBar.classList.add('hidden');
+      });
+    }
+
+    // Copy formula feedback
+    const copyFormulaBtn = document.getElementById('copy-formula-btn');
+    if (copyFormulaBtn) {
+      copyFormulaBtn.addEventListener('click', () => {
+        navigator.clipboard?.writeText('P(DS >= ds | IM = im) = Phi( ln(im / theta_ds) / beta_ds )');
+        const icon = copyFormulaBtn.querySelector('.material-symbols-outlined');
+        if (icon) {
+          icon.textContent = 'check';
+          copyFormulaBtn.classList.add('text-forest-emerald');
+          setTimeout(() => {
+            icon.textContent = 'content_copy';
+            copyFormulaBtn.classList.remove('text-forest-emerald');
+          }, 1500);
+        }
+      });
+    }
+  </script>
+</body></html>

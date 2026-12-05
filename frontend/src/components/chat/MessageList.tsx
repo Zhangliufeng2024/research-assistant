@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState, type RefObject } from "react";
-import { LogoMark } from "@/components/icons";
+import { IconArrowRight, LogoMark } from "@/components/icons";
 import { AssistantBubble, ToolCardRow, UserBubble } from "@/components/chat/MessageBubbles";
 import { ThinkingBlock } from "@/components/chat/ThinkingBlock";
 import { usePrefsStore } from "@/stores/prefsStore";
@@ -15,20 +15,28 @@ const SUGGESTIONS = [
 function EmptyHero({ onPick }: { onPick: (text: string) => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center px-6 py-12 text-center">
-      <LogoMark className="mb-5 h-12 w-12 rounded-2xl shadow-card" />
-      <h2 className="text-[20px] font-semibold tracking-tight">今天想探索什么 Idea？</h2>
+      <div className="mb-5 rounded-[18px] bg-surface p-1.5 shadow-card ring-1 ring-edge">
+        <LogoMark className="h-11 w-11 rounded-[13px]" />
+      </div>
+      <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-accent">
+        Research Studio
+      </div>
+      <h2 className="mt-1.5 text-[24px] font-semibold tracking-[-0.025em] text-ink">
+        今天想探索什么 Idea？
+      </h2>
       <p className="mt-2 max-w-md text-[14px] leading-6 text-ink-2">
         先自由聊聊想法、拖入数据或文献；思路成熟后，点右上角「一键落地」自动执行交付。
       </p>
-      <div className="mt-7 flex w-full max-w-lg flex-col gap-2">
+      <div className="mt-8 flex w-full max-w-xl flex-col gap-2.5">
         {SUGGESTIONS.map((s) => (
           <button
             key={s}
             type="button"
             onClick={() => onPick(s)}
-            className="rounded-xl border border-edge bg-surface px-4 py-2.5 text-left text-[13px] text-ink-2 shadow-sm transition-colors hover:border-accent/40 hover:text-ink"
+            className="group flex items-center justify-between gap-3 rounded-2xl border border-edge bg-surface px-4 py-3 text-left text-[13.5px] text-ink-2 shadow-card transition-all duration-150 hover:-translate-y-px hover:border-accent/40 hover:text-ink active:translate-y-0"
           >
-            {s}
+            <span>{s}</span>
+            <IconArrowRight className="h-4 w-4 shrink-0 text-ink-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent" />
           </button>
         ))}
       </div>
@@ -160,15 +168,16 @@ function ProcessGroup({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex items-center gap-1.5 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[11px] text-ink-3 transition-colors hover:border-accent/40 hover:text-ink-2"
+        className="flex items-center gap-2 rounded-full border border-edge bg-surface px-3 py-1 text-[12px] font-medium text-ink-2 shadow-2xs transition-all hover:border-accent/40 hover:text-ink"
       >
-        {running && (
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-warn" aria-hidden />
-        )}
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${running ? "animate-pulse bg-warn" : "bg-accent"}`}
+          aria-hidden
+        />
         {open ? "收起过程" : `查看过程 ${count} 项`}
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
           strokeLinecap="round" strokeLinejoin="round"
-          className={`h-3 w-3 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden>
+          className={`h-3 w-3 text-ink-3 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden>
           <path d="m9 18 6-6-6-6" />
         </svg>
       </button>

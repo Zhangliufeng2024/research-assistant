@@ -150,7 +150,7 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-40 bg-black/20 p-4"
+      className="fixed inset-0 z-40 bg-ink/20 p-4 backdrop-blur-[2px]"
       data-testid="command-palette"
       // 遮罩按 mousedown 关闭：面板内拖选文本后松手落到遮罩上不会误关（UI-3）
       onMouseDown={() => setOpen(false)}
@@ -159,7 +159,7 @@ export function CommandPalette() {
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
-        className="mx-auto mt-[8vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl"
+        className="mx-auto mt-[8vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-edge bg-surface shadow-composer"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <input
@@ -168,11 +168,11 @@ export function CommandPalette() {
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onKeyDown}
           placeholder="搜索命令、会话与项目对象…（↑↓ 选择，Enter 执行，Esc 关闭）"
-          className="w-full border-b border-edge bg-transparent px-4 py-3 text-sm outline-none"
+          className="w-full border-b border-edge bg-transparent px-4 py-3.5 text-sm outline-none placeholder:text-ink-3"
         />
         <div ref={listRef} className="max-h-96 overflow-y-auto p-2">
           {entries.length === 0 ? (
-            <div className="p-5 text-center text-xs text-ink-3">没有匹配的命令或对象</div>
+            <div className="p-6 text-center text-xs text-ink-3">没有匹配的命令或对象</div>
           ) : (
             entries.map((entry, i) => (
               <button
@@ -181,15 +181,15 @@ export function CommandPalette() {
                 data-entry-index={i}
                 onClick={() => choose(entry)}
                 onMouseEnter={() => setHighlight(i)}
-                className={`flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
+                className={`flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
                   i === highlight ? "bg-surface-2" : ""
                 }`}
               >
-                <span className="mt-0.5 rounded bg-accent-tint px-1.5 py-0.5 text-[11px] text-accent">
+                <span className="mt-0.5 rounded-md bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent">
                   {KIND_LABELS[entry.kind]}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium">{entry.title}</span>
+                  <span className="block truncate text-[13px] font-medium text-ink">{entry.title}</span>
                   {entry.detail && (
                     <span className="mt-0.5 block truncate text-[11px] text-ink-3">
                       {entry.detail}
@@ -197,7 +197,7 @@ export function CommandPalette() {
                   )}
                 </span>
                 {entry.hotkey && (
-                  <kbd className="shrink-0 rounded border border-edge px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
+                  <kbd className="shrink-0 rounded-md border border-edge bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-ink-2">
                     {entry.hotkey}
                   </kbd>
                 )}

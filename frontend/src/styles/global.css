@@ -1,73 +1,76 @@
 /* ============================================================
-   研究助手 · 设计系统基座（R7 / Claude 式现代风）
-   暖中性底 + 赤陶强调色；浅/深双主题经 .dark 类切换。
-   令牌命名 --ra-* 为运行时变量；@theme inline 映射为工具类。
+   Research Assistant Studio · 现代建筑感设计系统（Stitch Design System）
+   冷象牙石底（Alabaster）+ 曜石深灰（Obsidian）+ 矿物青绿（Mineral Teal）单强调色；
+   浅/深双主题经 .dark 类切换，全面遵循 WCAG AA 对比度与零视觉噪点规范。
+   令牌命名 --ra-* 为运行时变量；@theme inline 映射为 Tailwind 工具类。
    ============================================================ */
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --ra-rail: #f2f0e9;        /* 侧栏底 */
-  --ra-canvas: #faf9f5;      /* 主区底（暖象牙） */
-  --ra-surface: #ffffff;     /* 卡片 */
-  --ra-surface-2: #f4f2ea;   /* 次级填充/悬停 */
-  --ra-border: #e7e3d8;
-  --ra-ink: #1f1e1d;
-  --ra-ink-2: #605e54;
-  --ra-ink-3: #6f6c62;      /* 对比度 ≥4.5:1（原 #98958a 仅 2.86:1） */
-  --ra-accent: #d97757;      /* 赤陶（链接/描边） */
-  --ra-accent-solid: #b3522f; /* 实心按钮底（白字 ≥5:1） */
-  --ra-accent-solid-hover: #9a4527;
-  --ra-on-accent: #ffffff;
-  --ra-ok-solid: #3f6b49;
-  --ra-warn-solid: #8a5f14;
-  --ra-danger-solid: #a83c31;
-  --ra-accent-hover: #c25f3c;
-  --ra-accent-tint: #f6e7dd; /* 强调色浅底 */
-  --ra-ok: #52845c;
-  --ra-warn: #b07c22;
-  --ra-danger: #c94f42;
-  --ra-shadow-card: 0 1px 2px rgb(31 30 29 / 0.05), 0 4px 16px rgb(31 30 29 / 0.06);
-  /* 代码高亮令牌（浅色） */
-  --ra-syntax-keyword: #b3552f;
-  --ra-syntax-string: #58703f;
-  --ra-syntax-number: #8a5bc0;
-  --ra-syntax-title: #2f6fa3;
-  --ra-syntax-attr: #8a6a1f;
-  --ra-syntax-type: #0f7d7d;
+  --ra-rail: #eef0f4;          /* 侧栏底（Architectural Mist） */
+  --ra-canvas: #f7f8fa;        /* 主区底（Canvas Alabaster） */
+  --ra-surface: #ffffff;       /* 抬升卡片与浮层（Pure Paper） */
+  --ra-surface-2: #f1f3f6;     /* 次级填充与悬停态（Soft Mineral） */
+  --ra-border: #e2e6ed;        /* 1px 结构发丝线（Whisper Hairline） */
+  --ra-ink: #111318;           /* 主文字（Obsidian Ink，非纯黑） */
+  --ra-ink-2: #4b5563;         /* 次级正文与标签（Graphite Slate） */
+  --ra-ink-3: #64748b;         /* 辅助元信息（Cool Steel，对比度 ≥4.6:1） */
+  --ra-accent: #0f766e;        /* 矿物青绿（Mineral Teal，对比度 5.47:1） */
+  --ra-accent-hover: #115e59;  /* 深青绿悬停态 */
+  --ra-accent-solid: #0f766e;  /* 实心主按钮底 */
+  --ra-accent-solid-hover: #115e59;
+  --ra-on-accent: #ffffff;     /* 实心强调按钮文字 */
+  --ra-accent-tint: #e6f4f1;   /* 矿物浅青洗底（激活胶囊/用户气泡） */
+  --ra-ok: #15803d;            /* 森林绿（通过/完成） */
+  --ra-ok-solid: #15803d;
+  --ra-warn: #b45309;          /* 琥珀赭（运行/警示） */
+  --ra-warn-solid: #b45309;
+  --ra-danger: #be123c;        /* 绯红玫瑰（错误/危险） */
+  --ra-danger-solid: #be123c;
+  --ra-shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -6px rgb(15 23 42 / 0.06);
+  --ra-shadow-composer: 0 2px 6px rgb(15 23 42 / 0.04), 0 12px 32px -8px rgb(15 23 42 / 0.10);
+  /* 代码高亮令牌（浅色 · 建筑矿物风） */
+  --ra-syntax-keyword: #0f766e;
+  --ra-syntax-string: #15803d;
+  --ra-syntax-number: #7c3aed;
+  --ra-syntax-title: #1d4ed8;
+  --ra-syntax-attr: #b45309;
+  --ra-syntax-type: #0369a1;
   color-scheme: light;
 }
 
 .dark {
-  --ra-rail: #20201e;
-  --ra-canvas: #292927;
-  --ra-surface: #333230;
-  --ra-surface-2: #3c3b37;
-  --ra-border: #413f39;
-  --ra-ink: #ecebe3;
-  --ra-ink-2: #b3b1a5;
-  --ra-ink-3: #a8a597;      /* 深色下 5.19:1（原 #7f7d72 仅 3.09:1） */
-  --ra-accent: #d97757;
-  --ra-accent-hover: #e28a66;
-  --ra-accent-solid: #e28a66;
-  --ra-accent-solid-hover: #f09b78;
-  --ra-on-accent: #241a14;  /* 深色实心按钮用深字，避免 2.6:1 */
-  --ra-ok-solid: #85b590;
-  --ra-warn-solid: #d3a04a;
-  --ra-danger-solid: #e07a6d;
-  --ra-accent-tint: #46352c;
-  --ra-ok: #85b590;
-  --ra-warn: #d3a04a;
-  --ra-danger: #e07a6d;
-  --ra-shadow-card: 0 1px 2px rgb(0 0 0 / 0.25), 0 4px 16px rgb(0 0 0 / 0.22);
+  --ra-rail: #0e1014;          /* 曜石侧栏（Obsidian Rail） */
+  --ra-canvas: #14171d;        /* 曜石主画布（Obsidian Canvas） */
+  --ra-surface: #1b1f27;       /* 石板卡片面（Slate Surface） */
+  --ra-surface-2: #242934;     /* 抬升悬停面（Elevated Slate） */
+  --ra-border: #2c3240;        /* 深色发丝线（Hairline Slate） */
+  --ra-ink: #f1f4f9;           /* 象牙白文字（Alabaster Ink） */
+  --ra-ink-2: #a8b2c2;         /* 银雾次级字（Silver Mist） */
+  --ra-ink-3: #8893a6;         /* 柔和元信息（对比度 ≥5.4:1） */
+  --ra-accent: #2dd4bf;        /* 萤光矿物青（Luminous Mineral Teal） */
+  --ra-accent-hover: #5eead4;
+  --ra-accent-solid: #2dd4bf;
+  --ra-accent-solid-hover: #5eead4;
+  --ra-on-accent: #091c1b;     /* 深青墨字（对比度 10.8:1） */
+  --ra-accent-tint: #132e2d;   /* 深青洗底 */
+  --ra-ok: #4ade80;
+  --ra-ok-solid: #4ade80;
+  --ra-warn: #fbbf24;
+  --ra-warn-solid: #fbbf24;
+  --ra-danger: #fb7185;
+  --ra-danger-solid: #fb7185;
+  --ra-shadow-card: 0 1px 2px rgb(0 0 0 / 0.28), 0 8px 24px -6px rgb(0 0 0 / 0.32);
+  --ra-shadow-composer: 0 4px 12px rgb(0 0 0 / 0.30), 0 16px 36px -8px rgb(0 0 0 / 0.42);
   /* 代码高亮令牌（深色） */
-  --ra-syntax-keyword: #ef8a63;
-  --ra-syntax-string: #a3c48a;
-  --ra-syntax-number: #c9a3ec;
-  --ra-syntax-title: #7fb3e3;
-  --ra-syntax-attr: #dfba72;
-  --ra-syntax-type: #6cc4c4;
+  --ra-syntax-keyword: #2dd4bf;
+  --ra-syntax-string: #86efac;
+  --ra-syntax-number: #c4b5fd;
+  --ra-syntax-title: #7dd3fc;
+  --ra-syntax-attr: #fcd34d;
+  --ra-syntax-type: #67e8f9;
   color-scheme: dark;
 }
 
@@ -93,12 +96,13 @@
   --color-warn: var(--ra-warn);
   --color-danger: var(--ra-danger);
 
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, "PingFang SC",
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Consolas, "Cascadia Mono",
     monospace;
 
   --shadow-card: var(--ra-shadow-card);
+  --shadow-composer: var(--ra-shadow-composer);
 }
 
 @layer base {
@@ -111,23 +115,24 @@
   body {
     @apply bg-canvas font-sans text-ink antialiased;
     text-rendering: optimizeLegibility;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   ::selection {
-    background-color: color-mix(in srgb, var(--ra-accent) 28%, transparent);
+    background-color: color-mix(in srgb, var(--ra-accent) 22%, transparent);
   }
 
   /* 细滚动条（Chromium / WebView2） */
   *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
   }
   *::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--ra-ink-3) 45%, transparent);
+    background: color-mix(in srgb, var(--ra-ink-3) 36%, transparent);
     border-radius: 9999px;
   }
   *::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--ra-ink-3) 70%, transparent);
+    background: color-mix(in srgb, var(--ra-ink-3) 62%, transparent);
   }
   *::-webkit-scrollbar-track,
   *::-webkit-scrollbar-corner {
@@ -135,56 +140,59 @@
   }
 
   :focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--ra-accent) 70%, transparent);
+    outline: 2px solid color-mix(in srgb, var(--ra-accent) 65%, transparent);
     outline-offset: 2px;
   }
 }
 
-/* ---------- Markdown 正文（会话气泡 / 文档预览共用） ---------- */
+/* ---------- Markdown 正文（会话气泡 / 文档预览共用 · 编辑出版级排版） ---------- */
 .prose-ra {
-  @apply text-[15px] leading-7 text-ink;
+  @apply text-[15px] leading-[1.75] text-ink;
 }
 .prose-ra > * + * {
-  margin-top: 0.9em;
+  margin-top: 0.95em;
 }
 .prose-ra h1,
 .prose-ra h2,
 .prose-ra h3,
 .prose-ra h4 {
-  @apply font-semibold tracking-tight text-ink;
-  margin-top: 1.5em;
+  @apply font-semibold tracking-[-0.02em] text-ink;
+  margin-top: 1.6em;
 }
-.prose-ra h1 { @apply text-xl; }
-.prose-ra h2 { @apply text-lg; }
-.prose-ra h3 { @apply text-base; }
+.prose-ra h1 { @apply text-[20px]; }
+.prose-ra h2 { @apply text-[17px]; }
+.prose-ra h3 { @apply text-[15px]; }
 .prose-ra p { @apply whitespace-pre-wrap; }
 .prose-ra a {
-  @apply text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent;
+  @apply text-accent underline decoration-accent/35 underline-offset-[3px] transition-colors hover:decoration-accent;
 }
 .prose-ra ul { @apply list-disc pl-6; }
 .prose-ra ol { @apply list-decimal pl-6; }
-.prose-ra li + li { margin-top: 0.3em; }
+.prose-ra li + li { margin-top: 0.35em; }
 .prose-ra blockquote {
-  @apply border-l-2 border-edge pl-4 text-ink-2;
+  @apply rounded-r-lg border-l-2 border-accent/45 bg-surface-2/50 py-1.5 pl-4 pr-3 text-ink-2;
 }
 .prose-ra hr { @apply my-6 border-edge; }
 .prose-ra table {
-  @apply w-full border-collapse text-sm;
+  @apply w-full border-separate border-spacing-0 overflow-hidden rounded-xl border border-edge bg-surface text-sm;
 }
 .prose-ra th {
-  @apply border-b border-edge px-3 py-2 text-left font-semibold text-ink-2;
+  @apply border-b border-edge bg-surface-2/65 px-3.5 py-2.5 text-left text-[12px] font-semibold text-ink-2;
 }
 .prose-ra td {
-  @apply border-b border-edge/60 px-3 py-2 align-top;
+  @apply border-b border-edge/60 px-3.5 py-2.5 align-top;
+}
+.prose-ra tr:last-child td {
+  @apply border-b-0;
 }
 .prose-ra code:not(pre code) {
-  @apply rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[13px] text-accent-hover dark:text-accent;
+  @apply rounded-md border border-edge/80 bg-surface-2 px-1.5 py-0.5 font-mono text-[13px] text-accent-hover dark:text-accent;
 }
 .prose-ra pre {
-  @apply overflow-x-auto rounded-xl bg-surface-2 p-4 font-mono text-[13px] leading-6;
+  @apply overflow-x-auto rounded-xl border border-edge bg-surface p-4 font-mono text-[13px] leading-6 shadow-xs;
 }
 .prose-ra pre code {
-  @apply bg-transparent p-0 text-inherit;
+  @apply border-0 bg-transparent p-0 text-inherit;
 }
 .prose-ra .katex-display {
   @apply overflow-x-auto py-1;

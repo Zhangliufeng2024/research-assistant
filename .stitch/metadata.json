@@ -1,0 +1,27 @@
+{
+  "projectId": "348230811269348556",
+  "title": "Research Assistant Studio Redesign",
+  "designSystem": {
+    "assetId": "085c78c4f03140f7a5f8472730d39c1a",
+    "resourceName": "assets/085c78c4f03140f7a5f8472730d39c1a",
+    "designMd": ".stitch/DESIGN.md"
+  },
+  "screens": [
+    {
+      "id": "b4951d4426354fd79b5af3ac533ce21f",
+      "slug": "chat-workbench",
+      "title": "AI Research Assistant Chat Workbench",
+      "deviceType": "DESKTOP",
+      "html": ".stitch/designs/chat-workbench.html",
+      "screenshot": ".stitch/designs/chat-workbench.png"
+    },
+    {
+      "id": "9a7573f9c6704c74b913694e9fa8a2b8",
+      "slug": "library-overview",
+      "title": "Knowledge Library & Project Overview Dashboard",
+      "deviceType": "DESKTOP",
+      "html": ".stitch/designs/library-overview.html",
+      "screenshot": ".stitch/designs/library-overview.png"
+    }
+  ]
+}

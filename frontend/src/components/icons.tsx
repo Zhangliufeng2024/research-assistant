@@ -12,20 +12,20 @@ const strokeDefaults = {
   "aria-hidden": true,
 } as const;
 
-/** 品牌 logo：赤陶渐变圆角方块 + 米白星芒（与桌面图标 packaging/app_icon.ico 同源）。 */
+/** 品牌 logo：矿物青绿建筑感圆角方块 + 象牙白星芒（Stitch Design System）。 */
 export function LogoMark(props: IconProps) {
   return (
     <svg viewBox="0 0 64 64" aria-hidden {...props}>
       <defs>
-        <linearGradient id="ra-logo-g" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#E28E68" />
-          <stop offset="1" stopColor="#C0582F" />
+        <linearGradient id="ra-logo-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#14B8A6" />
+          <stop offset="1" stopColor="#0F766E" />
         </linearGradient>
       </defs>
-      <rect width="64" height="64" rx="14.5" fill="url(#ra-logo-g)" />
+      <rect width="64" height="64" rx="16" fill="url(#ra-logo-g)" />
       <path
-        d="M32 12 Q34.5 29.5 52 32 Q34.5 34.5 32 52 Q29.5 34.5 12 32 Q29.5 29.5 32 12 Z"
-        fill="#FBF7EE"
+        d="M32 13 Q34.5 29.5 51 32 Q34.5 34.5 32 51 Q29.5 34.5 13 32 Q29.5 29.5 32 13 Z"
+        fill="#F7F8FA"
       />
     </svg>
   );
@@ -127,6 +127,95 @@ export function IconBell(props: IconProps) {
     <svg {...strokeDefaults} {...props}>
       <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
       <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
+  );
+}
+
+/** 目录/工作区图标（替代 raw emoji 📁） */
+export function IconFolder(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+    </svg>
+  );
+}
+
+/** 执行/落地图标（替代 raw emoji ⚡） */
+export function IconBolt(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z" />
+    </svg>
+  );
+}
+
+/** 灵感/记忆图标（替代 raw emoji 💡） */
+export function IconSparkle(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" />
+    </svg>
+  );
+}
+
+/** 文件文档图标（替代 raw emoji 📎） */
+export function IconFileText(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+      <polyline points="14 2 14 8 20 8" />
+      <line x1="16" x2="8" y1="13" y2="13" />
+      <line x1="16" x2="8" y1="17" y2="17" />
+    </svg>
+  );
+}
+
+/** 归档导出图标 */
+export function IconArchive(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <rect width="20" height="5" x="2" y="3" rx="1" />
+      <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+      <path d="M10 12h4" />
+    </svg>
+  );
+}
+
+/** 右向箭头 */
+export function IconArrowRight(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <path d="M5 12h14" />
+      <path d="m12 5 7 7-7 7" />
+    </svg>
+  );
+}
+
+/** 费用/指标图标 */
+export function IconCoins(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M18.09 10.37A6 6 0 1 1 10.34 18" />
+      <path d="M7 6h1v4" />
+    </svg>
+  );
+}
+
+/** 算力/Token 图标 */
+export function IconCpu(props: IconProps) {
+  return (
+    <svg {...strokeDefaults} {...props}>
+      <rect width="16" height="16" x="4" y="4" rx="2" />
+      <rect width="6" height="6" x="9" y="9" rx="1" />
+      <path d="M15 2v2" />
+      <path d="M15 20v2" />
+      <path d="M2 15h2" />
+      <path d="M2 9h2" />
+      <path d="M20 15h2" />
+      <path d="M20 9h2" />
+      <path d="M9 2v2" />
+      <path d="M9 20v2" />
     </svg>
   );
 }

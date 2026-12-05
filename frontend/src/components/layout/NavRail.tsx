@@ -36,10 +36,10 @@ export function NavRail() {
   const bellRef = useRef<HTMLButtonElement>(null);
 
   const itemCls = (active: boolean) =>
-    `relative flex w-full flex-col items-center gap-1 rounded-xl py-2.5 text-[11px] font-medium transition-colors ${
+    `relative flex w-full flex-col items-center gap-1 rounded-xl py-2.5 text-[11px] font-medium transition-all duration-150 active:scale-[0.97] ${
       active
-        ? "bg-accent-tint text-accent-hover dark:text-accent"
-        : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+        ? "bg-accent-tint text-accent font-semibold ring-1 ring-accent/15"
+        : "text-ink-2 hover:bg-surface/75 hover:text-ink"
     }`;
 
   return (
@@ -53,9 +53,9 @@ export function NavRail() {
         onClick={() => setPaletteOpen(true)}
         title="命令面板（Ctrl+K）"
         aria-label="打开命令面板"
-        className="mb-4 rounded-[9px] transition-opacity hover:opacity-80"
+        className="mb-5 rounded-[11px] p-0.5 ring-1 ring-edge/60 transition-all duration-150 hover:scale-[1.03] hover:ring-accent/40 active:scale-95"
       >
-        <LogoMark className="h-8 w-8 rounded-[9px] shadow-sm" />
+        <LogoMark className="h-8 w-8 rounded-[9px] shadow-xs" />
       </button>
 
       <nav className="flex w-full flex-1 flex-col gap-1 px-1.5">
@@ -104,7 +104,7 @@ export function NavRail() {
       </nav>
 
       {/* 底栏工具簇：搜索(Ctrl+K) / 通知浮层 / 主题 / 设置 */}
-      <div className="flex w-full flex-col items-center gap-1 px-1.5">
+      <div className="flex w-full flex-col items-center gap-1 border-t border-edge/70 px-1.5 pt-2.5">
         <button
           type="button"
           onClick={() => setPaletteOpen(true)}
