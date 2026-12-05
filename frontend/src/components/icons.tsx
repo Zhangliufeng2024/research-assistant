@@ -12,7 +12,7 @@ const strokeDefaults = {
   "aria-hidden": true,
 } as const;
 
-/** 品牌 logo：矿物青绿建筑感圆角方块 + 象牙白星芒（Stitch Design System）。 */
+/** 品牌 logo：矿物青绿圆角方块 + 对称几何钢笔尖（与桌面图标 packaging/app_icon.ico 同源）。 */
 export function LogoMark(props: IconProps) {
   return (
     <svg viewBox="0 0 64 64" aria-hidden {...props}>
@@ -21,12 +21,20 @@ export function LogoMark(props: IconProps) {
           <stop offset="0" stopColor="#14B8A6" />
           <stop offset="1" stopColor="#0F766E" />
         </linearGradient>
+        <mask id="ra-nib-cut">
+          <rect width="64" height="64" fill="white" />
+          <rect x="31.2" y="10.5" width="1.6" height="20" fill="black" />
+          <circle cx="32" cy="30.4" r="3.1" fill="black" />
+        </mask>
       </defs>
-      <rect width="64" height="64" rx="16" fill="url(#ra-logo-g)" />
-      <path
-        d="M32 13 Q34.5 29.5 51 32 Q34.5 34.5 32 51 Q29.5 34.5 13 32 Q29.5 29.5 32 13 Z"
-        fill="#F7F8FA"
-      />
+      <rect width="64" height="64" rx="15" fill="url(#ra-logo-g)" />
+      <g mask="url(#ra-nib-cut)">
+        <path
+          d="M32 11 Q41.5 20.5 44.5 30.8 Q43.2 36.5 39 43.2 L25 43.2 Q20.8 36.5 19.5 30.8 Q22.5 20.5 32 11 Z"
+          fill="#F7F8FA"
+        />
+      </g>
+      <rect x="23.5" y="46" width="17" height="5.4" rx="2.2" fill="#F7F8FA" />
     </svg>
   );
 }

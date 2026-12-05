@@ -441,6 +441,7 @@ def main() -> int:
             width=1440,
             height=900,
             min_size=(1024, 640),
+            background_color="#F7F8FA",
             js_api=None,
         )
         if window is None:
@@ -452,10 +453,17 @@ def main() -> int:
             import pystray
             from PIL import Image, ImageDraw
 
-            icon_image = Image.new("RGBA", (64, 64), (28, 99, 242, 255))
+            # 托盘图标与桌面主图标（方案 1 矿物青绿钢笔尖）保持完全一致
+            icon_image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
             draw = ImageDraw.Draw(icon_image)
-            draw.ellipse((13, 13, 51, 51), outline="white", width=5)
-            draw.line((23, 42, 32, 22, 42, 42), fill="white", width=5)
+            draw.rounded_rectangle((2, 2, 62, 62), radius=14, fill=(15, 118, 110, 255))
+            draw.polygon(
+                [(32, 11), (44, 30), (39, 43), (25, 43), (20, 30)],
+                fill=(247, 248, 250, 255),
+            )
+            draw.rectangle((31, 11, 33, 31), fill=(15, 118, 110, 255))
+            draw.ellipse((29, 27, 35, 33), fill=(15, 118, 110, 255))
+            draw.rounded_rectangle((23, 46, 41, 52), radius=2, fill=(247, 248, 250, 255))
 
             def show_window(icon=None, item=None):
                 window.show()

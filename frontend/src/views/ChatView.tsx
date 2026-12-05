@@ -614,7 +614,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
             {configured === false && (
               <Link
                 to="/settings"
-                className="block bg-warn/10 px-5 py-2 text-center text-[13px] text-warn transition-colors hover:bg-warn/15"
+                className="block border-b border-accent/20 bg-accent-tint/70 px-5 py-2 text-center text-[13px] font-medium text-accent transition-colors hover:bg-accent-tint"
               >
                 尚未配置模型服务——点击前往「设置」填写 API Key →
               </Link>
