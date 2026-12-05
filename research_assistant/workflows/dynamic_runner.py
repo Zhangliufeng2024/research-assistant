@@ -1351,15 +1351,43 @@ async def _execute_dynamic_workflow_inner(
 
             target_model = _resolve_dynamic_model(ctx, model)
             out_dir = ctx.output_dir or ctx.work_dir
-            base_sys = system_prompt or (
-                f"You are a specialist research worker acting as '{clean_role}'.\n"
-                f"Workspace directory: {ctx.work_dir}\n"
-                f"Output directory: {out_dir}\n"
-                "Distinguish verified facts from inference, keep outputs reproducible, "
-                "and be concise and rigorous."
-            )
-            if schema is not None:
-                base_sys += "\nReturn strictly valid JSON matching the requested schema."
+            if system_prompt is None:
+                from ..prompts import compose_role_system_prompt
+                from .registry import get_workflow_registry
+
+                registered_role = get_workflow_registry().roles.get(clean_role)
+                if registered_role is not None:
+                    base_role_prompt = registered_role.system_prompt
+                else:
+                    base_role_prompt = (
+                        "<role_identity>\n"
+                        f"You are a specialist research worker acting as '{clean_role}'.\n"
+                        f"Workspace directory: {ctx.work_dir}\n"
+                        f"Output directory: {out_dir}\n"
+                        "Distinguish verified facts from inference, keep outputs reproducible, "
+                        "and be concise and rigorous.\n"
+                        "</role_identity>"
+                    )
+                base_sys = compose_role_system_prompt(
+                    base_role_prompt,
+                    work_dir=ctx.work_dir,
+                    output_dir=out_dir,
+                    include_skills=True,
+                    include_rigor=True,
+                    include_tool_tree=False,
+                    include_execution_contract=True,
+                )
+                if schema is not None:
+                    base_sys += "\nReturn strictly valid JSON matching the requested schema."
+            else:
+                base_sys = system_prompt
+                if schema is not None:
+                    base_sys += "\nReturn strictly valid JSON matching the requested schema."
+                from ..core import execution_contract_addendum
+
+                contract = execution_contract_addendum()
+                if contract and contract.strip() not in base_sys:
+                    base_sys += contract
 
             owns_tools = False
             agent_tools: Any

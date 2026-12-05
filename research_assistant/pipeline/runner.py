@@ -225,6 +225,14 @@ async def _run_stage_agent(
         # 只在 research 阶段有实际价值：先搜资料库再补外网检索。
         if source_store is not None and _is_research_stage(stage_name):
             system_prompt = system_prompt + _SOURCE_SEARCH_PROMPT_NOTE
+        from ..prompts import RESEARCH_RIGOR_BLOCK, render_available_skills_block
+
+        if "<research_rigor>" not in system_prompt and RESEARCH_RIGOR_BLOCK:
+            system_prompt = system_prompt + "\n\n" + RESEARCH_RIGOR_BLOCK
+        if "<available_skills>" not in system_prompt:
+            skills_block = render_available_skills_block(work_dir)
+            if skills_block:
+                system_prompt = system_prompt + "\n\n" + skills_block
         return await run_agent(
             prompt=prompt,
             # R12 P1：全部阶段在此单点收口注入执行契约（含 resume 重放）

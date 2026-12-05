@@ -11,6 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from .constants import DATA_EXTENSIONS, IMAGE_EXTENSIONS, MANUSCRIPT_EXTENSIONS, SOURCE_EXTENSIONS
+from .prompts import RESEARCH_RIGOR_BLOCK as RESEARCH_RIGOR_BLOCK
+from .prompts import TOOL_DECISION_TREE_BLOCK as TOOL_DECISION_TREE_BLOCK
+from .prompts import SkillEntry as SkillEntry
+from .prompts import compose_role_system_prompt as compose_role_system_prompt
+from .prompts import discover_skills as discover_skills
+from .prompts import render_available_skills_block as render_available_skills_block
 
 _dotenv_loaded = False
 

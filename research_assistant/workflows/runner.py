@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..agent import AgentResult, RunConfig, run_agent
-from ..core import atomic_write_text, execution_contract_addendum
+from ..core import atomic_write_text
 from ..kernel.budget import BudgetExceededError, BudgetGuard, BudgetLimits
 from ..kernel.events import EventKind, HookBus, HookVerdict
 from ..llm.factory import create_llm_client
@@ -187,16 +187,26 @@ async def _run_step(
     )
     from ..kernel.memory import build_memory_store
     from ..mcp_client import attach_configured_mcp
+    from ..prompts import compose_role_system_prompt
     from ..tools.memory_tools import memory_prompt_section
 
     mem_section = memory_prompt_section(build_memory_store(work_dir))
-    system = (
-        f"{role_prompt}\n\n"
-        "你属于一个可恢复的科研工作流。结论必须区分事实、推断和不确定性；"
-        "优先使用工作区工具保存可复现产物。\n"
+    workflow_note = (
+        "<workflow_context>\n"
+        f"你属于一个可恢复的科研工作流（节点：{step.id}，角色：{step.role}）。"
+        "结论必须区分事实、推断和不确定性；优先使用工作区工具保存可复现产物。\n"
         f"工作流产物目录：{output_dir}\n"
-        f"{execution_contract_addendum()}"
-        f"{mem_section}"
+        "</workflow_context>"
+    )
+    system = compose_role_system_prompt(
+        role_prompt,
+        work_dir=work_dir,
+        output_dir=output_dir,
+        include_skills=True,
+        include_rigor=True,
+        include_tool_tree=(step.role == "coordinator"),
+        include_execution_contract=True,
+        extra_sections=(workflow_note, mem_section),
     )
     step_hooks = hooks.fork()
     approval_mode = os.getenv("RA_APPROVAL_MODE", "").strip().lower()

@@ -23,6 +23,10 @@ Output a JSON plan with this structure (no markdown, no code fences, just raw JS
 Rules:
 - Scale the plan to the request. A focused task may need 2-4 sections; a full
   manuscript commonly needs 4-8. Do not create sections merely to hit a quota.
+- Frame each section's research questions/hypotheses to be falsifiable and testable
+  (explicit variables, baselines, or comparison criteria), and keep section scope,
+  word budget, and citation targets tightly fitted to the user request without
+  inventing unrequested sub-topics or boilerplate.
 - Do NOT create a separate "abstract" or "abstract_assembly" entry inside `sections[]` —
   the abstract is placed in `PaperBuilder(abstract=...)` during assembly;
   `sections[]` must contain ONLY numbered body sections (e.g., Introduction through Conclusion).
@@ -42,6 +46,9 @@ Search queries: {search_queries}
 Write BibTeX entries to: {output_file}
 Write a summary to: {summary_file}
 Use `academic_search` (Crossref + OpenAlex) first to discover real papers with DOIs, then verify with `verify_citations`.
+Search strategy & convergence:
+- Plan 5-12 distinct, targeted queries spanning core concepts, methodological variants, and counter-evidence; avoid near-duplicate query loops and stop searching once key claims converge or 12 queries are reached.
+- Preserve conflicts and disagreements across studies (contradicting findings, null results, boundary conditions, and study-design differences) in the summary rather than cherry-picking supportive papers.
 Every citation MUST be real. Never fabricate.
 Keep citations in formal academic style (`[bib_key]`) and avoid internal drafting meta-notes (e.g. "本文独创小节", "无DOI不入参考文献")."""
 

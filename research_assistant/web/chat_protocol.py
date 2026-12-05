@@ -24,6 +24,11 @@ from ..core import (
     safe_resolve,
 )
 from ..kernel.budget import BudgetGuard
+from ..prompts import (
+    RESEARCH_RIGOR_BLOCK,
+    TOOL_DECISION_TREE_BLOCK,
+    render_available_skills_block,
+)
 from ..tools.file_ops import _reject_windows_hazard
 from .chat_state import _guess_image_mime, _outputs_root
 
@@ -528,10 +533,9 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
     )
     if outputs_dir is None:
         outputs_dir = work_dir
-    return (
-        base
-        + f"""
-
+    sections = [
+        base,
+        f"""<cowork_mode>
 ## 会话模式补充指令（cowork mode）
 
 你是与用户并肩工作的 agent：能动手就直接动手，交付看得见的产物，而不是只给建议。
@@ -557,9 +561,18 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
 
 **语言与风格**
 - 用用户的语言回复；正文简洁，可用 Markdown。
-"""
-        + execution_contract_addendum()
-    )
+</cowork_mode>""",
+    ]
+    if "<research_rigor>" not in base:
+        sections.append(RESEARCH_RIGOR_BLOCK)
+    if "<tool_decision_tree>" not in base:
+        sections.append(TOOL_DECISION_TREE_BLOCK)
+    if "<available_skills>" not in base:
+        skills_block = render_available_skills_block(work_dir)
+        if skills_block:
+            sections.append(skills_block)
+
+    return "\n\n".join(sections) + execution_contract_addendum()
 
 
 def _attachment_text_block(atts: Any) -> str:

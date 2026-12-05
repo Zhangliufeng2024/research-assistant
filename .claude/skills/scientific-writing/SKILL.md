@@ -28,97 +28,49 @@ This skill should be used when:
 - Ensuring proper use of field-specific terminology and nomenclature
 - Addressing reviewer comments and revising manuscripts
 
-## Visual Enhancement with Scientific Schematics
+## Evidence-Driven Figures & Visual Enhancement
 
-**⚠️ MANDATORY: Every scientific paper MUST include a graphical abstract plus 1-2 additional AI-generated figures using the scientific-schematics skill.**
+**Create a figure only when it materially supports a claim (0-6 for research papers).** Data-driven charts generated with `run_python` (matplotlib/seaborn) come first; technical schematics and illustrations are optional and should never be added merely to fill a quota. When in doubt, do not pad — a concise table or prose is better than a decorative image.
 
-This is not optional. Scientific papers without visual elements are incomplete. Before finalizing any document:
-1. **ALWAYS generate a graphical abstract** as the first visual element
-2. Generate at minimum ONE additional schematic or diagram using scientific-schematics
-3. Prefer 3-4 total figures for comprehensive papers (graphical abstract + methods flowchart + results visualization + conceptual diagram)
+For full `PaperBuilder` multi-pass `.docx` recipes, project folder layout, `sources/` conventions, figure-range guidance by document type, and image environment variables, see `references/paper_builder_and_formats.md`.
 
-### Graphical Abstract (REQUIRED)
+### Graphical Abstract (ONLY When Requested)
 
-**Every scientific writeup MUST include a graphical abstract.** This is a visual summary of your paper that:
-- Appears before or immediately after the text abstract
-- Captures the entire paper's key message in one image
-- Is suitable for journal table of contents display
-- Uses landscape orientation (typically 1200x600px)
+Generate a graphical abstract **ONLY when explicitly requested by the user or required by the target venue** (never by default):
 
-**Generate the graphical abstract FIRST:**
-```bash
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["Graphical abstract for [paper title]: [brief description showing workflow from input → methods → key findings → conclusions]", "-o", "figures/graphical_abstract.png"])
+```python
+# Inside run_python (frozen-safe contract):
+run_script(
+    WS + "/.claude/skills/scientific-schematics/scripts/generate_schematic.py",
+    ["Graphical abstract for [paper title]: [brief workflow from input to key findings]", "-o", "figures/graphical_abstract.png"],
+)
 ```
 
-**Graphical Abstract Requirements:**
+**Graphical Abstract Requirements (when requested):**
+- **Position**: Figure 1 or placed immediately before the text abstract
 - **Content**: Visual summary showing workflow, key methods, main findings, and conclusions
-- **Style**: Clean, professional, suitable for journal TOC
-- **Elements**: Include 3-5 key steps/concepts with connecting arrows or flow
-- **Text**: Minimal labels, large readable fonts
+- **Style & Size**: Clean, journal-TOC-ready landscape orientation (~1200x600px), minimal readable labels
 - Log: `[HH:MM:SS] GENERATED: Graphical abstract for paper summary`
 
-### Additional Figures (GENERATE EXTENSIVELY)
+### Data Charts First, Schematics & Illustrations Selectively
 
-**⚠️ CRITICAL: Use BOTH scientific-schematics AND generate-image EXTENSIVELY throughout all documents.**
-
-Every document should be richly illustrated. Generate figures liberally - when in doubt, add a visual.
-
-**MINIMUM Figure Requirements:**
-
-| Document Type | Minimum | Recommended |
-|--------------|---------|-------------|
-| Research Papers | 5 | 6-8 |
-| Literature Reviews | 4 | 5-7 |
-| Market Research | 20 | 25-30 |
-| Presentations | 1/slide | 1-2/slide |
-| Posters | 6 | 8-10 |
-| Grants | 4 | 5-7 |
-| Clinical Reports | 3 | 4-6 |
-
-**Use scientific-schematics EXTENSIVELY for technical diagrams:**
-```bash
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
+1. **Data visualizations (`run_python` first)**: Use `matplotlib`/`seaborn` in `run_python` for all quantitative results, distributions, ablations, and comparisons.
+2. **Technical schematics (`scientific-schematics` when needed)**: Use for study design/PRISMA/CONSORT flowcharts, system architectures, pipelines, pathways, or complex experimental workflows:
+```python
+run_script(
+    WS + "/.claude/skills/scientific-schematics/scripts/generate_schematic.py",
+    ["your diagram description", "-o", "figures/output.png"],
+)
+```
+3. **Scientific illustrations (`generate-image` selectively)**: Use only when neither data charts nor schematics fit (e.g., lab apparatus setups, ecological scenes, prototype mockups):
+```python
+run_script(
+    WS + "/.claude/skills/generate-image/scripts/generate_image.py",
+    ["your image description", "-o", "figures/output.png"],
+)
 ```
 
-- Study design and methodology flowcharts (CONSORT, PRISMA, STROBE)
-- Conceptual framework diagrams
-- Experimental workflow illustrations
-- Data analysis pipeline diagrams
-- Biological pathway or mechanism diagrams
-- System architecture visualizations
-- Neural network architectures
-- Decision trees, algorithm flowcharts
-- Comparison matrices, timeline diagrams
-- Any technical concept that benefits from schematic visualization
-
-**Use generate-image EXTENSIVELY for visual content:**
-```bash
-run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["your image description", "-o", "figures/output.png"])
-```
-
-- Photorealistic illustrations of concepts
-- Medical/anatomical illustrations
-- Environmental/ecological scenes
-- Equipment and lab setup visualizations
-- Artistic visualizations, infographics
-- Cover images, header graphics
-- Product mockups, prototype visualizations
-- Any visual that enhances understanding or engagement
-
-The AI will automatically:
-- Create publication-quality images with proper formatting
-- Review and refine through multiple iterations
-- Ensure accessibility (colorblind-friendly, high contrast)
-- Save outputs in the figures/ directory
-
-**When in Doubt, Generate a Figure:**
-- Complex concept → generate a schematic
-- Data discussion → generate a visualization
-- Process description → generate a flowchart
-- Comparison → generate a comparison diagram
-- Reader benefit → generate a visual
-
-For detailed guidance, refer to the scientific-schematics and generate-image skill documentation.
+For detailed diagram and image options, refer to the `scientific-schematics` and `generate-image` skill documentation.
 
 ---
 
@@ -682,6 +634,7 @@ The venue-templates skill provides:
 
 This skill includes comprehensive reference files covering specific aspects of scientific writing:
 
+- `references/paper_builder_and_formats.md`: Multi-pass `PaperBuilder` `.docx` recipes, project folder tree, `sources/` conventions, BibTeX fields, figure-range guidance, and image environment variables
 - `references/imrad_structure.md`: Detailed guide to IMRAD format and section-specific content
 - `references/citation_styles.md`: Complete citation style guides (APA, AMA, Vancouver, Chicago, IEEE)
 - `references/figures_tables.md`: Best practices for creating effective data visualizations

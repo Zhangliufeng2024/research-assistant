@@ -16,6 +16,11 @@ from .constants import DEFAULT_ANTHROPIC_MODEL
 from .core import execution_contract_addendum, load_system_instructions
 from .llm.base import LLMClient
 from .llm.factory import create_llm_client
+from .prompts import (
+    RESEARCH_RIGOR_BLOCK,
+    TOOL_DECISION_TREE_BLOCK,
+    render_available_skills_block,
+)
 
 
 def generate_session_dir_name(query: str) -> str:
@@ -35,8 +40,16 @@ def generate_session_dir_name(query: str) -> str:
 
 
 def build_system_instructions(work_dir: Path, target_dir_name: str) -> str:
-    """Load WRITER.md and append working-directory instructions."""
+    """Load WRITER.md and append rigor, routing, skills, and working-directory instructions."""
     instructions = load_system_instructions(work_dir)
+    if "<research_rigor>" not in instructions:
+        instructions += f"\n\n{RESEARCH_RIGOR_BLOCK}"
+    if "<tool_decision_tree>" not in instructions:
+        instructions += f"\n\n{TOOL_DECISION_TREE_BLOCK}"
+    if "<available_skills>" not in instructions:
+        skills_block = render_available_skills_block(work_dir)
+        if skills_block:
+            instructions += f"\n\n{skills_block}"
     instructions += f"""
 
 IMPORTANT - WORKING DIRECTORY:
