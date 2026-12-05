@@ -36,7 +36,7 @@ If your document does not already contain schematics or diagrams:
 
 **How to generate schematics:**
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/scholar-evaluation/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
 ```
 
 The AI will automatically:
@@ -226,7 +226,7 @@ Python script for calculating aggregate evaluation scores from dimension-level r
 
 Usage:
 ```bash
-python scripts/calculate_scores.py --scores <dimension_scores.json> --output <report.txt>
+run_script(f"{WS}/.claude/skills/scholar-evaluation/scripts/calculate_scores.py", ["--scores", "<dimension_scores.json>", "--output", "<report.txt>"])
 ```
 
 ## Best Practices

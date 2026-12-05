@@ -143,7 +143,7 @@ For proposals that don't require visual Gantt charts:
 To generate professional Gantt charts, use the `scientific-schematics` skill:
 
 ```bash
-python scripts/generate_schematic.py "Gantt chart for 3-year research project with 3 aims: Aim 1 (blue) runs Y1Q1-Y2Q2, Aim 2 (green) runs Y1Q3-Y3Q1, Aim 3 (orange) runs Y2Q4-Y3Q4. Milestones at Y1Q4, Y2Q3, Y3Q4." -o figures/gantt_chart.png
+run_script(f"{WS}/.claude/skills/research-grants/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["Gantt chart for 3-year research project with 3 aims: Aim 1 (blue) runs Y1Q1-Y2Q2, Aim 2 (green) runs Y1Q3-Y3Q1, Aim 3 (orange) runs Y2Q4-Y3Q4. Milestones at Y1Q4, Y2Q3, Y3Q4.", "-o", "figures/gantt_chart.png"])
 ```
 
 This will create a publication-quality Gantt chart image suitable for inclusion in your proposal.

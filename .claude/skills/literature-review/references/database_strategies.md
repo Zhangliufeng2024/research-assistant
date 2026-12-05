@@ -737,13 +737,13 @@ search_term = "CRISPR AND sickle cell disease"
 # Use semantic scholar API with search query
 
 # 5. Aggregate and deduplicate results
-# python search_databases.py combined_results.json --deduplicate --format markdown --output review_papers.md
+run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["combined_results.json", "--deduplicate", "--format", "markdown", "--output", "review_papers.md"])
 
 # 6. Verify all citations
-# python verify_citations.py review_papers.md
+run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["review_papers.md"])
 
-# 7. Generate final PDF
-# python generate_pdf.py review_papers.md --citation-style nature
+# 7. Generate final docx (PaperBuilder)
+run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["review_papers.md", "--citation-style", "nature"])
 ```
 
 ---

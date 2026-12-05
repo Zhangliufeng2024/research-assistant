@@ -95,7 +95,7 @@ Specify models using the `--model-choice` parameter or `--model_name_t` and `--m
 Test the installation:
 
 ```bash
-python pipeline_all.py --help
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", ['--help'])
 ```
 
 If successful, you should see the help menu with all available options.

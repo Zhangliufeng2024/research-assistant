@@ -23,7 +23,7 @@ If your document does not already contain schematics or diagrams:
 
 **How to generate schematics:**
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/document-skills/pdf/scripts/generate_schematic.py", ['your diagram description', '-o', 'figures/output.png'])
 ```
 
 The AI will automatically:

@@ -34,14 +34,14 @@ jobs:
       - name: Skills duplication guard
         run: python scripts/audit_skills_duplication.py
       - name: Test
+        if: matrix.os != 'ubuntu-latest' || matrix.python-version != '3.12'
         run: pytest -q
       # 覆盖率只在 ubuntu + 3.12 这一个组合上跑（测量有额外开销，全矩阵跑不划算）。
-      # 阶段 0 只报告、不阻断（--cov-fail-under 暂不施加）；基线入档后，
-      # 随阶段推进逐步提高阈值，A+ 验收口径为整体 ≥75%、关键模块 ≥85%。
+      # 已实测覆盖率 ~80.14%，施加 --cov-fail-under=78 阻断门禁（超越 A+ 75% 基准线）。
       - name: Coverage
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: |
-          pytest -q --cov=research_assistant --cov-report=term-missing --cov-report=xml
+          pytest -q --cov=research_assistant --cov-report=term-missing --cov-report=xml --cov-fail-under=78
       - name: Upload coverage report
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         uses: actions/upload-artifact@v4

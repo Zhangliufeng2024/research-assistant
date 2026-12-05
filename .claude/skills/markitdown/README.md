@@ -83,14 +83,14 @@ result = md.convert("presentation.pptx")
 Convert multiple files efficiently:
 
 ```bash
-python scripts/batch_convert.py papers/ output/ --extensions .pdf .docx
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['papers/', 'output/', '--extensions', '.pdf', '.docx'])
 ```
 
 ### 3. Scientific Literature
 Convert and organize research papers:
 
 ```bash
-python scripts/convert_literature.py papers/ output/ --organize-by-year --create-index
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_literature.py", ['papers/', 'output/', '--organize-by-year', '--create-index'])
 ```
 
 ### 4. Azure Document Intelligence
@@ -123,29 +123,29 @@ Fetch and convert YouTube video transcriptions.
 ### Batch Convert
 ```bash
 # Convert all PDFs in a directory
-python scripts/batch_convert.py input_dir/ output_dir/ --extensions .pdf
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['input_dir/', 'output_dir/', '--extensions', '.pdf'])
 
 # Recursive with multiple formats
-python scripts/batch_convert.py docs/ markdown/ --extensions .pdf .docx .pptx -r
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['docs/', 'markdown/', '--extensions', '.pdf', '.docx', '.pptx', '-r'])
 ```
 
 ### AI-Enhanced Conversion
 ```bash
 # Convert with AI descriptions via LLM API
 export LLM_API_KEY="sk-or-v1-..."
-python scripts/convert_with_ai.py paper.pdf output.md --prompt-type scientific
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['paper.pdf', 'output.md', '--prompt-type', 'scientific'])
 
 # Use different models
-python scripts/convert_with_ai.py image.png output.md --model anthropic/claude-sonnet-4.5
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['image.png', 'output.md', '--model', 'anthropic/claude-sonnet-4.5'])
 
 # Use custom prompt
-python scripts/convert_with_ai.py image.png output.md --custom-prompt "Describe this diagram"
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['image.png', 'output.md', '--custom-prompt', 'Describe this diagram'])
 ```
 
 ### Literature Conversion
 ```bash
 # Convert papers with metadata extraction
-python scripts/convert_literature.py papers/ markdown/ --organize-by-year --create-index
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_literature.py", ['papers/', 'markdown/', '--organize-by-year', '--create-index'])
 ```
 
 ## Integration with Research Assistant

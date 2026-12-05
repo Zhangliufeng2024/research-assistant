@@ -178,20 +178,20 @@ The skill has been added to the Research Assistant's skill catalog:
 
 ### Batch Convert
 ```bash
-python scripts/batch_convert.py input_dir/ output_dir/ --extensions .pdf .docx --workers 4
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['input_dir/', 'output_dir/', '--extensions', '.pdf', '.docx', '--workers', '4'])
 ```
 
 ### AI-Enhanced Convert
 ```bash
 export LLM_API_KEY="sk-or-v1-..."
-python scripts/convert_with_ai.py paper.pdf output.md \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['paper.pdf', 'output.md'])
   --model anthropic/claude-sonnet-4.5 \
   --prompt-type scientific
 ```
 
 ### Literature Convert
 ```bash
-python scripts/convert_literature.py papers/ markdown/ --organize-by-year --create-index
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_literature.py", ['papers/', 'markdown/', '--organize-by-year', '--create-index'])
 ```
 
 ## Key Features

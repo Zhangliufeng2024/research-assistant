@@ -58,12 +58,12 @@ result = md.convert("slides.pptx")
 
 ### Batch Convert
 ```bash
-python scripts/batch_convert.py input/ output/ --extensions .pdf .docx
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['input/', 'output/', '--extensions', '.pdf', '.docx'])
 ```
 
 ### Literature Conversion
 ```bash
-python scripts/convert_literature.py papers/ markdown/ --create-index
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_literature.py", ['papers/', 'markdown/', '--create-index'])
 ```
 
 ## Supported Formats
@@ -167,10 +167,10 @@ for file in Path("input/").glob("*.pdf"):
 ### Script
 ```bash
 # Parallel conversion
-python scripts/batch_convert.py input/ output/ --workers 8
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['input/', 'output/', '--workers', '8'])
 
 # Recursive
-python scripts/batch_convert.py input/ output/ -r
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['input/', 'output/', '-r'])
 ```
 
 ## Error Handling
@@ -242,7 +242,7 @@ export AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT="https://..."
 
 ### batch_convert.py
 ```bash
-python scripts/batch_convert.py INPUT OUTPUT [OPTIONS]
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['INPUT', 'OUTPUT', '[OPTIONS]'])
 
 Options:
   --extensions .pdf .docx    File types to convert
@@ -254,7 +254,7 @@ Options:
 
 ### convert_with_ai.py
 ```bash
-python scripts/convert_with_ai.py INPUT OUTPUT [OPTIONS]
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['INPUT', 'OUTPUT', '[OPTIONS]'])
 
 Options:
   --api-key KEY              LLM API key
@@ -266,7 +266,7 @@ Options:
 
 ### convert_literature.py
 ```bash
-python scripts/convert_literature.py INPUT OUTPUT [OPTIONS]
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_literature.py", ['INPUT', 'OUTPUT', '[OPTIONS]'])
 
 Options:
   --organize-by-year, -y     Organize by year

@@ -46,7 +46,7 @@ Paper2Video generates presentation videos from LaTeX sources, transforming acade
 ### Basic Video Generation (Without Talking-Head)
 
 ```bash
-python pipeline_light.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_light.py", [])
   --model_name_t gpt-4.1 \
   --model_name_v gpt-4.1 \
   --result_dir /path/to/output \
@@ -56,7 +56,7 @@ python pipeline_light.py \
 ### Full Video Generation (With Talking-Head)
 
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir "path/to/papers" \
   --output-dir "path/to/output" \
   --model-choice 1 \

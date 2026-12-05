@@ -31,7 +31,7 @@ The system uses an iterative pipeline:
 ### Basic Website Generation
 
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir "path/to/papers" \
   --output-dir "path/to/output" \
   --model-choice 1

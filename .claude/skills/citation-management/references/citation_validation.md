@@ -55,7 +55,7 @@ Invalid: doi:10.1038/... (should omit "doi:" prefix in BibTeX)
 
 **Automated check** (recommended):
 ```bash
-python scripts/validate_citations.py references.bib --check-dois
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib', '--check-dois'])
 ```
 
 **Process**:
@@ -148,7 +148,7 @@ doi OR url    % At least one required
 #### Validation Script
 
 ```bash
-python scripts/validate_citations.py references.bib --check-required-fields
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib', '--check-required-fields'])
 ```
 
 **Output**:
@@ -215,7 +215,7 @@ author = {{World Health Organization}}
 
 **Automated validation**:
 ```bash
-python scripts/validate_citations.py references.bib --check-authors
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib', '--check-authors'])
 ```
 
 **Checks for**:
@@ -367,7 +367,7 @@ url = {bit.ly/...}  % URL shortener (not permanent)
 
 **Automated detection**:
 ```bash
-python scripts/validate_citations.py references.bib --check-duplicates
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib', '--check-duplicates'])
 ```
 
 **Output**:
@@ -454,7 +454,7 @@ title = {Title with {Protected} Text}
 #### Validation
 
 ```bash
-python scripts/validate_citations.py references.bib --check-syntax
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib', '--check-syntax'])
 ```
 
 **Checks**:
@@ -471,7 +471,7 @@ python scripts/validate_citations.py references.bib --check-syntax
 Run comprehensive validation:
 
 ```bash
-python scripts/validate_citations.py references.bib
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib'])
 ```
 
 **Checks all**:
@@ -544,7 +544,7 @@ Examine validation report:
 Use auto-fix for safe corrections:
 
 ```bash
-python scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib'])
   --auto-fix \
   --output fixed_references.bib
 ```
@@ -578,7 +578,7 @@ grep -A 10 "Smith2024" fixed_references.bib
 Validate after fixes:
 
 ```bash
-python scripts/validate_citations.py fixed_references.bib --verbose
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['fixed_references.bib', '--verbose'])
 ```
 
 Should show:
@@ -634,14 +634,14 @@ Use this checklist before final submission:
 
 ```bash
 # After extraction
-python scripts/extract_metadata.py --doi ... --output refs.bib
-python scripts/validate_citations.py refs.bib
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", ['--doi', '...', '--output', 'refs.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['refs.bib'])
 
 # After manual edits
-python scripts/validate_citations.py refs.bib
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['refs.bib'])
 
 # Before submission
-python scripts/validate_citations.py refs.bib --strict
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['refs.bib', '--strict'])
 ```
 
 ### 2. Use Automated Tools
@@ -659,7 +659,7 @@ Don't validate manually - use scripts:
 cp references.bib references_backup.bib
 
 # Run auto-fix
-python scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib'])
   --auto-fix \
   --output references_fixed.bib
 
@@ -757,14 +757,14 @@ title = {Study of H\textsubscript{2}O}  % H₂O
 2. **Search for the missing metadata using web search**:
    ```bash
    # Search by author + title to find complete citation info
-   python scripts/parallel_web.py search \
+   run_script(f"{WS}/.claude/skills/citation-management/references/scripts/parallel_web.py", ['search'])
      "AUTHOR_NAME PAPER_TITLE JOURNAL volume pages DOI" \
      -o sources/search_YYYYMMDD_HHMMSS_citation_CITATIONKEY.md
    ```
 
 3. **If DOI is known, extract from DOI resolver page**:
    ```bash
-   python scripts/parallel_web.py extract \
+   run_script(f"{WS}/.claude/skills/citation-management/references/scripts/parallel_web.py", ['extract'])
      "https://doi.org/DOI_HERE" \
      --objective "extract volume, issue number, page range, publication date" \
      -o sources/extract_YYYYMMDD_HHMMSS_doi_CITATIONKEY.md
@@ -772,7 +772,7 @@ title = {Study of H\textsubscript{2}O}  % H₂O
 
 4. **If DOI is unknown, search for it**:
    ```bash
-   python scripts/parallel_web.py search \
+   run_script(f"{WS}/.claude/skills/citation-management/references/scripts/parallel_web.py", ['search'])
      "AUTHOR_NAME PAPER_TITLE JOURNAL_NAME DOI" \
      -o sources/search_YYYYMMDD_HHMMSS_find_doi_CITATIONKEY.md
    ```
@@ -823,7 +823,7 @@ Validation ensures citation quality:
 
 Use automated tools:
 ```bash
-python scripts/validate_citations.py references.bib
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['references.bib'])
 ```
 
 Follow workflow:

@@ -43,16 +43,20 @@ Create any scientific diagram by simply describing it. Nano Banana Pro handles e
 
 ```bash
 # Generate for journal paper (highest quality threshold: 8.5/10)
-python scripts/generate_schematic.py "CONSORT participant flow diagram with 500 screened, 150 excluded, 350 randomized" -o figures/consort.png --doc-type journal
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['CONSORT participant flow diagram with 500 screened, 150 excluded, 350 randomized', '-o', 'figures/consort.png', '--doc-type', 'journal'])
 
 # Generate for presentation (lower threshold: 6.5/10 - faster)
-python scripts/generate_schematic.py "Transformer encoder-decoder architecture showing multi-head attention" -o figures/transformer.png --doc-type presentation
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Transformer encoder-decoder architecture showing multi-head attention', '-o', 'figures/transformer.png', '--doc-type', 'presentation'])
 
 # Generate for poster (moderate threshold: 7.0/10)
-python scripts/generate_schematic.py "MAPK signaling pathway from EGFR to gene transcription" -o figures/mapk_pathway.png --doc-type poster
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['MAPK signaling pathway from EGFR to gene transcription', '-o', 'figures/mapk_pathway.png', '--doc-type', 'poster'])
 
 # Custom max iterations (max 2)
-python scripts/generate_schematic.py "Complex circuit diagram with op-amp, resistors, and capacitors" -o figures/circuit.png --iterations 2 --doc-type journal
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Complex circuit diagram with op-amp, resistors, and capacitors', '-o', 'figures/circuit.png', '--iterations', '2', '--doc-type', 'journal'])
 ```
 
 **What happens behind the scenes:**
@@ -143,7 +147,8 @@ This skill should be used when:
 **Simply describe your diagram in natural language.** Nano Banana Pro generates it automatically:
 
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['your diagram description', '-o', 'output.png'])
 ```
 
 **That's it!** The AI handles:
@@ -299,25 +304,34 @@ for iteration in results['iterations']:
 
 ```bash
 # Basic usage (default threshold 7.5/10)
-python scripts/generate_schematic.py "diagram description" -o output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram description', '-o', 'output.png'])
 
 # Specify document type for appropriate quality threshold
-python scripts/generate_schematic.py "diagram" -o out.png --doc-type journal      # 8.5/10
-python scripts/generate_schematic.py "diagram" -o out.png --doc-type conference   # 8.0/10
-python scripts/generate_schematic.py "diagram" -o out.png --doc-type poster       # 7.0/10
-python scripts/generate_schematic.py "diagram" -o out.png --doc-type presentation # 6.5/10
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'journal', '#', '8.5/10'])
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'conference', '#', '8.0/10'])
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'poster', '#', '7.0/10'])
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'presentation', '#', '6.5/10'])
 
 # Custom max iterations (1-2)
-python scripts/generate_schematic.py "complex diagram" -o diagram.png --iterations 2
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['complex diagram', '-o', 'diagram.png', '--iterations', '2'])
 
 # Verbose output (see all API calls and reviews)
-python scripts/generate_schematic.py "flowchart" -o flow.png -v
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['flowchart', '-o', 'flow.png', '-v'])
 
 # Provide API key via flag
-python scripts/generate_schematic.py "diagram" -o out.png --api-key "sk-or-v1-..."
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--api-key', 'sk-or-v1-...'])
 
 # Combine options
-python scripts/generate_schematic.py "neural network" -o nn.png --doc-type journal --iterations 2 -v
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['neural network', '-o', 'nn.png', '--doc-type', 'journal', '--iterations', '2', '-v'])
 ```
 
 ### Prompt Engineering Tips
@@ -361,117 +375,50 @@ python scripts/generate_schematic.py "neural network" -o nn.png --doc-type journ
 
 ### Example 1: CONSORT Flowchart
 ```bash
-python scripts/generate_schematic.py \
-  "CONSORT participant flow diagram for randomized controlled trial. \
-   Start with 'Assessed for eligibility (n=500)' at top. \
-   Show 'Excluded (n=150)' with reasons: age<18 (n=80), declined (n=50), other (n=20). \
-   Then 'Randomized (n=350)' splits into two arms: \
-   'Treatment group (n=175)' and 'Control group (n=175)'. \
-   Each arm shows 'Lost to follow-up' (n=15 and n=10). \
-   End with 'Analyzed' (n=160 and n=165). \
-   Use blue boxes for process steps, orange for exclusion, green for final analysis." \
-  -o figures/consort.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["CONSORT participant flow diagram for randomized controlled trial.  Start with 'Assessed for eligibility (n=500)' at top.  Show 'Excluded (n=150)' with reasons: age<18 (n=80), declined (n=50), other (n=20).  Then 'Randomized (n=350)' splits into two arms:  'Treatment group (n=175)' and 'Control group (n=175)'.  Each arm shows 'Lost to follow-up' (n=15 and n=10).  End with 'Analyzed' (n=160 and n=165).  Use blue boxes for process steps, orange for exclusion, green for final analysis.", '-o', 'figures/consort.png'])
 ```
 
 ### Example 2: Neural Network Architecture
 ```bash
-python scripts/generate_schematic.py \
-  "Transformer encoder-decoder architecture diagram. \
-   Left side: Encoder stack with input embedding, positional encoding, \
-   multi-head self-attention, add & norm, feed-forward, add & norm. \
-   Right side: Decoder stack with output embedding, positional encoding, \
-   masked self-attention, add & norm, cross-attention (receiving from encoder), \
-   add & norm, feed-forward, add & norm, linear & softmax. \
-   Show cross-attention connection from encoder to decoder with dashed line. \
-   Use light blue for encoder, light red for decoder. \
-   Label all components clearly." \
-  -o figures/transformer.png --iterations 2
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Transformer encoder-decoder architecture diagram.  Left side: Encoder stack with input embedding, positional encoding,  multi-head self-attention, add & norm, feed-forward, add & norm.  Right side: Decoder stack with output embedding, positional encoding,  masked self-attention, add & norm, cross-attention (receiving from encoder),  add & norm, feed-forward, add & norm, linear & softmax.  Show cross-attention connection from encoder to decoder with dashed line.  Use light blue for encoder, light red for decoder.  Label all components clearly.', '-o', 'figures/transformer.png', '--iterations', '2'])
 ```
 
 ### Example 3: Biological Pathway
 ```bash
-python scripts/generate_schematic.py \
-  "MAPK signaling pathway diagram. \
-   Start with EGFR receptor at cell membrane (top). \
-   Arrow down to RAS (with GTP label). \
-   Arrow to RAF kinase. \
-   Arrow to MEK kinase. \
-   Arrow to ERK kinase. \
-   Final arrow to nucleus showing gene transcription. \
-   Label each arrow with 'phosphorylation' or 'activation'. \
-   Use rounded rectangles for proteins, different colors for each. \
-   Include membrane boundary line at top." \
-  -o figures/mapk_pathway.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["MAPK signaling pathway diagram.  Start with EGFR receptor at cell membrane (top).  Arrow down to RAS (with GTP label).  Arrow to RAF kinase.  Arrow to MEK kinase.  Arrow to ERK kinase.  Final arrow to nucleus showing gene transcription.  Label each arrow with 'phosphorylation' or 'activation'.  Use rounded rectangles for proteins, different colors for each.  Include membrane boundary line at top.", '-o', 'figures/mapk_pathway.png'])
 ```
 
 ### Example 4: System Architecture
 ```bash
-python scripts/generate_schematic.py \
-  "IoT system architecture block diagram. \
-   Bottom layer: Sensors (temperature, humidity, motion) in green boxes. \
-   Middle layer: Microcontroller (ESP32) in blue box. \
-   Connections to WiFi module (orange box) and Display (purple box). \
-   Top layer: Cloud server (gray box) connected to mobile app (light blue box). \
-   Show data flow arrows between all components. \
-   Label connections with protocols: I2C, UART, WiFi, HTTPS." \
-  -o figures/iot_architecture.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['IoT system architecture block diagram.  Bottom layer: Sensors (temperature, humidity, motion) in green boxes.  Middle layer: Microcontroller (ESP32) in blue box.  Connections to WiFi module (orange box) and Display (purple box).  Top layer: Cloud server (gray box) connected to mobile app (light blue box).  Show data flow arrows between all components.  Label connections with protocols: I2C, UART, WiFi, HTTPS.', '-o', 'figures/iot_architecture.png'])
 ```
 
 ### Example 5: Structural Analysis Diagram (Civil Engineering)
 ```bash
-python scripts/generate_schematic.py \
-  "Structural analysis diagram of a simply supported reinforced concrete beam. \
-   Span 6m, distributed load 10 kN/m, point load 50 kN at midspan. \
-   Show the beam with supports (pin left, roller right) at top. \
-   Below: Bending moment diagram (parabolic, max 112.5 kN鐠虹棳 at center, labeled). \
-   Below that: Shear force diagram (step function, max 55 kN at supports). \
-   Label reactions: R1=55 kN (left), R2=55 kN (right). \
-   Use blue for beam, red for sagging moment, green for hogging." \
-  -o figures/beam_analysis.png --doc-type journal
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Structural analysis diagram of a simply supported reinforced concrete beam.  Span 6m, distributed load 10 kN/m, point load 50 kN at midspan.  Show the beam with supports (pin left, roller right) at top.  Below: Bending moment diagram (parabolic, max 112.5 kN鐠虹棳 at center, labeled).  Below that: Shear force diagram (step function, max 55 kN at supports).  Label reactions: R1=55 kN (left), R2=55 kN (right).  Use blue for beam, red for sagging moment, green for hogging.', '-o', 'figures/beam_analysis.png', '--doc-type', 'journal'])
 ```
 
 ### Example 6: Water Treatment Process Flow (Environmental Engineering)
 ```bash
-python scripts/generate_schematic.py \
-  "Water treatment plant process flow diagram. \
-   Horizontal layout left-to-right: \
-   Raw water intake (river icon) 闁?Coagulation tank (alum dosing, 30 mg/L) 闁?\
-   Flocculation (3 chambers) 闁?Sedimentation basin (HRT 3h) 闁?\
-   Rapid sand filtration 闁?Activated carbon adsorption 闁?\
-   Chlorine disinfection (contact 30 min) 闁?Clear water storage 闁?Distribution. \
-   Show sludge line below: Sedimentation sludge 闁?Thickener 闁?Dewatering 闁?Disposal. \
-   Label removal efficiencies: turbidity 99%, BOD 95%, bacteria 99.9%. \
-   Use blue for water, brown for sludge, green for treatment units." \
-  -o figures/water_treatment.png --doc-type journal
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Water treatment plant process flow diagram.  Horizontal layout left-to-right:  Raw water intake (river icon) 闁?Coagulation tank (alum dosing, 30 mg/L) 闁? Flocculation (3 chambers) 闁?Sedimentation basin (HRT 3h) 闁? Rapid sand filtration 闁?Activated carbon adsorption 闁? Chlorine disinfection (contact 30 min) 闁?Clear water storage 闁?Distribution.  Show sludge line below: Sedimentation sludge 闁?Thickener 闁?Dewatering 闁?Disposal.  Label removal efficiencies: turbidity 99%, BOD 95%, bacteria 99.9%.  Use blue for water, brown for sludge, green for treatment units.', '-o', 'figures/water_treatment.png', '--doc-type', 'journal'])
 ```
 
 ### Example 7: LCA System Boundary (Environmental / Sustainability)
 ```bash
-python scripts/generate_schematic.py \
-  "Life cycle assessment system boundary diagram for reinforced concrete building. \
-   Cradle-to-grave showing 5 stages in a horizontal flow: \
-   Stage 1: Raw material extraction (quarry, cement plant) - gray. \
-   Stage 2: Manufacturing (ready-mix plant) - blue. \
-   Stage 3: Construction (site work) - orange. \
-   Stage 4: Use phase (50 years, maintenance, energy) - green. \
-   Stage 5: End-of-life (demolition, recycling 60%, landfill 40%) - brown. \
-   Show system boundary box enclosing all stages. \
-   Include transportation arrows between stages. \
-   Mark cut-off criteria: 1% mass, 1% energy." \
-  -o figures/lca_boundary.png --doc-type journal
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Life cycle assessment system boundary diagram for reinforced concrete building.  Cradle-to-grave showing 5 stages in a horizontal flow:  Stage 1: Raw material extraction (quarry, cement plant) - gray.  Stage 2: Manufacturing (ready-mix plant) - blue.  Stage 3: Construction (site work) - orange.  Stage 4: Use phase (50 years, maintenance, energy) - green.  Stage 5: End-of-life (demolition, recycling 60%, landfill 40%) - brown.  Show system boundary box enclosing all stages.  Include transportation arrows between stages.  Mark cut-off criteria: 1% mass, 1% energy.', '-o', 'figures/lca_boundary.png', '--doc-type', 'journal'])
 ```
 
 ### Example 8: Digital Twin Architecture (AI + Engineering)
 ```bash
-python scripts/generate_schematic.py \
-  "Digital twin architecture for bridge structural health monitoring. \
-   Left: Physical bridge with sensors (strain gauges, accelerometers, GPS, temperature). \
-   Middle: Data pipeline - DAQ system 闁?Edge computing (feature extraction) 闁?Cloud platform. \
-   Right: Digital model - Physics-based FEA model + ML surrogate model running in parallel. \
-   Bottom: Feedback loop - Predictions 闁?Decision support 闁?Maintenance scheduling 闁?Physical bridge. \
-   Show real-time data streaming with arrow labeled '5G/LoRa'. \
-   Use color coding: blue for physical, green for digital, orange for data flow." \
-  -o figures/digital_twin.png --doc-type journal
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["Digital twin architecture for bridge structural health monitoring.  Left: Physical bridge with sensors (strain gauges, accelerometers, GPS, temperature).  Middle: Data pipeline - DAQ system 闁?Edge computing (feature extraction) 闁?Cloud platform.  Right: Digital model - Physics-based FEA model + ML surrogate model running in parallel.  Bottom: Feedback loop - Predictions 闁?Decision support 闁?Maintenance scheduling 闁?Physical bridge.  Show real-time data streaming with arrow labeled '5G/LoRa'.  Use color coding: blue for physical, green for digital, orange for data flow.", '-o', 'figures/digital_twin.png', '--doc-type', 'journal'])
 ```
 
 ---
@@ -482,13 +429,16 @@ The main entry point for generating scientific schematics:
 
 ```bash
 # Basic usage
-python scripts/generate_schematic.py "diagram description" -o output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram description', '-o', 'output.png'])
 
 # Custom iterations (max 2)
-python scripts/generate_schematic.py "complex diagram" -o diagram.png --iterations 2
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['complex diagram', '-o', 'diagram.png', '--iterations', '2'])
 
 # Verbose mode
-python scripts/generate_schematic.py "diagram" -o out.png -v
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '-v'])
 ```
 
 **Note:** The Nano Banana Pro AI generation system includes automatic quality review in its iterative refinement process. Each iteration is evaluated for scientific accuracy, clarity, and accessibility.
@@ -682,10 +632,10 @@ export LLM_API_KEY='your_api_key_here'
 
 **Simplest possible usage:**
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['your diagram description', '-o', 'output.png'])
 ```
 
 ---
 
 Use this skill to create clear, accessible, publication-quality diagrams that effectively communicate complex scientific concepts. The AI-powered workflow with iterative refinement ensures diagrams meet professional standards.
-

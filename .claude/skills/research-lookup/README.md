@@ -16,7 +16,7 @@ This skill provides real-time research information lookup using Perplexity's Son
 
 3. **Test Setup:**
    ```bash
-   python scripts/research_lookup.py --model-info
+   run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["--model-info"])
    ```
 
 ## Usage
@@ -25,13 +25,13 @@ This skill provides real-time research information lookup using Perplexity's Son
 
 ```bash
 # Single research query
-python scripts/research_lookup.py "Recent advances in CRISPR gene editing 2024"
+run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["Recent advances in CRISPR gene editing 2024"])
 
 # Multiple queries with delay
-python scripts/research_lookup.py --batch "CRISPR applications" "gene therapy trials" "ethical considerations"
+run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["--batch", "CRISPR applications", "gene therapy trials", "ethical considerations"])
 
 # Claude Code integration (called automatically)
-python lookup.py "your research query here"
+run_script(f"{WS}/.claude/skills/research-lookup/scripts/lookup.py", ["your research query here"])
 ```
 
 ### Claude Code Integration

@@ -42,7 +42,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
   - Additional experiments, proofs
   - Not counted toward page limit
 
-**LaTeX Template**: `assets/journals/neurips_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Submission Notes**:
 - Use official style file (changes yearly)
@@ -75,7 +75,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **LaTeX Class**: `icml2024.sty` (updated yearly)
 - **Supplementary**: Strongly encouraged (code, data, appendix)
 
-**LaTeX Template**: `assets/journals/icml_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Submission Notes**:
 - Must use official ICML style file
@@ -104,7 +104,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Supplementary**: Code and data encouraged (anonymous GitHub)
 - **Open Review**: Reviews and responses are public post-decision
 
-**LaTeX Template**: `assets/journals/iclr_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Unique Features**:
 - OpenReview platform (transparent review process)
@@ -138,7 +138,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
   - Additional results, code
   - 100 MB limit for all supplementary files
 
-**LaTeX Template**: `assets/journals/cvpr_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://cvpr.thecvf.com/
 
@@ -161,7 +161,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **LaTeX Template**: AAAI official style
 - **Supplementary**: Optional appendix
 
-**LaTeX Template**: `assets/journals/aaai_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://aaai.org/conference/aaai/
 
@@ -200,7 +200,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Figures**: High quality, accessibility considered
 - **Accessibility**: Alt text for figures encouraged
 
-**LaTeX Template**: `assets/journals/chi_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://chi.acm.org/
 
@@ -222,7 +222,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Citations**: ACM numbered style
 - **Supplementary**: Code and data encouraged
 
-**LaTeX Template**: `assets/journals/kdd_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://kdd.org/
 
@@ -247,7 +247,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **LaTeX Template**: ACL/EMNLP official style
 - **Supplementary**: Appendix unlimited, code encouraged
 
-**LaTeX Template**: `assets/journals/emnlp_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://www.emnlp.org/
 
@@ -265,7 +265,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Anonymization**: **Required**
 - **LaTeX Template**: ACL official style (acl.sty)
 
-**LaTeX Template**: `assets/journals/acl_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 ---
 
@@ -285,7 +285,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Citations**: Numbered
 - **Paper size**: US Letter
 
-**LaTeX Template**: `assets/journals/usenix_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://www.usenix.org/conference/usenixsecurity
 
@@ -305,7 +305,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Anonymization**: **Required**
 - **Citations**: ACM style
 
-**LaTeX Template**: `assets/journals/sigir_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 ---
 
@@ -328,7 +328,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Figures**: High resolution, color acceptable
 - **Supplementary**: Encouraged for additional data/methods
 
-**LaTeX Template**: `assets/journals/ismb_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://www.iscb.org/ismb
 
@@ -350,7 +350,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Anonymization**: **Required** (double-blind)
 - **Supplementary**: Appendix can be submitted
 
-**LaTeX Template**: `assets/journals/recomb_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://www.recomb.org/
 
@@ -371,7 +371,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Figures**: Embedded in text
 - **LaTeX Template**: PSB official template
 
-**LaTeX Template**: `assets/journals/psb_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 **Website**: https://psb.stanford.edu/
 
@@ -390,7 +390,7 @@ Comprehensive formatting requirements and submission guidelines for major academ
 - **Anonymization**: **Required** for initial submission
 - **Video**: Optional video submissions encouraged
 
-**LaTeX Template**: `assets/journals/icra_article.tex`
+**LaTeX Template**: `assets/templates/standard_template.tex`
 
 ---
 
@@ -768,4 +768,3 @@ After acceptance:
 | IEEE PES General Meeting | Power Systems | Annual | 6–8 | IEEE [n] | No |
 | IEEE PVSC | Solar PV | Annual | 4 | IEEE [n] | No |
 | ASHRAE Annual | HVAC/Buildings | Annual | 10–12 | Numbered | No |
-

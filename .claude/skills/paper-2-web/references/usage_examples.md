@@ -19,7 +19,7 @@ cp -r tables/ input/neurips2025_paper/
 cp bibliography.bib input/neurips2025_paper/
 
 # Step 2: Generate all components
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir input/neurips2025_paper \
   --output-dir output/ \
   --model-choice 1 \
@@ -55,7 +55,7 @@ ls -R output/neurips2025_paper/
 
 ```bash
 # Using PDF input (LaTeX not available)
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir papers/genomics_preprint/ \
   --output-dir output/genomics_web/ \
   --model-choice 1 \
@@ -85,7 +85,7 @@ cd output/genomics_web/website/
 
 ```bash
 # Generate concise video focusing on key findings
-python pipeline_light.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_light.py", [])
   --model_name_t gpt-4.1 \
   --model_name_v gpt-4.1 \
   --result_dir output/video_abstract/ \
@@ -120,7 +120,7 @@ mkdir -p batch_input/
 # Each with their LaTeX sources
 
 # Batch process
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir batch_input/ \
   --output-dir batch_output/ \
   --model-choice 1 \
@@ -153,7 +153,7 @@ python pipeline_all.py \
 
 ```bash
 # Generate poster with QR codes and links
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir papers/ismb_submission/ \
   --output-dir output/ismb_poster/ \
   --model-choice 1 \
@@ -186,7 +186,7 @@ python pipeline_all.py \
 
 ```bash
 # Generate short, engaging video
-python pipeline_light.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_light.py", [])
   --model_name_t gpt-4.1 \
   --model_name_v gpt-4.1 \
   --result_dir output/promo_video/ \
@@ -218,7 +218,7 @@ python pipeline_light.py \
 **Best for**: Major publications, conference presentations
 
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir [latex_dir] \
   --output-dir [output_dir] \
   --model-choice 1 \
@@ -237,7 +237,7 @@ python pipeline_all.py \
 **Best for**: Post-publication promotion, preprint enhancement
 
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir [pdf_dir] \
   --output-dir [output_dir] \
   --model-choice 1 \
@@ -254,7 +254,7 @@ python pipeline_all.py \
 **Best for**: Conference poster sessions
 
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir [latex_dir] \
   --output-dir [output_dir] \
   --model-choice 1 \
@@ -273,7 +273,7 @@ python pipeline_all.py \
 **Best for**: Video abstracts, online presentations, course materials
 
 ```bash
-python pipeline_light.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_light.py", [])
   --model_name_t gpt-4.1 \
   --model_name_v gpt-4.1 \
   --result_dir [output_dir] \
@@ -368,7 +368,7 @@ mkdir -p input/xhs_genomics/
 **Solution**:
 ```bash
 # Use GPT-3.5-turbo for simple papers
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir [paper_dir] \
   --output-dir [output_dir] \
   --model-choice 3
@@ -391,7 +391,7 @@ python pipeline_all.py \
 # Generate only essential component first
 # Skip optional features (logo search, talking-head)
 
-python pipeline_light.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_light.py", [])
   --model_name_t gpt-3.5-turbo \
   --model_name_v gpt-3.5-turbo \
   --result_dir [output_dir] \

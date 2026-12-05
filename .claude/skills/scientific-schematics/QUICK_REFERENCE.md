@@ -16,7 +16,8 @@ echo 'export LLM_API_KEY="sk-or-v1-your_key"' >> ~/.bashrc  # or ~/.zshrc
 
 ```bash
 # Describe your diagram, Nano Banana Pro creates it
-python scripts/generate_schematic.py "your diagram description" -o output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['your diagram description', '-o', 'output.png'])
 
 # That's it! Automatic:
 # - Iterative refinement (3 rounds)
@@ -28,30 +29,26 @@ python scripts/generate_schematic.py "your diagram description" -o output.png
 
 ### CONSORT Flowchart
 ```bash
-python scripts/generate_schematic.py \
-  "CONSORT flow: screened n=500, excluded n=150, randomized n=350" \
-  -o consort.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['CONSORT flow: screened n=500, excluded n=150, randomized n=350', '-o', 'consort.png'])
 ```
 
 ### Neural Network
 ```bash
-python scripts/generate_schematic.py \
-  "Transformer architecture with encoder and decoder stacks" \
-  -o transformer.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Transformer architecture with encoder and decoder stacks', '-o', 'transformer.png'])
 ```
 
 ### Biological Pathway
 ```bash
-python scripts/generate_schematic.py \
-  "MAPK pathway: EGFR 鈫?RAS 鈫?RAF 鈫?MEK 鈫?ERK" \
-  -o mapk.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['MAPK pathway: EGFR 鈫?RAS 鈫?RAF 鈫?MEK 鈫?ERK', '-o', 'mapk.png'])
 ```
 
 ### Circuit Diagram
 ```bash
-python scripts/generate_schematic.py \
-  "Op-amp circuit with 1k惟 resistor and 10碌F capacitor" \
-  -o circuit.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Op-amp circuit with 1k惟 resistor and 10碌F capacitor', '-o', 'circuit.png'])
 ```
 
 ## Command Options
@@ -155,7 +152,8 @@ pip install requests
 
 ```bash
 # Verify installation
-python test_ai_generation.py
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/test_ai_generation.py", [])
 
 # Should show: "6/6 tests passed"
 ```
@@ -183,17 +181,21 @@ Typical cost per diagram (max 2 iterations):
 
 ```bash
 # Show help
-python scripts/generate_schematic.py --help
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['--help'])
 
 # Verbose mode for debugging
-python scripts/generate_schematic.py "diagram" -o out.png -v
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '-v'])
 ```
 
 ## Quick Start Checklist
 
 - [ ] Set `LLM_API_KEY` environment variable
-- [ ] Run `python test_ai_generation.py` (should pass 6/6)
-- [ ] Try: `python scripts/generate_schematic.py "test diagram" -o test.png`
+- [ ] Run `run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/test_ai_generation.py", [])` (should pass 6/6)
+- [ ] Try: `run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ...) "test diagram" -o test.png`
 - [ ] Review output files (test_v1.png, v2, v3, review_log.json)
 - [ ] Read SKILL.md for detailed documentation
 - [ ] Check README.md for examples
@@ -205,4 +207,3 @@ python scripts/generate_schematic.py "diagram" -o out.png -v
 - Implementation details: `IMPLEMENTATION_SUMMARY.md`
 - Example script: `example_usage.sh`
 - Get API key: https://openrouter.ai/keys
-

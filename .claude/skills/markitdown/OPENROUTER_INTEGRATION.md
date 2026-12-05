@@ -83,42 +83,42 @@ All skill scripts have been updated to use LLM API:
 export LLM_API_KEY="sk-or-v1-..."
 
 # Convert with default model (advanced vision model)
-python scripts/convert_with_ai.py paper.pdf output.md --prompt-type scientific
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['paper.pdf', 'output.md', '--prompt-type', 'scientific'])
 
 # Use GPT-4o as alternative
-python scripts/convert_with_ai.py paper.pdf output.md \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['paper.pdf', 'output.md'])
   --model openai/gpt-4o \
   --prompt-type scientific
 
 # Use Gemini Pro Vision (cost-effective)
-python scripts/convert_with_ai.py slides.pptx output.md \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['slides.pptx', 'output.md'])
   --model google/gemini-pro-vision \
   --prompt-type presentation
 
 # List available prompt types
-python scripts/convert_with_ai.py --list-prompts
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['--list-prompts'])
 ```
 
 ### Choosing the Right Model
 
 ```bash
 # For scientific papers - use advanced vision model for technical analysis
-python scripts/convert_with_ai.py research.pdf output.md \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['research.pdf', 'output.md'])
   --model anthropic/claude-sonnet-4.5 \
   --prompt-type scientific
 
 # For presentations - use advanced vision model
-python scripts/convert_with_ai.py slides.pptx output.md \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['slides.pptx', 'output.md'])
   --model anthropic/claude-sonnet-4.5 \
   --prompt-type presentation
 
 # For data visualizations - use advanced vision model
-python scripts/convert_with_ai.py charts.pdf output.md \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['charts.pdf', 'output.md'])
   --model anthropic/claude-sonnet-4.5 \
   --prompt-type data_viz
 
 # For medical images - use advanced vision model for detailed analysis
-python scripts/convert_with_ai.py xray.jpg output.md \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['xray.jpg', 'output.md'])
   --model anthropic/claude-sonnet-4.5 \
   --prompt-type medical
 ```
@@ -327,21 +327,21 @@ Here's a complete workflow using LLM API:
 export LLM_API_KEY="sk-or-v1-your-key-here"
 
 # 2. Convert a scientific paper with Claude
-python scripts/convert_with_ai.py \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", [])
   research_paper.pdf \
   output.md \
   --model anthropic/claude-opus-4.5 \
   --prompt-type scientific
 
 # 3. Convert presentation with GPT-4o
-python scripts/convert_with_ai.py \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", [])
   talk_slides.pptx \
   slides.md \
   --model openai/gpt-4o \
   --prompt-type presentation
 
 # 4. Batch convert with cost-effective model
-python scripts/batch_convert.py \
+run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", [])
   images/ \
   markdown_output/ \
   --extensions .jpg .png

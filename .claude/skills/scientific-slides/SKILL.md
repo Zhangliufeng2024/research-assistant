@@ -14,7 +14,7 @@ Scientific presentations are a critical medium for communicating research, shari
 
 **CRITICAL DESIGN PHILOSOPHY**: Scientific presentations should be VISUALLY ENGAGING and RESEARCH-BACKED. Avoid dry, text-heavy slides at all costs. Great scientific presentations combine:
 - **Compelling visuals**: High-quality figures, images, diagrams (not just bullet points)
-- **Research context**: Proper citations from research-lookup establishing credibility
+- **Research context**: Proper citations from academic_search establishing credibility
 - **Minimal text**: Bullet points as prompts, YOU provide the explanation verbally
 - **Professional design**: Modern color schemes, strong visual hierarchy, generous white space
 - **Story-driven**: Clear narrative arc, not just data dumps
@@ -120,23 +120,29 @@ To ensure unified formatting across all slides in a presentation:
 
 ```bash
 # Title slide (first slide - establishes the style)
-python scripts/generate_slide_image.py "Title slide for presentation: 'Machine Learning: From Theory to Practice'. Subtitle: 'AI Conference 2025'. Speaker: K-Dense. FORMATTING GOAL: Dark blue background (#1a237e), white text, gold accents (#ffc107), minimal design, sans-serif fonts, generous margins, no decorative elements." -o slides/01_title.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Title slide for presentation: 'Machine Learning: From Theory to Practice'. Subtitle: 'AI Conference 2025'. Speaker: K-Dense. FORMATTING GOAL: Dark blue background (#1a237e), white text, gold accents (#ffc107), minimal design, sans-serif fonts, generous margins, no decorative elements.", '-o', 'slides/01_title.png'])
 
 # Content slide with citations (attach previous slide for consistency)
-python scripts/generate_slide_image.py "Presentation slide titled 'Why Machine Learning Matters'. Three key points with simple icons: 1) Industry adoption, 2) Breakthrough applications, 3) Future potential. CITATIONS: Include at bottom in small text: (LeCun et al., 2015; Goodfellow et al., 2016). FORMATTING GOAL: Match attached slide style - dark blue background, white text, gold accents, minimal professional design, no visual clutter." -o slides/02_intro.png --attach slides/01_title.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Presentation slide titled 'Why Machine Learning Matters'. Three key points with simple icons: 1) Industry adoption, 2) Breakthrough applications, 3) Future potential. CITATIONS: Include at bottom in small text: (LeCun et al., 2015; Goodfellow et al., 2016). FORMATTING GOAL: Match attached slide style - dark blue background, white text, gold accents, minimal professional design, no visual clutter.", '-o', 'slides/02_intro.png', '--attach', 'slides/01_title.png'])
 
 # Background slide with multiple citations
-python scripts/generate_slide_image.py "Presentation slide titled 'Deep Learning Revolution'. Key milestones: ImageNet breakthrough (2012), transformer architecture (2017), GPT models (2018-present). CITATIONS: Show references at bottom: (Krizhevsky et al., 2012; Vaswani et al., 2017; Brown et al., 2020). FORMATTING GOAL: Match attached slide style exactly - same colors, fonts, minimal design." -o slides/03_background.png --attach slides/02_intro.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Presentation slide titled 'Deep Learning Revolution'. Key milestones: ImageNet breakthrough (2012), transformer architecture (2017), GPT models (2018-present). CITATIONS: Show references at bottom: (Krizhevsky et al., 2012; Vaswani et al., 2017; Brown et al., 2020). FORMATTING GOAL: Match attached slide style exactly - same colors, fonts, minimal design.", '-o', 'slides/03_background.png', '--attach', 'slides/02_intro.png'])
 
 # RESULTS SLIDE - Attach actual data figure from working directory
 # First, check what figures exist: ls figures/ or ls results/
-python scripts/generate_slide_image.py "Presentation slide titled 'Model Performance Results'. Create a slide presenting the attached accuracy chart. Key findings to highlight: 1) 95% accuracy achieved, 2) Outperforms baseline by 12%, 3) Consistent across test sets. CITATIONS: Include at bottom: (Our results, 2025). FORMATTING GOAL: Match attached slide style exactly." -o slides/04_results.png --attach slides/03_background.png --attach figures/accuracy_chart.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Presentation slide titled 'Model Performance Results'. Create a slide presenting the attached accuracy chart. Key findings to highlight: 1) 95% accuracy achieved, 2) Outperforms baseline by 12%, 3) Consistent across test sets. CITATIONS: Include at bottom: (Our results, 2025). FORMATTING GOAL: Match attached slide style exactly.", '-o', 'slides/04_results.png', '--attach', 'slides/03_background.png', '--attach', 'figures/accuracy_chart.png'])
 
 # RESULTS SLIDE - Multiple figures comparison
-python scripts/generate_slide_image.py "Presentation slide titled 'Before vs After Comparison'. Build a side-by-side comparison slide using the two attached figures. Left: baseline results, Right: our improved results. Add brief labels explaining the improvement. FORMATTING GOAL: Match attached slide style exactly." -o slides/05_comparison.png --attach slides/04_results.png --attach figures/baseline.png --attach figures/improved.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Presentation slide titled 'Before vs After Comparison'. Build a side-by-side comparison slide using the two attached figures. Left: baseline results, Right: our improved results. Add brief labels explaining the improvement. FORMATTING GOAL: Match attached slide style exactly.", '-o', 'slides/05_comparison.png', '--attach', 'slides/04_results.png', '--attach', 'figures/baseline.png', '--attach', 'figures/improved.png'])
 
 # METHODOLOGY SLIDE - Attach existing diagram
-python scripts/generate_slide_image.py "Presentation slide titled 'System Architecture'. Present the attached architecture diagram with brief explanatory bullet points: 1) Input processing, 2) Model inference, 3) Output generation. FORMATTING GOAL: Match attached slide style exactly." -o slides/06_architecture.png --attach slides/05_comparison.png --attach diagrams/system_architecture.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Presentation slide titled 'System Architecture'. Present the attached architecture diagram with brief explanatory bullet points: 1) Input processing, 2) Model inference, 3) Output generation. FORMATTING GOAL: Match attached slide style exactly.", '-o', 'slides/06_architecture.png', '--attach', 'slides/05_comparison.png', '--attach', 'diagrams/system_architecture.png'])
 ```
 
 **IMPORTANT: Before creating results slides, always:**
@@ -158,7 +164,8 @@ FORMATTING GOAL: [Background color], [text color], [accent color], minimal profe
 
 ```bash
 # Combine all slides into a PDF presentation
-python scripts/slides_to_pdf.py slides/*.png -o presentation.pdf
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/slides_to_pdf.py", ['slides/*.png', '-o', 'presentation.pdf'])
 ```
 
 ---
@@ -171,11 +178,14 @@ Generate presentation slides using Nano Banana Pro AI.
 
 ```bash
 # Generate a complete slide as image
-python scripts/generate_slide_image.py "slide description" -o output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ['slide description', '-o', 'output.png'])
 
 # With reference images attached (Nano Banana Pro will see these)
-python scripts/generate_slide_image.py "Create a slide explaining this chart" -o slide.png --attach chart.png
-python scripts/generate_slide_image.py "Combine these into a comparison slide" -o compare.png --attach before.png --attach after.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ['Create a slide explaining this chart', '-o', 'slide.png', '--attach', 'chart.png'])
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ['Combine these into a comparison slide', '-o', 'compare.png', '--attach', 'before.png', '--attach', 'after.png'])
 ```
 
 **Options:**
@@ -205,13 +215,16 @@ Combine multiple slide images into a single PDF.
 
 ```bash
 # Combine PNG files
-python scripts/slides_to_pdf.py slides/*.png -o presentation.pdf
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/slides_to_pdf.py", ['slides/*.png', '-o', 'presentation.pdf'])
 
 # Combine specific files in order
-python scripts/slides_to_pdf.py title.png intro.png methods.png -o talk.pdf
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/slides_to_pdf.py", ['title.png', 'intro.png', 'methods.png', '-o', 'talk.pdf'])
 
 # From directory (sorted by filename)
-python scripts/slides_to_pdf.py slides/ -o presentation.pdf
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/slides_to_pdf.py", ['slides/', '-o', 'presentation.pdf'])
 ```
 
 **Options:**
@@ -260,7 +273,8 @@ In addition to slide generation, use the **scientific-schematics** skill for tec
 
 **How to generate schematics:**
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_schematic.py", ['your diagram description', '-o', 'figures/output.png'])
 ```
 
 For detailed guidance on creating schematics, refer to the scientific-schematics skill documentation.
@@ -310,7 +324,7 @@ Create professional, readable, and accessible slides that enhance understanding.
 - Large, clear text as accent (not the main content)
 - Modern, purposeful color schemes (not default themes)
 - Generous white space (slides breathe)
-- Research-backed context (proper citations from research-lookup)
+- Research-backed context (proper citations from academic_search)
 - Variety in slide layouts (not all bullet lists)
 - Story-driven flow with visual anchors
 - Professional, polished appearance
@@ -423,7 +437,8 @@ Implement iterative improvement through visual inspection. For complete workflow
 **Step 1: Convert PDF to Images**
 ```bash
 # Using the pdf_to_images script
-python scripts/pdf_to_images.py presentation.pdf review/slide --dpi 150
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'review/slide', '--dpi', '150'])
 ```
 
 **Step 2: Systematic Inspection**
@@ -501,7 +516,8 @@ For 15-minute talk:
 **Automated Validation**:
 ```bash
 # Validate slide count, timing, file size
-python scripts/validate_presentation.py presentation.pdf --duration 15
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/validate_presentation.py", ['presentation.pdf', '--duration', '15'])
 
 # Generates report on:
 # - Slide count vs. recommended range
@@ -535,9 +551,9 @@ python scripts/validate_presentation.py presentation.pdf --duration 15
 4. What's the venue? (Room size, A/V setup, virtual/in-person)
 5. What happens after? (Q&A, discussion, networking)
 
-**Research and Literature Review** (Use research-lookup skill):
+**Research and Literature Review** (Use academic_search skill):
 1. **Search for background literature**: Find 5-10 key papers establishing context
-2. **Identify knowledge gaps**: Use research-lookup to find what's unknown
+2. **Identify knowledge gaps**: Use academic_search to find what's unknown
 3. **Locate comparison studies**: Find papers with similar methods or results
 4. **Gather supporting citations**: Collect papers supporting your interpretations
 5. **Build reference list**: Create .bib file or citation list for slides
@@ -553,7 +569,7 @@ python scripts/validate_presentation.py presentation.pdf --duration 15
 **Example Outline for 15-Minute Talk**:
 ```
 1. Title (30 sec)
-2. Hook: Compelling problem (60 sec) [Cite 1-2 papers via research-lookup]
+2. Hook: Compelling problem (60 sec) [Cite 1-2 papers via academic_search]
 3. Background (90 sec) [Cite 3-4 key papers establishing context]
 4. Research question (45 sec) [Cite papers showing gap]
 5. Methods overview (2 min)
@@ -564,7 +580,7 @@ python scripts/validate_presentation.py presentation.pdf --duration 15
 15. Conclusions (45 sec)
 16. Acknowledgments (15 sec)
 
-NOTE: Use research-lookup to find papers for background (slides 2-4) 
+NOTE: Use academic_search to find papers for background (slides 2-4) 
 and discussion (slides 13-14) BEFORE creating slides.
 ```
 
@@ -585,7 +601,7 @@ and discussion (slides 13-14) BEFORE creating slides.
 
 **Populate Slides** (Visual-First Strategy):
 1. **Start with visuals**: Plan which figures, images, diagrams for each key point
-2. **Use research-lookup extensively**: Find 8-15 papers for proper citations
+2. **Use academic_search extensively**: Find 8-15 papers for proper citations
 3. **Create visual backbone first**: Add all figures, charts, images, diagrams
 4. **Add minimal text as support**: Bullet points complement visuals, don't replace them
 5. **Design section dividers**: Visual breaks with images or graphics (not just text)
@@ -603,7 +619,7 @@ and discussion (slides 13-14) BEFORE creating slides.
 - Target: MINIMUM 1-2 strong visual elements per slide
 
 **Scientific Content** (Research-Backed):
-- **Citations**: Use research-lookup EXTENSIVELY to find relevant papers
+- **Citations**: Use academic_search EXTENSIVELY to find relevant papers
   - Introduction: Cite 3-5 papers establishing context and gap
   - Background: Show key prior work visually (not just cite)
   - Discussion: Cite 3-5 papers for comparison with your results
@@ -627,7 +643,8 @@ and discussion (slides 13-14) BEFORE creating slides.
 **Generate Images**:
 ```bash
 # Convert PDF to images
-python scripts/pdf_to_images.py presentation.pdf review/slides
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'review/slides'])
 ```
 
 **Systematic Review**:
@@ -705,7 +722,7 @@ python scripts/pdf_to_images.py presentation.pdf review/slides
 - **Prior work comparison**: Find papers to compare your results against
 - **Supporting evidence**: Locate literature supporting your interpretations
 - **Question preparation**: Find papers that might inform Q&A responses
-- **Always use research-lookup** when developing any scientific presentation to ensure proper context and citations
+- **Always use academic_search** when developing any scientific presentation to ensure proper context and citations
 
 **Scientific Writing**:
 - Convert paper content to presentation format
@@ -727,7 +744,7 @@ python scripts/pdf_to_images.py presentation.pdf review/slides
 - Problem: Text-heavy slides with no visual interest, missing research context
 - Signs: All bullet points, no images, default templates, no citations
 - Solution: 
-  - Use research-lookup to find 8-15 papers for credible context
+  - Use academic_search to find 8-15 papers for credible context
   - Add high-quality visuals to EVERY slide (figures, photos, diagrams, icons)
   - Choose modern color palette reflecting your topic
   - Vary slide layouts (not all bullet lists)
@@ -743,7 +760,7 @@ python scripts/pdf_to_images.py presentation.pdf review/slides
 
 **Missing Research Context**:
 - Problem: No citations, claims without support, unclear positioning
-- Solution: Use research-lookup to find papers, cite 3-5 in intro, 3-5 in discussion
+- Solution: Use academic_search to find papers, cite 3-5 in intro, 3-5 in discussion
 
 **Poor Narrative**:
 - Problem: Jumping between topics, no clear story, no flow
@@ -808,7 +825,8 @@ python scripts/pdf_to_images.py presentation.pdf review/slides
 **generate_slide_image.py** - Generate slides with AI:
 ```bash
 # Generate a complete slide
-python scripts/generate_slide_image.py "Title: Introduction\nContent: Key points" -o slide.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ['Title: Introduction\\nContent: Key points', '-o', 'slide.png'])
 
 # Options:
 # -o, --output       Output file path (required)
@@ -820,10 +838,12 @@ python scripts/generate_slide_image.py "Title: Introduction\nContent: Key points
 **slides_to_pdf.py** - Combine slide images into PDF:
 ```bash
 # From glob pattern
-python scripts/slides_to_pdf.py slides/*.png -o presentation.pdf
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/slides_to_pdf.py", ['slides/*.png', '-o', 'presentation.pdf'])
 
 # From directory (sorted by filename)
-python scripts/slides_to_pdf.py slides/ -o presentation.pdf
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/slides_to_pdf.py", ['slides/', '-o', 'presentation.pdf'])
 
 # Options:
 # -o, --output    Output PDF path (required)
@@ -835,7 +855,8 @@ python scripts/slides_to_pdf.py slides/ -o presentation.pdf
 
 **validate_presentation.py**:
 ```bash
-python scripts/validate_presentation.py presentation.pdf --duration 15
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/validate_presentation.py", ['presentation.pdf', '--duration', '15'])
 
 # Checks:
 # - Slide count vs. recommended range
@@ -845,7 +866,8 @@ python scripts/validate_presentation.py presentation.pdf --duration 15
 
 **pdf_to_images.py**:
 ```bash
-python scripts/pdf_to_images.py presentation.pdf output/slide --dpi 150
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'output/slide', '--dpi', '150'])
 
 # Converts PDF to images for visual inspection
 # Supports: JPG, PNG
@@ -883,7 +905,7 @@ Comprehensive guides for specific aspects:
 ### For a 15-Minute Conference Talk
 
 1. **Research & Plan** (45 minutes):
-   - **Use research-lookup** to find 8-12 relevant papers for citations
+   - **Use academic_search** to find 8-12 relevant papers for citations
    - Build reference list (background, comparison studies)
    - Outline content (intro 閳?methods 閳?2-3 key results 閳?conclusion)
    - **Create detailed plan for each slide** (title, key points, visual elements)
@@ -895,16 +917,20 @@ Comprehensive guides for specific aspects:
    
    ```bash
    # Title slide (establishes style - default author: K-Dense)
-   python scripts/generate_slide_image.py "Title slide: 'Your Research Title'. Conference name, K-Dense. FORMATTING GOAL: [your color scheme], minimal professional design, no decorative elements, clean and corporate." -o slides/01_title.png
+   run_python
+   run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Title slide: 'Your Research Title'. Conference name, K-Dense. FORMATTING GOAL: [your color scheme], minimal professional design, no decorative elements, clean and corporate.", '-o', 'slides/01_title.png'])
    
    # Introduction slide with citations (attach previous for consistency)
-   python scripts/generate_slide_image.py "Slide titled 'Why This Matters'. Three key points with simple icons. CITATIONS: Include at bottom: (Smith et al., 2023; Jones et al., 2024). FORMATTING GOAL: Match attached slide style exactly." -o slides/02_intro.png --attach slides/01_title.png
+   run_python
+   run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Slide titled 'Why This Matters'. Three key points with simple icons. CITATIONS: Include at bottom: (Smith et al., 2023; Jones et al., 2024). FORMATTING GOAL: Match attached slide style exactly.", '-o', 'slides/02_intro.png', '--attach', 'slides/01_title.png'])
    
    # Continue for each slide (always attach previous, include citations where relevant)
-   python scripts/generate_slide_image.py "Slide titled 'Methods'. Key methodology points. CITATIONS: (Based on Chen et al., 2022). FORMATTING GOAL: Match attached slide style exactly." -o slides/03_methods.png --attach slides/02_intro.png
+   run_python
+   run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_slide_image.py", ["Slide titled 'Methods'. Key methodology points. CITATIONS: (Based on Chen et al., 2022). FORMATTING GOAL: Match attached slide style exactly.", '-o', 'slides/03_methods.png', '--attach', 'slides/02_intro.png'])
    
    # Combine to PDF
-   python scripts/slides_to_pdf.py slides/*.png -o presentation.pdf
+   run_python
+   run_script(f"{WS}/.claude/skills/scientific-slides/scripts/slides_to_pdf.py", ['slides/*.png', '-o', 'presentation.pdf'])
    ```
 
 3. **Review & Iterate** (30 minutes):
@@ -916,7 +942,7 @@ Comprehensive guides for specific aspects:
    - Practice 3-5 times with timer
    - Aim for 13-14 minutes (leave buffer)
    - Record yourself, watch playback
-   - **Prepare for questions** (use research-lookup to anticipate)
+   - **Prepare for questions** (use academic_search to anticipate)
 
 5. **Finalize** (30 minutes):
    - Generate backup/appendix slides if needed
@@ -928,7 +954,7 @@ Total time: ~5-6 hours for quality AI-generated presentation
 ## Summary: Key Principles
 
 1. **Visual-First Design**: Every slide needs strong visual element (figure, image, diagram) - avoid text-only slides
-2. **Research-Backed**: Use research-lookup to find 8-15 papers, cite 3-5 in intro, 3-5 in discussion
+2. **Research-Backed**: Use academic_search to find 8-15 papers, cite 3-5 in intro, 3-5 in discussion
 3. **Modern Aesthetics**: Choose contemporary color palette matching topic, not default themes
 4. **Minimal Text**: 3-4 bullets, 4-6 words each (24-28pt font), let visuals tell story
 5. **Structure**: Follow story arc, spend 40-50% on results
@@ -942,3 +968,6 @@ Total time: ~5-6 hours for quality AI-generated presentation
 - **Boring = Forgotten**: Dry, text-heavy slides fail to communicate your science
 - **Visual + Research = Impact**: Combine compelling visuals with research-backed context
 - **You are the presentation, slides are visual support**: They should enhance, not replace your talk
+
+> [!NOTE]
+> `pymupdf` (`fitz`) for `pdf_to_images.py` requires optional `research-assistant[pdf-images]` (not bundled in desktop exe).

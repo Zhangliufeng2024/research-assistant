@@ -28,12 +28,12 @@ Common multi-step patterns combining Parallel's Search, Extract, and Deep Resear
 
 ```bash
 # Step 1: Deep research for comprehensive background
-python scripts/parallel_web.py research \
+run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/parallel_web.py", ['research'])
   "Recent advances in federated learning for healthcare AI, focusing on privacy-preserving training methods, real-world deployments, and regulatory considerations (2023-2025)" \
   --processor pro-fast -o sources/section_background.md
 
 # Step 2: Targeted search for specific citations
-python scripts/parallel_web.py search \
+run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/parallel_web.py", ['search'])
   "Find peer-reviewed papers on federated learning in hospitals" \
   --queries "federated learning clinical deployment" "privacy preserving ML healthcare" \
   --max-results 10 -o sources/section_citations.txt
@@ -80,12 +80,12 @@ papers = searcher.search(
 
 ```bash
 # Option A: Search for the paper
-python scripts/parallel_web.py search \
+run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/parallel_web.py", ['search'])
   "Vaswani et al 2017 Attention is All You Need paper NeurIPS" \
   --queries "Attention is All You Need DOI" --max-results 5
 
 # Option B: Extract metadata from a DOI
-python scripts/parallel_web.py extract \
+run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/parallel_web.py", ['extract'])
   "https://doi.org/10.48550/arXiv.1706.03762" \
   --objective "Complete citation: authors, title, venue, year, pages, DOI"
 ```
@@ -407,7 +407,7 @@ papers = searcher.search(
 researcher.research("Current state of quantum computing applications")
 
 # Use research-lookup for academic paper search (auto-routes to Perplexity)
-# python research_lookup.py "find papers on quantum error correction in Nature and Science"
+# run_script(f"{WS}/.claude/skills/parallel-web/references/research_lookup.py", ['find papers on quantum error correction in Nature and Science'])
 ```
 
 ### With `citation-management` (BibTeX)
@@ -420,7 +420,7 @@ result = searcher.search(objective="Vaswani et al Attention Is All You Need pape
 doi = "10.48550/arXiv.1706.03762"
 
 # Step 3: Convert to BibTeX with citation-management skill
-# python scripts/doi_to_bibtex.py 10.48550/arXiv.1706.03762
+# run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/doi_to_bibtex.py", ['10.48550/arXiv.1706.03762'])
 ```
 
 ### With `scientific-schematics` (Diagrams)
@@ -430,7 +430,7 @@ doi = "10.48550/arXiv.1706.03762"
 result = researcher.research("How does the CRISPR-Cas9 gene editing mechanism work step by step")
 
 # Step 2: Use the research to inform a schematic
-# python scripts/generate_schematic.py "CRISPR-Cas9 gene editing workflow: guide RNA design -> Cas9 binding -> DNA cleavage -> repair pathway" -o figures/crispr_mechanism.png
+# run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/generate_schematic.py", ['CRISPR-Cas9 gene editing workflow: guide RNA design -> Cas9 binding -> DNA cleavage -> repair pathway', '-o', 'figures/crispr_mechanism.png'])
 ```
 
 ---

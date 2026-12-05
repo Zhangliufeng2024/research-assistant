@@ -36,10 +36,12 @@ Use the `scripts/generate_image.py` script to generate or edit images:
 
 ```bash
 # Generate a new image
-python scripts/generate_image.py "A beautiful sunset over mountains"
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['A beautiful sunset over mountains'])
 
 # Edit an existing image
-python scripts/generate_image.py "Make the sky purple" --input photo.jpg
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Make the sky purple', '--input', 'photo.jpg'])
 ```
 
 This generates/edits an image and saves it as `generated_image.png` in the current directory.
@@ -77,39 +79,47 @@ Select based on:
 
 ### Basic generation
 ```bash
-python scripts/generate_image.py "Your prompt here"
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Your prompt here'])
 ```
 
 ### Specify model
 ```bash
-python scripts/generate_image.py "A cat in space" --model "black-forest-labs/flux.2-pro"
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['A cat in space', '--model', 'black-forest-labs/flux.2-pro'])
 ```
 
 ### Custom output path
 ```bash
-python scripts/generate_image.py "Abstract art" --output artwork.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Abstract art', '--output', 'artwork.png'])
 ```
 
 ### Edit an existing image
 ```bash
-python scripts/generate_image.py "Make the background blue" --input photo.jpg
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Make the background blue', '--input', 'photo.jpg'])
 ```
 
 ### Edit with a specific model
 ```bash
-python scripts/generate_image.py "Add sunglasses to the person" --input portrait.png --model "black-forest-labs/flux.2-pro"
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Add sunglasses to the person', '--input', 'portrait.png', '--model', 'black-forest-labs/flux.2-pro'])
 ```
 
 ### Edit with custom output
 ```bash
-python scripts/generate_image.py "Remove the text from the image" --input screenshot.png --output cleaned.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Remove the text from the image', '--input', 'screenshot.png', '--output', 'cleaned.png'])
 ```
 
 ### Multiple images
 Run the script multiple times with different prompts or output paths:
 ```bash
-python scripts/generate_image.py "Image 1 description" --output image1.png
-python scripts/generate_image.py "Image 2 description" --output image2.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Image 1 description', '--output', 'image1.png'])
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Image 2 description', '--output', 'image2.png'])
 ```
 
 ## Script Parameters
@@ -125,28 +135,34 @@ python scripts/generate_image.py "Image 2 description" --output image2.png
 ### For Scientific Documents
 ```bash
 # Generate a conceptual illustration for a paper
-python scripts/generate_image.py "Microscopic view of cancer cells being attacked by immunotherapy agents, scientific illustration style" --output figures/immunotherapy_concept.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Microscopic view of cancer cells being attacked by immunotherapy agents, scientific illustration style', '--output', 'figures/immunotherapy_concept.png'])
 
 # Create a visual for a presentation
-python scripts/generate_image.py "DNA double helix structure with highlighted mutation site, modern scientific visualization" --output slides/dna_mutation.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['DNA double helix structure with highlighted mutation site, modern scientific visualization', '--output', 'slides/dna_mutation.png'])
 ```
 
 ### For Presentations and Posters
 ```bash
 # Title slide background
-python scripts/generate_image.py "Abstract blue and white background with subtle molecular patterns, professional presentation style" --output slides/background.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Abstract blue and white background with subtle molecular patterns, professional presentation style', '--output', 'slides/background.png'])
 
 # Poster hero image
-python scripts/generate_image.py "Laboratory setting with modern equipment, photorealistic, well-lit" --output poster/hero.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Laboratory setting with modern equipment, photorealistic, well-lit', '--output', 'poster/hero.png'])
 ```
 
 ### For General Visual Content
 ```bash
 # Website or documentation images
-python scripts/generate_image.py "Professional team collaboration around a digital whiteboard, modern office" --output docs/team_collaboration.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Professional team collaboration around a digital whiteboard, modern office', '--output', 'docs/team_collaboration.png'])
 
 # Marketing materials
-python scripts/generate_image.py "Futuristic AI brain concept with glowing neural networks" --output marketing/ai_concept.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Futuristic AI brain concept with glowing neural networks', '--output', 'marketing/ai_concept.png'])
 ```
 
 ## Error Handling

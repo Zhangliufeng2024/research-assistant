@@ -272,17 +272,16 @@ To use the skill scripts:
 cd /Users/vinayak/Documents/research-assistant/.claude/skills/markitdown/scripts
 
 # Scripts are already executable, just run them
-python batch_convert.py --help
-python convert_with_ai.py --help
-python convert_literature.py --help
+run_script(f"{WS}/.claude/skills/markitdown/batch_convert.py", ['--help'])
+run_script(f"{WS}/.claude/skills/markitdown/convert_with_ai.py", ['--help'])
+run_script(f"{WS}/.claude/skills/markitdown/convert_literature.py", ['--help'])
 ```
 
 ## Testing Installation
 
 Create a test file to verify everything works:
 
-```python
-# test_markitdown.py
+```run_script(f"{WS}/.claude/skills/markitdown/# test_markitdown.py", [])
 from markitdown import MarkItDown
 
 def test_basic():
@@ -306,7 +305,7 @@ if __name__ == "__main__":
 
 Run it:
 ```bash
-python test_markitdown.py
+run_script(f"{WS}/.claude/skills/markitdown/test_markitdown.py", [])
 ```
 
 ## Getting Help

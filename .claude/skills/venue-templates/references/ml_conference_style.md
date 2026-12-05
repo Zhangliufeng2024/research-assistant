@@ -470,27 +470,27 @@ Self-contained captions that explain:
 
 ### NeurIPS
 
-- **8 pages** main + unlimited appendix/references
+- **9 pages (NeurIPS) / 8-10 pages (ICLR) / 8 pages (CVPR)** main + unlimited appendix/references
 - **Broader Impact** section sometimes required
 - **Reproducibility checklist** mandatory
 - OpenReview submission, public reviews
 
 ### ICML
 
-- **8 pages** main + unlimited appendix/references
+- **9 pages (NeurIPS) / 8-10 pages (ICLR) / 8 pages (CVPR)** main + unlimited appendix/references
 - Strong emphasis on **theory + experiments**
 - Reproducibility statement encouraged
 
 ### ICLR
 
-- **8 pages** main (camera-ready can exceed)
+- **9 pages (NeurIPS) / 8-10 pages (ICLR) / 8 pages (CVPR)** main (camera-ready can exceed)
 - OpenReview with **public reviews and discussion**
 - Author response period is interactive
 - Strong emphasis on **novelty and insight**
 
 ### CVPR/ICCV/ECCV
 
-- **8 pages** main including references
+- **9 pages (NeurIPS) / 8-10 pages (ICLR) / 8 pages (CVPR)** main including references
 - **Supplementary video** encouraged
 - Heavy emphasis on **visual results**
 - Benchmark performance critical
@@ -553,4 +553,3 @@ ML conferences have author response periods. Tips:
 - `venue_writing_styles.md` - Master style overview
 - `conferences_formatting.md` - Technical formatting requirements
 - `reviewer_expectations.md` - What ML reviewers seek
-

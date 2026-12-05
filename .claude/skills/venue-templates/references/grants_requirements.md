@@ -784,4 +784,3 @@ Comprehensive requirements and formatting guidelines for major federal and priva
 8. **Submit early**: Technical glitches happen
 
 **Remember**: Grant writing is a skill developed over time. Seek feedback, revise, and persist!
-

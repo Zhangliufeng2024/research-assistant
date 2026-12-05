@@ -32,14 +32,12 @@ Generate figures **before** assembling the HTML or `.pptx` layout:
 
 ```bash
 # Methodology flowcharts, architecture diagrams, conceptual frameworks
-python .claude/skills/scientific-schematics/scripts/generate_schematic.py \
-  "POSTER FORMAT for 36x48. Simple 4-step workflow: Sample Prep -> Sequencing -> ML Model -> Clinical Biomarker. Large bold labels (48pt+), high contrast, white background." \
-  -o figures/workflow.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for 36x48. Simple 4-step workflow: Sample Prep -> Sequencing -> ML Model -> Clinical Biomarker. Large bold labels (48pt+), high contrast, white background.', '-o', 'figures/workflow.png'])
 
 # Hero banners or illustrative scientific visuals
-python .claude/skills/generate-image/scripts/generate_image.py \
-  "Clean scientific hero banner illustrating cellular imaging, modern flat aesthetic, dark navy and teal palette" \
-  --output figures/hero.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Clean scientific hero banner illustrating cellular imaging, modern flat aesthetic, dark navy and teal palette', '--output', 'figures/hero.png'])
 ```
 
 **Prompt guidelines for poster figures**:

@@ -12,11 +12,11 @@ allowed-tools: [Read, Write, Edit, Bash]
 
 | ARGUMENTS pattern | Action |
 |---|---|
-| `get <venue> template` | Run: `python .claude/skills/venue-templates/scripts/query_template.py --venue "<venue>"` |
-| `list templates` | Run: `python .claude/skills/venue-templates/scripts/query_template.py --list` |
-| `search <keyword>` | Run: `python .claude/skills/venue-templates/scripts/query_template.py --keyword "<keyword>"` |
-| `customize <template> title=<T> authors=<A>` | Run: `python .claude/skills/venue-templates/scripts/customize_template.py` with appropriate args |
-| `validate <pdf>` | Run: `python .claude/skills/venue-templates/scripts/validate_format.py <pdf>` |
+| `get <venue> template` | Run: `run_script(f"{WS}/.claude/skills/venue-templates/scripts/query_template.py", [...])` |
+| `list templates` | Run: `run_script(f"{WS}/.claude/skills/venue-templates/scripts/query_template.py", [...])` |
+| `search <keyword>` | Run: `run_script(f"{WS}/.claude/skills/venue-templates/scripts/query_template.py", [...])` |
+| `customize <template> title=<T> authors=<A>` | Run: `run_script(f"{WS}/.claude/skills/venue-templates/scripts/customize_template.py path/to/template.tex", [...])` with appropriate args |
+| `validate <pdf>` | Run: `run_script(f"{WS}/.claude/skills/venue-templates/scripts/validate_format.py", [...])` |
 
 **IMPORTANT**: Always use the full path `.claude/skills/venue-templates/scripts/` when running scripts. The `scripts/` relative path will NOT work.
 
@@ -50,7 +50,7 @@ If your document does not already contain schematics or diagrams:
 
 **How to generate schematics:**
 ```bash
-python .claude/skills/scientific-schematics/scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
 ```
 
 The AI will automatically:
@@ -336,7 +336,7 @@ Use helper scripts or manual customization:
 
 **Option 1: Helper Script (Recommended)**:
 ```bash
-python .claude/skills/venue-templates/scripts/customize_template.py \
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/customize_template.py path/to/template.tex")
   --template assets/journals/nature_article.tex \
   --title "Your Paper Title" \
   --authors "First Author, Second Author" \
@@ -355,7 +355,7 @@ python .claude/skills/venue-templates/scripts/customize_template.py \
 Check compliance with venue requirements:
 
 ```bash
-python .claude/skills/venue-templates/scripts/validate_format.py \
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/validate_format.py")
   --file my_paper.pdf \
   --venue "Nature" \
   --check-all
@@ -453,30 +453,30 @@ Search and retrieve templates by venue name, type, or keywords:
 
 ```bash
 # Find templates for a specific journal
-python .claude/skills/venue-templates/scripts/query_template.py --venue "Nature" --type "article"
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/query_template.py", ["--venue", "Nature", "--type", "article"])
 
 # Search by keyword
-python .claude/skills/venue-templates/scripts/query_template.py --keyword "machine learning"
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/query_template.py", ["--keyword", "machine learning"])
 
 # List all available templates
-python .claude/skills/venue-templates/scripts/query_template.py --list-all
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/query_template.py", ["--list"])
 
 # Get requirements for a venue
-python .claude/skills/venue-templates/scripts/query_template.py --venue "NeurIPS" --requirements
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/query_template.py", ["--venue", "NeurIPS", "--requirements"])
 ```
 
-### customize_template.py
+### customize_template.py path/to/template.tex
 
 Customize templates with author and project information:
 
 ```bash
 # Basic customization
-python .claude/skills/venue-templates/scripts/customize_template.py \
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/customize_template.py path/to/template.tex")
   --template assets/journals/nature_article.tex \
   --output my_paper.tex
 
 # With author information
-python .claude/skills/venue-templates/scripts/customize_template.py \
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/customize_template.py path/to/template.tex")
   --template assets/journals/nature_article.tex \
   --title "Novel Approach to Protein Folding" \
   --authors "Jane Doe, John Smith, Alice Johnson" \
@@ -485,7 +485,7 @@ python .claude/skills/venue-templates/scripts/customize_template.py \
   --output my_paper.tex
 
 # Interactive mode
-python .claude/skills/venue-templates/scripts/customize_template.py --interactive
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/customize_template.py path/to/template.tex", ["--interactive"])
 ```
 
 ### validate_format.py
@@ -494,19 +494,19 @@ Check document compliance with venue requirements:
 
 ```bash
 # Validate a compiled PDF
-python .claude/skills/venue-templates/scripts/validate_format.py \
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/validate_format.py")
   --file my_paper.pdf \
   --venue "Nature" \
   --check-all
 
 # Check specific aspects
-python .claude/skills/venue-templates/scripts/validate_format.py \
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/validate_format.py")
   --file my_paper.pdf \
   --venue "NeurIPS" \
   --check page-count,margins,fonts
 
 # Generate validation report
-python .claude/skills/venue-templates/scripts/validate_format.py \
+run_script(f"{WS}/.claude/skills/venue-templates/scripts/validate_format.py")
   --file my_paper.pdf \
   --venue "Science" \
   --report validation_report.txt
@@ -657,7 +657,7 @@ Concrete examples are available in `assets/examples/`:
 
 **Scripts** (in `scripts/`):
 - `query_template.py`: Search and retrieve templates
-- `customize_template.py`: Customize with author info
+- `customize_template.py path/to/template.tex`: Customize with author info
 - `validate_format.py`: Check compliance with requirements
 
 ### External Resources
@@ -770,4 +770,3 @@ The venue-templates skill provides comprehensive access to:
 7. **Integration** with other scientific writing skills
 
 Use this skill whenever you need venue-specific formatting guidance, writing style conventions, or templates for academic publishing.
-

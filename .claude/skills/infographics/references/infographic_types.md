@@ -60,28 +60,14 @@ data labels on chart, clean professional design.
 
 **Healthcare Statistics:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Statistical infographic about heart disease: \
-   Main stat: 17.9 million deaths per year globally. \
-   Supporting stats in grid: 1 in 4 deaths caused by heart disease, \
-   80% of heart disease is preventable, \
-   150 minutes of exercise weekly reduces risk by 30%. \
-   Heart icon, red and pink color scheme with gray accents, \
-   large bold numbers, clean medical professional design, white background" \
-  --output figures/heart_disease_stats.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Statistical infographic about heart disease:  Main stat: 17.9 million deaths per year globally.  Supporting stats in grid: 1 in 4 deaths caused by heart disease,  80% of heart disease is preventable,  150 minutes of exercise weekly reduces risk by 30%.  Heart icon, red and pink color scheme with gray accents,  large bold numbers, clean medical professional design, white background', '--output', 'figures/heart_disease_stats.png'])
 ```
 
 **Business Metrics:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Statistical infographic for Q4 business results: \
-   Revenue: $2.4M (+15% YoY), Customers: 12,500 (+22%), \
-   NPS Score: 78 (+8 points), Retention: 94%. \
-   4-stat grid with upward arrow indicators for growth, \
-   bar chart showing quarterly trend, \
-   navy blue and gold corporate color scheme, \
-   professional business design, white background" \
-  --output figures/q4_metrics.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Statistical infographic for Q4 business results:  Revenue: $2.4M (+15% YoY), Customers: 12,500 (+22%),  NPS Score: 78 (+8 points), Retention: 94%.  4-stat grid with upward arrow indicators for growth,  bar chart showing quarterly trend,  navy blue and gold corporate color scheme,  professional business design, white background', '--output', 'figures/q4_metrics.png'])
 ```
 
 ---
@@ -147,33 +133,14 @@ project name header, clean professional design.
 
 **Technology Evolution:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Horizontal timeline infographic: Evolution of Mobile Phones \
-   1983: First mobile phone (Motorola DynaTAC), \
-   1992: First smartphone (IBM Simon), \
-   2007: iPhone launches touchscreen era, \
-   2010: First 4G networks, \
-   2019: First 5G phones, \
-   2023: Foldable phones mainstream. \
-   Phone icons evolving at each node, gradient from gray (old) to blue (new), \
-   connecting timeline arrow, year labels, clean tech design" \
-  --output figures/mobile_evolution.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Horizontal timeline infographic: Evolution of Mobile Phones  1983: First mobile phone (Motorola DynaTAC),  1992: First smartphone (IBM Simon),  2007: iPhone launches touchscreen era,  2010: First 4G networks,  2019: First 5G phones,  2023: Foldable phones mainstream.  Phone icons evolving at each node, gradient from gray (old) to blue (new),  connecting timeline arrow, year labels, clean tech design', '--output', 'figures/mobile_evolution.png'])
 ```
 
 **Company History:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Vertical timeline infographic: Our Company Journey \
-   2010: Founded in garage with 2 employees, \
-   2012: First major client signed, \
-   2015: Reached 100 employees, \
-   2018: IPO on NASDAQ, \
-   2022: Expanded to 30 countries, \
-   2025: 10,000 employees worldwide. \
-   Milestone icons for each event, alternating left-right layout, \
-   blue and gold corporate colors, growth trajectory feel, \
-   professional business design" \
-  --output figures/company_history.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Vertical timeline infographic: Our Company Journey  2010: Founded in garage with 2 employees,  2012: First major client signed,  2015: Reached 100 employees,  2018: IPO on NASDAQ,  2022: Expanded to 30 countries,  2025: 10,000 employees worldwide.  Milestone icons for each event, alternating left-right layout,  blue and gold corporate colors, growth trajectory feel,  professional business design', '--output', 'figures/company_history.png'])
 ```
 
 ---
@@ -238,32 +205,14 @@ clear yes/no labels, flowchart style, white background.
 
 **Recipe Process:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Process infographic: How to Make Perfect Coffee \
-   Step 1: Grind fresh beans (coffee grinder icon), \
-   Step 2: Heat water to 200°F (thermometer icon), \
-   Step 3: Add 2 tablespoons per 6 oz water (measuring spoon icon), \
-   Step 4: Brew for 4 minutes (timer icon), \
-   Step 5: Serve and enjoy (coffee cup icon). \
-   Vertical flow with large numbered circles, \
-   brown and cream coffee color scheme, \
-   arrows between steps, cozy design feel" \
-  --output figures/coffee_process.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Process infographic: How to Make Perfect Coffee  Step 1: Grind fresh beans (coffee grinder icon),  Step 2: Heat water to 200°F (thermometer icon),  Step 3: Add 2 tablespoons per 6 oz water (measuring spoon icon),  Step 4: Brew for 4 minutes (timer icon),  Step 5: Serve and enjoy (coffee cup icon).  Vertical flow with large numbered circles,  brown and cream coffee color scheme,  arrows between steps, cozy design feel', '--output', 'figures/coffee_process.png'])
 ```
 
 **Onboarding Workflow:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Process infographic: New Employee Onboarding \
-   Day 1: Welcome orientation and paperwork (clipboard icon), \
-   Week 1: Meet your team and set up workspace (people icon), \
-   Week 2: Training and system access (laptop icon), \
-   Week 3: Shadow senior colleagues (handshake icon), \
-   Week 4: First independent project (checkmark icon). \
-   Horizontal timeline flow with milestones, \
-   teal and coral corporate colors, \
-   professional HR design style" \
-  --output figures/onboarding_process.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Process infographic: New Employee Onboarding  Day 1: Welcome orientation and paperwork (clipboard icon),  Week 1: Meet your team and set up workspace (people icon),  Week 2: Training and system access (laptop icon),  Week 3: Shadow senior colleagues (handshake icon),  Week 4: First independent project (checkmark icon).  Horizontal timeline flow with milestones,  teal and coral corporate colors,  professional HR design style', '--output', 'figures/onboarding_process.png'])
 ```
 
 ---
@@ -335,32 +284,14 @@ balanced visual weight, white background.
 
 **Software Comparison:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Comparison infographic: Slack vs Microsoft Teams \
-   Pricing: Both offer free tiers with paid upgrades, \
-   Integration: Slack 2000+ apps, Teams Microsoft ecosystem, \
-   Video calls: Teams native, Slack via Huddles, \
-   File storage: Teams 1TB, Slack 5GB free, \
-   Best for: Slack small teams, Teams enterprise. \
-   Purple left side (Slack), blue right side (Teams), \
-   logos at top, feature comparison rows, \
-   checkmarks for strengths, modern tech design" \
-  --output figures/slack_vs_teams.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Comparison infographic: Slack vs Microsoft Teams  Pricing: Both offer free tiers with paid upgrades,  Integration: Slack 2000+ apps, Teams Microsoft ecosystem,  Video calls: Teams native, Slack via Huddles,  File storage: Teams 1TB, Slack 5GB free,  Best for: Slack small teams, Teams enterprise.  Purple left side (Slack), blue right side (Teams),  logos at top, feature comparison rows,  checkmarks for strengths, modern tech design', '--output', 'figures/slack_vs_teams.png'])
 ```
 
 **Diet Comparison:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Comparison infographic: Keto Diet vs Mediterranean Diet \
-   Weight loss: Both effective, Keto faster initial, \
-   Heart health: Mediterranean better long-term, \
-   Sustainability: Mediterranean easier to maintain, \
-   Foods allowed: Keto high fat low carb, Med balanced, \
-   Research support: Mediterranean more studied. \
-   Green left (Keto), blue right (Mediterranean), \
-   food icons for each, health/heart icons, \
-   clean wellness design style" \
-  --output figures/diet_comparison.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Comparison infographic: Keto Diet vs Mediterranean Diet  Weight loss: Both effective, Keto faster initial,  Heart health: Mediterranean better long-term,  Sustainability: Mediterranean easier to maintain,  Foods allowed: Keto high fat low carb, Med balanced,  Research support: Mediterranean more studied.  Green left (Keto), blue right (Mediterranean),  food icons for each, health/heart icons,  clean wellness design style', '--output', 'figures/diet_comparison.png'])
 ```
 
 ---
@@ -428,33 +359,14 @@ educational engaging design, white background.
 
 **Productivity Tips:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "List infographic: 7 Productivity Tips for Remote Workers \
-   1. Create a dedicated workspace (desk icon), \
-   2. Set regular working hours (clock icon), \
-   3. Take scheduled breaks (coffee icon), \
-   4. Use noise-canceling headphones (headphones icon), \
-   5. Batch similar tasks together (stack icon), \
-   6. Limit social media during work (phone icon), \
-   7. End each day with tomorrow's plan (checklist icon). \
-   Large colorful numbers, icons beside each tip, \
-   teal and orange color scheme, friendly modern design" \
-  --output figures/remote_work_tips.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["List infographic: 7 Productivity Tips for Remote Workers  1. Create a dedicated workspace (desk icon),  2. Set regular working hours (clock icon),  3. Take scheduled breaks (coffee icon),  4. Use noise-canceling headphones (headphones icon),  5. Batch similar tasks together (stack icon),  6. Limit social media during work (phone icon),  7. End each day with tomorrow's plan (checklist icon).  Large colorful numbers, icons beside each tip,  teal and orange color scheme, friendly modern design", '--output', 'figures/remote_work_tips.png'])
 ```
 
 **Fun Facts:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Facts infographic: 5 Amazing Facts About Honey \
-   Fact 1: Honey never spoils - 3000 year old honey is still edible, \
-   Fact 2: Bees visit 2 million flowers to make 1 lb of honey, \
-   Fact 3: Honey can be used to treat wounds and burns, \
-   Fact 4: A bee produces only 1/12 teaspoon in its lifetime, \
-   Fact 5: Honey contains natural antibiotics. \
-   Hexagon honeycomb shapes for each fact, \
-   golden yellow and black color scheme, bee illustrations, \
-   fun educational design" \
-  --output figures/honey_facts.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Facts infographic: 5 Amazing Facts About Honey  Fact 1: Honey never spoils - 3000 year old honey is still edible,  Fact 2: Bees visit 2 million flowers to make 1 lb of honey,  Fact 3: Honey can be used to treat wounds and burns,  Fact 4: A bee produces only 1/12 teaspoon in its lifetime,  Fact 5: Honey contains natural antibiotics.  Hexagon honeycomb shapes for each fact,  golden yellow and black color scheme, bee illustrations,  fun educational design', '--output', 'figures/honey_facts.png'])
 ```
 
 ---
@@ -506,33 +418,14 @@ legend with value scale, clean map design.
 
 **Global Data:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Geographic infographic: Global Renewable Energy Adoption 2025 \
-   Leaders: Iceland 100%, Norway 98%, Costa Rica 95%, \
-   Growing: Germany 50%, UK 45%, China 30%, \
-   Emerging: USA 22%, India 20%, Brazil 18%. \
-   World map with green gradient coloring, \
-   darker green for higher adoption, \
-   legend showing percentage scale, \
-   key country callouts with percentages, \
-   clean modern cartographic style" \
-  --output figures/renewable_map.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Geographic infographic: Global Renewable Energy Adoption 2025  Leaders: Iceland 100%, Norway 98%, Costa Rica 95%,  Growing: Germany 50%, UK 45%, China 30%,  Emerging: USA 22%, India 20%, Brazil 18%.  World map with green gradient coloring,  darker green for higher adoption,  legend showing percentage scale,  key country callouts with percentages,  clean modern cartographic style', '--output', 'figures/renewable_map.png'])
 ```
 
 **US Regional:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Geographic infographic: Tech Jobs by US Region 2025 \
-   West Coast: 35% of tech jobs (California, Washington), \
-   Northeast: 25% (New York, Massachusetts), \
-   South: 22% (Texas, Florida, Georgia), \
-   Midwest: 18% (Illinois, Colorado, Michigan). \
-   US map with color-coded regions, \
-   percentage labels on each region, \
-   blue and purple tech color scheme, \
-   legend showing job concentration, \
-   professional business design" \
-  --output figures/tech_jobs_map.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Geographic infographic: Tech Jobs by US Region 2025  West Coast: 35% of tech jobs (California, Washington),  Northeast: 25% (New York, Massachusetts),  South: 22% (Texas, Florida, Georgia),  Midwest: 18% (Illinois, Colorado, Michigan).  US map with color-coded regions,  percentage labels on each region,  blue and purple tech color scheme,  legend showing job concentration,  professional business design', '--output', 'figures/tech_jobs_map.png'])
 ```
 
 ---
@@ -587,33 +480,14 @@ role titles in boxes, white background.
 
 **Learning Pyramid:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Hierarchical pyramid infographic: Learning Retention Rates \
-   Top: Teaching others - 90% retention, \
-   Level 2: Practice by doing - 75% retention, \
-   Level 3: Discussion groups - 50% retention, \
-   Level 4: Demonstration - 30% retention, \
-   Level 5: Audio/Visual - 20% retention, \
-   Base: Lecture/Reading - 5-10% retention. \
-   Colorful pyramid with 6 levels, \
-   gradient from green (top) to red (base), \
-   percentage labels, educational design" \
-  --output figures/learning_pyramid.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Hierarchical pyramid infographic: Learning Retention Rates  Top: Teaching others - 90% retention,  Level 2: Practice by doing - 75% retention,  Level 3: Discussion groups - 50% retention,  Level 4: Demonstration - 30% retention,  Level 5: Audio/Visual - 20% retention,  Base: Lecture/Reading - 5-10% retention.  Colorful pyramid with 6 levels,  gradient from green (top) to red (base),  percentage labels, educational design', '--output', 'figures/learning_pyramid.png'])
 ```
 
 **Energy Pyramid:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Hierarchical pyramid infographic: Ecological Energy Pyramid \
-   Top: Apex predators (eagles, wolves) - smallest, \
-   Level 2: Secondary consumers (snakes, foxes), \
-   Level 3: Primary consumers (rabbits, deer), \
-   Base: Producers (plants, algae) - largest. \
-   Triangle pyramid with animal silhouettes, \
-   green gradient from base to top, \
-   energy flow arrows on side, \
-   scientific educational design" \
-  --output figures/energy_pyramid.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Hierarchical pyramid infographic: Ecological Energy Pyramid  Top: Apex predators (eagles, wolves) - smallest,  Level 2: Secondary consumers (snakes, foxes),  Level 3: Primary consumers (rabbits, deer),  Base: Producers (plants, algae) - largest.  Triangle pyramid with animal silhouettes,  green gradient from base to top,  energy flow arrows on side,  scientific educational design', '--output', 'figures/energy_pyramid.png'])
 ```
 
 ---
@@ -666,32 +540,14 @@ technical illustration style, white background.
 
 **Business as Body:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Anatomical infographic: A Business is Like a Human Body \
-   Brain = Leadership and strategy (makes decisions), \
-   Heart = Company culture (pumps energy), \
-   Arms = Sales and marketing (reaches out), \
-   Legs = Operations (keeps moving forward), \
-   Skeleton = Systems and processes (provides structure). \
-   Human body silhouette in blue, \
-   labeled callout boxes for each part, \
-   professional corporate design, white background" \
-  --output figures/business_body.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Anatomical infographic: A Business is Like a Human Body  Brain = Leadership and strategy (makes decisions),  Heart = Company culture (pumps energy),  Arms = Sales and marketing (reaches out),  Legs = Operations (keeps moving forward),  Skeleton = Systems and processes (provides structure).  Human body silhouette in blue,  labeled callout boxes for each part,  professional corporate design, white background', '--output', 'figures/business_body.png'])
 ```
 
 **Computer as House:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Anatomical infographic: Computer as a House \
-   CPU = The brain/office (processes information), \
-   RAM = The desk (temporary workspace), \
-   Hard Drive = The filing cabinet (long-term storage), \
-   GPU = The entertainment room (handles visuals), \
-   Motherboard = The foundation (connects everything). \
-   House illustration with cutaway view, \
-   labeled rooms matching computer parts, \
-   blue and gray tech colors, educational style" \
-  --output figures/computer_house.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Anatomical infographic: Computer as a House  CPU = The brain/office (processes information),  RAM = The desk (temporary workspace),  Hard Drive = The filing cabinet (long-term storage),  GPU = The entertainment room (handles visuals),  Motherboard = The foundation (connects everything).  House illustration with cutaway view,  labeled rooms matching computer parts,  blue and gray tech colors, educational style', '--output', 'figures/computer_house.png'])
 ```
 
 ---
@@ -733,16 +589,8 @@ modern professional design, white background.
 
 **Designer Resume:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Resume infographic for a Graphic Designer: \
-   Circular avatar placeholder at top, \
-   Skills with colored bars: Adobe Suite 95%, UI/UX 90%, Branding 85%, Motion 75%. \
-   Experience timeline: 2018-2020 Junior Designer at Agency X, \
-   2020-2023 Senior Designer at Studio Y, 2023-Present Creative Director at Company Z. \
-   Education: BFA Graphic Design. \
-   Contact icons row at bottom. \
-   Coral and teal color scheme, creative modern design" \
-  --output figures/designer_resume.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Resume infographic for a Graphic Designer:  Circular avatar placeholder at top,  Skills with colored bars: Adobe Suite 95%, UI/UX 90%, Branding 85%, Motion 75%.  Experience timeline: 2018-2020 Junior Designer at Agency X,  2020-2023 Senior Designer at Studio Y, 2023-Present Creative Director at Company Z.  Education: BFA Graphic Design.  Contact icons row at bottom.  Coral and teal color scheme, creative modern design', '--output', 'figures/designer_resume.png'])
 ```
 
 ---
@@ -801,30 +649,14 @@ Instagram square format.
 
 **Inspirational Quote:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Social media infographic quote card: \
-   Quote: 'The best time to plant a tree was 20 years ago. \
-   The second best time is now.' \
-   Attribution: Chinese Proverb. \
-   Large decorative quotation marks, centered text, \
-   gradient background from deep green to teal, \
-   tree silhouette illustration, Instagram square format, \
-   modern inspirational design" \
-  --output figures/tree_quote.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["Social media infographic quote card:  Quote: 'The best time to plant a tree was 20 years ago.  The second best time is now.'  Attribution: Chinese Proverb.  Large decorative quotation marks, centered text,  gradient background from deep green to teal,  tree silhouette illustration, Instagram square format,  modern inspirational design", '--output', 'figures/tree_quote.png'])
 ```
 
 **Engagement Stats:**
 ```bash
-python skills/generate-image/scripts/generate_image.py \
-  "Social media infographic: Email Marketing Stats \
-   Headline: Is Your Email Strategy Working? \
-   Stat 1: 4400% ROI on email marketing, \
-   Stat 2: 59% of consumers say email influences purchases, \
-   Call to action: Double tap if you're an email marketer! \
-   Bold colorful numbers, envelope icons, \
-   purple and yellow vibrant colors, \
-   Instagram square format, engaging design" \
-  --output figures/email_stats_social.png
+run_python
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["Social media infographic: Email Marketing Stats  Headline: Is Your Email Strategy Working?  Stat 1: 4400% ROI on email marketing,  Stat 2: 59% of consumers say email influences purchases,  Call to action: Double tap if you're an email marketer!  Bold colorful numbers, envelope icons,  purple and yellow vibrant colors,  Instagram square format, engaging design", '--output', 'figures/email_stats_social.png'])
 ```
 
 ---

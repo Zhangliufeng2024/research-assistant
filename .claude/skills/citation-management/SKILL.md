@@ -12,15 +12,15 @@ allowed-tools: [Read, Write, Edit, Bash]
 
 | ARGUMENTS pattern | Action |
 |---|---|
-| `doi_to_bibtex <DOI>` | Run: `python .claude/skills/citation-management/scripts/doi_to_bibtex.py <DOI>` |
-| `search_google_scholar <query>` | Run: `python .claude/skills/citation-management/scripts/search_google_scholar.py "<query>"` |
-| `search_pubmed <query>` | Run: `python .claude/skills/citation-management/scripts/search_pubmed.py "<query>"` |
-| `extract_metadata --doi <DOI>` | Run: `python .claude/skills/citation-management/scripts/extract_metadata.py --doi <DOI>` |
-| `extract_metadata --pmid <PMID>` | Run: `python .claude/skills/citation-management/scripts/extract_metadata.py --pmid <PMID>` |
-| `extract_metadata --arxiv <ID>` | Run: `python .claude/skills/citation-management/scripts/extract_metadata.py --arxiv <ID>` |
-| `validate <file.bib>` | Run: `python .claude/skills/citation-management/scripts/validate_citations.py <file.bib>` |
-| `format <file.bib>` | Run: `python .claude/skills/citation-management/scripts/format_bibtex.py <file.bib>` |
-| `search <query>` | Run: `python .claude/skills/citation-management/scripts/search_google_scholar.py "<query>"` |
+| `doi_to_bibtex <DOI>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['<DOI>'])` |
+| `search_google_scholar <query>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['<query>'])` |
+| `search_pubmed <query>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", ['<query>'])` |
+| `extract_metadata --doi <DOI>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '<DOI>'])` |
+| `extract_metadata --pmid <PMID>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--pmid', '<PMID>'])` |
+| `extract_metadata --arxiv <ID>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--arxiv', '<ID>'])` |
+| `validate <file.bib>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['<file.bib>'])` |
+| `format <file.bib>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['<file.bib>'])` |
+| `search <query>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['<query>'])` |
 
 **IMPORTANT**: Always use the full path `.claude/skills/citation-management/scripts/` when running scripts. The `scripts/` relative path will NOT work.
 
@@ -57,7 +57,7 @@ If your document does not already contain schematics or diagrams:
 
 **How to generate schematics:**
 ```bash
-python .claude/skills/scientific-schematics/scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['your diagram description', '-o', 'figures/output.png'])
 ```
 
 The AI will automatically:
@@ -93,12 +93,12 @@ Google Scholar provides the most comprehensive coverage across disciplines.
 **Basic Search**:
 ```bash
 # Search for papers on a topic
-python .claude/skills/citation-management/scripts/search_google_scholar.py "CRISPR gene editing" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['CRISPR gene editing'])
   --limit 50 \
   --output results.json
 
 # Search with year filter
-python .claude/skills/citation-management/scripts/search_google_scholar.py "machine learning protein folding" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['machine learning protein folding'])
   --year-start 2020 \
   --year-end 2024 \
   --limit 100 \
@@ -127,12 +127,12 @@ PubMed specializes in biomedical and life sciences literature (35+ million citat
 **Basic Search**:
 ```bash
 # Search PubMed
-python .claude/skills/citation-management/scripts/search_pubmed.py "Alzheimer's disease treatment" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", ["Alzheimer's disease treatment"])
   --limit 100 \
   --output alzheimers.json
 
 # Search with MeSH terms and filters
-python .claude/skills/citation-management/scripts/search_pubmed.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", [])
   --query '"Alzheimer Disease"[MeSH] AND "Drug Therapy"[MeSH]' \
   --date-start 2020 \
   --date-end 2024 \
@@ -165,13 +165,13 @@ For single DOIs, use the quick conversion tool:
 
 ```bash
 # Convert single DOI
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1038/s41586-021-03819-2
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/s41586-021-03819-2'])
 
 # Convert multiple DOIs from a file
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py --input dois.txt --output references.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['--input', 'dois.txt', '--output', 'references.bib'])
 
 # Different output formats
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1038/nature12345 --format json
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/nature12345', '--format', 'json'])
 ```
 
 #### Comprehensive Metadata Extraction
@@ -180,19 +180,19 @@ For DOIs, PMIDs, arXiv IDs, or URLs:
 
 ```bash
 # Extract from DOI
-python .claude/skills/citation-management/scripts/extract_metadata.py --doi 10.1038/s41586-021-03819-2
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '10.1038/s41586-021-03819-2'])
 
 # Extract from PMID
-python .claude/skills/citation-management/scripts/extract_metadata.py --pmid 34265844
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--pmid', '34265844'])
 
 # Extract from arXiv ID
-python .claude/skills/citation-management/scripts/extract_metadata.py --arxiv 2103.14030
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--arxiv', '2103.14030'])
 
 # Extract from URL
-python .claude/skills/citation-management/scripts/extract_metadata.py --url "https://www.nature.com/articles/s41586-021-03819-2"
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--url', 'https://www.nature.com/articles/s41586-021-03819-2'])
 
 # Batch extraction from file (mixed identifiers)
-python .claude/skills/citation-management/scripts/extract_metadata.py --input identifiers.txt --output citations.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--input', 'identifiers.txt', '--output', 'citations.bib'])
 ```
 
 **Metadata Sources** (see `references/metadata_extraction.md`):
@@ -255,14 +255,14 @@ For each incomplete entry, search for the missing information:
 
 **Option A — Search by title and author** (best for finding DOI):
 ```bash
-python .claude/skills/parallel-web/scripts/parallel_web.py search \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
   "FIRST_AUTHOR TITLE JOURNAL_NAME volume pages DOI" \
   -o sources/search_YYYYMMDD_HHMMSS_citation_CITATIONKEY.md
 ```
 
 **Option B — Extract from DOI page** (best when DOI is known but volume/pages missing):
 ```bash
-python .claude/skills/parallel-web/scripts/parallel_web.py extract \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract'])
   "https://doi.org/10.XXXX/YYYY" \
   --objective "extract complete citation metadata: volume, issue, pages, publication date" \
   -o sources/extract_YYYYMMDD_HHMMSS_doi_CITATIONKEY.md
@@ -270,14 +270,14 @@ python .claude/skills/parallel-web/scripts/parallel_web.py extract \
 
 **Option C — Search CrossRef API directly** (programmatic, fast):
 ```bash
-python .claude/skills/parallel-web/scripts/parallel_web.py search \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
   "crossref DOI metadata FIRST_AUTHOR TITLE" \
   -o sources/search_YYYYMMDD_HHMMSS_crossref_CITATIONKEY.md
 ```
 
 **Option D — Search Google Scholar** (fallback for hard-to-find papers):
 ```bash
-python .claude/skills/parallel-web/scripts/parallel_web.py search \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
   "google scholar FIRST_AUTHOR TITLE YEAR complete citation" \
   -o sources/search_YYYYMMDD_HHMMSS_scholar_CITATIONKEY.md
 ```
@@ -372,27 +372,27 @@ Use the formatter to standardize BibTeX files:
 
 ```bash
 # Format and clean BibTeX file
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --output formatted_references.bib
 
 # Sort entries by citation key
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --sort key \
   --output sorted_references.bib
 
 # Sort by year (newest first)
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --sort year \
   --descending \
   --output sorted_references.bib
 
 # Remove duplicates
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --deduplicate \
   --output clean_references.bib
 
 # Validate and report issues
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --validate \
   --report validation_report.txt
 ```
@@ -414,15 +414,15 @@ python .claude/skills/citation-management/scripts/format_bibtex.py references.bi
 
 ```bash
 # Validate BibTeX file
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
 
 # Validate and fix common issues
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
   --auto-fix \
   --output validated_references.bib
 
 # Generate detailed validation report
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
   --report validation_report.json \
   --verbose
 ```
@@ -494,30 +494,30 @@ Complete workflow for creating a bibliography:
 
 ```bash
 # 1. Search for papers on your topic
-python .claude/skills/citation-management/scripts/search_pubmed.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", [])
   '"CRISPR-Cas Systems"[MeSH] AND "Gene Editing"[MeSH]' \
   --date-start 2020 \
   --limit 200 \
   --output crispr_papers.json
 
 # 2. Extract DOIs from search results and convert to BibTeX
-python .claude/skills/citation-management/scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", [])
   --input crispr_papers.json \
   --output crispr_refs.bib
 
 # 3. Add specific papers by DOI
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1038/nature12345 >> crispr_refs.bib
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1126/science.abcd1234 >> crispr_refs.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/nature12345', '>>', 'crispr_refs.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1126/science.abcd1234', '>>', 'crispr_refs.bib'])
 
 # 4. Format and clean the BibTeX file
-python .claude/skills/citation-management/scripts/format_bibtex.py crispr_refs.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['crispr_refs.bib'])
   --deduplicate \
   --sort year \
   --descending \
   --output references.bib
 
 # 5. Validate all citations
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
   --auto-fix \
   --report validation.json \
   --output final_references.bib
@@ -545,10 +545,10 @@ This skill complements the `literature-review` skill:
 ```bash
 # After completing literature review
 # Verify all citations in the review document
-python .claude/skills/citation-management/scripts/validate_citations.py my_review_references.bib --report review_validation.json
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['my_review_references.bib', '--report', 'review_validation.json'])
 
 # Format for specific citation style if needed
-python .claude/skills/citation-management/scripts/format_bibtex.py my_review_references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['my_review_references.bib'])
   --style nature \
   --output formatted_refs.bib
 ```
@@ -673,7 +673,7 @@ Engineering research requires specialized databases beyond Google Scholar and Pu
 **IEEE Xplore** (for IEEE/IET publications, standards, conference proceedings):
 ```bash
 # Search IEEE Xplore via Google Scholar with source filter
-python .claude/skills/citation-management/scripts/search_google_scholar.py "finite element analysis seismic" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['finite element analysis seismic'])
   --source "IEEE" \
   --limit 50 \
   --output ieee_structural.json
@@ -684,7 +684,7 @@ python .claude/skills/citation-management/scripts/search_google_scholar.py "fini
 
 **ASCE Library** (for ASCE journals: J. Structural Engineering, J. Bridge Engineering, etc.):
 ```bash
-python .claude/skills/citation-management/scripts/search_google_scholar.py "buckling-restrained brace seismic performance" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['buckling-restrained brace seismic performance'])
   --source "Journal of Structural Engineering" \
   --limit 50 \
   --output asce_structural.json
@@ -699,7 +699,7 @@ python .claude/skills/citation-management/scripts/search_google_scholar.py "buck
 
 **Scopus** (multidisciplinary, strong in engineering):
 ```bash
-python .claude/skills/parallel-web/scripts/parallel_web.py search \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
   "scopus structural health monitoring machine learning 2020 2024" \
   -o sources/search_scopus_shm.md
 ```
@@ -758,10 +758,10 @@ Search Google Scholar and export results.
 **Usage**:
 ```bash
 # Basic search
-python .claude/skills/citation-management/scripts/search_google_scholar.py "quantum computing"
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['quantum computing'])
 
 # Advanced search with filters
-python .claude/skills/citation-management/scripts/search_google_scholar.py "quantum computing" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['quantum computing'])
   --year-start 2020 \
   --year-end 2024 \
   --limit 100 \
@@ -769,7 +769,7 @@ python .claude/skills/citation-management/scripts/search_google_scholar.py "quan
   --output quantum_papers.json
 
 # Export directly to BibTeX
-python .claude/skills/citation-management/scripts/search_google_scholar.py "machine learning" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['machine learning'])
   --limit 50 \
   --format bibtex \
   --output ml_papers.bib
@@ -789,10 +789,10 @@ Search PubMed using E-utilities API.
 **Usage**:
 ```bash
 # Simple keyword search
-python .claude/skills/citation-management/scripts/search_pubmed.py "CRISPR gene editing"
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", ['CRISPR gene editing'])
 
 # Complex query with filters
-python .claude/skills/citation-management/scripts/search_pubmed.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", [])
   --query '"CRISPR-Cas Systems"[MeSH] AND "therapeutic"[Title/Abstract]' \
   --date-start 2020-01-01 \
   --date-end 2024-12-31 \
@@ -801,7 +801,7 @@ python .claude/skills/citation-management/scripts/search_pubmed.py \
   --output crispr_therapeutic.json
 
 # Export to BibTeX
-python .claude/skills/citation-management/scripts/search_pubmed.py "Alzheimer's disease" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", ["Alzheimer's disease"])
   --limit 100 \
   --format bibtex \
   --output alzheimers.bib
@@ -821,25 +821,25 @@ Extract complete metadata from paper identifiers.
 **Usage**:
 ```bash
 # Single DOI
-python .claude/skills/citation-management/scripts/extract_metadata.py --doi 10.1038/s41586-021-03819-2
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '10.1038/s41586-021-03819-2'])
 
 # Single PMID
-python .claude/skills/citation-management/scripts/extract_metadata.py --pmid 34265844
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--pmid', '34265844'])
 
 # Single arXiv ID
-python .claude/skills/citation-management/scripts/extract_metadata.py --arxiv 2103.14030
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--arxiv', '2103.14030'])
 
 # From URL
-python .claude/skills/citation-management/scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", [])
   --url "https://www.nature.com/articles/s41586-021-03819-2"
 
 # Batch processing (file with one identifier per line)
-python .claude/skills/citation-management/scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", [])
   --input paper_ids.txt \
   --output references.bib
 
 # Different output formats
-python .claude/skills/citation-management/scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", [])
   --doi 10.1038/nature12345 \
   --format json  # or bibtex, yaml
 ```
@@ -859,20 +859,20 @@ Validate BibTeX entries for accuracy and completeness.
 **Usage**:
 ```bash
 # Basic validation
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
 
 # With auto-fix
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
   --auto-fix \
   --output fixed_references.bib
 
 # Detailed validation report
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
   --report validation_report.json \
   --verbose
 
 # Only check DOIs
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
   --check-dois-only
 ```
 
@@ -891,21 +891,21 @@ Format and clean BibTeX files.
 **Usage**:
 ```bash
 # Basic formatting
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
 
 # Sort by year (newest first)
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --sort year \
   --descending \
   --output sorted_refs.bib
 
 # Remove duplicates
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --deduplicate \
   --output clean_refs.bib
 
 # Complete cleanup
-python .claude/skills/citation-management/scripts/format_bibtex.py references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib'])
   --deduplicate \
   --sort year \
   --validate \
@@ -926,19 +926,19 @@ Quick DOI to BibTeX conversion.
 **Usage**:
 ```bash
 # Single DOI
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1038/s41586-021-03819-2
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/s41586-021-03819-2'])
 
 # Multiple DOIs
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", [])
   10.1038/nature12345 \
   10.1126/science.abc1234 \
   10.1016/j.cell.2023.01.001
 
 # From file (one DOI per line)
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py --input dois.txt --output references.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['--input', 'dois.txt', '--output', 'references.bib'])
 
 # Copy to clipboard
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1038/nature12345 --clipboard
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/nature12345', '--clipboard'])
 ```
 
 ## Best Practices
@@ -1067,41 +1067,41 @@ python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1038/natur
 
 ```bash
 # Step 1: Find key papers on your topic
-python .claude/skills/citation-management/scripts/search_google_scholar.py "transformer neural networks" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['transformer neural networks'])
   --year-start 2017 \
   --limit 50 \
   --output transformers_gs.json
 
-python .claude/skills/citation-management/scripts/search_pubmed.py "deep learning medical imaging" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_pubmed.py", ['deep learning medical imaging'])
   --date-start 2020 \
   --limit 50 \
   --output medical_dl_pm.json
 
 # Step 2: Extract metadata from search results
-python .claude/skills/citation-management/scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", [])
   --input transformers_gs.json \
   --output transformers.bib
 
-python .claude/skills/citation-management/scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", [])
   --input medical_dl_pm.json \
   --output medical.bib
 
 # Step 3: Add specific papers you already know
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1038/s41586-021-03819-2 >> specific.bib
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py 10.1126/science.aam9317 >> specific.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/s41586-021-03819-2', '>>', 'specific.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1126/science.aam9317', '>>', 'specific.bib'])
 
 # Step 4: Combine all BibTeX files
 cat transformers.bib medical.bib specific.bib > combined.bib
 
 # Step 5: Format and deduplicate
-python .claude/skills/citation-management/scripts/format_bibtex.py combined.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['combined.bib'])
   --deduplicate \
   --sort year \
   --descending \
   --output formatted.bib
 
 # Step 6: Validate
-python .claude/skills/citation-management/scripts/validate_citations.py formatted.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['formatted.bib'])
   --auto-fix \
   --report validation.json \
   --output final_references.bib
@@ -1123,10 +1123,10 @@ cat validation.json | grep -A 3 '"errors"'
 # 10.1016/j.cell.2023.01.001
 
 # Convert all to BibTeX
-python .claude/skills/citation-management/scripts/doi_to_bibtex.py --input dois.txt --output references.bib
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['--input', 'dois.txt', '--output', 'references.bib'])
 
 # Validate the result
-python .claude/skills/citation-management/scripts/validate_citations.py references.bib --verbose
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--verbose'])
 ```
 
 ### Example 3: Cleaning an Existing BibTeX File
@@ -1136,27 +1136,27 @@ python .claude/skills/citation-management/scripts/validate_citations.py referenc
 # Clean it up systematically
 
 # Step 1: Format and standardize
-python .claude/skills/citation-management/scripts/format_bibtex.py messy_references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['messy_references.bib'])
   --output step1_formatted.bib
 
 # Step 2: Remove duplicates
-python .claude/skills/citation-management/scripts/format_bibtex.py step1_formatted.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['step1_formatted.bib'])
   --deduplicate \
   --output step2_deduplicated.bib
 
 # Step 3: Validate and auto-fix
-python .claude/skills/citation-management/scripts/validate_citations.py step2_deduplicated.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['step2_deduplicated.bib'])
   --auto-fix \
   --output step3_validated.bib
 
 # Step 4: Sort by year
-python .claude/skills/citation-management/scripts/format_bibtex.py step3_validated.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['step3_validated.bib'])
   --sort year \
   --descending \
   --output clean_references.bib
 
 # Step 5: Final validation report
-python .claude/skills/citation-management/scripts/validate_citations.py clean_references.bib \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['clean_references.bib'])
   --report final_validation.json \
   --verbose
 
@@ -1168,7 +1168,7 @@ cat final_validation.json
 
 ```bash
 # Find highly cited papers on a topic
-python .claude/skills/citation-management/scripts/search_google_scholar.py "AlphaFold protein structure" \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['AlphaFold protein structure'])
   --year-start 2020 \
   --year-end 2024 \
   --sort-by citations \
@@ -1179,7 +1179,7 @@ python .claude/skills/citation-management/scripts/search_google_scholar.py "Alph
 # (script will have included citation counts in JSON)
 
 # Convert to BibTeX
-python .claude/skills/citation-management/scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", [])
   --input alphafold_seminal.json \
   --output alphafold_refs.bib
 

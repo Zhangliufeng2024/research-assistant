@@ -49,16 +49,16 @@ Search the web via the Parallel Chat API (`base` model) and get a **synthesized 
 
 ```bash
 # Basic search
-python scripts/parallel_web.py search "latest advances in quantum computing 2025"
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'latest advances in quantum computing 2025'])
 
 # Use core model for more complex queries
-python scripts/parallel_web.py search "compare EV battery chemistries NMC vs LFP" --model core
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'compare EV battery chemistries NMC vs LFP', '--model', 'core'])
 
 # Save results to file
-python scripts/parallel_web.py search "renewable energy policy updates" -o results.txt
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'renewable energy policy updates', '-o', 'results.txt'])
 
 # JSON output for programmatic use
-python scripts/parallel_web.py search "AI regulation landscape" --json -o results.json
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'AI regulation landscape', '--json', '-o', 'results.json'])
 ```
 
 **Key Parameters:**
@@ -77,16 +77,16 @@ Run comprehensive multi-source research via the Parallel Chat API (`core` model)
 
 ```bash
 # Default deep research (core model)
-python scripts/parallel_web.py research "comprehensive analysis of the global EV battery market"
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'comprehensive analysis of the global EV battery market'])
 
 # Save research report to file
-python scripts/parallel_web.py research "AI adoption in healthcare 2025" -o report.md
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'AI adoption in healthcare 2025', '-o', 'report.md'])
 
 # Use base model for faster, lighter research
-python scripts/parallel_web.py research "latest funding rounds in AI startups" --model base
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'latest funding rounds in AI startups', '--model', 'base'])
 
 # JSON output
-python scripts/parallel_web.py research "renewable energy storage market in Europe" --json -o data.json
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'renewable energy storage market in Europe', '--json', '-o', 'data.json'])
 ```
 
 **Key Parameters:**
@@ -103,13 +103,13 @@ For general research, use `search` or `research` instead.
 
 ```bash
 # Verify a citation's content
-python scripts/parallel_web.py extract "https://example.com/article" --objective "key findings"
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'https://example.com/article', '--objective', 'key findings'])
 
 # Get full page content for verification
-python scripts/parallel_web.py extract "https://docs.example.com/api" --full-content
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'https://docs.example.com/api', '--full-content'])
 
 # Save extraction to file
-python scripts/parallel_web.py extract "https://paper-url.com" --objective "methodology" -o extracted.md
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'https://paper-url.com', '--objective', 'methodology', '-o', 'extracted.md'])
 ```
 
 ---
@@ -203,15 +203,15 @@ This ensures all research is preserved for reproducibility, auditability, and co
 
 ```bash
 # Web search — ALWAYS save to sources/
-python scripts/parallel_web.py search "latest advances in quantum computing 2025" \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'latest advances in quantum computing 2025'])
   -o sources/search_20250217_143000_quantum_computing.md
 
 # Deep research — ALWAYS save to sources/
-python scripts/parallel_web.py research "comprehensive analysis of the global EV battery market" \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'comprehensive analysis of the global EV battery market'])
   -o sources/research_20250217_144000_ev_battery_market.md
 
 # URL extraction (verification only) — save to sources/
-python scripts/parallel_web.py extract "https://example.com/article" --objective "key findings" \
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'https://example.com/article', '--objective', 'key findings'])
   -o sources/extract_20250217_143500_example_article.md
 ```
 
@@ -249,9 +249,9 @@ ls sources/  # Check existing saved results
 
 | Task | Tool | Command |
 |------|------|---------|
-| Web search (any) | `parallel_web.py search` | `python scripts/parallel_web.py search "query" -o sources/search_<topic>.md` |
-| Deep research | `parallel_web.py research` | `python scripts/parallel_web.py research "query" -o sources/research_<topic>.md` |
-| Citation verification | `parallel_web.py extract` | `python scripts/parallel_web.py extract "url" -o sources/extract_<source>.md` |
+| Web search (any) | `parallel_web.py search` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'query', '-o', 'sources/search_<topic>.md'])` |
+| Deep research | `parallel_web.py research` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'query', '-o', 'sources/research_<topic>.md'])` |
+| Citation verification | `parallel_web.py extract` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'url', '-o', 'sources/extract_<source>.md'])` |
 | Academic paper search | `research_lookup.py` | Routes to Perplexity sonar-pro-search |
 | DOI/metadata lookup | `parallel_web.py extract` | Extract from DOI URLs (verification) |
 

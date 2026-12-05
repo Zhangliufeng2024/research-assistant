@@ -1,6 +1,6 @@
 ---
 name: literature-review
-description: Conduct comprehensive, systematic literature reviews using multiple academic databases (PubMed, arXiv, bioRxiv, Semantic Scholar, Scopus, Web of Science, IEEE Xplore, ASCE Library, Compendex, ACM DL, DBLP, etc.). This skill should be used when conducting systematic literature reviews, meta-analyses, research synthesis, or comprehensive literature searches across biomedical, engineering, computer science, environmental science, and technical domains. Creates professionally formatted markdown documents and PDFs with verified citations in multiple citation styles (APA, Nature, Vancouver, IEEE, etc.).
+description: Conduct comprehensive, systematic literature reviews using multiple academic databases (PubMed, arXiv, bioRxiv, Semantic Scholar, Scopus, Web of Science, IEEE Xplore, ASCE Library, Compendex, ACM DL, DBLP, etc.). This skill should be used when conducting systematic literature reviews, meta-analyses, research synthesis, or comprehensive literature searches across biomedical, engineering, computer science, environmental science, and technical domains. Creates professionally formatted markdown documents and docx (PaperBuilder)s with verified citations in multiple citation styles (APA, Nature, Vancouver, IEEE, etc.).
 allowed-tools: [Read, Write, Edit, Bash]
 ---
 
@@ -8,7 +8,7 @@ allowed-tools: [Read, Write, Edit, Bash]
 
 ## Overview
 
-Conduct systematic, comprehensive literature reviews following rigorous academic methodology. Search multiple literature databases, synthesize findings thematically, verify all citations for accuracy, and generate professional output documents in markdown and PDF formats.
+Conduct systematic, comprehensive literature reviews following rigorous academic methodology. Search multiple literature databases, synthesize findings thematically, verify all citations for accuracy, and generate professional output documents in markdown and docx (PaperBuilder) formats.
 
 This skill integrates with multiple scientific skills for database access (gget, bioservices, datacommons-client) and provides specialized tools for citation verification, result aggregation, and document generation.
 
@@ -38,7 +38,7 @@ This is not optional. Literature reviews without visual elements are incomplete.
 
 **How to generate schematics:**
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/literature-review/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
 ```
 
 The AI will automatically:
@@ -158,7 +158,7 @@ Literature reviews follow a structured, multi-phase workflow:
    - Combine all results into a single file
    - Use `scripts/search_databases.py` for post-processing:
      ```bash
-     python search_databases.py combined_results.json \
+     run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["combined_results.json"])
        --deduplicate \
        --format markdown \
        --output aggregated_results.md
@@ -168,7 +168,7 @@ Literature reviews follow a structured, multi-phase workflow:
 
 1. **Deduplication**:
    ```bash
-   python search_databases.py results.json --deduplicate --output unique_results.json
+   run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["results.json", "--deduplicate", "--output", "unique_results.json"])
    ```
    - Removes duplicates by DOI (primary) or title (fallback)
    - Document number of duplicates removed
@@ -268,7 +268,7 @@ Literature reviews follow a structured, multi-phase workflow:
 
 1. **Verify All DOIs**:
    ```bash
-   python scripts/verify_citations.py my_literature_review.md
+   run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["my_literature_review.md"])
    ```
 
    This script:
@@ -292,9 +292,9 @@ Literature reviews follow a structured, multi-phase workflow:
 
 ### Phase 7: Document Generation
 
-1. **Generate PDF**:
+1. **Generate docx (PaperBuilder)**:
    ```bash
-   python scripts/generate_pdf.py my_literature_review.md \
+   run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["my_literature_review.md"])
      --citation-style apa \
      --output my_review.pdf
    ```
@@ -306,7 +306,7 @@ Literature reviews follow a structured, multi-phase workflow:
    - `--check-deps`: Check if pandoc/xelatex are installed
 
 2. **Review Final Output**:
-   - Check PDF formatting and layout
+   - Check docx (PaperBuilder) formatting and layout
    - Verify all sections are present
    - Ensure citations render correctly
    - Check that figures/tables appear properly
@@ -322,7 +322,7 @@ Literature reviews follow a structured, multi-phase workflow:
    - [ ] Quality assessment completed
    - [ ] Limitations acknowledged
    - [ ] References complete and accurate
-   - [ ] PDF generates without errors
+   - [ ] docx (PaperBuilder) generates without errors
 
 ## Database-Specific Search Guidance
 
@@ -554,7 +554,7 @@ Detailed formatting guidelines are in `references/citation_styles.md`. Quick ref
 - In-text: Superscript numbers^1,2^
 - Reference: Smith JD, Johnson ML, Williams KR. Title. Nat Rev Drug Discov. 2023;22(4):301-18.
 
-**Always verify citations** with verify_citations.py before finalizing.
+**Always verify_citations** with verify_citations.py before finalizing.
 
 ## Best Practices
 
@@ -680,7 +680,7 @@ cp assets/review_template.md crispr_sickle_cell_review.md
 # - Export results in JSON format
 
 # 3. Aggregate and process results
-python scripts/search_databases.py combined_results.json \
+run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["combined_results.json"])
   --deduplicate \
   --rank citations \
   --year-start 2015 \
@@ -702,20 +702,20 @@ python scripts/search_databases.py combined_results.json \
 # - Clear conclusions
 
 # 6. Verify all citations
-python scripts/verify_citations.py crispr_sickle_cell_review.md
+run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["crispr_sickle_cell_review.md"])
 
 # Review the citation report
 cat crispr_sickle_cell_review_citation_report.json
 
 # Fix any failed citations and re-verify
-python scripts/verify_citations.py crispr_sickle_cell_review.md
+run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["crispr_sickle_cell_review.md"])
 
-# 7. Generate professional PDF
-python scripts/generate_pdf.py crispr_sickle_cell_review.md \
+# 7. Generate professional docx (PaperBuilder)
+run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["crispr_sickle_cell_review.md"])
   --citation-style nature \
   --output crispr_sickle_cell_review.pdf
 
-# 8. Review final PDF and markdown outputs
+# 8. Review final docx (PaperBuilder) and markdown outputs
 ```
 
 ### Example: Steel Seismic Performance Literature Review
@@ -860,7 +860,7 @@ This skill works seamlessly with other scientific skills:
 - **seaborn**: Statistical visualizations
 
 ### Writing Skills
-- **brand-guidelines**: Apply institutional branding to PDF
+- **brand-guidelines**: Apply institutional branding to docx (PaperBuilder)
 - **internal-comms**: Adapt review for different audiences
 - **venue-templates**: Access venue-specific writing style guides when preparing reviews for publication
 
@@ -880,7 +880,7 @@ These guides help adapt your review's tone, abstract format, and structure to ma
 
 **Scripts:**
 - `scripts/verify_citations.py`: Verify DOIs and generate formatted citations
-- `scripts/generate_pdf.py`: Convert markdown to professional PDF
+- `scripts/generate_pdf.py`: Convert markdown to professional docx (PaperBuilder)
 - `scripts/search_databases.py`: Process, deduplicate, and format search results
 
 **References:**
@@ -916,18 +916,18 @@ pip install requests  # For citation verification
 
 ### Required System Tools
 ```bash
-# For PDF generation
+# For docx (PaperBuilder) generation
 brew install pandoc  # macOS
 apt-get install pandoc  # Linux
 
-# For LaTeX (PDF generation)
+# For LaTeX (docx (PaperBuilder) generation)
 brew install --cask mactex  # macOS
 apt-get install texlive-xetex  # Linux
 ```
 
 Check dependencies:
 ```bash
-python scripts/generate_pdf.py --check-deps
+run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["--check-deps"])
 ```
 
 ## Summary
@@ -937,7 +937,7 @@ This literature-review skill provides:
 1. **Systematic methodology** following academic best practices
 2. **Multi-database integration** via existing scientific skills
 3. **Citation verification** ensuring accuracy and credibility
-4. **Professional output** in markdown and PDF formats
+4. **Professional output** in markdown and docx (PaperBuilder) formats
 5. **Comprehensive guidance** covering the entire review process
 6. **Quality assurance** with verification and validation tools
 7. **Reproducibility** through detailed documentation requirements

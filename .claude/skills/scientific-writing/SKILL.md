@@ -47,7 +47,7 @@ This is not optional. Scientific papers without visual elements are incomplete. 
 
 **Generate the graphical abstract FIRST:**
 ```bash
-python .claude/skills/scientific-schematics/scripts/generate_schematic.py "Graphical abstract for [paper title]: [brief description showing workflow from input → methods → key findings → conclusions]" -o figures/graphical_abstract.png
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["Graphical abstract for [paper title]: [brief description showing workflow from input → methods → key findings → conclusions]", "-o", "figures/graphical_abstract.png"])
 ```
 
 **Graphical Abstract Requirements:**
@@ -77,7 +77,7 @@ Every document should be richly illustrated. Generate figures liberally - when i
 
 **Use scientific-schematics EXTENSIVELY for technical diagrams:**
 ```bash
-python .claude/skills/scientific-schematics/scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
 ```
 
 - Study design and methodology flowcharts (CONSORT, PRISMA, STROBE)
@@ -93,7 +93,7 @@ python .claude/skills/scientific-schematics/scripts/generate_schematic.py "your 
 
 **Use generate-image EXTENSIVELY for visual content:**
 ```bash
-python .claude/skills/generate-image/scripts/generate_image.py "your image description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["your image description", "-o", "figures/output.png"])
 ```
 
 - Photorealistic illustrations of concepts
@@ -199,7 +199,7 @@ After completing each section, scan `references.bib` for any entries missing `vo
 3. Update the BibTeX entry with found metadata
 4. Log: `[HH:MM:SS] METADATA ENRICHED: [CitationKey] - added [fields] ✅`
 
-This check must happen BEFORE final PDF compilation. See the citation-management skill (Phase 2.5) for detailed instructions.
+This check must happen BEFORE final docx (PaperBuilder) compilation. See the citation-management skill (Phase 2.5) for detailed instructions.
 
 ### 4. Figures and Tables
 

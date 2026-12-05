@@ -12,10 +12,8 @@ Choose the right plot type for your data scenario.
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py benchmarks.csv \
-  --type bar --x model --y accuracy --group dataset \
-  --ylabel "Accuracy (%)" --title "Model Comparison" \
-  -o figures/model_comparison.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['benchmarks.csv', '--type', 'bar', '--x', 'model', '--y', 'accuracy', '--group', 'dataset', '--ylabel', 'Accuracy (%)', '--title', 'Model Comparison', '-o', 'figures/model_comparison.pdf'])
 ```
 
 **Tips:**
@@ -33,10 +31,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py benchmarks.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py experiment.csv \
-  --type box --x treatment --y response \
-  --ylabel "Response (units)" --title "Treatment Distributions" \
-  -o figures/boxplot.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['experiment.csv', '--type', 'box', '--x', 'treatment', '--y', 'response', '--ylabel', 'Response (units)', '--title', 'Treatment Distributions', '-o', 'figures/boxplot.pdf'])
 ```
 
 **Tips:**
@@ -53,10 +49,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py experiment.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py measurements.csv \
-  --type scatter --x temperature --y pressure \
-  --group material --xlabel "Temperature (K)" --ylabel "Pressure (MPa)" \
-  -o figures/tp_scatter.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['measurements.csv', '--type', 'scatter', '--x', 'temperature', '--y', 'pressure', '--group', 'material', '--xlabel', 'Temperature (K)', '--ylabel', 'Pressure (MPa)', '-o', 'figures/tp_scatter.pdf'])
 ```
 
 **Tips:**
@@ -74,9 +68,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py measurements.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py features.csv \
-  --type heatmap --title "Feature Correlations" \
-  -o figures/correlation_heatmap.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['features.csv', '--type', 'heatmap', '--title', 'Feature Correlations', '-o', 'figures/correlation_heatmap.pdf'])
 ```
 
 **Tips:**
@@ -93,10 +86,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py features.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py timeseries.csv \
-  --type line --x time --y value --group condition \
-  --xlabel "Time (s)" --ylabel "Signal (a.u.)" --title "Time Course" \
-  -o figures/time_course.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['timeseries.csv', '--type', 'line', '--x', 'time', '--y', 'value', '--group', 'condition', '--xlabel', 'Time (s)', '--ylabel', 'Signal (a.u.)', '--title', 'Time Course', '-o', 'figures/time_course.pdf'])
 ```
 
 **Tips:**
@@ -113,9 +104,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py timeseries.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py samples.csv \
-  --type histogram --x age --xlabel "Age (years)" --title "Age Distribution" \
-  -o figures/age_histogram.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['samples.csv', '--type', 'histogram', '--x', 'age', '--xlabel', 'Age (years)', '--title', 'Age Distribution', '-o', 'figures/age_histogram.pdf'])
 ```
 
 **Tips:**
@@ -132,9 +122,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py samples.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py experiment.csv \
-  --type violin --x group --y score --title "Score Distributions" \
-  -o figures/violin_plot.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['experiment.csv', '--type', 'violin', '--x', 'group', '--y', 'score', '--title', 'Score Distributions', '-o', 'figures/violin_plot.pdf'])
 ```
 
 ---
@@ -147,10 +136,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py experiment.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py summary.csv \
-  --type errorbar --x dose --y mean_response --yerr std_error \
-  --xlabel "Dose (mg)" --ylabel "Response" --title "Dose-Response" \
-  -o figures/errorbar.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['summary.csv', '--type', 'errorbar', '--x', 'dose', '--y', 'mean_response', '--yerr', 'std_error', '--xlabel', 'Dose (mg)', '--ylabel', 'Response', '--title', 'Dose-Response', '-o', 'figures/errorbar.pdf'])
 ```
 
 ---
@@ -163,9 +150,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py summary.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py meta_analysis.csv \
-  --type forest --title "Pooled Effect Sizes" \
-  -o figures/forest_plot.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['meta_analysis.csv', '--type', 'forest', '--title', 'Pooled Effect Sizes', '-o', 'figures/forest_plot.pdf'])
 ```
 
 **Tips:**
@@ -182,9 +168,8 @@ python .claude/skills/figure-generation/scripts/plot_data.py meta_analysis.csv \
 
 **Example command:**
 ```bash
-python .claude/skills/figure-generation/scripts/plot_data.py roc_data.csv \
-  --type roc --title "ROC Curve" \
-  -o figures/roc_curve.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['roc_data.csv', '--type', 'roc', '--title', 'ROC Curve', '-o', 'figures/roc_curve.pdf'])
 ```
 
 **Tips:**

@@ -81,7 +81,8 @@ pip install pymupdf
 **Basic Conversion**:
 ```bash
 # Convert all slides to JPEG images
-python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf slide --dpi 150
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'slide', '--dpi', '150'])
 
 # Creates: slide-001.jpg, slide-002.jpg, slide-003.jpg, ...
 ```
@@ -89,28 +90,34 @@ python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf slide 
 **High-Resolution Conversion**:
 ```bash
 # Higher quality for detailed inspection (300 DPI)
-python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf slide --dpi 300
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'slide', '--dpi', '300'])
 
 # PNG format (lossless, larger files)
-python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf slide --dpi 150 --format png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'slide', '--dpi', '150', '--format', 'png'])
 ```
 
 **Convert Specific Slides**:
 ```bash
 # Slides 5-10 only
-python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf slide --dpi 150 --first 5 --last 10
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'slide', '--dpi', '150', '--first', '5', '--last', '10'])
 
 # Single slide
-python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf slide --dpi 150 --first 3 --last 3
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'slide', '--dpi', '150', '--first', '3', '--last', '3'])
 ```
 
 **Output Options**:
 ```bash
 # Different output directory
-python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf review/slide --dpi 150
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'review/slide', '--dpi', '150'])
 
 # Custom naming
-python skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf output/presentation --dpi 150
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ['presentation.pdf', 'output/presentation', '--dpi', '150'])
 ```
 
 ### Method 2: Using PowerPoint Thumbnail Script
@@ -119,10 +126,12 @@ For PowerPoint presentations, use the pptx skill's thumbnail tool:
 
 ```bash
 # Create thumbnail grid
-python scripts/thumbnail.py presentation.pptx output --cols 4
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/thumbnail.py", ['presentation.pptx', 'output', '--cols', '4'])
 
 # Individual slides
-python scripts/thumbnail.py presentation.pptx slides/slide --individual
+run_python
+run_script(f"{WS}/.claude/skills/scientific-slides/scripts/thumbnail.py", ['presentation.pptx', 'slides/slide', '--individual'])
 ```
 
 **Advantages**:
@@ -773,3 +782,6 @@ Before finalizing your presentation:
 - [ ] Viewed from back of room distance
 - [ ] Checked in various lighting conditions
 - [ ] Backup copy saved
+
+> [!NOTE]
+> `pymupdf` (`fitz`) for `pdf_to_images.py` requires optional `research-assistant[pdf-images]` (not bundled in desktop exe).

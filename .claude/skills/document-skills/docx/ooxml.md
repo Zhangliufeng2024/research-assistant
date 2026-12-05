@@ -284,7 +284,7 @@ find /mnt/skills -name "document.py" -path "*/docx/scripts/*" 2>/dev/null | head
 
 **Run your script with PYTHONPATH** set to the docx skill root:
 ```bash
-PYTHONPATH=/mnt/skills/docx python your_script.py
+PYTHONPATH=/mnt/skills/docx run_script(f"{WS}/.claude/skills/document-skills/docx/your_script.py", [])
 ```
 
 **In your script**, import from the skill root:

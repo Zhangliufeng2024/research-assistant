@@ -48,7 +48,7 @@ If your document does not already contain schematics or diagrams:
 
 **How to generate schematics:**
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/paper-2-web/scripts/generate_schematic.py", ['your diagram description', '-o', 'figures/output.png'])
 ```
 
 The AI will automatically:
@@ -155,7 +155,7 @@ Creates print-ready academic posters with professional layouts and visual design
 
 **Generate All Components** (website + poster + video):
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/pipeline_all.py", [])
   --input-dir "path/to/paper" \
   --output-dir "path/to/output" \
   --model-choice 1
@@ -163,7 +163,7 @@ python pipeline_all.py \
 
 **Generate Website Only**:
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/pipeline_all.py", [])
   --input-dir "path/to/paper" \
   --output-dir "path/to/output" \
   --model-choice 1 \
@@ -172,7 +172,7 @@ python pipeline_all.py \
 
 **Generate Poster with Custom Size**:
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/pipeline_all.py", [])
   --input-dir "path/to/paper" \
   --output-dir "path/to/output" \
   --model-choice 1 \
@@ -183,7 +183,7 @@ python pipeline_all.py \
 
 **Generate Video** (lightweight pipeline):
 ```bash
-python pipeline_light.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/pipeline_light.py", [])
   --model_name_t gpt-4.1 \
   --model_name_v gpt-4.1 \
   --result_dir "path/to/output" \
@@ -429,7 +429,7 @@ Process multiple papers efficiently:
 ```bash
 # Organize papers in batch directory
 for paper in paper1 paper2 paper3; do
-    python pipeline_all.py \
+    run_script(f"{WS}/.claude/skills/paper-2-web/pipeline_all.py", [])
       --input-dir input/$paper \
       --output-dir output/$paper \
       --model-choice 1 &

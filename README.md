@@ -140,9 +140,9 @@ cp .env.example .env
 | Key | Purpose | Required |
 |-----|---------|----------|
 | `IMAGE_API_KEY` | Image generation API key (`nvapi-*` for NVIDIA NIM, else OpenAI-compatible) | Optional |
-| `IMAGE_BASE_URL` | Image generation endpoint (default: `https://openrouter.ai/api/v1`) | Optional |
-| `IMAGE_MODEL` | Image generation model (default: `agnes-2.0-flash`) | Optional |
-| `IMAGE_REVIEW_MODEL` | Visual quality review model (default: `agnes-2.0-flash`) | Optional |
+| `IMAGE_BASE_URL` | Image generation endpoint (OpenAI-compatible endpoint, or NVIDIA NIM when using `nvapi-*`) | Optional |
+| `IMAGE_MODEL` | Image generation model (configured per chosen image provider) | Optional |
+| `IMAGE_REVIEW_MODEL` | Visual quality review model (defaults to configured `IMAGE_MODEL` / `LLM_MODEL` if unset) | Optional |
 
 **Search & research:**
 

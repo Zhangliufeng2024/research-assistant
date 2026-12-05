@@ -13,13 +13,16 @@ Nano Banana Pro creates publication-quality diagrams automatically - no coding, 
 export LLM_API_KEY='your_api_key_here'
 
 # Generate any scientific diagram
-python scripts/generate_schematic.py "CONSORT participant flow diagram" -o figures/consort.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['CONSORT participant flow diagram', '-o', 'figures/consort.png'])
 
 # Neural network architecture
-python scripts/generate_schematic.py "Transformer encoder-decoder architecture" -o figures/transformer.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Transformer encoder-decoder architecture', '-o', 'figures/transformer.png'])
 
 # Biological pathway
-python scripts/generate_schematic.py "MAPK signaling pathway" -o figures/pathway.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['MAPK signaling pathway', '-o', 'figures/pathway.png'])
 ```
 
 ### What You Get
@@ -74,14 +77,8 @@ pip install requests
 ### Example 1: CONSORT Flowchart
 
 ```bash
-python scripts/generate_schematic.py \
-  "CONSORT participant flow diagram for RCT. \
-   Assessed for eligibility (n=500). \
-   Excluded (n=150): age<18 (n=80), declined (n=50), other (n=20). \
-   Randomized (n=350) into Treatment (n=175) and Control (n=175). \
-   Lost to follow-up: 15 and 10 respectively. \
-   Final analysis: 160 and 165." \
-  -o figures/consort.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['CONSORT participant flow diagram for RCT.  Assessed for eligibility (n=500).  Excluded (n=150): age<18 (n=80), declined (n=50), other (n=20).  Randomized (n=350) into Treatment (n=175) and Control (n=175).  Lost to follow-up: 15 and 10 respectively.  Final analysis: 160 and 165.', '-o', 'figures/consort.png'])
 ```
 
 **Output:**
@@ -94,38 +91,29 @@ python scripts/generate_schematic.py \
 ### Example 2: Neural Network Architecture
 
 ```bash
-python scripts/generate_schematic.py \
-  "Transformer architecture with encoder on left (input embedding, \
-   positional encoding, multi-head attention, feed-forward) and \
-   decoder on right (masked attention, cross-attention, feed-forward). \
-   Show cross-attention connection from encoder to decoder." \
-  -o figures/transformer.png \
-  --iterations 2
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Transformer architecture with encoder on left (input embedding,  positional encoding, multi-head attention, feed-forward) and  decoder on right (masked attention, cross-attention, feed-forward).  Show cross-attention connection from encoder to decoder.', '-o', 'figures/transformer.png', '--iterations', '2'])
 ```
 
 ### Example 3: Biological Pathway
 
 ```bash
-python scripts/generate_schematic.py \
-  "MAPK signaling pathway: EGFR receptor 闁?RAS 闁?RAF 闁?MEK 闁?ERK 闁?nucleus. \
-   Label each step with phosphorylation. Use different colors for each kinase." \
-  -o figures/mapk.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['MAPK signaling pathway: EGFR receptor 闁?RAS 闁?RAF 闁?MEK 闁?ERK 闁?nucleus.  Label each step with phosphorylation. Use different colors for each kinase.', '-o', 'figures/mapk.png'])
 ```
 
 ### Example 4: System Architecture
 
 ```bash
-python scripts/generate_schematic.py \
-  "IoT system block diagram: sensors (bottom) 闁?microcontroller 闁?\
-   WiFi module and display (middle) 闁?cloud server 闁?mobile app (top). \
-   Label all connections with protocols." \
-  -o figures/iot_system.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['IoT system block diagram: sensors (bottom) 闁?microcontroller 闁? WiFi module and display (middle) 闁?cloud server 闁?mobile app (top).  Label all connections with protocols.', '-o', 'figures/iot_system.png'])
 ```
 
 ## Command-Line Options
 
 ```bash
-python scripts/generate_schematic.py [OPTIONS] "description" -o output.png
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['[OPTIONS]', 'description', '-o', 'output.png'])
 
 Options:
   --iterations N          Number of AI refinement iterations (default: 2, max: 2)
@@ -265,7 +253,8 @@ pip install -r requirements.txt
 
 ```bash
 # Use verbose mode to see detailed errors
-python scripts/generate_schematic.py "diagram" -o out.png -v
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '-v'])
 
 # Check API status
 curl https://openrouter.ai/api/v1/models
@@ -284,7 +273,8 @@ If iterations consistently score below 7/10:
 Run verification tests:
 
 ```bash
-python test_ai_generation.py
+run_python
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/test_ai_generation.py", [])
 ```
 
 This tests:
@@ -325,4 +315,3 @@ For issues or questions:
 ## License
 
 Part of the research-assistant package. See main repository for license information.
-

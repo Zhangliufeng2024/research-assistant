@@ -36,7 +36,7 @@ If your document does not already contain schematics or diagrams:
 
 **How to generate schematics:**
 ```bash
-python scripts/generate_schematic.py "your diagram description" -o figures/output.png
+run_script(f"{WS}/.claude/skills/peer-review/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
 ```
 
 The AI will automatically:
@@ -803,7 +803,7 @@ When reviewing scientific presentations (PowerPoint, Beamer, slide decks):
 **Required Process:**
 1. Convert PDF to images using Python:
    ```bash
-   python {work_dir}/.claude/skills/scientific-slides/scripts/pdf_to_images.py presentation.pdf review/slide --dpi 150
+   run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ["presentation.pdf", "review/slide", "--dpi", "150"])
    # Creates: review/slide-001.jpg, review/slide-002.jpg, etc.
    ```
 2. Read and inspect EACH slide image file sequentially

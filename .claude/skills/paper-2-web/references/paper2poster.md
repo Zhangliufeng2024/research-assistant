@@ -32,7 +32,7 @@ Paper2Poster automatically generates professional academic posters from research
 ### Basic Poster Generation
 
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir "path/to/papers" \
   --output-dir "path/to/output" \
   --model-choice 1 \
@@ -42,7 +42,7 @@ python pipeline_all.py \
 ### Custom Poster Dimensions
 
 ```bash
-python pipeline_all.py \
+run_script(f"{WS}/.claude/skills/paper-2-web/references/pipeline_all.py", [])
   --input-dir "path/to/papers" \
   --output-dir "path/to/output" \
   --model-choice 2 \

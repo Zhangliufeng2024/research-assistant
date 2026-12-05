@@ -527,10 +527,10 @@ GET https://api.datacite.org/dois/10.5281/zenodo.1234567
 
 ```bash
 # Single DOI
-python scripts/extract_metadata.py --doi 10.1038/s41586-021-03819-2
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", ['--doi', '10.1038/s41586-021-03819-2'])
 
 # Multiple DOIs
-python scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", [])
   --doi 10.1038/nature12345 \
   --doi 10.1126/science.abc1234 \
   --output refs.bib
@@ -550,10 +550,10 @@ python scripts/extract_metadata.py \
 
 ```bash
 # Single PMID
-python scripts/extract_metadata.py --pmid 34265844
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", ['--pmid', '34265844'])
 
 # Multiple PMIDs
-python scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", [])
   --pmid 34265844 \
   --pmid 28445112 \
   --output refs.bib
@@ -572,7 +572,7 @@ python scripts/extract_metadata.py \
 **For preprints**:
 
 ```bash
-python scripts/extract_metadata.py --arxiv 2103.14030
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", ['--arxiv', '2103.14030'])
 ```
 
 **Process**:
@@ -590,7 +590,7 @@ python scripts/extract_metadata.py --arxiv 2103.14030
 **When you only have URL**:
 
 ```bash
-python scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", [])
   --url "https://www.nature.com/articles/s41586-021-03819-2"
 ```
 
@@ -629,7 +629,7 @@ https://arxiv.org/pdf/2103.14030.pdf
 #   2103.14030
 #   https://doi.org/10.1126/science.abc123
 
-python scripts/extract_metadata.py \
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/extract_metadata.py", [])
   --input identifiers.txt \
   --output references.bib
 ```
@@ -788,7 +788,7 @@ author = {Smith, John A.}
 Always validate extracted metadata:
 
 ```bash
-python scripts/validate_citations.py extracted_refs.bib
+run_script(f"{WS}/.claude/skills/citation-management/references/scripts/validate_citations.py", ['extracted_refs.bib'])
 ```
 
 **Check**:

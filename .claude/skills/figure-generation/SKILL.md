@@ -50,35 +50,36 @@ style.apply()
 Or use the CLI script directly:
 
 ```bash
-python scripts/plot_data.py data.csv --type bar --x category --y value -o figures/bar_chart.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['data.csv', '--type', 'bar', '--x', 'category', '--y', 'value', '-o', 'figures/bar_chart.pdf'])
 ```
 
 ### Common Examples
 
 ```bash
 # Bar chart from CSV
-python scripts/plot_data.py results.csv \
-  --type bar --x method --y accuracy --group dataset -o figures/accuracy_comparison.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['results.csv', '--type', 'bar', '--x', 'method', '--y', 'accuracy', '--group', 'dataset', '-o', 'figures/accuracy_comparison.pdf'])
 
 # Scatter plot with regression line
-python scripts/plot_data.py measurements.csv \
-  --type scatter --x temperature --y pressure --title "T vs P" -o figures/tp_scatter.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['measurements.csv', '--type', 'scatter', '--x', 'temperature', '--y', 'pressure', '--title', 'T vs P', '-o', 'figures/tp_scatter.pdf'])
 
 # Heatmap of correlation matrix
-python scripts/plot_data.py features.csv \
-  --type heatmap --title "Feature Correlations" -o figures/corr_heatmap.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['features.csv', '--type', 'heatmap', '--title', 'Feature Correlations', '-o', 'figures/corr_heatmap.pdf'])
 
 # Box plot grouped by category
-python scripts/plot_data.py experiment.csv \
-  --type box --x treatment --y response --title "Treatment Effects" -o figures/boxplot.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['experiment.csv', '--type', 'box', '--x', 'treatment', '--y', 'response', '--title', 'Treatment Effects', '-o', 'figures/boxplot.pdf'])
 
 # ROC curve (requires columns: fpr, tpr)
-python scripts/plot_data.py roc_data.csv \
-  --type roc --x fpr --y tpr --title "Model ROC" -o figures/roc_curve.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['roc_data.csv', '--type', 'roc', '--x', 'fpr', '--y', 'tpr', '--title', 'Model ROC', '-o', 'figures/roc_curve.pdf'])
 
 # Forest plot (requires columns: effect, ci_low, ci_high, label)
-python scripts/plot_data.py meta.csv \
-  --type forest --title "Meta-Analysis" -o figures/forest_plot.pdf
+run_python
+run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['meta.csv', '--type', 'forest', '--title', 'Meta-Analysis', '-o', 'figures/forest_plot.pdf'])
 ```
 
 ## Style Defaults (`sci_figure_style`)
