@@ -25,9 +25,11 @@ AI-powered research and writing assistant that combines deep research with publi
   (ArtifactStore checkpointing), events.jsonl audit timeline, paper library with
   zip export; GFM 表格 + KaTeX 公式 + 代码高亮；归约器等纯函数层由 vitest 覆盖
 - **会话工作台 + 桌面壳** — chat-first「会话」视图（`/ws/chat` 直连 agent 循环：流式
-  文本、内联工具/文件卡片、审批卡与 steer 注入）+ 工作区文件树浏览与泛化文件预览；
-  `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop` 选一个
-  文件夹即可在原生窗口中开工（pywebview，零 node）
+  文本、内联工具/文件卡片、审批卡与 steer 注入），采用主流 Agent 桌面布局
+  （统一单列侧栏整合导航与历史会话、左下角统一「设置」菜单、双行卡片式输入框
+  集成工作目录与已配置模型切换、空白新会话居中首屏）+ 产出文件预览；
+  `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop`
+  即可在原生窗口中开工（pywebview，零 node）
 - **26 specialized skills** — from scientific writing and venue templates to LCA/carbon analysis and infographics
 - **Built-in tools** — read_file, write_file, edit_file, bash, glob_files, grep_search, run_python
 - **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
@@ -93,9 +95,11 @@ their bundled Python executor necessarily runs in-process.
 
 #### Windows 安装包（普通用户推荐，免 Python 环境）
 
-GitHub Releases 提供 `ResearchAssistant_setup_<版本>.exe`：安装后从开始菜单/桌面启动，
-首次运行选择一个工作文件夹即可开工；**模型 API Key 在「设置」页图形化配置**（含测试连接），
-无需手写 `.env`。卸载走系统「应用与功能」，用户工作目录数据不受影响。
+GitHub Releases 提供两种分发包：
+- **安装版（推荐）**：`ResearchAssistant_setup_<版本>.exe`（双击安装，卸载走系统「应用与功能」，用户工作目录数据不受影响）。
+- **便携免安装版**：`ResearchAssistant_<版本>_portable.zip`（解压后直接运行 `ResearchAssistant.exe`）。
+
+启动后零打断直入默认工作区（`文档/研究助手`），可在**输入框左下角**随时切换工作目录及最近打开目录；**模型 API Key 在左下角「设置 → 模型与系统设置」图形化配置**（含测试连接与输入框内快捷切模型），无需手写 `.env`。快速上手请参阅 [精简使用指南](docs/使用指南_精简版.md)。
 
 从源码构建安装包：先 `python build.py`（PyInstaller 打包，默认无控制台窗口、
 单原生窗体），再运行 `ISCC packaging\installer.iss` 生成 setup.exe。
