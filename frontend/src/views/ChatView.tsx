@@ -14,6 +14,7 @@ import { useTaskStore } from "@/stores/taskStore";
 import { toast } from "@/stores/toastStore";
 import { useUiStore } from "@/stores/uiStore";
 import { usePinnedScroll } from "@/hooks/usePinnedScroll";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useChatBootstrap } from "@/hooks/useChatBootstrap";
 import { useChatDockRefresh } from "@/hooks/useChatDockRefresh";
 import { useChatInspector } from "@/hooks/useChatInspector";
@@ -33,6 +34,7 @@ import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
 import { MessageList } from "@/components/chat/MessageList";
 import { PeerSessionPanel } from "@/components/chat/PeerSessionPanel";
 import { PlanCard } from "@/components/chat/PlanCard";
+import { SessionList } from "@/components/chat/SessionList";
 import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
 
 const PHASE_DOT: Record<string, string> = {
@@ -63,6 +65,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
     historyGap,
     chat,
     sessions,
+    sessionsLoading,
     pendingAttachments,
     attaching,
     send,
@@ -74,6 +77,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
     stop,
     newSession,
     openSession,
+    deleteSession,
     refreshSessions,
     promoteSession,
     regenerateMessage,
@@ -87,6 +91,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
       historyGap: s.historyGap,
       chat: s.chat,
       sessions: s.sessions,
+      sessionsLoading: s.sessionsLoading,
       pendingAttachments: s.pendingAttachments,
       attaching: s.attaching,
       send: s.send,
@@ -98,6 +103,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
       stop: s.stop,
       newSession: s.newSession,
       openSession: s.openSession,
+      deleteSession: s.deleteSession,
       refreshSessions: s.refreshSessions,
       promoteSession: s.promoteSession,
       regenerateMessage: s.regenerateMessage,
@@ -133,6 +139,8 @@ export function ChatView({ active = true }: { active?: boolean }) {
 
   const sessionDrawerOpen = useUiStore((s) => s.sessionDrawerOpen);
   const setSessionDrawerOpen = useUiStore((s) => s.setSessionDrawerOpen);
+  const isDesktop = useMediaQuery("(min-width: 1024px)");
+  const [sessionSidebarOpen, setSessionSidebarOpen] = useState(true);
 
   const [previewPaths, setPreviewPaths] = useState<string[] | null>(null);
   const [wsOpen, setWsOpen] = useState(false);
@@ -439,18 +447,65 @@ export function ChatView({ active = true }: { active?: boolean }) {
 
   const firstMemory = chat.memoryCandidates[0] ?? null;
 
+  const toggleSessionsPanel = () => {
+    if (isDesktop) setSessionSidebarOpen((v) => !v);
+    else setSessionDrawerOpen(!sessionDrawerOpen);
+  };
+  const sessionsExpanded = isDesktop ? sessionSidebarOpen : sessionDrawerOpen;
+
   return (
     <div className="flex h-full min-h-0 flex-1">
+      {/* P1：宽屏（≥1024px）默认展开轻量左侧历史会话栏，保留折叠开关 */}
+      {isDesktop && sessionSidebarOpen && (
+        <aside
+          aria-label="历史会话"
+          data-testid="session-sidebar"
+          className="flex h-full w-64 shrink-0 flex-col border-r border-edge bg-surface/60"
+        >
+          <SessionList
+            sessions={sessions}
+            activeId={chat.sessionId}
+            loading={sessionsLoading}
+            draftActive={chat.sessionId === null && chat.items.length === 0}
+            onDraftClick={() => useUiStore.getState().bumpComposerFocus()}
+            onNew={() => {
+              navigate("/chat");
+              newSession();
+              useUiStore.getState().bumpComposerFocus();
+            }}
+            onOpen={(id) => {
+              navigate(`/chat/${encodeURIComponent(id)}`);
+              void openSession(id)
+                .then(() => refreshSessions())
+                .catch(() => {});
+            }}
+            onDelete={async (id) => {
+              try {
+                await deleteSession(id);
+                toast.success("会话已删除");
+              } catch {
+                toast.error("删除失败");
+              }
+            }}
+          />
+        </aside>
+      )}
+
       {/* 主对话列 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 极简顶栏：会话列表开关 + 标题 + 工作区胶囊 ｜ 文件 + 一键落地 + 更多 */}
+        {/* 极简顶栏：会话列表开关 + 新建对话 + 标题 + 工作区胶囊 ｜ 文件 + 一键落地 + 更多 */}
         <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-edge/80 bg-canvas/85 px-5 backdrop-blur-md">
           <button
             type="button"
-            onClick={() => setSessionDrawerOpen(!sessionDrawerOpen)}
-            title="历史会话"
+            onClick={toggleSessionsPanel}
+            title={sessionsExpanded ? "收起历史会话" : "展开历史会话"}
             aria-label="会话列表"
-            className="rounded-lg p-1.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+            aria-expanded={sessionsExpanded}
+            className={`rounded-lg p-1.5 transition-colors ${
+              sessionsExpanded
+                ? "bg-accent-tint/70 text-accent"
+                : "text-ink-2 hover:bg-surface-2 hover:text-ink"
+            }`}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
               strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
@@ -458,6 +513,25 @@ export function ChatView({ active = true }: { active?: boolean }) {
               <path d="M9 4v16" />
             </svg>
           </button>
+
+          {!sessionsExpanded && (
+            <button
+              type="button"
+              onClick={() => {
+                navigate("/chat");
+                newSession();
+                useUiStore.getState().bumpComposerFocus();
+              }}
+              title="新建对话（Ctrl+Shift+O）"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-edge bg-surface px-2 py-1 text-[12px] font-medium text-ink transition-colors hover:border-accent/40 hover:text-accent"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                strokeLinecap="round" className="h-3.5 w-3.5" aria-hidden>
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>新建对话</span>
+            </button>
+          )}
 
           {PHASE_DOT[chat.phase] && (
             <span className={`h-2 w-2 shrink-0 rounded-full ${PHASE_DOT[chat.phase]}`} />
@@ -472,7 +546,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
               type="button"
               onClick={() => setWsOpen(true)}
               title={`工作目录：${wsInfo.root}（点击更换）`}
-              className="hidden max-w-[14rem] shrink-0 items-center gap-1.5 truncate rounded-full border border-edge bg-surface px-2.5 py-0.5 font-mono text-[11px] text-ink-2 transition-all hover:border-accent/40 hover:text-accent sm:inline-flex"
+              className="inline-flex max-w-[8rem] shrink-0 items-center gap-1.5 truncate rounded-full border border-edge bg-surface px-2.5 py-0.5 font-mono text-[11px] text-ink-2 transition-all hover:border-accent/40 hover:text-accent sm:max-w-[14rem]"
             >
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
               <span className="truncate">{wsInfo.name}</span>
@@ -811,6 +885,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
           }
           onRemoveAttachment={removePendingAttachment}
           onEnhance={handleEnhance}
+          onStop={() => void stop()}
         />
       </div>
 

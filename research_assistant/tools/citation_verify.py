@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -53,6 +54,9 @@ _429_MAX_RETRY_SLEEP: float = 3.0
 
 # Per-provider monotonic timestamp until which HTTP 429 cooldown skips requests.
 _COOLDOWN_UNTIL: dict[str, float] = {}
+_WARNED_PROVIDERS: set[str] = set()
+_403_COOLDOWN_SECONDS: float = 600.0
+_LOGGER = logging.getLogger(__name__)
 
 # Keep one connection pool per running event loop.  A module-global client
 # cannot safely be shared across ``asyncio.run`` loops (as used by the desktop
@@ -65,8 +69,9 @@ _SHARED_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.Asyn
 
 
 def reset_provider_cooldowns() -> None:
-    """Clear per-provider HTTP 429 cooldown timestamps."""
+    """Clear per-provider HTTP 429/403 cooldown timestamps."""
     _COOLDOWN_UNTIL.clear()
+    _WARNED_PROVIDERS.clear()
 
 
 def _polite_user_agent(email: str = "") -> str:
@@ -655,19 +660,34 @@ async def _semantic_scholar_title(
     if not title:
         return None
     params = {"query": title, "fields": "title,externalIds,authors,year", "limit": "5"}
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = {"Accept": "application/json"}
     if ss_api_key:
         headers["x-api-key"] = ss_api_key
+    client_ua = client.headers.get("user-agent", "")
+    if not client_ua or client_ua.startswith("python-httpx/"):
+        headers["User-Agent"] = _polite_user_agent()
     try:
         resp = await _get_with_429_retry(
             client,
             "https://api.semanticscholar.org/graph/v1/paper/search",
             provider="semantic_scholar",
             params=params,
-            headers=headers or None,
+            headers=headers,
             timeout=_HTTP_TIMEOUT,
         )
-        if resp is None or resp.status_code != 200:
+        if resp is None:
+            return None
+        if resp.status_code == 403:
+            _COOLDOWN_UNTIL["semantic_scholar"] = time.monotonic() + _403_COOLDOWN_SECONDS
+            if "semantic_scholar_403" not in _WARNED_PROVIDERS:
+                _WARNED_PROVIDERS.add("semantic_scholar_403")
+                _LOGGER.warning(
+                    "Semantic Scholar returned 403 Forbidden (%s); skipping Semantic Scholar for %.0fs.",
+                    "with API key" if ss_api_key else "anonymous",
+                    _403_COOLDOWN_SECONDS,
+                )
+            return None
+        if resp.status_code != 200:
             return None
         try:
             payload = resp.json()

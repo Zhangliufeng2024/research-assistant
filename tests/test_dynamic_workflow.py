@@ -351,3 +351,53 @@ async def test_dynamic_workflow_security_sandbox_blocks_dangerous_code(tmp_path)
     )
     assert res_ok.success, res_ok.error
     assert res_ok.result == {"root": 3.0, "model": "safe-model"}
+
+
+def test_workflow_tool_description_documents_import_whitelist_and_forbidden_modules():
+    from research_assistant.tools.workflow_tool import WORKFLOW_TOOL_DESCRIPTION
+    from research_assistant.workflows.dynamic_runner import _ALLOWED_IMPORT_MODULES
+
+    # Every whitelisted module in _ALLOWED_IMPORT_MODULES is documented
+    for mod in _ALLOWED_IMPORT_MODULES:
+        assert mod in WORKFLOW_TOOL_DESCRIPTION, f"Missing whitelisted module {mod!r} in description"
+
+    # Pre-injected globals are documented
+    for g in ("args", "work_dir", "output_dir", "json", "asyncio", "Path"):
+        assert g in WORKFLOW_TOOL_DESCRIPTION, f"Missing pre-injected global {g!r} in description"
+
+    # Explicit warning about forbidden modules
+    for forbidden in ("os", "sys", "subprocess", "shutil"):
+        assert forbidden in WORKFLOW_TOOL_DESCRIPTION
+
+    ext = build_workflow_extension(lambda: WorkflowContext())
+    script_desc = ext.schema["properties"]["script"]["description"]
+    assert "os/sys/subprocess/shutil" in script_desc
+    assert "Path/work_dir/output_dir" in script_desc
+
+
+@pytest.mark.asyncio
+async def test_run_workflow_failure_returns_error_prefixed_summary(tmp_path):
+    reg = ToolRegistry(work_dir=str(tmp_path))
+    ext = build_workflow_extension(
+        lambda: WorkflowContext(work_dir=tmp_path, output_dir=tmp_path / "out"),
+    )
+    reg.register_extension(ext)
+
+    # Disallowed import -> workflow fails -> tool result must start with "Error:"
+    failed_out = await reg.execute(
+        "run_workflow",
+        {"script": "import os\nresult = 1"},
+    )
+    assert failed_out.startswith("Error:")
+    assert "Dynamic workflow failed" in failed_out
+    assert "安全校验拒绝" in failed_out
+
+    # Runtime exception -> workflow fails -> tool result must start with "Error:"
+    runtime_err_out = await reg.execute(
+        "run_workflow",
+        {"script": "phase('Boom')\nraise ValueError('bad input')"},
+    )
+    assert runtime_err_out.startswith("Error:")
+    assert "Dynamic workflow failed" in runtime_err_out
+    assert "ValueError: bad input" in runtime_err_out
+

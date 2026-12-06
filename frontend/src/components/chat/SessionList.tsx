@@ -343,7 +343,7 @@ export function SessionList({
           </svg>
           <input
             ref={searchRef}
-            type="text"
+            type="search"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -352,7 +352,7 @@ export function SessionList({
             onKeyDown={handleSearchKeyDown}
             placeholder="搜索会话…"
             aria-label="搜索会话"
-            className="w-full rounded-xl border border-edge bg-surface py-1.5 pl-8 pr-7 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-accent/50"
+            className="w-full rounded-xl border border-edge bg-surface py-1.5 pl-8 pr-7 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-accent/50 [&::-webkit-search-cancel-button]:hidden"
           />
           {query !== "" && (
             <button

@@ -37,6 +37,7 @@ export function Composer({
   onAttach,
   onRemoveAttachment,
   onEnhance,
+  onStop,
 }: {
   active?: boolean;
   running: boolean;
@@ -55,6 +56,8 @@ export function Composer({
   onRemoveAttachment: (path: string) => void;
   /** 提示词增强（可选）：未传则不渲染 ✨ 按钮，其它宿主零影响。 */
   onEnhance?: (text: string) => Promise<EnhanceOutcome>;
+  /** 运行中停止回调（P0）：传入时在底部输入区提供一键停止（■）按钮。 */
+  onStop?: () => void;
 }) {
   const [value, setValue] = useState("");
   const [dragOver, setDragOver] = useState(false);
@@ -385,23 +388,38 @@ export function Composer({
                 }
               }}
             />
-            <button
-              type="button"
-              onClick={submit}
-              disabled={!value.trim() || disabled || attaching}
-              aria-label={running ? "发送引导指令" : "发送消息"}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all duration-150 active:scale-95 ${
-                value.trim() && !disabled && !attaching
-                  ? "bg-accent-solid text-on-accent shadow-xs hover:bg-accent-solid-hover"
-                  : "bg-surface-2 text-ink-3"
-              }`}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-                strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
-                <path d="M12 19V5" />
-                <path d="m5 12 7-7 7 7" />
-              </svg>
-            </button>
+            {(!running || !onStop || value.trim().length > 0) && (
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!value.trim() || disabled || attaching}
+                aria-label={running ? "发送引导指令" : "发送消息"}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all duration-150 active:scale-95 ${
+                  value.trim() && !disabled && !attaching
+                    ? "bg-accent-solid text-on-accent shadow-xs hover:bg-accent-solid-hover"
+                    : "bg-surface-2 text-ink-3"
+                }`}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                  strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden>
+                  <path d="M12 19V5" />
+                  <path d="m5 12 7-7 7 7" />
+                </svg>
+              </button>
+            )}
+            {running && onStop && (
+              <button
+                type="button"
+                onClick={onStop}
+                aria-label="停止生成"
+                title="停止当前回合（Ctrl+.）"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-danger-solid text-on-accent shadow-xs transition-all duration-150 hover:bg-danger-solid/90 active:scale-95"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden>
+                  <rect x="5" y="5" width="14" height="14" rx="2.5" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
         <div
@@ -411,7 +429,7 @@ export function Composer({
         >
           {enhanceError ||
             (running
-              ? "Enter 引导下一步 · Shift+Enter 换行"
+              ? "Enter 引导下一步 · Shift+Enter 换行 · Ctrl+. 停止"
               : "Enter 发送 · / 命令 · 拖拽或粘贴文件")}
         </div>
       </div>

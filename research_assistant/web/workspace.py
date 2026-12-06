@@ -438,6 +438,8 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
         request.app.state.scheduler = new_scheduler
         request.app.state.scheduler_dispatch = _dispatch
         new_scheduler.start()
+        from ..desktop import reconfigure_logging
+        reconfigure_logging(target)
         return {"ok": True, "root": str(target), "output_folder": str(output_folder)}
 
 

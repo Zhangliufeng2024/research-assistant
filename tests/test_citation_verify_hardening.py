@@ -515,6 +515,37 @@ class TestRateLimitHardeningAndTierOrdering:
             cv_mod.reset_provider_cooldowns()
 
     @pytest.mark.asyncio
+    async def test_semantic_scholar_403_sets_cooldown_and_warns_once(self, caplog):
+        import logging
+
+        cv_mod.reset_provider_cooldowns()
+        calls = 0
+        seen_headers: list[dict[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            seen_headers.append({k.lower(): v for k, v in request.headers.items()})
+            return httpx.Response(403, text="Forbidden")
+
+        caplog.set_level(logging.WARNING, logger=cv_mod._LOGGER.name)
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                r1 = await cv_mod._semantic_scholar_title("Paper One", "bad-key", client)
+                r2 = await cv_mod._semantic_scholar_title("Paper Two", "bad-key", client)
+            assert r1 is None
+            assert r2 is None
+            assert calls == 1
+            assert seen_headers[0].get("accept") == "application/json"
+            assert "ResearchAssistant/" in seen_headers[0].get("user-agent", "")
+            assert seen_headers[0].get("x-api-key") == "bad-key"
+            assert "semantic_scholar" in cv_mod._COOLDOWN_UNTIL
+            s2_warnings = [r for r in caplog.records if "403 Forbidden" in r.message]
+            assert len(s2_warnings) == 1
+        finally:
+            cv_mod.reset_provider_cooldowns()
+
+    @pytest.mark.asyncio
     async def test_keyed_ss_prefers_semanticscholar_before_openalex(
         self, monkeypatch
     ):

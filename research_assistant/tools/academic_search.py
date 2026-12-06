@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import random
 import re
@@ -57,6 +58,9 @@ _PROVIDER_LIMITS: dict[str, tuple[int, float]] = {
 
 _PROVIDER_COOLDOWN_UNTIL: dict[str, float] = {}
 _LAST_REQUEST_AT: dict[str, float] = {}
+_WARNED_COOLDOWN_PROVIDERS: set[str] = set()
+_S2_FORBIDDEN_COOLDOWN_SECONDS: float = 600.0
+_LOGGER = logging.getLogger(__name__)
 _PROVIDER_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]] = (
     weakref.WeakKeyDictionary()
 )
@@ -111,7 +115,15 @@ def clear_cache() -> None:
     _MEMORY_CACHE.clear()
     _PROVIDER_COOLDOWN_UNTIL.clear()
     _LAST_REQUEST_AT.clear()
+    _WARNED_COOLDOWN_PROVIDERS.clear()
     _INFLIGHT.clear()
+
+
+def _warn_once_for_provider(provider: str, message: str, *args: object) -> None:
+    """Emit a warning once per provider cooldown cycle to avoid log spam."""
+    if provider not in _WARNED_COOLDOWN_PROVIDERS:
+        _WARNED_COOLDOWN_PROVIDERS.add(provider)
+        _LOGGER.warning(message, *args)
 
 
 def _get_provider_semaphore(provider: str) -> asyncio.Semaphore:
@@ -151,8 +163,12 @@ async def _guarded_get(
     is_real_transport = isinstance(getattr(client, "_transport", None), httpx.AsyncHTTPTransport)
     req_headers = dict(headers) if headers else {}
     email = (os.getenv("OPENALEX_EMAIL") or "").strip()
-    if email and not any(k.lower() == "user-agent" for k in req_headers):
-        req_headers["User-Agent"] = f"ResearchAssistant/3.8 (mailto:{email})"
+    client_ua = client.headers.get("user-agent", "")
+    if not any(k.lower() == "user-agent" for k in req_headers):
+        if email:
+            req_headers["User-Agent"] = f"ResearchAssistant/3.8 (mailto:{email})"
+        elif not client_ua or client_ua.startswith("python-httpx/"):
+            req_headers["User-Agent"] = "ResearchAssistant/3.8 (academic-search)"
 
     _, min_interval = _PROVIDER_LIMITS.get(provider, (2, 0.2))
     sem = _get_provider_semaphore(provider)
@@ -635,7 +651,9 @@ async def _search_semantic_scholar(
 ) -> tuple[list[dict[str, Any]], str | None]:
     key = (os.getenv("SEMANTIC_SCHOLAR_API_KEY") or "").strip()
     provider = "semantic_scholar_keyed" if key else "semantic_scholar_anon"
-    headers = {"x-api-key": key} if key else None
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if key:
+        headers["x-api-key"] = key
     params: dict[str, str] = {
         "query": query,
         "limit": str(min(rows, 20)),
@@ -649,6 +667,18 @@ async def _search_semantic_scholar(
     )
     if resp is None:
         return [], err
+    if resp.status_code == 403:
+        _PROVIDER_COOLDOWN_UNTIL[provider] = time.time() + _S2_FORBIDDEN_COOLDOWN_SECONDS
+        _warn_once_for_provider(
+            provider,
+            "Semantic Scholar returned 403 Forbidden (%s); skipping Semantic Scholar for %.0fs. "
+            "Configure SEMANTIC_SCHOLAR_API_KEY or verify key/network access.",
+            "with API key" if key else "anonymous",
+            _S2_FORBIDDEN_COOLDOWN_SECONDS,
+        )
+        return [], (
+            f"Semantic Scholar HTTP 403 (forbidden; skipped for {int(_S2_FORBIDDEN_COOLDOWN_SECONDS)}s)"
+        )
     if resp.status_code != 200:
         return [], f"Semantic Scholar HTTP {resp.status_code}"
 

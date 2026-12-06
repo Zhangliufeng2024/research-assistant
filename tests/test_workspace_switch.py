@@ -92,3 +92,47 @@ class TestSwitchRoot:
         resp = _switch(client, str(other))
         assert resp.status_code == 200
         assert Path(resp.json()["root"]) == other.resolve()
+
+    def test_headless_switch_does_not_create_desktop_log(self, tmp_path, client):
+        from research_assistant import desktop as desktop_mod
+
+        desktop_mod.close_logging()
+        target = tmp_path / "headless_ws"
+        target.mkdir()
+
+        resp = _switch(client, str(target))
+        assert resp.status_code == 200
+        assert not (target / ".ra" / "logs" / "desktop.log").exists()
+
+    def test_desktop_log_migrates_and_releases_old_file_on_switch(self, tmp_path, client):
+        from research_assistant import desktop as desktop_mod
+
+        ws_a = tmp_path
+        ws_b = tmp_path / "workspace_b"
+        ws_b.mkdir()
+
+        try:
+            log_a = desktop_mod.setup_logging(ws_a)
+            assert log_a.exists()
+            desktop_mod.LOG.info("before switch marker")
+
+            resp = _switch(client, str(ws_b))
+            assert resp.status_code == 200
+
+            log_b = ws_b / ".ra" / "logs" / "desktop.log"
+            assert log_b.exists()
+
+            desktop_mod.LOG.info("after switch marker")
+
+            # Old file handle must be closed on Windows so the old log can be renamed/moved.
+            renamed_a = log_a.with_name("desktop.old.log")
+            log_a.rename(renamed_a)
+            old_text = renamed_a.read_text(encoding="utf-8")
+            new_text = log_b.read_text(encoding="utf-8")
+
+            assert "before switch marker" in old_text
+            assert "after switch marker" not in old_text
+            assert "Desktop log switched to" in new_text
+            assert "after switch marker" in new_text
+        finally:
+            desktop_mod.close_logging()

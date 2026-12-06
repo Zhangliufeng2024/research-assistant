@@ -545,3 +545,43 @@ async def test_academic_search_singleflight_concurrent_dedup(tmp_path, monkeypat
     assert network_calls == 2
     assert r1 == r2
     assert "Singleflight Paper" in r1
+
+
+@pytest.mark.asyncio
+async def test_semantic_scholar_headers_and_403_cooldown(tmp_path, monkeypatch, caplog):
+    import logging
+
+    monkeypatch.delenv("OPENALEX_EMAIL", raising=False)
+    monkeypatch.setenv("SEMANTIC_SCHOLAR_API_KEY", "s2-test-key")
+
+    calls = 0
+    seen_headers: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        seen_headers.append({k.lower(): v for k, v in request.headers.items()})
+        return httpx.Response(403, text="Forbidden")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(mod, "_shared_client", lambda: client)
+    caplog.set_level(logging.WARNING, logger=mod._LOGGER.name)
+    try:
+        out1 = await mod.academic_search(
+            "forbidden query 1", sources="semantic_scholar", sandbox=str(tmp_path)
+        )
+        out2 = await mod.academic_search(
+            "forbidden query 2", sources="semantic_scholar", sandbox=str(tmp_path)
+        )
+    finally:
+        await client.aclose()
+
+    assert calls == 1
+    assert seen_headers[0].get("accept") == "application/json"
+    assert "ResearchAssistant/" in seen_headers[0].get("user-agent", "")
+    assert seen_headers[0].get("x-api-key") == "s2-test-key"
+    assert mod._PROVIDER_COOLDOWN_UNTIL.get("semantic_scholar_keyed", 0) > time.time()
+    assert "403" in out1
+    assert "cooldown" in out2.lower()
+    s2_warnings = [r for r in caplog.records if "403 Forbidden" in r.message]
+    assert len(s2_warnings) == 1

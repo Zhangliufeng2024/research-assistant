@@ -23,7 +23,22 @@ If ``schema`` (JSON Schema dict) is passed, returns parsed ``dict``; otherwise r
 - ``parallel(tasks, execute=None, *, max_concurrency=None, fail_fast=False)``: run agent calls or callables concurrently.
 - ``pipeline(stages, initial=None)``: run ``[(stage_name, fn), ...]`` sequentially, passing prior output forward.
 - ``log(...)`` / ``print(...)``: emit live progress logs.
-- ``args`` (dict), ``work_dir`` (Path), ``output_dir`` (Path), ``json``, ``asyncio``, ``Path``.
+- ``args`` (dict), ``ctx`` (read-only context), ``work_dir`` (fenced Path), ``output_dir`` (fenced Path), \
+``json``, ``asyncio`` (safe subset: ``gather``, ``sleep``, ``wait_for``, ``wait``, ``shield``, \
+``create_task``, ``Event``, ``Lock``, ``Semaphore``, ``TimeoutError``), ``Path`` (fenced to ``work_dir``/``output_dir``).
+
+Allowed ``import`` whitelist (sandboxed read-only proxies):
+``json``, ``re``, ``math``, ``statistics``, ``collections`` (and ``collections.abc``), \
+``itertools``, ``datetime``, ``functools``, ``typing``, ``asyncio``, ``dataclasses``, ``textwrap``, ``time``.
+
+Sandbox restrictions:
+- Non-whitelisted modules (such as ``os``, ``sys``, ``subprocess``, ``shutil``, ``pathlib``, \
+``socket``, ``urllib``, ``requests``) are FORBIDDEN and will be rejected.
+- Builtins ``open``, ``eval``, ``exec``, ``compile``, ``getattr``, ``setattr``, ``delattr``, \
+``globals``, ``locals`` are also forbidden.
+- Use ``Path`` / ``work_dir`` / ``output_dir`` (e.g. ``(output_dir / "out.md").write_text(...)``) \
+for file operations instead of ``os``, ``shutil``, ``pathlib``, or ``open``.
+
 Assign the final output to ``result = ...`` so it is returned cleanly in the summary.\
 """
 
@@ -63,7 +78,10 @@ def build_workflow_extension(
             max_concurrency=max_concurrency,
             timeout_seconds=timeout,
         )
-        return wf_result.to_summary()
+        summary = wf_result.to_summary()
+        if not wf_result.success:
+            return f"Error: {summary}"
+        return summary
 
     return ToolExtension(
         name="run_workflow",
@@ -75,7 +93,11 @@ def build_workflow_extension(
                     "type": "string",
                     "description": (
                         "Python orchestration script supporting top-level await and "
-                        "phase / agent / parallel / pipeline / log primitives."
+                        "phase / agent / parallel / pipeline / log primitives. "
+                        "Pre-injected: args, ctx, work_dir, output_dir, json, asyncio, Path. "
+                        "Only whitelisted imports (json, re, math, statistics, collections, "
+                        "itertools, datetime, functools, typing, asyncio, dataclasses, textwrap, time) "
+                        "are allowed; os/sys/subprocess/shutil/open are forbidden (use Path/work_dir/output_dir)."
                     ),
                 },
                 "description": {

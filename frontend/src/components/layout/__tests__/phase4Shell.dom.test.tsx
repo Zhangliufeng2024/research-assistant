@@ -4,10 +4,13 @@
  */
 import { render, cleanup, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
+import { Composer } from "@/components/chat/Composer";
+import { NavRail } from "@/components/layout/NavRail";
 import { ChatView } from "@/views/ChatView";
 import { SessionDrawer } from "@/components/layout/SessionDrawer";
+import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
 import { ONBOARDING_KEY } from "@/hooks/useFirstRunWizard";
 import { useHotkeys } from "@/hooks/useHotkeys";
@@ -127,5 +130,98 @@ describe("导航栏会话二级抽屉", () => {
     await waitFor(() => {
       expect(useUiStore.getState().sessionDrawerOpen).toBe(false);
     });
+  });
+});
+
+describe("P0/P1/P2 布局与交互改进", () => {
+  it("P0：运行态 Composer 空输入显示底部停止按钮，有输入时并存引导发送与停止按钮", () => {
+    const onStop = vi.fn();
+    render(
+      <Composer
+        running={true}
+        pendingAttachments={[]}
+        attaching={false}
+        onSend={vi.fn()}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onStop={onStop}
+      />,
+    );
+
+    const stopBtn = screen.getByRole("button", { name: "停止生成" });
+    expect(stopBtn).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "发送引导指令" })).toBeNull();
+
+    fireEvent.click(stopBtn);
+    expect(onStop).toHaveBeenCalledTimes(1);
+
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "换个方向检索" } });
+    expect(screen.getByRole("button", { name: "发送引导指令" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
+  });
+
+  it("P1：宽屏默认展开历史会话栏且可折叠，NavRail 提供新建对话并统一触发入口", async () => {
+    stubMatchMedia(true);
+    renderWithRouter(<ChatView />, "/chat");
+
+    const sidebar = await screen.findByTestId("session-sidebar");
+    expect(sidebar).toBeTruthy();
+
+    const toggleBtn = screen.getByRole("button", { name: "会话列表" });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(toggleBtn);
+    expect(screen.queryByTestId("session-sidebar")).toBeNull();
+    expect(screen.getByRole("button", { name: "新建对话" })).toBeTruthy();
+  });
+
+  it("P1：NavRail 暴露新建对话入口，点击「对话」不再双入口切换抽屉", () => {
+    const newSessionSpy = vi.spyOn(useChatStore.getState(), "newSession");
+    renderWithRouter(<NavRail />, "/");
+
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(useUiStore.getState().sessionDrawerOpen).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "新建对话" }));
+    expect(newSessionSpy).toHaveBeenCalledTimes(1);
+    newSessionSpy.mockRestore();
+  });
+
+  it("P2：窄窗口下工作目录胶囊保持可见并带截断类", async () => {
+    stubMatchMedia(false);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            root: "D:/ws/very-long-workspace-name",
+            name: "very-long-workspace-name",
+            output_folder: null,
+            has_git: false,
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({ configured: true }),
+      } as Response;
+    }) as typeof globalThis.fetch;
+
+    try {
+      renderWithRouter(<ChatView />, "/chat");
+      const wsPill = await screen.findByRole("button", { name: /very-long-workspace-name/ });
+      expect(wsPill.className).toContain("inline-flex");
+      expect(wsPill.className).not.toContain("hidden");
+      expect(wsPill.className).toContain("max-w-[8rem]");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

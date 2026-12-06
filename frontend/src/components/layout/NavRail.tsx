@@ -8,6 +8,7 @@ import { go } from "@/hooks/useHotkeys";
 import { useTheme } from "@/hooks/useTheme";
 import { APP_VERSION } from "@/lib/version";
 import { usePendingApprovalCount } from "@/stores/approvalSignal";
+import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
 import { NotificationsPopover } from "./NotificationsPopover";
 import { isChatEntry, isNavActive, NAV_ITEMS } from "./navModel";
@@ -29,8 +30,6 @@ export function NavRail() {
   const { theme, toggle } = useTheme();
   const { pathname } = useLocation();
   const pendingApprovals = usePendingApprovalCount();
-  const sessionDrawerOpen = useUiStore((s) => s.sessionDrawerOpen);
-  const setSessionDrawerOpen = useUiStore((s) => s.setSessionDrawerOpen);
   const setPaletteOpen = useUiStore((s) => s.setPaletteOpen);
   const [notifOpen, setNotifOpen] = useState(false);
   const bellRef = useRef<HTMLButtonElement>(null);
@@ -53,9 +52,28 @@ export function NavRail() {
         onClick={() => setPaletteOpen(true)}
         title="命令面板（Ctrl+K）"
         aria-label="打开命令面板"
-        className="mb-5 rounded-[11px] p-0.5 ring-1 ring-edge/60 transition-all duration-150 hover:scale-[1.03] hover:ring-accent/40 active:scale-95"
+        className="mb-3 rounded-[11px] p-0.5 ring-1 ring-edge/60 transition-all duration-150 hover:scale-[1.03] hover:ring-accent/40 active:scale-95"
       >
         <LogoMark className="h-8 w-8 rounded-[9px] shadow-xs" />
+      </button>
+
+      {/* P1：显眼的新建对话快捷入口 */}
+      <button
+        type="button"
+        onClick={() => {
+          go("/chat");
+          useChatStore.getState().newSession();
+          useUiStore.getState().bumpComposerFocus();
+        }}
+        title="新建对话（Ctrl+Shift+O）"
+        aria-label="新建对话"
+        className="mb-3 flex w-[calc(100%-0.75rem)] flex-col items-center gap-0.5 rounded-xl border border-edge bg-surface py-2 text-[11px] font-medium text-ink shadow-2xs transition-all hover:border-accent/40 hover:text-accent active:scale-[0.97]"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+          strokeLinecap="round" className="h-4 w-4" aria-hidden>
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        <span>新对话</span>
       </button>
 
       <nav className="flex w-full flex-1 flex-col gap-1 px-1.5">
@@ -67,15 +85,9 @@ export function NavRail() {
               <button
                 key={item.to}
                 type="button"
-                onClick={() => {
-                  if (!active) {
-                    go("/");
-                  } else {
-                    setSessionDrawerOpen(!sessionDrawerOpen);
-                  }
-                }}
+                onClick={() => go("/")}
                 aria-current={active ? "page" : undefined}
-                title={active ? "对话（点击切换会话列表）" : "进入对话工作台"}
+                title="对话工作台"
                 aria-label={
                   pendingApprovals > 0
                     ? `${item.label}（${pendingApprovals} 项操作待审批，见通知中心）`

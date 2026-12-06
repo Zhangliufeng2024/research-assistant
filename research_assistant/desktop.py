@@ -38,9 +38,46 @@ WORKSPACE_FILE = APP_DATA_DIR / "desktop.json"
 DEFAULT_WORKSPACE_NAME = "研究助手"
 
 LOG = logging.getLogger("ra.desktop")
+_LOG_LOCK = threading.Lock()
+_DESKTOP_LOG_HANDLER: RotatingFileHandler | None = None
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 
 
 # ---------------------------------------------------------------- 日志 ----
+
+
+def _close_desktop_log_handler() -> None:
+    """Flush, detach, and close the active desktop RotatingFileHandler (Windows-safe)."""
+    global _DESKTOP_LOG_HANDLER
+    handler = _DESKTOP_LOG_HANDLER
+    if handler is None:
+        return
+    _DESKTOP_LOG_HANDLER = None
+    root = logging.getLogger()
+    root.removeHandler(handler)
+    try:
+        handler.flush()
+    except Exception:
+        pass
+    try:
+        handler.close()
+    except Exception:
+        pass
+
+
+def _attach_desktop_log_handler(workspace: Path) -> Path:
+    global _DESKTOP_LOG_HANDLER
+    log_dir = workspace / ".ra" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = (log_dir / "desktop.log").resolve()
+
+    handler = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    _DESKTOP_LOG_HANDLER = handler
+    return log_file
 
 
 def setup_logging(workspace: Path) -> Path:
@@ -48,18 +85,47 @@ def setup_logging(workspace: Path) -> Path:
 
     --noconsole 冻结后没有可见控制台，这是唯一的诊断出口，必须尽早建立。
     """
-    log_dir = workspace / ".ra" / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "desktop.log"
-
-    handler = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    root.addHandler(handler)
+    with _LOG_LOCK:
+        _close_desktop_log_handler()
+        log_file = _attach_desktop_log_handler(workspace)
     LOG.info("=== Research Assistant desktop 启动 ===")
     LOG.info("workspace=%s frozen=%s", workspace, bool(getattr(sys, "frozen", False)))
     return log_file
+
+
+def reconfigure_logging(new_workspace: Path) -> Path | None:
+    """Switch the desktop RotatingFileHandler to ``<new_workspace>/.ra/logs/desktop.log``.
+
+    In headless/web/test mode where ``setup_logging`` was never called, this is a
+    no-op and returns ``None`` so no stray file handlers are attached.
+    """
+    with _LOG_LOCK:
+        if _DESKTOP_LOG_HANDLER is None:
+            return None
+        target_log = (new_workspace / ".ra" / "logs" / "desktop.log").resolve()
+        try:
+            current_log = Path(_DESKTOP_LOG_HANDLER.baseFilename).resolve()
+        except Exception:
+            current_log = None
+        if current_log == target_log:
+            return target_log
+
+        LOG.info("Switching desktop log to %s", target_log)
+        _close_desktop_log_handler()
+        try:
+            log_file = _attach_desktop_log_handler(new_workspace)
+        except OSError as exc:
+            LOG.warning("Failed to open desktop log at %s: %s", target_log, exc)
+            return None
+
+    LOG.info("Desktop log switched to %s (workspace=%s)", log_file, new_workspace)
+    return log_file
+
+
+def close_logging() -> None:
+    """Close and detach the active desktop file handler (if any)."""
+    with _LOG_LOCK:
+        _close_desktop_log_handler()
 
 
 # ------------------------------------------------------------ GUI 提示框 ----
