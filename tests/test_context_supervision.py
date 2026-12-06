@@ -348,6 +348,56 @@ class TestExternalizeSameNameNoOverwrite:
         assert Path(p1).read_text(encoding="utf-8") == "a" * 5_000
         assert Path(p2).read_text(encoding="utf-8") == "b" * 6_000
 
+
+class TestCompactionResilience:
+    async def test_maybe_compact_retries_once_on_transient_stream_error(self):
+        msgs = _long_history()
+        attempts = 0
+
+        async def _flaky_chat(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("OpenAI stream error (upstream_malformed_output): malformed tool_call")
+            return _summary_response("## Goal\nrecovered on retry\n")
+
+        out, compacted, _info = await maybe_compact(
+            msgs,
+            llm_client=_BareCallForbiddenClient(),
+            model="claude-sonnet-5",
+            last_input_tokens=over_trigger("claude-sonnet-5"),
+            supervised_chat=_flaky_chat,
+        )
+
+        assert compacted
+        assert attempts == 2
+        assert "recovered on retry" in str(out[1]["content"])
+
+    async def test_maybe_compact_falls_back_to_extractive_summary_when_retry_fails(self):
+        msgs = _long_history()
+        orig_len = len(msgs)
+        attempts = 0
+
+        async def _always_malformed(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("OpenAI stream error (upstream_malformed_output): malformed tool_call")
+
+        out, compacted, info = await maybe_compact(
+            msgs,
+            llm_client=_BareCallForbiddenClient(),
+            model="claude-sonnet-5",
+            last_input_tokens=over_trigger("claude-sonnet-5"),
+            supervised_chat=_always_malformed,
+        )
+
+        assert compacted
+        assert attempts == 2
+        assert len(out) < orig_len
+        assert "[CONTEXT SUMMARY" in str(out[1]["content"])
+        assert "deterministic fallback" in str(out[1]["content"])
+        assert info and info["deleted"] > 0
+
     def test_three_calls_same_tool_same_turn_all_preserved(self, tmp_path):
         for i in range(3):
             externalize_tool_result((f"payload-{i} ") * 500, "bash", 3, tmp_path)

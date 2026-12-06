@@ -136,8 +136,9 @@ SupervisedChat = Callable[..., Awaitable[Any]]
 
 _SUMMARY_SYSTEM = (
     "You are compacting an AI agent's conversation history so work can continue "
-    "seamlessly in a fresh context. Produce a dense markdown summary with exactly "
-    "these sections:\n"
+    "seamlessly in a fresh context. Output ONLY a plain-text markdown summary — "
+    "do NOT call any tools, do NOT emit tool_calls or function-call markup. "
+    "Produce a dense markdown summary with exactly these sections:\n"
     "## Goal\n## Decisions Made\n## Facts & Data Found\n## Files Created/Modified\n"
     "## Current State & Next Steps\n"
     "Be specific: preserve file paths, section names, numbers, citation keys, and "
@@ -193,8 +194,48 @@ def render_span_for_summary(span: list[dict]) -> str:
         lines.append(f"[{role}] {content}".rstrip())
         for tc in msg.get("tool_calls") or []:
             args = json.dumps(tc.get("arguments", {}), ensure_ascii=False)[:600]
-            lines.append(f"[{role}:tool_call] {tc.get('name')}({args})")
+            lines.append(f"[action] Called `{tc.get('name')}` with {args}")
     return "\n".join(lines)
+
+
+def _fallback_summary(span: list[dict], max_chars: int = 3200) -> str:
+    """Deterministic extractive summary when LLM compaction fails repeatedly."""
+    user_notes: list[str] = []
+    actions: list[str] = []
+    tail_notes: list[str] = []
+
+    for msg in span:
+        role = msg.get("role", "?")
+        content = msg.get("content") or ""
+        if isinstance(content, list):
+            content = json.dumps(content, ensure_ascii=False)
+        text = " ".join(str(content).split())
+        if role == "user" and text:
+            user_notes.append(f"- {text[:240]}")
+        elif role == "assistant" and text:
+            tail_notes.append(f"- {text[:240]}")
+        for tc in msg.get("tool_calls") or []:
+            name = tc.get("name") or "tool"
+            args = tc.get("arguments") or {}
+            path = ""
+            if isinstance(args, dict):
+                path = str(args.get("file_path") or args.get("path") or args.get("command") or "")[:120]
+            actions.append(f"- `{name}`" + (f": {path}" if path else ""))
+
+    sections = [
+        "## Goal",
+        "\n".join(user_notes[:4]) or "- (See opening prompt)",
+        "## Decisions Made",
+        "- (Extracted via deterministic fallback after summary model error)",
+        "## Facts & Data Found",
+        "\n".join(tail_notes[-6:]) or "- (No assistant text captured in span)",
+        "## Files Created/Modified",
+        "\n".join(dict.fromkeys(actions[-12:])) or "- (None recorded)",
+        "## Current State & Next Steps",
+        "- Continue from the latest messages below.",
+    ]
+    out = "\n".join(sections)
+    return out[:max_chars]
 
 
 async def summarize_span(
@@ -265,9 +306,28 @@ async def maybe_compact(
 
     span = messages[1:cut]
     span_text = render_span_for_summary(span)
-    summary = await summarize_span(
-        llm_client, span_text, budget=budget, supervised_chat=supervised_chat,
-    )
+    try:
+        summary = await summarize_span(
+            llm_client, span_text, budget=budget, supervised_chat=supervised_chat,
+        )
+    except Exception as exc:
+        if (
+            type(exc).__name__ in ("_TurnCancelled", "HeartbeatTimeoutError")
+            or isinstance(exc, (KeyboardInterrupt, SystemExit, TimeoutError))
+        ):
+            raise
+        # Retry once on transient upstream malformed output before falling back.
+        try:
+            summary = await summarize_span(
+                llm_client, span_text, budget=budget, supervised_chat=supervised_chat,
+            )
+        except Exception as exc2:
+            if (
+                type(exc2).__name__ in ("_TurnCancelled", "HeartbeatTimeoutError")
+                or isinstance(exc2, (KeyboardInterrupt, SystemExit, TimeoutError))
+            ):
+                raise
+            summary = _fallback_summary(span)
 
     summary_msg = {
         "role": "user",
