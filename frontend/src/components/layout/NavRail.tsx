@@ -8,6 +8,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import { SessionList } from "@/components/chat/SessionList";
 import { IconBell, IconMoon, IconSettings, IconSun, LogoMark } from "@/components/icons";
+import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { go } from "@/hooks/useHotkeys";
 import { useTheme } from "@/hooks/useTheme";
 import { APP_VERSION } from "@/lib/version";
@@ -18,19 +19,6 @@ import { toast } from "@/stores/toastStore";
 import { useUiStore } from "@/stores/uiStore";
 import { NotificationsPopover } from "./NotificationsPopover";
 import { isChatEntry, isNavActive, NAV_ITEMS } from "./navModel";
-
-/** 审批待办红点（UI-16：全局审批中心入口）。 */
-function ApprovalDot({ count }: { count: number }) {
-  if (count <= 0) return null;
-  return (
-    <span
-      aria-hidden
-      className="absolute right-1.5 top-1 flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-danger-solid px-0.5 text-[10px] font-semibold leading-none text-on-accent"
-    >
-      {count}
-    </span>
-  );
-}
 
 export function NavRail({
   inDrawer = false,
@@ -46,7 +34,23 @@ export function NavRail({
   const toggleRailCollapsed = useUiStore((s) => s.toggleRailCollapsed);
   const bumpComposerFocus = useUiStore((s) => s.bumpComposerFocus);
   const [notifOpen, setNotifOpen] = useState(false);
-  const bellRef = useRef<HTMLButtonElement>(null);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const settingsMenuRef = useRef<HTMLDivElement>(null);
+
+  useEscapeStack(settingsMenuOpen, () => setSettingsMenuOpen(false));
+
+  useEffect(() => {
+    if (!settingsMenuOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      const target = ev.target as Node;
+      if (settingsMenuRef.current?.contains(target)) return;
+      if (settingsBtnRef.current?.contains(target)) return;
+      setSettingsMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [settingsMenuOpen]);
 
   const {
     chat,
@@ -258,80 +262,143 @@ export function NavRail({
         />
       </div>
 
-      {/* 下部固定工具簇：全局搜索(Ctrl+K) / 通知浮层 / 主题 / 设置 */}
-      <div className="flex shrink-0 items-center justify-around border-t border-edge/70 px-2 py-2">
-        <button
-          type="button"
-          onClick={() => setPaletteOpen(true)}
-          title="全局搜索与命令（Ctrl+K）"
-          aria-label="全局搜索"
-          className="rounded-xl p-2 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            className="h-[18px] w-[18px]"
-            aria-hidden
+      {/* 下部统一入口：单个全宽「⚙ 设置」按钮 + 向上弹出菜单（Antigravity / Claude 风格） */}
+      <div className="relative shrink-0 border-t border-edge/70 px-2.5 py-2">
+        {settingsMenuOpen && (
+          <div
+            ref={settingsMenuRef}
+            role="menu"
+            aria-label="设置菜单"
+            data-testid="sidebar-settings-menu"
+            className="absolute bottom-full left-2.5 right-2.5 z-40 mb-1.5 overflow-hidden rounded-2xl border border-edge bg-surface p-1.5 shadow-2xl"
           >
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
-        </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSettingsMenuOpen(false);
+                setNotifOpen(true);
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+            >
+              <span className="flex items-center gap-2">
+                <IconBell className="h-4 w-4 shrink-0" />
+                <span>通知与待审批</span>
+              </span>
+              {pendingApprovals > 0 && (
+                <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-danger-solid px-1 text-[10.5px] font-semibold leading-none text-on-accent">
+                  {pendingApprovals}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSettingsMenuOpen(false);
+                setPaletteOpen(true);
+                if (inDrawer) onNavigate?.();
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+            >
+              <span className="flex items-center gap-2">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  className="h-4 w-4 shrink-0"
+                  aria-hidden
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <span>命令面板</span>
+              </span>
+              <span className="font-mono text-[11px] text-ink-3">Ctrl+K</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={toggle}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+            >
+              <span className="flex items-center gap-2">
+                {theme === "dark" ? (
+                  <IconSun className="h-4 w-4 shrink-0" />
+                ) : (
+                  <IconMoon className="h-4 w-4 shrink-0" />
+                )}
+                <span>外观主题</span>
+              </span>
+              <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-ink">
+                {theme === "dark" ? "深色" : "浅色"}
+              </span>
+            </button>
+
+            <div className="my-1 border-t border-edge/60" />
+
+            <Link
+              to="/settings"
+              role="menuitem"
+              onClick={() => {
+                setSettingsMenuOpen(false);
+                onNavigate?.();
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+            >
+              <span className="flex items-center gap-2">
+                <IconSettings className="h-4 w-4 shrink-0" />
+                <span>模型与系统设置</span>
+              </span>
+              <span className="font-mono text-[11px] text-ink-3">Ctrl+,</span>
+            </Link>
+          </div>
+        )}
 
         <button
-          ref={bellRef}
+          ref={settingsBtnRef}
           type="button"
-          onClick={() => setNotifOpen((v) => !v)}
-          aria-expanded={notifOpen}
-          title="通知中心"
-          aria-label={`通知中心${pendingApprovals > 0 ? `（${pendingApprovals} 项操作待审批）` : ""}`}
-          className={`relative rounded-xl p-2 transition-colors ${
-            notifOpen || pathname === "/notifications"
+          data-testid="sidebar-settings-trigger"
+          aria-haspopup="menu"
+          aria-expanded={settingsMenuOpen}
+          aria-label={
+            pendingApprovals > 0 ? `设置（${pendingApprovals} 项操作待审批）` : "设置"
+          }
+          onClick={() => {
+            if (notifOpen) setNotifOpen(false);
+            setSettingsMenuOpen((v) => !v);
+          }}
+          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors ${
+            settingsMenuOpen || notifOpen || pathname === "/settings" || pathname === "/notifications"
               ? "bg-accent-tint text-accent-hover dark:text-accent"
               : "text-ink-2 hover:bg-surface-2 hover:text-ink"
           }`}
         >
-          <IconBell className="h-[18px] w-[18px]" />
-          <ApprovalDot count={pendingApprovals} />
-        </button>
-
-        <button
-          type="button"
-          onClick={toggle}
-          title={`${theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} · v${APP_VERSION}`}
-          aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-          className="rounded-xl p-2 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-        >
-          {theme === "dark" ? (
-            <IconSun className="h-[18px] w-[18px]" />
+          <span className="flex items-center gap-2.5">
+            <IconSettings className="h-[18px] w-[18px] shrink-0" />
+            <span>设置</span>
+          </span>
+          {pendingApprovals > 0 ? (
+            <span
+              aria-hidden
+              className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-danger-solid px-1 text-[10.5px] font-semibold leading-none text-on-accent"
+            >
+              {pendingApprovals}
+            </span>
           ) : (
-            <IconMoon className="h-[18px] w-[18px]" />
+            <span className="font-mono text-[11px] text-ink-3">v{APP_VERSION}</span>
           )}
         </button>
-
-        <Link
-          to="/settings"
-          onClick={() => onNavigate?.()}
-          title="设置（Ctrl+,）"
-          aria-label="设置"
-          aria-current={pathname === "/settings" ? "page" : undefined}
-          className={`rounded-xl p-2 transition-colors ${
-            pathname === "/settings"
-              ? "bg-accent-tint text-accent-hover dark:text-accent"
-              : "text-ink-2 hover:bg-surface-2 hover:text-ink"
-          }`}
-        >
-          <IconSettings className="h-[18px] w-[18px]" />
-        </Link>
       </div>
 
       <NotificationsPopover
         open={notifOpen}
         pendingApprovals={pendingApprovals}
-        anchorRef={bellRef}
+        anchorRef={settingsBtnRef}
         onClose={() => setNotifOpen(false)}
       />
     </aside>

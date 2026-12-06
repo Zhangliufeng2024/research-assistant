@@ -269,7 +269,7 @@ describe("SettingsView（4 标签设置页 + 唯一吸底保存栏）", () => {
 });
 
 describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
-  it("侧栏含 3 个主入口 + 底部搜索/铃铛浮层/主题/设置，点击铃铛打开通知浮层", async () => {
+  it("侧栏含 3 个主入口 + 左下角统一「设置」菜单，点击「通知与待审批」打开通知浮层", async () => {
     render(
       <MemoryRouter initialEntries={["/"]}>
         <NavRail />
@@ -279,10 +279,19 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
     expect(screen.getByRole("button", { name: "对话" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "任务" }).getAttribute("href")).toBe("/runs");
     expect(screen.getByRole("link", { name: "资料" }).getAttribute("href")).toBe("/library");
-    expect(screen.getByRole("link", { name: "设置" }).getAttribute("href")).toBe("/settings");
+    expect(screen.queryByRole("button", { name: "全局搜索" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /切换到(浅色|深色)主题/ })).toBeNull();
 
-    const bell = screen.getByRole("button", { name: /通知中心/ });
-    fireEvent.click(bell);
+    const settingsBtn = screen.getByTestId("sidebar-settings-trigger");
+    fireEvent.click(settingsBtn);
+
+    const menu = await screen.findByTestId("sidebar-settings-menu");
+    expect(menu).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /模型与系统设置/ }).getAttribute("href")).toBe("/settings");
+    expect(screen.getByRole("menuitem", { name: /外观主题/ })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /命令面板/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /通知与待审批/ }));
     const popover = await screen.findByTestId("notifications-popover");
     expect(popover).toBeTruthy();
     expect(await screen.findByText("论文流水线已完成")).toBeTruthy();

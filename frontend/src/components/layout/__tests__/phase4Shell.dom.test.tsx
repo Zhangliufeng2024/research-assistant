@@ -339,4 +339,36 @@ describe("P0/P1/P2 布局与交互改进", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("左下角统一设置菜单：支持切主题、开命令面板与 Esc 关闭", async () => {
+    function HotkeyHost() {
+      useHotkeys();
+      return null;
+    }
+    renderWithRouter(
+      <>
+        <HotkeyHost />
+        <NavRail />
+      </>,
+      "/",
+    );
+
+    const trigger = screen.getByTestId("sidebar-settings-trigger");
+    fireEvent.click(trigger);
+    expect(await screen.findByTestId("sidebar-settings-menu")).toBeTruthy();
+
+    const themeItem = screen.getByRole("menuitem", { name: /外观主题/ });
+    const before = themeItem.textContent;
+    fireEvent.click(themeItem);
+    expect(themeItem.textContent).not.toBe(before);
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("sidebar-settings-menu")).toBeNull();
+    });
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /命令面板/ }));
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+  });
 });
