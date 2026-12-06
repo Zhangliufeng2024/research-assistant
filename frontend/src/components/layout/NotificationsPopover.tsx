@@ -94,7 +94,7 @@ export function NotificationsPopover({
       role="dialog"
       aria-label="通知浮层"
       data-testid="notifications-popover"
-      className="fixed bottom-14 left-16 z-40 ml-2 flex max-h-[70vh] w-80 flex-col overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl sm:w-96"
+      className="fixed bottom-14 left-3 z-40 flex max-h-[70vh] w-80 flex-col overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl sm:w-96 lg:bottom-3 lg:left-[260px]"
     >
       <div className="flex items-center justify-between border-b border-edge px-4 py-3">
         <div className="flex items-center gap-2">

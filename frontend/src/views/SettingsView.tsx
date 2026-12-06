@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { api } from "@/lib/api";
+import { recordConfiguredModels } from "@/lib/modelHistory";
 import type { SettingsData } from "@/lib/types";
 import { toast } from "@/stores/toastStore";
 
@@ -434,6 +435,8 @@ export function SettingsView() {
       setClearedSecrets({});
       setStatus({ kind: "ok", text: `✓ 已保存到 ${r.env_file}，即刻生效（${r.llm_api_key_masked}）` });
       toast.success(`配置已保存到 ${r.env_file}，即刻生效`);
+      const saved = formValues();
+      recordConfiguredModels([saved.llm_model, saved.ra_fast_model, saved.ra_writing_model]);
       window.dispatchEvent(new CustomEvent("ra:settings-updated"));
       api.get<ExtendedSettings>("/api/settings").then(setCfg).catch(() => {});
       api.get<StatusInfo>("/api/status").then(setSys).catch(() => {});

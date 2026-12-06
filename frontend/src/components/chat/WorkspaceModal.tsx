@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api } from "@/lib/api";
+import { loadRecentWorkspaces, recordRecentWorkspace } from "@/lib/workspaceHistory";
 import type { WorkspaceInfo } from "@/lib/types";
 
 /**
@@ -28,6 +29,9 @@ export function WorkspaceModal({
   const [error, setError] = useState("");
   const [nativeOk, setNativeOk] = useState(false);
   const titleId = useId();
+  const recentWorkspaces = loadRecentWorkspaces().filter(
+    (w) => w.root.replace(/[\\/]+$/, "").toLowerCase() !== info.root.replace(/[\\/]+$/, "").toLowerCase(),
+  );
 
   // Esc 关闭走层级栈（R14-E）：叠在其它浮层之上时只有本层响应；
   // 切换进行中冻结关闭路径，避免请求落地后状态错位（同 ConfirmDialog）。
@@ -57,6 +61,9 @@ export function WorkspaceModal({
       });
       // 名片以服务端最新状态为准重新拉取
       const next = await api.get<WorkspaceInfo>("/api/workspace");
+      if (next?.root && next?.name) {
+        recordRecentWorkspace({ root: next.root, name: next.name });
+      }
       onSwitched(next);
     } catch (e) {
       setError((e as Error).message || "切换失败");
@@ -115,6 +122,29 @@ export function WorkspaceModal({
               📁 选择文件夹…（系统对话框）
             </button>
           ) : null}
+
+          {recentWorkspaces.length > 0 && (
+            <div>
+              <span className="mb-1.5 block text-[12px] text-ink-2">最近打开</span>
+              <div className="space-y-1">
+                {recentWorkspaces.map((item) => (
+                  <button
+                    key={item.root}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void doSwitch(item.root)}
+                    title={item.root}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-edge/80 bg-canvas px-3 py-2 text-left text-[12.5px] transition-colors hover:border-accent/40 hover:bg-surface-2 disabled:opacity-50"
+                  >
+                    <span className="shrink-0 font-medium text-ink">{item.name}</span>
+                    <span className="min-w-0 truncate font-mono text-[11px] text-ink-3">
+                      {item.root}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div>
             <span className="mb-1.5 block text-[12px] text-ink-2">

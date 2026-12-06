@@ -35,6 +35,8 @@ export function SessionList({
   activeId,
   loading,
   draftActive = false,
+  embedded = false,
+  waitingApprovalSessionId = null,
   onDraftClick,
   onNew,
   onOpen,
@@ -45,6 +47,10 @@ export function SessionList({
   loading: boolean;
   /** 当前处于未发送的新会话状态。 */
   draftActive?: boolean;
+  /** 嵌入统一侧栏时隐藏顶部重复的「+ 新会话」按钮。 */
+  embedded?: boolean;
+  /** 当前等待审批/确认的会话 ID（展示琥珀色提示点）。 */
+  waitingApprovalSessionId?: string | null;
   /** 点击草稿行：宿主聚焦输入框。 */
   onDraftClick?: () => void;
   onNew: () => void;
@@ -317,20 +323,22 @@ export function SessionList({
 
   return (
     <div className="flex h-full flex-col">
-      <div className="space-y-2 px-3 pt-3">
-        <button
-          type="button"
-          onClick={onNew}
-          disabled={draftActive}
-          title={draftActive ? "新会话草稿已在列表中" : undefined}
-          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-edge bg-surface px-3 py-2 text-[13px] font-medium shadow-sm transition-colors enabled:hover:border-accent/40 enabled:hover:text-accent-hover dark:enabled:hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
-            strokeLinecap="round" className="h-4 w-4" aria-hidden>
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          新会话
-        </button>
+      <div className={embedded ? "px-2.5 pt-2.5" : "space-y-2 px-3 pt-3"}>
+        {!embedded && (
+          <button
+            type="button"
+            onClick={onNew}
+            disabled={draftActive}
+            title={draftActive ? "新会话草稿已在列表中" : undefined}
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-edge bg-surface px-3 py-2 text-[13px] font-medium shadow-sm transition-colors enabled:hover:border-accent/40 enabled:hover:text-accent-hover dark:enabled:hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+              strokeLinecap="round" className="h-4 w-4" aria-hidden>
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            新会话
+          </button>
+        )}
 
         {/* 搜索框（A）：Esc 清空并失焦；有关键字时显示清空钮 */}
         <div className="relative">
@@ -433,6 +441,7 @@ export function SessionList({
                 active={s.id === activeId}
                 highlighted={indexOfId.get(s.id) === hi}
                 running={busySessionId === s.id}
+                waitingApproval={waitingApprovalSessionId === s.id}
                 editingValue={renaming?.id === s.id ? renaming.value : null}
                 confirmingDelete={confirmDeleteId === s.id}
                 archived={false}
@@ -594,6 +603,7 @@ function SessionItem({
   highlighted,
   dimmed = false,
   running,
+  waitingApproval = false,
   editingValue,
   confirmingDelete,
   archived,
@@ -614,6 +624,7 @@ function SessionItem({
   /** 已归档条目的灰化态。 */
   dimmed?: boolean;
   running: boolean;
+  waitingApproval?: boolean;
   /** 非 null 表示该行处于就地重命名编辑态（值为输入框当前内容）。 */
   editingValue: string | null;
   confirmingDelete: boolean;
@@ -675,7 +686,7 @@ function SessionItem({
           className="block w-full px-3 py-2.5 pr-24 text-left"
         >
           <div
-            className={`truncate text-[13px] font-medium ${
+            className={`flex items-center gap-1.5 truncate text-[13px] font-medium ${
               active
                 ? "text-accent-hover dark:text-accent"
                 : dimmed
@@ -684,7 +695,20 @@ function SessionItem({
             }`}
             title={title}
           >
-            {title}
+            {waitingApproval ? (
+              <span
+                className="h-2 w-2 shrink-0 rounded-full bg-warn"
+                title="待确认操作"
+                aria-hidden
+              />
+            ) : running ? (
+              <span
+                className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent"
+                title="运行中"
+                aria-hidden
+              />
+            ) : null}
+            <span className="truncate">{title}</span>
             {session.pinned && (
               <PinIcon
                 pinned

@@ -7,11 +7,14 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
 import { Composer } from "@/components/chat/Composer";
+import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
 import { NavRail } from "@/components/layout/NavRail";
 import { ChatView } from "@/views/ChatView";
 import { SessionDrawer } from "@/components/layout/SessionDrawer";
 import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
+import { recordConfiguredModels } from "@/lib/modelHistory";
+import { recordRecentWorkspace } from "@/lib/workspaceHistory";
 import { ONBOARDING_KEY } from "@/hooks/useFirstRunWizard";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { renderWithRouter } from "@/test/domTestUtils";
@@ -161,19 +164,24 @@ describe("P0/P1/P2 布局与交互改进", () => {
     expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
   });
 
-  it("P1：宽屏默认展开历史会话栏且可折叠，NavRail 提供新建对话并统一触发入口", async () => {
+  it("P1：桌面端统一单列侧栏同时包含主导航与历史会话，收起后完全隐藏并可恢复", async () => {
     stubMatchMedia(true);
-    renderWithRouter(<ChatView />, "/chat");
+    render(<App />);
 
-    const sidebar = await screen.findByTestId("session-sidebar");
+    const sidebar = await screen.findByTestId("app-sidebar");
     expect(sidebar).toBeTruthy();
-
-    const toggleBtn = screen.getByRole("button", { name: "会话列表" });
-    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
-
-    fireEvent.click(toggleBtn);
     expect(screen.queryByTestId("session-sidebar")).toBeNull();
-    expect(screen.getByRole("button", { name: "新建对话" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "对话" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "任务" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "资料" })).toBeTruthy();
+    expect(screen.getByRole("searchbox", { name: "搜索会话" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
+    expect(screen.queryByTestId("app-sidebar")).toBeNull();
+
+    const expandBtn = screen.getByRole("button", { name: "展开侧栏" });
+    fireEvent.click(expandBtn);
+    expect(await screen.findByTestId("app-sidebar")).toBeTruthy();
   });
 
   it("P1：NavRail 暴露新建对话入口，点击「对话」不再双入口切换抽屉", () => {
@@ -188,7 +196,7 @@ describe("P0/P1/P2 布局与交互改进", () => {
     newSessionSpy.mockRestore();
   });
 
-  it("P2：窄窗口下工作目录胶囊保持可见并带截断类", async () => {
+  it("P2：窄窗口下工作目录胶囊位于输入框工具栏且保持可见", async () => {
     stubMatchMedia(false);
     const origFetch = globalThis.fetch;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -210,16 +218,123 @@ describe("P0/P1/P2 布局与交互改进", () => {
         ok: true,
         status: 200,
         headers: new Headers({ "content-type": "application/json" }),
-        json: async () => ({ configured: true }),
+        json: async () => ({ configured: true, llm_model: "gpt-4o" }),
       } as Response;
     }) as typeof globalThis.fetch;
 
     try {
       renderWithRouter(<ChatView />, "/chat");
-      const wsPill = await screen.findByRole("button", { name: /very-long-workspace-name/ });
+      const wsPill = await screen.findByRole("button", { name: /工作目录：very-long-workspace-name/ });
       expect(wsPill.className).toContain("inline-flex");
       expect(wsPill.className).not.toContain("hidden");
-      expect(wsPill.className).toContain("max-w-[8rem]");
+      expect(wsPill.className).toContain("max-w-[9rem]");
+      expect(wsPill.closest("header")).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("Composer 模型选择器列出已配置模型并支持原地切换", async () => {
+    recordConfiguredModels(["deepseek-chat"]);
+    const onSelectModel = vi.fn();
+    render(
+      <Composer
+        running={false}
+        pendingAttachments={[]}
+        attaching={false}
+        currentModel="gpt-4o"
+        modelOptions={[
+          { id: "gpt-4o", badge: "当前" },
+          { id: "gpt-4o-mini", badge: "快速" },
+          { id: "deepseek-chat", badge: "已配置" },
+        ]}
+        configured={true}
+        onSelectModel={onSelectModel}
+        onOpenModelSettings={vi.fn()}
+        onSend={vi.fn()}
+        onAttach={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "切换模型" });
+    expect(trigger.textContent).toContain("gpt-4o");
+    fireEvent.click(trigger);
+
+    const menu = await screen.findByTestId("model-switcher-menu");
+    expect(menu.textContent).toContain("gpt-4o-mini");
+    expect(menu.textContent).toContain("deepseek-chat");
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /gpt-4o-mini/ }));
+    expect(onSelectModel).toHaveBeenCalledWith("gpt-4o-mini");
+  });
+
+  it("空会话居中首屏：欢迎语、Composer 与建议项同屏居中，有消息后切回底部布局", async () => {
+    stubMatchMedia(true);
+    renderWithRouter(<ChatView />, "/chat");
+
+    expect(await screen.findByTestId("centered-empty-state")).toBeTruthy();
+    expect(screen.getByText("今天想探索什么 Idea？")).toBeTruthy();
+
+    useChatStore.setState((s) => ({
+      chat: {
+        ...s.chat,
+        items: [{ kind: "user", text: "你好", t: Date.now() }],
+      },
+    }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("centered-empty-state")).toBeNull();
+    });
+  });
+
+  it("WorkspaceModal 展示最近工作目录并可一键切换", async () => {
+    recordRecentWorkspace({ root: "D:/projects/alpha", name: "alpha" });
+    recordRecentWorkspace({ root: "D:/projects/current", name: "current" });
+
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, method: init?.method, body: init?.body ? String(init.body) : undefined });
+      if (url === "/api/workspace") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            root: "D:/projects/alpha",
+            name: "alpha",
+            output_folder: null,
+            has_git: false,
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({ ok: true, root: "D:/projects/alpha" }),
+      } as Response;
+    }) as typeof globalThis.fetch;
+
+    const onSwitched = vi.fn();
+    try {
+      render(
+        <WorkspaceModal
+          info={{ root: "D:/projects/current", name: "current", output_folder: null, has_git: false }}
+          onClose={vi.fn()}
+          onSwitched={onSwitched}
+        />,
+      );
+
+      const recentBtn = screen.getByRole("button", { name: /alpha/ });
+      fireEvent.click(recentBtn);
+
+      await waitFor(() => {
+        expect(onSwitched).toHaveBeenCalledTimes(1);
+      });
+      expect(calls.some((c) => c.url === "/api/workspace/root" && c.body?.includes("D:/projects/alpha"))).toBe(true);
     } finally {
       globalThis.fetch = origFetch;
     }

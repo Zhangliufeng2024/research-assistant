@@ -6,7 +6,7 @@ import { usePrefsStore } from "@/stores/prefsStore";
 import type { MessageOpResult } from "@/lib/messageOps";
 import type { ChatItem, ChatState } from "@/lib/types";
 
-const SUGGESTIONS = [
+export const SUGGESTIONS = [
   "我想探索一个新研究方向，先帮我头脑风暴问题与创新点",
   "看看工作区里的数据或资料，聊聊适合做什么分析与图表",
   "帮我梳理「研究主题」的文献脉络与可行的论文框架",

@@ -18,7 +18,6 @@ import { CommandPalette } from "@/components/layout/CommandPalette";
 import { FirstRunWizard } from "@/components/layout/FirstRunWizard";
 import { GroupShell } from "@/components/layout/GroupShell";
 import { NavRail } from "@/components/layout/NavRail";
-import { SessionDrawer } from "@/components/layout/SessionDrawer";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useUiStore } from "@/stores/uiStore";
@@ -62,11 +61,42 @@ function ResidentSessionArea({ active }: { active: boolean }) {
 
 /** 主内容区：路由面板（会话路由时整体让位给常驻会话区）。错误边界需要
  * useLocation 提供 resetKey，而 useLocation 必须在 Router 内部调用。 */
-function MainContent({ hidden }: { hidden: boolean }) {
+function MainContent({
+  hidden,
+  showExpandButton,
+  onExpandSidebar,
+}: {
+  hidden: boolean;
+  showExpandButton: boolean;
+  onExpandSidebar: () => void;
+}) {
   const { pathname } = useLocation();
 
   return (
-    <main className={hidden ? "hidden" : "min-w-0 flex-1 overflow-y-auto"}>
+    <main className={hidden ? "hidden" : "relative min-w-0 flex-1 overflow-y-auto"}>
+      {showExpandButton && (
+        <button
+          type="button"
+          onClick={onExpandSidebar}
+          aria-label="展开侧栏"
+          title="展开侧栏（Ctrl+B）"
+          className="fixed left-3 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-lg border border-edge bg-surface/90 text-ink-2 shadow-xs backdrop-blur-sm transition-colors hover:border-accent/40 hover:text-ink"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-4 w-4"
+            aria-hidden
+          >
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M9 4v16" />
+          </svg>
+        </button>
+      )}
       <GroupShell>
         {/* 边界放在 Suspense **外侧**：既接住 view 的渲染异常，也接住
             lazy chunk 加载失败（发版后旧页面请求已删除的 hash chunk）。
@@ -127,23 +157,49 @@ function WideLayoutSync() {
 function AppShell() {
   const { pathname } = useLocation();
   const railCollapsed = useUiStore((s) => s.railCollapsed);
+  const toggleRailCollapsed = useUiStore((s) => s.toggleRailCollapsed);
+  const sessionDrawerOpen = useUiStore((s) => s.sessionDrawerOpen);
+  const setSessionDrawerOpen = useUiStore((s) => s.setSessionDrawerOpen);
+  const isDesktop = useMediaQuery("(min-width: 1024px)");
   const onChat = isChatPath(pathname);
   useHotkeys(); // 全局快捷键：单一注册表，命令面板与键位共用
 
+  const showSidebar = isDesktop && !railCollapsed;
+  const showExpandOutsideChat = !onChat && (railCollapsed || !isDesktop);
+
   return (
     <div className="flex h-full">
-      {/* 导航栏（Ctrl+B 可折叠） */}
-      {!railCollapsed && <NavRail />}
+      {/* 桌面端统一单列侧栏（Ctrl+B 完全隐藏，主流 Agent 方案） */}
+      {showSidebar && <NavRail />}
+
+      {/* 窄屏滑出式侧栏抽屉 */}
+      {!isDesktop && sessionDrawerOpen && (
+        <div
+          data-testid="mobile-nav-drawer"
+          className="fixed inset-0 z-30 bg-ink/15 backdrop-blur-[1.5px]"
+          onMouseDown={() => setSessionDrawerOpen(false)}
+        >
+          <div className="h-full w-fit" onMouseDown={(e) => e.stopPropagation()}>
+            <NavRail inDrawer onNavigate={() => setSessionDrawerOpen(false)} />
+          </div>
+        </div>
+      )}
 
       {/* 常驻会话区：切走导航仅隐藏，聊天组件树不卸载 */}
       <ResidentSessionArea active={onChat} />
 
       {/* 其余路由面板：会话路由时让位（display:none） */}
-      <MainContent hidden={onChat} />
+      <MainContent
+        hidden={onChat}
+        showExpandButton={showExpandOutsideChat}
+        onExpandSidebar={() => {
+          if (isDesktop) toggleRailCollapsed();
+          else setSessionDrawerOpen(true);
+        }}
+      />
 
-      {/* 壳层浮层：命令面板 / 会话二级抽屉 / 视口断点同步 */}
+      {/* 壳层浮层：命令面板 / 视口断点同步 */}
       <CommandPalette />
-      <SessionDrawer />
       <WideLayoutSync />
     </div>
   );
