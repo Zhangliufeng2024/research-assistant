@@ -571,8 +571,12 @@ export function SettingsView() {
   function useMagpieForImage() {
     setImageBase(MAGPIE_DEFAULT_BASE);
     setClearedSecrets((prev) => ({ ...prev, image_api_key: false }));
-    const effectiveKey = imageKey.trim() || (cfg?.image_api_key_masked ? "" : "magpie");
-    if (!imageKey.trim() && !cfg?.image_api_key_masked) {
+    const switchingFromOtherBase =
+      (cfg?.image_base_url || "").trim() !== MAGPIE_DEFAULT_BASE;
+    const effectiveKey =
+      imageKey.trim() ||
+      (switchingFromOtherBase || !cfg?.image_api_key_masked ? "magpie" : "");
+    if (!imageKey.trim() && (switchingFromOtherBase || !cfg?.image_api_key_masked)) {
       setImageKey("magpie");
     }
     void fetchImageModels(MAGPIE_DEFAULT_BASE, effectiveKey);
@@ -1249,7 +1253,7 @@ export function SettingsView() {
                           )}
                         </div>
                         <Hint>
-                          点击模型即可填入 IMAGE_MODEL；gpt-image-* / dall-e-* 自动走 /v1/images/generations，Gemini 等多模态生图模型自动走 /v1/chat/completions。
+                          点击模型即可填入 IMAGE_MODEL；gpt-image / dall-e / hunyuan-image / flux 等生图模型自动走 /v1/images/generations，Gemini 等多模态生图模型自动走 /v1/chat/completions。
                         </Hint>
                       </div>
                     );

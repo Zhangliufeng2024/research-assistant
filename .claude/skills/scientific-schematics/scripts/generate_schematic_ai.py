@@ -519,9 +519,32 @@ IMPORTANT - NO FIGURE NUMBERS:
         base64_data = base64.b64encode(image_data).decode("utf-8")
         return f"data:{mime_type};base64,{base64_data}"
     
+    @staticmethod
+    def _is_images_api_model(model: str) -> bool:
+        """Detect models that use /images/generations (OpenAI / Magpie drawer API)."""
+        leaf = (model or "").strip().lower().rsplit("/", 1)[-1]
+        if not leaf or leaf.startswith("gemini"):
+            return False
+        return leaf.startswith((
+            "gpt-image",
+            "dall-e",
+            "hunyuan-image",
+            "qwen-image",
+            "imagen",
+            "flux",
+            "sdxl",
+            "stable-diffusion",
+            "seedream",
+            "wanx",
+            "cogview",
+            "kolors",
+            "recraft",
+            "ideogram",
+        ))
+
     def generate_image(self, prompt: str) -> Optional[bytes]:
         """
-        Generate an image. Routes to /images/generations for gpt-image/dall-e models,
+        Generate an image. Routes to /images/generations for gpt-image/dall-e/drawer models,
         or to /chat/completions for other models.
 
         Args:
@@ -533,7 +556,7 @@ IMPORTANT - NO FIGURE NUMBERS:
         self._last_error = None
 
         try:
-            if self.image_model.startswith(("gpt-image", "dall-e")):
+            if self._is_images_api_model(self.image_model):
                 self._log(f"Using images/generations API with {self.image_model}")
                 return self._make_images_api_request(
                     model=self.image_model,

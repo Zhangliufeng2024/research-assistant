@@ -932,4 +932,79 @@ class TestSiteModelsAndEnabledModels:
         assert calls[0][0] == "http://127.0.0.1:3425/v1/models"
         assert calls[0][1]["Authorization"] == "Bearer magpie"
 
+    def test_list_image_models_discovers_magpie_drawers_and_excludes_video(self, tmp_path, monkeypatch):
+        import httpx
+
+        c = _app(tmp_path)
+
+        class _FakeMagpieDrawerClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                hdrs = headers or {}
+                if "kind=image" in url:
+                    return httpx.Response(
+                        200,
+                        json={"data": [{"id": "workbuddy/hunyuan-image-alpha", "kind": "image"}]},
+                    )
+                if hdrs.get("X-Magpie-Drawers") == "1":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "data": [
+                                {"id": "workbuddy/deepseek-v4.1-flash"},
+                                {"id": "workbuddy/kimi-k3.1-pro"},
+                                {
+                                    "id": "workbuddy/hunyuan-image-alpha",
+                                    "kind": "image",
+                                    "modalities": {"input": ["text"], "output": ["image"]},
+                                },
+                                {
+                                    "id": "workbuddy/kling-video-v3",
+                                    "kind": "video",
+                                    "modalities": {"input": ["text"], "output": ["video"]},
+                                },
+                            ]
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {"id": "workbuddy/deepseek-v4.1-flash"},
+                            {"id": "workbuddy/kimi-k3.1-pro"},
+                        ]
+                    },
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", _FakeMagpieDrawerClient)
+        r = c.post(
+            "/api/settings/models",
+            json={
+                "target": "image",
+                "image_base_url": "http://127.0.0.1:3425/v1",
+                "image_api_key": "",
+            },
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert "workbuddy/hunyuan-image-alpha" in body["image_models"]
+        assert "workbuddy/hunyuan-image-alpha" in body["models"]
+        assert "workbuddy/kling-video-v3" not in body["image_models"]
+
+        probe = c.get("/api/settings/magpie/probe")
+        assert probe.status_code == 200
+        pbody = probe.json()
+        assert pbody["ok"] is True
+        assert pbody["models"] == ["workbuddy/deepseek-v4.1-flash", "workbuddy/kimi-k3.1-pro"]
+        assert "workbuddy/hunyuan-image-alpha" in pbody["image_models"]
+
 

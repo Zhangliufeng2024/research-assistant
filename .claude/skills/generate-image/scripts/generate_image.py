@@ -198,9 +198,26 @@ def _normalize_openai_base(url: str) -> str:
 
 
 def _is_images_api_model(model: str) -> bool:
-    """Detect models that use the /images/generations endpoint (DALL-E-style API)."""
+    """Detect models that use the /images/generations endpoint (OpenAI / Magpie drawer API)."""
     leaf = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return leaf.startswith(("gpt-image", "dall-e"))
+    if not leaf or leaf.startswith("gemini"):
+        return False
+    return leaf.startswith((
+        "gpt-image",
+        "dall-e",
+        "hunyuan-image",
+        "qwen-image",
+        "imagen",
+        "flux",
+        "sdxl",
+        "stable-diffusion",
+        "seedream",
+        "wanx",
+        "cogview",
+        "kolors",
+        "recraft",
+        "ideogram",
+    ))
 
 
 def get_image_config() -> tuple:

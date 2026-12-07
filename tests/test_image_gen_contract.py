@@ -408,3 +408,10 @@ def test_magpie_loopback_image_config_and_prefixed_model(monkeypatch):
     assert api_key == "magpie"
     assert base_url == "http://127.0.0.1:3425/v1"
     assert model == "openai/gpt-image-2"
+
+    # Non-GPT Magpie drawer models (e.g. workbuddy/hunyuan-image-alpha) must also route to /images/generations
+    assert mod._is_images_api_model("workbuddy/hunyuan-image-alpha")
+    assert mod._is_images_api_model("qwen-image")
+    schematic_mod = _load_module(SCHEMATIC_AI, "schematic_ai_magpie_test")
+    assert schematic_mod.ScientificSchematicGenerator._is_images_api_model("workbuddy/hunyuan-image-alpha")
+    assert not schematic_mod.ScientificSchematicGenerator._is_images_api_model("google/gemini-2.5-flash-image-preview")

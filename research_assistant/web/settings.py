@@ -585,8 +585,10 @@ async def test_settings(payload: SettingsPayload, request: Request):
     return {"ok": True, "model": model, "reply": reply[:60]}
 
 
-def _extract_model_ids(data: object) -> list[str]:
-    """从 /models 响应体中提取去重并排序后的模型 ID 列表。"""
+def _extract_models_with_meta(
+    data: object,
+) -> tuple[list[str], list[str], set[str]]:
+    """从 /models 响应体提取 `(all_ids, image_tagged_ids, video_tagged_ids)`。"""
     raw_items: list[object] = []
     if isinstance(data, dict):
         if isinstance(data.get("data"), list):
@@ -598,18 +600,58 @@ def _extract_model_ids(data: object) -> list[str]:
 
     seen: set[str] = set()
     ids: list[str] = []
+    image_tagged: list[str] = []
+    video_tagged: set[str] = set()
+
     for item in raw_items:
         mid = ""
+        kind = ""
+        output_mods: set[str] = set()
         if isinstance(item, str):
             mid = item.strip()
         elif isinstance(item, dict):
             mid = str(item.get("id") or item.get("name") or "").strip()
+            kind = str(item.get("kind") or item.get("type") or "").strip().lower()
+            raw_mods = item.get("modalities")
+            if isinstance(raw_mods, dict):
+                raw_out = raw_mods.get("output")
+                if isinstance(raw_out, list):
+                    output_mods.update(str(m).strip().lower() for m in raw_out if m)
+            elif isinstance(raw_mods, list):
+                output_mods.update(str(m).strip().lower() for m in raw_mods if m)
+            raw_out_mods = item.get("output_modalities")
+            if isinstance(raw_out_mods, list):
+                output_mods.update(str(m).strip().lower() for m in raw_out_mods if m)
         if not mid or mid in seen:
             continue
         seen.add(mid)
         ids.append(mid)
+
+        low_id = mid.lower()
+        is_video = (
+            kind in ("video", "video_generation")
+            or "video" in output_mods
+            or any(tok in low_id for tok in ("-video", "_video", "/video"))
+        )
+        if is_video:
+            video_tagged.add(mid)
+            continue
+        is_image = (
+            kind in ("image", "image_generation", "drawer")
+            or "image" in output_mods
+        )
+        if is_image:
+            image_tagged.append(mid)
+
     ids.sort()
-    return ids[:500]
+    image_tagged.sort()
+    return ids[:500], image_tagged[:500], video_tagged
+
+
+def _extract_model_ids(data: object) -> list[str]:
+    """从 /models 响应体中提取去重并排序后的模型 ID 列表。"""
+    ids, _, _ = _extract_models_with_meta(data)
+    return ids
 
 
 def _candidate_models_urls(base_url: str, provider: str) -> list[str]:
@@ -634,6 +676,8 @@ _IMAGE_MODEL_TOKENS = (
     "gpt-image",
     "dall-e",
     "dalle",
+    "hunyuan-image",
+    "qwen-image",
     "imagen",
     "flux",
     "sdxl",
@@ -660,6 +704,52 @@ def _filter_image_models(models: list[str]) -> list[str]:
         for mid in models
         if any(tok in mid.lower() for tok in _IMAGE_MODEL_TOKENS)
     ]
+
+
+async def _fetch_magpie_image_models(
+    client,
+    models_url: str,
+    headers: dict[str, str],
+    plain_ids: list[str],
+    plain_image_tagged: list[str] | None = None,
+    plain_video_tagged: set[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """探测本机 Magpie 网关隐藏的图像模型（X-Magpie-Drawers / ?kind=image）。"""
+    plain_set = set(plain_ids)
+    drawer_all: set[str] = set(plain_ids)
+    video_all: set[str] = set(plain_video_tagged or ())
+    image_set: set[str] = set(_filter_image_models(plain_ids)) | set(plain_image_tagged or ())
+
+    sep = "&" if "?" in models_url else "?"
+    magpie_headers = {**headers, "X-Magpie-Drawers": "1"}
+    probes = (
+        (models_url, magpie_headers, False),
+        (f"{models_url}{sep}kind=image", magpie_headers, True),
+    )
+
+    for probe_url, probe_headers, is_kind_image in probes:
+        try:
+            resp = await client.get(probe_url, headers=probe_headers)
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+        except Exception:
+            continue
+
+        ids, img_tagged, vid_tagged = _extract_models_with_meta(data)
+        if not ids:
+            continue
+        id_set = set(ids)
+        video_all.update(vid_tagged)
+        drawer_all.update(id_set)
+        image_set.update(img_tagged)
+        image_set.update(_filter_image_models(ids))
+        image_set.update(id_set - plain_set)
+        if is_kind_image and id_set < plain_set:
+            image_set.update(id_set)
+
+    image_set -= video_all
+    return sorted(drawer_all)[:500], sorted(image_set)[:500]
 
 
 @router.post("/settings/models")
@@ -776,11 +866,28 @@ async def list_provider_models(payload: SettingsPayload, request: Request):
                         "models": [],
                         "error": "站点返回了非 JSON 响应，无法解析模型列表",
                     }
-                ids = _extract_model_ids(data)
+                ids, img_meta, vid_meta = _extract_models_with_meta(data)
+                if target == "image" and is_loopback_base_url(base_url):
+                    merged_all, merged_images = await _fetch_magpie_image_models(
+                        client,
+                        url,
+                        headers,
+                        ids,
+                        plain_image_tagged=img_meta,
+                        plain_video_tagged=vid_meta,
+                    )
+                    return {
+                        "ok": True,
+                        "models": merged_all,
+                        "image_models": merged_images,
+                        "count": len(merged_all),
+                        "endpoint": url,
+                    }
+                image_models = sorted((set(img_meta) | set(_filter_image_models(ids))) - vid_meta)
                 return {
                     "ok": True,
                     "models": ids,
-                    "image_models": _filter_image_models(ids),
+                    "image_models": image_models,
                     "count": len(ids),
                     "endpoint": url,
                 }
@@ -860,14 +967,22 @@ async def probe_magpie(request: Request, base_url: str = MAGPIE_DEFAULT_BASE_URL
                         "count": 0,
                         "error": "Magpie 返回了非 JSON 响应",
                     }
-                ids = _extract_model_ids(data)
+                ids, img_meta, vid_meta = _extract_models_with_meta(data)
+                _, merged_images = await _fetch_magpie_image_models(
+                    client,
+                    url,
+                    headers,
+                    ids,
+                    plain_image_tagged=img_meta,
+                    plain_video_tagged=vid_meta,
+                )
                 return {
                     "ok": True,
                     "reachable": True,
                     "base_url": cleaned_base,
                     "endpoint": url,
                     "models": ids,
-                    "image_models": _filter_image_models(ids),
+                    "image_models": merged_images,
                     "count": len(ids),
                 }
     except httpx.TimeoutException:
