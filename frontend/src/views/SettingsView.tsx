@@ -464,7 +464,7 @@ export function SettingsView() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* 顶部标签栏 */}
-      <header className="sticky top-0 z-10 flex min-h-[52px] shrink-0 flex-wrap items-center gap-3 border-b border-edge/80 bg-canvas/85 px-6 py-2 backdrop-blur-md">
+      <header className="sticky top-0 z-10 flex min-h-[52px] shrink-0 flex-wrap items-center gap-3 border-b border-edge/80 bg-canvas/85 px-6 py-2 backdrop-blur-md group-data-[sidebar-expand=1]/main:pl-14">
         <h1 className="text-[14px] font-semibold tracking-[-0.015em] text-ink">系统设置</h1>
         <div
           className="flex flex-wrap gap-1"

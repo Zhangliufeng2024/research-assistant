@@ -25,7 +25,7 @@ function EmptyHero({ onPick }: { onPick: (text: string) => void }) {
         今天想探索什么 Idea？
       </h2>
       <p className="mt-2 max-w-md text-[14px] leading-6 text-ink-2">
-        先自由聊聊想法、拖入数据或文献；思路成熟后，点右上角「一键落地」自动执行交付。
+        先自由聊聊想法、拖入数据或文献；思路成熟后，点输入框下方「一键落地」自动执行交付。
       </p>
       <div className="mt-8 flex w-full max-w-xl flex-col gap-2.5">
         {SUGGESTIONS.map((s) => (

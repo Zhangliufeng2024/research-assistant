@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { IconFileText } from "@/components/icons";
+import { IconBolt, IconFileText } from "@/components/icons";
 import { commandSuggestions, type CommandDef } from "@/lib/commands";
 import type { ModelOption } from "@/lib/modelHistory";
 import type { AttachmentRef } from "@/lib/types";
@@ -44,6 +44,7 @@ export function Composer({
   onAttach,
   onRemoveAttachment,
   onEnhance,
+  onLaunchIdea,
   onStop,
 }: {
   active?: boolean;
@@ -74,6 +75,8 @@ export function Composer({
   onRemoveAttachment: (path: string) => void;
   /** 提示词增强（可选）：未传则不渲染 ✨ 按钮，其它宿主零影响。 */
   onEnhance?: (text: string) => Promise<EnhanceOutcome>;
+  /** 一键落地执行（可选）：传入当前草稿文本并打开执行配置弹窗。 */
+  onLaunchIdea?: (draftText: string) => void;
   /** 运行中停止回调（P0）：传入时在底部输入区提供一键停止（■）按钮。 */
   onStop?: () => void;
 }) {
@@ -396,7 +399,7 @@ export function Composer({
                   onClick={onPickWorkspace}
                   title={`工作目录：${workspacePath || workspaceName}（点击更换）`}
                   aria-label={`工作目录：${workspaceName}`}
-                  className="inline-flex max-w-[9rem] shrink-0 items-center gap-1.5 rounded-lg border border-edge/80 bg-canvas/70 px-2.5 py-1 font-mono text-[11.5px] text-ink-2 transition-colors hover:border-accent/40 hover:text-accent sm:max-w-[13rem]"
+                  className="inline-flex max-w-[9rem] shrink-0 items-center gap-1.5 rounded-lg border border-edge/80 bg-canvas/70 px-2.5 py-1 font-mono text-[11.5px] text-ink-2 transition-colors hover:border-accent/40 hover:text-accent sm:max-w-[11rem]"
                 >
                   <svg
                     viewBox="0 0 24 24"
@@ -478,6 +481,27 @@ export function Composer({
                     </svg>
                   )}
                 </button>
+              )}
+
+              {onLaunchIdea && (
+                <>
+                  <span className="mx-0.5 h-4 w-px shrink-0 bg-edge/80" aria-hidden />
+                  <button
+                    type="button"
+                    disabled={running || disabled}
+                    onClick={() => onLaunchIdea(value.trim())}
+                    aria-label="一键落地"
+                    title={
+                      running
+                        ? "等待当前回复完成后可一键落地"
+                        : "从当前对话或草稿提炼执行方案并一键启动落地"
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-accent/30 bg-accent-tint/75 px-2 py-1 text-[12px] font-medium text-accent transition-all hover:border-accent/55 hover:bg-accent-tint active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-accent/30 disabled:hover:bg-accent-tint/75 disabled:active:scale-100"
+                  >
+                    <IconBolt className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">一键落地</span>
+                  </button>
+                </>
               )}
             </div>
 

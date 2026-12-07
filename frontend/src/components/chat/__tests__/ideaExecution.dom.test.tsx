@@ -4,7 +4,7 @@
  * - ChatExecutionPanel：进度卡、步骤胶囊、内联审批、产物预览与带回对话；
  * - ChatView 清爽度：默认隐藏调试仪表与冗余按钮、有内容才露「一键落地」。
  */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
@@ -190,7 +190,7 @@ describe("ChatExecutionPanel（对话内执行追踪与成果交付）", () => {
 });
 
 describe("ChatView 清爽度与按钮渐进披露", () => {
-  it("空会话隐藏「一键落地」与诊断详情，有消息后才显露「一键落地」", async () => {
+  it("顶栏不渲染「一键落地」，底部输入框常驻「一键落地」（空会话也可点击并预填草稿），··· 菜单不重复显示目录与资料链接", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/settings") return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ configured: true }) } as Response;
@@ -200,7 +200,23 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
 
     const view = renderWithRouter(<ChatView />, "/");
     await screen.findByText("今天想探索什么 Idea？");
-    expect(screen.queryByRole("button", { name: /一键落地/ })).toBeNull();
+
+    // 顶栏无「一键落地」按钮，入口已迁入底部输入区
+    const header = document.querySelector("header")!;
+    expect(within(header).queryByRole("button", { name: /一键落地/ })).toBeNull();
+    const launchBtn = screen.getByRole("button", { name: /一键落地/ });
+    expect(launchBtn).toBeTruthy();
+
+    // 空会话草稿也能点击一键落地并带入草稿内容
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "用有限元验证桥墩抗震滞回" } });
+    fireEvent.click(launchBtn);
+    const dialog = await screen.findByRole("dialog", { name: "一键落地执行" });
+    expect((within(dialog).getByPlaceholderText(/描述要完成的具体目标/) as HTMLTextAreaElement).value).toContain(
+      "用有限元验证桥墩抗震滞回",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "继续聊聊" }));
+
     // 顶部默认不露出「简洁/标准/调试」与「分屏」噪音钮（收纳进 ···）
     expect(screen.queryByText("分屏对照另一会话")).toBeNull();
 
@@ -219,12 +235,16 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
         <ChatView />
       </MemoryRouter>,
     );
+    expect(within(document.querySelector("header")!).queryByRole("button", { name: /一键落地/ })).toBeNull();
     expect(await screen.findByRole("button", { name: /一键落地/ })).toBeTruthy();
 
-    // 点击「···」才展开「过程细节档位」「分屏对照另一会话」
+    // 点击「···」展开精简后的诊断项；已移除与底部/左侧重复的菜单项
     fireEvent.click(screen.getByRole("button", { name: "更多选项" }));
     expect(screen.getByText("过程细节档位")).toBeTruthy();
     expect(screen.getByText("分屏对照另一会话")).toBeTruthy();
+    expect(screen.queryByText("切换工作目录")).toBeNull();
+    expect(screen.queryByText("项目总览大盘")).toBeNull();
+    expect(screen.queryByText("研究工作台与证据矩阵")).toBeNull();
   });
 
   it("运行态移除顶栏「停止」，保留底部「停止生成」且「一键落地」置灰禁用", async () => {

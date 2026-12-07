@@ -106,9 +106,12 @@ export function NavRail({
         <div className="flex items-center justify-between gap-2 px-1">
           <button
             type="button"
-            onClick={() => setPaletteOpen(true)}
-            title="命令面板（Ctrl+K）"
-            aria-label="打开命令面板"
+            onClick={() => {
+              go("/");
+              onNavigate?.();
+            }}
+            title="返回对话工作台"
+            aria-label="返回对话工作台"
             className="flex min-w-0 items-center gap-2 rounded-lg p-0.5 text-left transition-colors hover:text-accent"
           >
             <LogoMark className="h-7 w-7 shrink-0 rounded-[8px] shadow-xs" />
@@ -231,7 +234,7 @@ export function NavRail({
           sessions={sessions}
           activeId={chat.sessionId}
           loading={sessionsLoading}
-          draftActive={chat.sessionId === null && chat.items.length === 0}
+          draftActive={false}
           waitingApprovalSessionId={waitingApprovalSessionId}
           onDraftClick={() => {
             go("/chat");

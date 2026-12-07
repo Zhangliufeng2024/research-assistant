@@ -41,7 +41,7 @@ export function GroupTabs({ layout }: { layout: GroupLayoutDef }) {
   return (
     <nav
       aria-label="分组页内导航"
-      className="sticky top-0 z-10 flex h-[52px] shrink-0 items-center gap-1 border-b border-edge/80 bg-canvas/85 px-6 backdrop-blur-md"
+      className="sticky top-0 z-10 flex h-[52px] shrink-0 items-center gap-1 border-b border-edge/80 bg-canvas/85 px-6 backdrop-blur-md group-data-[sidebar-expand=1]/main:pl-14"
     >
       {layout.tabs.map((tab) => (
         <NavLink key={tab.to} to={tab.to} end={tab.end} className={itemCls}>

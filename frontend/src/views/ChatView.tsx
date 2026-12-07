@@ -13,7 +13,11 @@ import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
 import { usePrefsStore, type Verbosity } from "@/stores/prefsStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { toast } from "@/stores/toastStore";
-import { useUiStore } from "@/stores/uiStore";
+import {
+  MAX_INSPECTOR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  useUiStore,
+} from "@/stores/uiStore";
 import { usePinnedScroll } from "@/hooks/usePinnedScroll";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useChatBootstrap } from "@/hooks/useChatBootstrap";
@@ -24,7 +28,7 @@ import { useChatScrollAnchors } from "@/hooks/useChatScrollAnchors";
 import { useChatSessionRouting } from "@/hooks/useChatSessionRouting";
 import { useChatSplitPeer } from "@/hooks/useChatSplitPeer";
 import { useChatWaitWatchdog } from "@/hooks/useChatWaitWatchdog";
-import { IconArrowRight, IconBolt, IconSparkle, LogoMark } from "@/components/icons";
+import { IconArrowRight, IconSparkle, LogoMark } from "@/components/icons";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { ArtifactsPanel } from "@/components/chat/ArtifactsPanel";
 import { BudgetBar } from "@/components/chat/BudgetBar";
@@ -145,9 +149,12 @@ export function ChatView({ active = true }: { active?: boolean }) {
   const [briefFocusText, setBriefFocusText] = useState("");
   const [draftSyncTick, setDraftSyncTick] = useState(0);
   const [modelSwitching, setModelSwitching] = useState(false);
+  const [resizingInspector, setResizingInspector] = useState(false);
   const [derivedTasks, setDerivedTasks] = useState<DerivedTask[]>([]);
   const [derivedJobs, setDerivedJobs] = useState<DerivedJob[]>([]);
   const moreRef = useRef<HTMLDivElement>(null);
+  const chatRootRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const {
     configured,
@@ -170,6 +177,9 @@ export function ChatView({ active = true }: { active?: boolean }) {
     inspectorDrawerOpen,
     setInspectorDrawerOpen,
     toggleInspector,
+    inspectorWidth,
+    setInspectorWidth,
+    resetInspectorWidth,
     composerFocusTick,
   } = useChatInspector();
 
@@ -464,14 +474,77 @@ export function ChatView({ active = true }: { active?: boolean }) {
     chat.sessionId,
   );
 
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
+  const startInspectorResize = useCallback(
+    (mode: "inline" | "drawer") => (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragCleanupRef.current?.();
+
+      const startX = e.clientX;
+      const startW = inspectorWidth;
+      setResizingInspector(true);
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.userSelect = "none";
+
+      const onMove = (ev: PointerEvent) => {
+        const delta = startX - ev.clientX;
+        const measuredW = chatRootRef.current?.clientWidth ?? 0;
+        const containerW = measuredW > 0 ? measuredW : window.innerWidth;
+        const maxW =
+          mode === "inline"
+            ? Math.min(
+                MAX_INSPECTOR_WIDTH,
+                Math.max(MIN_INSPECTOR_WIDTH, containerW - 360),
+              )
+            : Math.min(
+                MAX_INSPECTOR_WIDTH,
+                Math.max(MIN_INSPECTOR_WIDTH, Math.floor(window.innerWidth * 0.9)),
+              );
+        const next = Math.min(maxW, Math.max(MIN_INSPECTOR_WIDTH, Math.round(startW + delta)));
+        setInspectorWidth(next);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        document.body.style.userSelect = prevUserSelect;
+        setResizingInspector(false);
+        dragCleanupRef.current = null;
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+    },
+    [inspectorWidth, setInspectorWidth],
+  );
+
+  const handleInspectorKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setInspectorWidth(inspectorWidth + 24);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setInspectorWidth(inspectorWidth - 24);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        resetInspectorWidth();
+      }
+    },
+    [inspectorWidth, setInspectorWidth, resetInspectorWidth],
+  );
+
   const filesActive = isWide ? inspectorOpen : inspectorDrawerOpen;
   const toggleFilesPanel = () => {
     if (isWide) toggleInspector();
     else setInspectorDrawerOpen(!inspectorDrawerOpen);
   };
   const derivedArtifactsCount = derivedTasks.reduce((n, t) => n + t.artifacts.length, 0);
-  const showLaunchIdea = chat.items.length > 0;
-  const launchIdeaDisabled = chat.phase === "running";
 
   const firstMemory = chat.memoryCandidates[0] ?? null;
 
@@ -510,14 +583,15 @@ export function ChatView({ active = true }: { active?: boolean }) {
       }),
     onRemoveAttachment: removePendingAttachment,
     onEnhance: handleEnhance,
+    onLaunchIdea: handleLaunchIdeaFromText,
     onStop: () => void stop(),
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1">
+    <div ref={chatRootRef} className="flex h-full min-h-0 flex-1">
       {/* 主对话列 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 极简顶栏：展开侧栏钮（仅侧栏隐藏时）+ 会话标题 ｜ 文件 + 一键落地 + 更多 */}
+        {/* 极简顶栏：展开侧栏钮（仅侧栏隐藏时）+ 会话标题 ｜ 文件 + 更多 */}
         <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-edge/80 bg-canvas/85 px-5 backdrop-blur-md">
           {showExpandButton && (
             <>
@@ -586,27 +660,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
               )}
             </button>
 
-            {showLaunchIdea && (
-              <button
-                type="button"
-                disabled={launchIdeaDisabled}
-                onClick={() => {
-                  setBriefFocusText("");
-                  setExecuteOpen(true);
-                }}
-                title={
-                  launchIdeaDisabled
-                    ? "等待当前回复完成后可一键落地"
-                    : "从当前对话提炼执行方案并一键启动落地"
-                }
-                className="flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-[12px] font-semibold text-on-accent shadow-xs transition-all hover:bg-accent-solid-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-accent-solid disabled:active:scale-100"
-              >
-                <IconBolt className="h-3.5 w-3.5" />
-                <span>一键落地</span>
-              </button>
-            )}
-
-            {/* 更多诊断/高级菜单（收纳 BudgetBar / 过程档位 / 分屏 / 二线面板） */}
+            {/* 更多诊断/高级菜单（收纳 BudgetBar / 过程档位 / 分屏） */}
             <div ref={moreRef} className="relative">
               <button
                 type="button"
@@ -654,35 +708,6 @@ export function ChatView({ active = true }: { active?: boolean }) {
                     <span>分屏对照另一会话</span>
                     <span className="text-[11px] text-ink-3">{splitOpen ? "开启" : "关闭"}</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWsOpen(true);
-                      setMoreOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-                  >
-                    <span>切换工作目录</span>
-                    <span className="max-w-[7rem] truncate text-[11px] text-ink-3">{wsInfo?.name ?? "…"}</span>
-                  </button>
-
-                  <div className="my-1 border-t border-edge/60" />
-
-                  <Link
-                    to="/overview"
-                    onClick={() => setMoreOpen(false)}
-                    className="flex w-full items-center rounded-xl px-3 py-2 text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-                  >
-                    项目总览大盘
-                  </Link>
-                  <Link
-                    to="/research"
-                    onClick={() => setMoreOpen(false)}
-                    className="flex w-full items-center rounded-xl px-3 py-2 text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-                  >
-                    研究工作台与证据矩阵
-                  </Link>
                 </div>
               )}
             </div>
@@ -777,7 +802,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
                 今天想探索什么 Idea？
               </h2>
               <p className="mt-2 mb-6 max-w-md text-[13.5px] leading-6 text-ink-2">
-                先自由聊聊想法、拖入数据或文献；思路成熟后，点右上角「一键落地」自动执行交付。
+                先自由聊聊想法、拖入数据或文献；思路成熟后，点输入框下方「一键落地」自动执行交付。
               </p>
 
               <Composer {...composerProps} centered />
@@ -929,15 +954,46 @@ export function ChatView({ active = true }: { active?: boolean }) {
         </div>
       )}
 
-      {/* 宽屏按需内联产出面板（默认收起，不占右侧边条） */}
+      {/* 宽屏按需内联产出面板（默认收起，支持左右拖拽调整宽度） */}
       {isWide && inspectorOpen && (
-        <div className="flex h-full w-72 shrink-0 flex-col border-l border-edge bg-canvas">
-          <ArtifactsPanel
-            rootRelPath={dockRoot}
-            refreshKey={dockRefreshKey}
-            onCollapse={toggleInspector}
-          />
-        </div>
+        <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整产出文件面板宽度"
+            aria-valuemin={MIN_INSPECTOR_WIDTH}
+            aria-valuemax={MAX_INSPECTOR_WIDTH}
+            aria-valuenow={inspectorWidth}
+            tabIndex={0}
+            title="拖动调整宽度（双击恢复默认）"
+            data-testid="inspector-resize-handle"
+            onPointerDown={startInspectorResize("inline")}
+            onDoubleClick={resetInspectorWidth}
+            onKeyDown={handleInspectorKeyDown}
+            className={`group relative w-1 shrink-0 cursor-col-resize select-none border-l border-edge transition-colors hover:bg-accent/40 focus:bg-accent/50 focus:outline-none ${
+              resizingInspector ? "bg-accent/55" : "bg-transparent"
+            }`}
+          >
+            <span
+              aria-hidden
+              className="absolute inset-y-0 -left-1 -right-1"
+            />
+          </div>
+          <div
+            data-testid="inspector-inline-pane"
+            style={{
+              width: `${inspectorWidth}px`,
+              maxWidth: "min(720px, calc(100% - 360px))",
+            }}
+            className="flex h-full shrink-0 flex-col bg-canvas"
+          >
+            <ArtifactsPanel
+              rootRelPath={dockRoot}
+              refreshKey={dockRefreshKey}
+              onCollapse={toggleInspector}
+            />
+          </div>
+        </>
       )}
 
       {/* 窄屏检查器抽屉 */}
@@ -949,9 +1005,27 @@ export function ChatView({ active = true }: { active?: boolean }) {
         >
           <aside
             aria-label="检查器"
-            className="absolute bottom-0 right-0 top-0 w-80 border-l border-edge bg-canvas shadow-xl"
+            style={{ width: `${inspectorWidth}px`, maxWidth: "90vw" }}
+            className="absolute bottom-0 right-0 top-0 border-l border-edge bg-canvas shadow-xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整产出文件面板宽度"
+              aria-valuemin={MIN_INSPECTOR_WIDTH}
+              aria-valuemax={MAX_INSPECTOR_WIDTH}
+              aria-valuenow={inspectorWidth}
+              tabIndex={0}
+              title="拖动调整宽度（双击恢复默认）"
+              data-testid="inspector-drawer-resize-handle"
+              onPointerDown={startInspectorResize("drawer")}
+              onDoubleClick={resetInspectorWidth}
+              onKeyDown={handleInspectorKeyDown}
+              className={`absolute bottom-0 left-0 top-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize select-none transition-colors hover:bg-accent/40 focus:bg-accent/50 focus:outline-none ${
+                resizingInspector ? "bg-accent/55" : "bg-transparent"
+              }`}
+            />
             <div className="flex h-full w-full flex-col">
               <ArtifactsPanel
                 rootRelPath={dockRoot}

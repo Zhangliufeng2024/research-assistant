@@ -192,7 +192,7 @@ export function ArtifactsPanel({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* 头部 */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-edge px-3 py-2">
+      <div className="flex h-[52px] shrink-0 items-center gap-1 border-b border-edge px-3">
         {previewFile ? (
           <button
             type="button"
@@ -230,20 +230,6 @@ export function ArtifactsPanel({
             >
               {deliverablesOnly ? "交付物" : "全部"}
             </button>
-            {onCollapse && (
-              <button
-                type="button"
-                onClick={onCollapse}
-                className="rounded-lg p-1.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-                title="收起面板"
-                aria-label="收起产出文件面板"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
-                  strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden>
-                  <path d="m9 18 6-6-6-6" />
-                </svg>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setReloadTick((t) => t + 1)}
@@ -268,6 +254,20 @@ export function ArtifactsPanel({
                 <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
               </svg>
             </button>
+            {onCollapse && (
+              <button
+                type="button"
+                onClick={onCollapse}
+                className="rounded-lg p-1.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+                title="收起面板"
+                aria-label="收起产出文件面板"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75"
+                  strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden>
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </button>
+            )}
           </>
         )}
       </div>

@@ -683,7 +683,9 @@ function SessionItem({
         <button
           type="button"
           onClick={() => onOpen(session.id)}
-          className="block w-full px-3 py-2.5 pr-24 text-left"
+          className={`block w-full px-3 py-2.5 text-left ${
+            confirmingDelete ? "pr-20" : "pr-3"
+          }`}
         >
           <div
             className={`flex items-center gap-1.5 truncate text-[13px] font-medium ${
@@ -715,12 +717,6 @@ function SessionItem({
                 className="ml-1.5 inline-block h-3 w-3 align-middle text-accent"
                 role="img"
                 aria-label="已置顶"
-              />
-            )}
-            {running && (
-              <span
-                className="ml-1.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-warn align-middle"
-                title="回合生成中"
               />
             )}
           </div>

@@ -73,14 +73,17 @@ function MainContent({
   const { pathname } = useLocation();
 
   return (
-    <main className={hidden ? "hidden" : "relative min-w-0 flex-1 overflow-y-auto"}>
+    <main
+      data-sidebar-expand={showExpandButton ? "1" : undefined}
+      className={hidden ? "hidden" : "group/main relative min-w-0 flex-1 overflow-y-auto"}
+    >
       {showExpandButton && (
         <button
           type="button"
           onClick={onExpandSidebar}
           aria-label="展开侧栏"
           title="展开侧栏（Ctrl+B）"
-          className="fixed left-3 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-lg border border-edge bg-surface/90 text-ink-2 shadow-xs backdrop-blur-sm transition-colors hover:border-accent/40 hover:text-ink"
+          className="fixed left-3 top-2.5 z-20 flex h-8 w-8 items-center justify-center rounded-lg border border-edge bg-surface/90 text-ink-2 shadow-xs backdrop-blur-sm transition-colors hover:border-accent/40 hover:text-ink"
         >
           <svg
             viewBox="0 0 24 24"

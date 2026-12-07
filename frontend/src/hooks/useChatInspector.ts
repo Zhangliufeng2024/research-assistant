@@ -8,6 +8,9 @@ export function useChatInspector() {
   const inspectorDrawerOpen = useUiStore((s) => s.inspectorDrawerOpen);
   const setInspectorDrawerOpen = useUiStore((s) => s.setInspectorDrawerOpen);
   const toggleInspector = useUiStore((s) => s.toggleInspector);
+  const inspectorWidth = useUiStore((s) => s.inspectorWidth);
+  const setInspectorWidth = useUiStore((s) => s.setInspectorWidth);
+  const resetInspectorWidth = useUiStore((s) => s.resetInspectorWidth);
   const composerFocusTick = useUiStore((s) => s.composerFocusTick);
   return {
     isWide,
@@ -15,6 +18,9 @@ export function useChatInspector() {
     inspectorDrawerOpen,
     setInspectorDrawerOpen,
     toggleInspector,
+    inspectorWidth,
+    setInspectorWidth,
+    resetInspectorWidth,
     composerFocusTick,
   };
 }

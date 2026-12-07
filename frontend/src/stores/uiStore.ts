@@ -7,6 +7,36 @@
 import { create } from "zustand";
 import { DOCK_COLLAPSED_KEY, saveDockCollapsed } from "@/lib/artifacts";
 
+export const INSPECTOR_WIDTH_KEY = "ra.inspector-width.v1";
+export const DEFAULT_INSPECTOR_WIDTH = 320;
+export const MIN_INSPECTOR_WIDTH = 240;
+export const MAX_INSPECTOR_WIDTH = 720;
+
+export function clampInspectorWidth(w: number): number {
+  if (!Number.isFinite(w)) return DEFAULT_INSPECTOR_WIDTH;
+  return Math.min(MAX_INSPECTOR_WIDTH, Math.max(MIN_INSPECTOR_WIDTH, Math.round(w)));
+}
+
+function readInitialInspectorWidth(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(INSPECTOR_WIDTH_KEY);
+    if (!raw) return DEFAULT_INSPECTOR_WIDTH;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return DEFAULT_INSPECTOR_WIDTH;
+    return clampInspectorWidth(parsed);
+  } catch {
+    return DEFAULT_INSPECTOR_WIDTH;
+  }
+}
+
+function saveInspectorWidth(w: number): void {
+  try {
+    globalThis.localStorage?.setItem(INSPECTOR_WIDTH_KEY, String(w));
+  } catch {
+    /* 隐私模式或存储不可用时静默降级 */
+  }
+}
+
 /** 首屏默认收起右侧产出栏，保持对话画布清爽；仅当用户显式存过 "0" 时才默认展开。 */
 function readInitialInspectorOpen(): boolean {
   try {
@@ -27,6 +57,8 @@ interface UiStore {
   railCollapsed: boolean;
   /** 宽屏（≥1280px）检查器内联 dock 展开态（持久化，R12 P3 语义）。 */
   inspectorOpen: boolean;
+  /** 右侧产出面板宽度（px，宽屏内联 dock 与窄屏抽屉共用并持久化）。 */
+  inspectorWidth: number;
   /** 视口是否 ≥1280px（App 用 useMediaQuery 同步，供全局命令分流）。 */
   wideLayout: boolean;
   /** 自增信号：请求把焦点拉到会话输入框（Ctrl+J / 草稿行点击）。 */
@@ -37,6 +69,8 @@ interface UiStore {
   setInspectorDrawerOpen(v: boolean): void;
   toggleRailCollapsed(): void;
   toggleInspector(): void;
+  setInspectorWidth(w: number): void;
+  resetInspectorWidth(): void;
   setWideLayout(v: boolean): void;
   bumpComposerFocus(): void;
   /** Esc 关闭最上层浮层；无浮层打开时返回 false（无操作）。 */
@@ -49,6 +83,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   inspectorDrawerOpen: false,
   railCollapsed: false,
   inspectorOpen: readInitialInspectorOpen(),
+  inspectorWidth: readInitialInspectorWidth(),
   wideLayout: true,
   composerFocusTick: 0,
 
@@ -62,6 +97,15 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       saveDockCollapsed(!next); // localStorage 键语义是「折叠」
       return { inspectorOpen: next };
     }),
+  setInspectorWidth: (w) => {
+    const clamped = clampInspectorWidth(w);
+    saveInspectorWidth(clamped);
+    set({ inspectorWidth: clamped });
+  },
+  resetInspectorWidth: () => {
+    saveInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
+    set({ inspectorWidth: DEFAULT_INSPECTOR_WIDTH });
+  },
   setWideLayout: (v) => set({ wideLayout: v }),
   bumpComposerFocus: () => set((s) => ({ composerFocusTick: s.composerFocusTick + 1 })),
   closeTopOverlay: () => {
