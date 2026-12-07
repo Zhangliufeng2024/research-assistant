@@ -226,4 +226,33 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
     expect(screen.getByText("过程细节档位")).toBeTruthy();
     expect(screen.getByText("分屏对照另一会话")).toBeTruthy();
   });
+
+  it("运行态移除顶栏「停止」，保留底部「停止生成」且「一键落地」置灰禁用", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/settings") return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ configured: true }) } as Response;
+      if (url === "/api/workspace") return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ root: "D:/ws", name: "ws", output_folder: null, has_git: false }) } as Response;
+      return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => [] } as Response;
+    }) as typeof globalThis.fetch;
+
+    useChatStore.setState({
+      chat: {
+        ...emptyChat(),
+        sessionId: "s-running",
+        phase: "running",
+        items: [{ kind: "user", text: "帮我调研一下这个方向", t: 1 }],
+      },
+    });
+
+    renderWithRouter(<ChatView />, "/chat/s-running");
+
+    const launchBtn = (await screen.findByRole("button", {
+      name: /一键落地/,
+    })) as HTMLButtonElement;
+    expect(launchBtn.disabled).toBe(true);
+    expect(launchBtn.title).toContain("等待当前回复完成后可一键落地");
+
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
+  });
 });

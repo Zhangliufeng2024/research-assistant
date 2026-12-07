@@ -1,264 +1,366 @@
-# 使用说明 · Research Assistant 桌面版
+# Research Assistant 使用与配置说明书（v3.8.0）
 
-> 适用于打包版桌面应用（ResearchAssistant.exe / 安装包）。本应用是 AI 驱动的
-> 科研与写作助手：既能深度检索、也能直接产出可发表的文档（Word/PDF）、临摹图、
-> 数据图与示意图，并管理研究工作台（研究问题/主张/证据/可复现运行/审批）。
+> 适用于 **Research Assistant v3.8.0**（Windows 安装包 `ResearchAssistant_setup_3.8.0.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
+> 本应用是一款以**工作区为边界**的 AI 科研与写作平台：支持对话探索、可复现数据分析、学术文献检索与核验、多阶段论文流水线、动态多 Agent 编排与可审计科研台账。
 >
-> - 运行平台：Windows（pywebview / WebView2 单窗口桌面应用）
-> - 彻底离线本地运行：模型通过你的 API Key 调用云端或自建端点，应用本体局域网只绑定 127.0.0.1。
+> - **运行形态**：Windows 单窗口桌面应用（`pywebview` / Edge WebView2），无需单独安装 Python 即可运行内置科学计算沙箱。
+> - **本地优先**：后端服务仅绑定 `127.0.0.1` 随机端口，所有会话、文献缓存与研究成果保存在本地工作区；大模型通过你的 API Key 调用云端或本地自建端点（如 Ollama / vLLM）。
 
 ---
 
 ## 目录
 
-1. [安装与启动](#1-安装与启动)
-2. [首次配置（接入大模型）](#2-首次配置接入大模型)
-3. [界面总览](#3-界面总览)
-4. [快速上手：跑通第一轮对话](#4-快速上手跑通第一轮对话)
-5. [会话工作台](#5-会话工作台)
-6. [桌面任务 / 研究工作台](#6-桌面任务--研究工作台)
-7. [论文与文档生成流水线](#7-论文与文档生成流水线)
-8. [研究工作台（科研 OS）](#8-研究工作台科研-os)
-9. [资料库 / 来源检索](#9-资料库--来源检索)
-10. [产物与恢复（变更 / 审批 / 通知）](#10-产物与恢复变更--审批--通知)
-11. [工作区与文件管理](#11-工作区与文件管理)
-12. [常用环境变量与目录](#12-常用环境变量与目录)
-13. [日志与排障](#13-日志与排障)
-14. [安全与隐私说明](#14-安全与隐私说明)
+1. [产品定位与 v3.8.0 核心能力](#1-产品定位与-v380-核心能力)
+2. [安装、启动与工作区管理](#2-安装启动与工作区管理)
+3. [完整配置指南（从零配通到进阶调优）](#3-完整配置指南从零配通到进阶调优)
+4. [界面总览与 10 分钟首轮验收](#4-界面总览与-10-分钟首轮验收)
+5. [对话工作台、Slash 命令与多角色/技能协作](#5-对话工作台slash-命令与多角色技能协作)
+6. [任务工作台、论文流水线与动态多 Agent 编排](#6-任务工作台论文流水线与动态多-agent-编排)
+7. [资料库、研究台账（科研 OS）与可复现分析](#7-资料库研究台账科研-os与可复现分析)
+8. [浏览器自动化、执行隔离与记忆系统](#8-浏览器自动化执行隔离与记忆系统)
+9. [运行目录、常见排障与安全隐私基线](#9-运行目录常见排障与安全隐私基线)
+10. [术语速查](#10-术语速查)
 
 ---
 
-## 1. 安装与启动
+## 1. 产品定位与 v3.8.0 核心能力
 
-### 1.1 安装包方式（推荐）
-
-双击 `ResearchAssistant_setup_<版本>.exe`，按提示安装。安装完成后在开始菜单
-找到 **Research Assistant** 启动。
-
-- 安装**无需单独安装 Python**（已把解释器与依赖打包进 exe）；
-- 若系统缺少 WebView2 运行时，首次启动会给出图形化指引。
-
-### 1.2 免安装方式（可选）
-
-解压后的 `dist/ResearchAssistant/` 目录里双击 `ResearchAssistant.exe` 同样可运行，
-程序会直接使用该目录就近启动，不注册系统安装项。
-
-### 1.3 工作区
-
-首次启动会自动创建一个工作区（默认在「文档 / 研究助手」），这是你所有研究、
-产物的存放地。**换工作区**在「会话」页的工作目录入口或设置页完成；工作区记忆
-保存在 `%APPDATA%\ResearchAssistant\desktop.json`。
-
-> 提示：工作区建议视为「项目根」，不同研究项目建不同工作区，互不干扰。
-
----
-
-## 2. 首次配置（接入大模型）
-
-首次打开在**设置页**完成模型接入。全局配置写在
-`%APPDATA%\ResearchAssistant\.env`，所有工作区共享一份，改完即时生效。
-
-### 2.1 对话/写作模型（必填）
-
-| 配置 | 说明 |
-|---|---|
-| API Key | 必填。`sk-ant-*` 开头自动识别为 Anthropic；否则按 OpenAI 兼容处理 |
-| Provider | `anthropic` / `openai`（留空由 Key 格式自动判断） |
-| Base URL | 留空用各厂商默认；自建网关/代理时填你的端点 |
-| Model | 模型名（填写所用服务商提供的模型 ID，如 Anthropic Claude 系列或 OpenAI 兼容默认 `gpt-4o`） |
-
-### 2.2 图片生成模型（可选，独立）
-
-画示意图 / 数据图 / AI 配图时用到，与写作模型完全解耦：
-
-| 配置 | 说明 |
-|---|---|
-| IMAGE_API_KEY | `nvapi-` 开头 → 走 NVIDIA NIM；否则走 OpenAI 兼容图片端点 |
-| IMAGE_BASE_URL | 可选；OpenAI 兼容默认 `https://api.openai.com/v1`，NVIDIA NIM 走官方端点，自建网关填你的 `/v1` 地址 |
-| IMAGE_MODEL | 图片模型名（OpenAI 兼容默认 `gpt-image-1`，NVIDIA NIM 填对应模型 ID） |
-
-> 记法：写作与图像是两套独立 Key，即使同一厂商也请分开配置。
-
-### 2.3 全局 vs 工作区
-
-- 全局 `.env`：设置页托管的 4 个键（`LLM_API_KEY/LLM_BASE_URL/LLM_MODEL/LLM_PROVIDER`），跨工作区共享；
-- 其余（图像 Key、预算、超时等）读环境变量或全局配置；老版本用户首次打开设置页会自动把旧配置上移为全局。
-
----
-
-## 3. 界面总览
-
-桌面窗口为单窗口应用，左侧功能导航、主区内容。点亮的功能页包括：
-
-| 页面 | 用途 |
-|---|---|
-| **项目首页** | 实验室总览：研究线程、任务、质量项、产物、决策、用量汇总 |
-| **会话** | 通用 AI 会话工作台（流式对话、工具卡、审批、附件） |
-| **任务** | 论文/文档生成任务、运行历史、后台任务、DAG 节点、指标 |
-| **研究工作台** | 研究线程、假设、主张、证据矩阵、决策 |
-| **来源 / 资料库** | 导入 PDF/DOCX/MD/TXT/BibTeX，检索（关键词/语义/混合） |
-| **分析运行** | 可复现数据分析运行、比较、复现 |
-| **调度** | 持久化作业队列 / 资源租约 / 定时触发器 |
-| **论文库** | 已生成论文/文档（zip 导出） |
-| **变更** | 产物版本 diff 与一键恢复 |
-| **审批** | 待处理工具调用审批收件箱 |
-| **审阅** | 产物审阅闭环（预览/diff/要求修改） |
-| **通知** | 系统通知中心 |
-| **设置** | 模型配置、工作区、外观（浅/深主题） |
-
-其中**会话**和**任务**是最常用的两条主线（见下几节）。
-
----
-
-## 4. 快速上手：跑通第一轮对话
-
-1. 在「会话」页右侧输入一句话，例如：*“分析这个 CSV 的列分布并画一张直方图”*；
-2. 消息发出后进入「运行中」，底部打出活动时间线与 LLM 输出流；
-3. 助手会先调用工具（读文件/跑 Python/画图/检索），以**工具卡**展示进度；
-4. 流式文本逐段上屏；随时可在输入框输入 **steer（转向指令）** 让助手中途改方向；
-5. 若触发危险工具，会弹**审批卡**，点「允许 / 拒绝」；
-6. 完成后，右侧**产出 dock** 立即显示本会话生成的产物，可点开预览或「打开文件夹」。
-
-> 断网 / 切走页面的对话不中断：回合由服务端继续跑完并落盘，重连后自动补齐错过的输出。
-
----
-
-## 5. 会话工作台
-
-### 5.1 会话列表
-- 左侧会话可**新建 / 重命名 / 删除**；
-- 空会话（零轮次）会自动清退，不留残骸；
-- 会话**持久化**：重启后从 `history.json` 恢复全部往来。
-
-### 5.2 输入与附件
-- 支持**附件**：点 📎、拖拽或粘贴文件，单条 ≤8 个、总量 ≤50MB；
-- 附件随消息入史，刷新后徽章仍在；模型可读取/写入本会话 `outputs/<会话ID>/uploads/`。
-
-### 5.3 真·重新生成 / 编辑重发
-- 「重新生成」：服务端把该问题之后的旧回答**真正删除**，再以原文重发；
-- 「编辑重发」：改文字后再删重发，不产生空转的平行答案。
-
-### 5.4 审批
-- 危险 / 需确认操作弹出审批卡；120 秒无响应自动拒绝；过期回执不计入下一次审批。
-
----
-
-## 6. 桌面任务 / 研究工作台
-
-### 6.1 论文 / 文档任务
-输入研究问题 → 选择**工作流**（论文流水线 / 研究问题冲刺 / 可复现数据分析）→ 起跑：
-- 任务页实时展示 **DAG 节点**（规划→研究∥→图表∥→组装→质量门→修订→定稿）状态与耗时；
-- 关键路径 / 节点指标、预算（金额 / 词数 / 轮次 / 时长）实时可见；
-- 产出在 `writing_outputs/<时间戳>_<描述>/`（drafts/ final/ references/ figures/ data/ sources/）。
-
-### 6.2 后台任务
-- 运行中的任务即使**断开连接**也照常跑完（后台任务 hub，SQLite 持久化）；
-- 断线回放事件（observe 协议），任务页可继续观察或一键续跑（interrupted 任务可重跑）。
-
-### 6.3 质量门（Gates）
-- 定稿前必经 CitationGate（引用真实可查）与 DocGate（章节齐 / 图在 / 无占位 / 字数达标）；
-- 不通过会计入有界修订（≤3 轮），生成 gate 报告注入；通过后才写 `final/`。
-
----
-
-## 7. 论文与文档生成流水线
-
-1. 在「任务」页输入主题（如“多模态表征学习的综述”），选「论文流水线」；
-2. 规划器拆章（要点/字数）→ 并发调研 + 出图 → 组装成 Word 草稿；
-3. 审阅 agent 校验内容与引用，产出 `PEER_REVIEW.md` 与最终 `final/manuscript.docx`（可选 PDF）；
-4. 论文与图表都在**产物库**可溯源，支持打包 zip 导出。
-
-> 支持多智能体并行；引用查询多家学术库，**不编造文献**——引用未通过验证会阻止定稿而非写出假参考文献。
-
----
-
-## 8. 研究工作台（科研 OS）
-
-- **研究线程**：研究问题 / 假设的持久化记录；
-- **主张 + 证据**：证据矩阵，主张 ↔ 证据 ↔ 来源 可溯源（来源含页码 / 片段 / 哈希锚点）；
-- **决策**：记录研究决策与依据；
-- **可复现运行**：`RA_ANALYSIS_*_JSON` 环境契约脚本以独立分析运行保存输入 / 输出；
-- **研究包**：`/api/project/export` / `import` 安全打包研究图谱、任务、运行、审阅、质量与通知（剔除 `.env`、`.ra`、VCS、缓存）。
-
----
-
-## 9. 资料库 / 来源检索
-
-- 支持导入：PDF、DOCX、Markdown、TXT、BibTeX；
-- 检索三种模式：**关键词 / 语义 / 混合**（离线可跑，不依赖外部向量服务）；
-- 结果回到文档 / 片段 / 页码 / 哈希锚点，审阅时可定位原文。
-
----
-
-## 10. 产物与恢复（变更 / 审批 / 通知）
-
-- **产物版本化**：agent 每次写 / 编辑文件都留版本快照，**变更页**可一键恢复历史版本；
-- **审阅闭环**：产物自动索引真实输出文件（相对路径 / 版本 / SHA-256 / 类型 + 质量门摘要），可对其「要求修改」并写回线程与通知；
-- **审批收件箱**：持久化，可展示 Agent / 角色，带一次性 request_id、防迟到回执；
-- **通知中心**：统一查看。
-
----
-
-## 11. 工作区与文件管理
-
-- 「会话」页或设置页可**切换工作目录**（启动器也支持 `research-assistant-desktop [目录]`）；
-- 文件树懒加载：`.git/__pycache__/.ra/node_modules/隐藏文件` 自动忽略；
-- 越界（符号链接等 / 围栏）一律拒绝，安全基线不放宽。
-
----
-
-## 12. 常用环境变量与目录
-
-### 12.1 主要运行目录
-
-| 项 | 路径 |
-|---|---|
-| 全局配置 | `%APPDATA%\ResearchAssistant\.env` |
-| 工作区记忆 | `%APPDATA%\ResearchAssistant\desktop.json` |
-| 桌面日志 | `<工作区>\.ra\logs\desktop.log`（滚动 1MB×3） |
-| 会话历史 | `<工作区>\.ra\sessions\<会话ID>\history.json`（唯一权威） |
-| 会话产物 | `<工作区>\outputs\<会话ID>\`（上传 / 画图 / 脚本产物） |
-| 库审计 | 事件 `events.jsonl`、运行 `run.json` |
-
-### 12.2 常用环境变量（可写入全局 .env）
-
-| 变量 | 默认 | 说明 |
+| 能力模块 | 核心功能 | 关键保障机制 |
 |---|---|---|
-| `RA_MAX_*`（COST_USD / TOKENS / TURNS / WALL_SECONDS） | 无限 | 单次运行预算硬上限，超限优雅停止 |
-| `RA_CHAT_ORPHAN_GRACE_SECONDS` | 900 | 断线且无观察者后，回合保留再收的宽限（秒） |
-| `RA_LLM_FIRST_BYTE_TIMEOUT` | 常量 | 流式首字节静默窗口（短超时快失败） |
-| `RA_LLM_ATTEMPT_WALL_TIMEOUT` | 常量 | 单次 LLM 调用墙钟上限 |
-| `RA_MAX_RETRIES` / `RA_RETRY_BASE_DELAY` | 3 / 5.0 | 网络类错误重试次数与退避基数 |
-| `RA_MULTI_AGENT` | off | 多代理流水线开关 |
-
-其余预算 / 重试 / 守卫的完整清单见 `docs/protocol.md`。
+| **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
+| **论文与文档流水线** | 规划 → 并发文献检索 → 数据图表/示意图生成 → Word `.docx` / LaTeX 组装 → 同行审阅 → 定稿 | `CitationGate` 零造假引用拦截、`DocGate` 完整性门禁（≤3 轮有界自动修订） |
+| **多 Agent 与动态编排** | 7 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅、协调）+ `run_workflow` 动态编排 | 四级科研认识论标注、保留文献分歧、数值脚本自检 |
+| **渐进式技能生态** | 内置 28 个专业技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、期刊模板、LCA 碳核算、海报/幻灯片、文档处理 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
+| **科研 OS 与资料库** | 研究线程、假设、主张、证据矩阵、决策记录；本地 PDF/DOCX/MD/BibTeX 导入与离线混合检索；版本 Diff 与审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、研究包安全导出（自动剔除 `.env`） |
 
 ---
 
-## 13. 日志与排障
+## 2. 安装、启动与工作区管理
 
-- 桌面日志：见 12.1（`desktop.log`，滚动 1MB×3）。
-- 常见问题：
-  - **启动无窗口**：检查是否安装 WebView2 运行时；
-  - **模型无法连接**：确认设置页已填 Provider / Base URL / Key；自建网关注意网络可达；
-  - **图像一直失败**：`IMAGE_API_KEY / IMAGE_BASE_URL / IMAGE_MODEL` 需与厂商匹配；
-  - **bash 里 `python` 报指引**：打包版没有独立 python，绘图 / 跑脚本走内置 `run_python`
-    （已含 numpy/pandas/matplotlib）与 `run_script`，属预期行为而非故障。
+### 2.1 安装包方式（推荐）
+
+1. 双击运行 `ResearchAssistant_setup_3.8.0.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
+2. 安装完成后从开始菜单或桌面图标启动 **Research Assistant**。
+3. **无需安装 Python**：解释器及 `numpy`、`pandas`、`scipy`、`matplotlib`、`python-docx` 等科学计算与文档依赖均已打包内置。
+4. **WebView2 运行时**：Windows 11 通常已内置 Edge WebView2；若系统缺失，首次启动会弹出指引链接，安装后重新打开即可。
+
+### 2.2 免安装绿色版与源码启动
+
+| 启动方式 | 操作方法 | 注意事项 |
+|---|---|---|
+| **免安装绿色版** | 解压后进入 `dist\ResearchAssistant\`，双击 `ResearchAssistant.exe` | 必须保持同目录下的 `_internal\` 文件夹完整，**切勿单独移动 `.exe`** |
+| **指定工作区启动** | 命令行执行 `ResearchAssistant.exe "D:\MyResearchProject"` | 适合将不同课题直接绑定到独立桌面快捷方式 |
+| **源码 / Web 开发启动** | 安装依赖后执行 `research-assistant-desktop` 或 `uvicorn research_assistant.web.app:create_app --factory` | 开发态可直接使用系统/虚拟环境 Python 与 `pytest` |
+
+### 2.3 工作区（Workspace）机制
+
+- 首次启动会自动初始化默认工作区（通常位于 `文档\研究助手`）。
+- 建议按课题划分独立工作区（如 `D:\Projects\Climate_LCA`、`D:\Projects\LLM_Eval`），所有会话历史、资料库、数据与报告均严格限定在当前工作区内。
+- **切换工作区**：点击左侧边栏顶部的工作区胶囊，或在「设置 → 运行状态」中切换；桌面端会将最近工作区记忆保存在 `%APPDATA%\ResearchAssistant\desktop.json`。
 
 ---
 
-## 14. 安全与隐私说明
+## 3. 完整配置指南（从零配通到进阶调优）
 
-- 仅监听 `127.0.0.1` 随机端口，不对外网暴露；
-- 密钥走 GUI 配置写入 `%APPDATA%`，不进源码树；打包前后各做一次全仓泄漏扫描，
-  发现疑似 Key 会中止发布；
-- 资料库 / 研究包导出剔除 `.env`、`.ra`、VCS 与缓存；
-- 写盘受 `write_anchor` 与 `safe_resolve` 围栏约束，越界一律拒绝。
+### 3.1 配置存储与优先级规则
+
+Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的双层配置架构：
+
+1. **全局配置文件**：`%APPDATA%\ResearchAssistant\.env`
+   - 在桌面端「设置」页修改并保存的所有项均写入此处，**跨工作区永久共享**，切换项目无需重复填 Key。
+   - 保存后同步刷新当前运行中服务的环境变量，**即时生效、无需重启**。
+2. **工作区可选覆盖**：`<工作区>\.env`
+   - 仅当某个特殊项目需要覆盖非核心参数（如特定预算、检索邮箱或独立 MCP 配置）时使用。
+   - **重要保护机制**：核心模型四键（`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_PROVIDER`）以**全局 `.env` 为终局裁决**，防止工作区残留旧 Key 覆盖你在设置页刚更新的配置。
+3. **密钥安全与清除规则**：
+   - 设置页读取接口对所有 `*_API_KEY` 与 Token 一律掩码脱敏展示；密码框留空保存表示「沿用现有密钥」。
+   - 若要删除已保存的可选密钥，点击输入框右上角的 **「清除」** 并点击底部保存。
 
 ---
 
-## 术语对照
+### 3.2 桌面端 3 分钟首次配置（设置页四标签页详解）
 
-- **回合（Turn）**：一次「用户消息 → 助手完整回复全路径」。
-- **帧（Frame）**：回合内服务端推送的消息单元（文本增量 / 工具卡 / 审批 / usage / 结果），带递增序号。
-- **环形缓冲**：断线后保留最近 4000 帧，重连按 `after` 游标补播；超限仅丢最新 usage 快照（不影响语义）。
+首次启动后，点击左下角 **「设置」**（`/settings`），界面分为四个标签页：
+
+| 标签页 | 负责内容 | 首次必配项 |
+|---|---|---|
+| **模型与分级** | 主力对话/写作模型、快/写模型分级、上下文窗口、学术检索 Key、图像生成模型 | 选预设 → 填 `LLM_API_KEY` → 点「测试连接」→ 点底部「保存」 |
+| **预算与安全** | 单次成本/Token/轮次/时长上限、请求间隔、首字节超时、危险操作审批与权限模式 | 保持默认即可；建议长任务设置 `RA_MAX_COST_USD` 防止超支 |
+| **项目指令** | 为当前工作区注入长期生效的背景设定、学科规范、目标期刊格式或语言偏好 | 按需填写（相当于工作区级系统补充提示词） |
+| **运行状态** | 查看当前工作区路径、生效模型、依赖与服务运行健康状态 | 排障核对时使用 |
+
+**标准操作四步走：**
+1. 打开「设置 → 模型与分级」，在 **「服务商预设」** 下拉框选择你的厂商（如 DeepSeek、通义千问百炼、OpenAI、Anthropic 或自定义）。
+2. 填入 **API Key**（以及自定义端点时的 Base URL 和 Model ID）。
+3. 点击 **「测试连接」**：后端会用表单当前值发起一次最小化探测请求（**不会提前落盘**），确认返回连通成功。
+4. 强烈建议顺手在「学术文献检索」区域填入 **OpenAlex 联系邮箱**（免费、无需注册），然后点击页面底部 **「保存设置」**。
+
+---
+
+### 3.3 主流模型服务商配置对照表
+
+| 服务商预设 | `LLM_PROVIDER` | `LLM_BASE_URL` | 推荐 `LLM_MODEL` | 说明 |
+|---|---|---|---|---|
+| **DeepSeek 深度求索** | `openai` | `https://api.deepseek.com` | `deepseek-chat` / `deepseek-reasoner` | 性价比高，中文科研表达流畅；可搭配 `deepseek-chat` 作快模型 |
+| **通义千问（阿里云百炼）** | `openai` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` / `qwen-max` | 国内直连稳定，长上下文支持好 |
+| **OpenAI 官方** | `openai` | `https://api.openai.com/v1` | `gpt-4o` / `o3-mini` | 工具调用与结构化 JSON 稳定 |
+| **Anthropic 官方** | `anthropic` | 留空（默认官方端点） | `claude-sonnet-4-5` 等 | Key 以 `sk-ant-*` 开头时自动识别为 `anthropic` |
+| **本地 Ollama / vLLM / 自建网关** | `openai` | `http://127.0.0.1:11434/v1`（Ollama 示例） | 本地拉取的模型名（如 `qwen2.5:32b`） | 仅需内网/本地访问，`LLM_API_KEY` 可填任意非空占位符如 `ollama` |
+
+> **安全提示**：`/settings/test` 会自动拦截云元数据地址（如 `169.254.169.254`）及内嵌 `@` 凭据的 URL，同时完整保留对 `127.0.0.1` / `localhost` / 局域网私有部署推理服务的支持。
+
+---
+
+### 3.4 模型分级搭配与上下文窗口（省钱提速建议）
+
+在多 Agent 工作流和论文流水线中，不同节点对推理深度要求不同，建议在「模型与分级」中按角色分层配置：
+
+| 变量名 | 适用场景 | 推荐配置策略 |
+|---|---|---|
+| `LLM_MODEL` | 默认主力对话与通用节点 | 使用综合能力均衡的旗舰或主力模型（如 `deepseek-chat`、`gpt-4o`、`claude-sonnet-4-5`） |
+| `RA_FAST_MODEL` | 规划拆解、文献检索摘要、质量审阅、工作流子任务 | 填速度更快、单价更低的模型（如 `deepseek-chat`、`qwen-plus`、`gpt-4o-mini`）；留空则回退 `LLM_MODEL` |
+| `RA_WRITING_MODEL` | 论文正文撰写、审稿回复信（Rebuttal）、高难度综合 | 填长文逻辑与文风最好的强模型；留空则回退 `LLM_MODEL` |
+| `RA_CONTEXT_WINDOW` | 触发自动上下文压缩（Compaction）的阈值 | 正整数且 `>= 1000`（如 `128000`），避免长对话爆窗 |
+
+---
+
+### 3.5 学术文献检索与联网研究配置
+
+内置 `academic_search` 工具会并发检索 **Crossref + OpenAlex**，并配合 `verify_citations` 做 DOI 与元数据真实性核验，**零配置即可直接开箱使用**。若希望获得更高速率与更全摘要，建议按需补充以下配置：
+
+| 变量名 | 费用与门槛 | 作用说明 | 获取途径 |
+|---|---|---|---|
+| `OPENALEX_EMAIL` | **完全免费、无需注册** | 填入你的常用邮箱即可进入 Crossref / OpenAlex / Unpaywall **Polite Pool 快速通道**，大幅降低限流概率 | 填任意合法邮箱即可 |
+| `SEMANTIC_SCHOLAR_API_KEY` | 免费申请 | 解锁 Semantic Scholar 学术检索与 TLDR 摘要，避免匿名并发触发 `429` | Semantic Scholar 官网申请 |
+| `ELSEVIER_API_KEY` | 免费注册 | 接入 ScienceDirect / Scopus 文献检索与摘要拉取 | `dev.elsevier.com` |
+| `ELSEVIER_INSTTOKEN` | 机构授权（可选） | 校外网络访问 Elsevier 全文摘要时的机构令牌 | 所在高校/机构图书馆或 Elsevier 申请 |
+| `SPRINGER_API_KEY` | 免费注册 | 接入 Springer Nature Meta API v2 文献元数据 | `dev.springernature.com` |
+| `PARALLEL_API_KEY` | 商业 API（可选） | 供 `parallel-web` 深度联网检索技能使用（可配 `PARALLEL_MODEL`，默认 `core`） | `parallel.ai` |
+| `TAVILY_API_KEY` | 商业 API（可选） | 面向市场研究、新闻与网页事实检索 | `tavily.com` |
+
+---
+
+### 3.6 图像生成与科学示意图配置（与写作模型完全解耦）
+
+- **数据图表（默认零额外配置）**：柱状图、折线图、散点图、热力图、ROC、森林图等**全部由内置 `run_python` + `matplotlib` / `seaborn` 本地生成**，无需配置图像 Key。
+- **AI 科学示意图 / 图文摘要 / 配图（可选）**：仅在使用 `scientific-schematics`、`generate-image`、`infographics`、`scientific-slides` 技能时生效，且与写作模型完全解耦（即使同一服务商也需单独填写）：
+
+| 变量名 | 说明 | 默认值 / 识别规则 |
+|---|---|---|
+| `IMAGE_API_KEY` | 图像生成独立密钥 | `nvapi-` 开头自动路由至 NVIDIA NIM；其余走 OpenAI 兼容端点 |
+| `IMAGE_BASE_URL` | 图像接口 Base URL（NVIDIA NIM 时忽略） | 默认 `https://api.openai.com/v1`；自建兼容网关填对应 `/v1` 地址 |
+| `IMAGE_MODEL` | 图像生成模型 ID | 默认 `gpt-image-1`（`gpt-image*` 走 `/images/generations`，其余走 `/chat/completions`） |
+| `IMAGE_REVIEW_MODEL` | 示意图迭代质检模型（可选） | 默认 `gpt-4o-mini` |
+| `IMAGE_REQUEST_INTERVAL` | 图像接口最小调用间隔（秒） | 默认 `4` |
+
+---
+
+### 3.7 预算护栏、请求节奏与安全审批配置
+
+以下参数均可在 **「设置 → 预算与安全」** 中可视化配置（所有数值均在后端先整体校验后落盘）：
+
+| 配置项 | 环境变量 | 合法范围 / 取值 | 默认值与说明 |
+|---|---|---|---|
+| 单次运行成本上限 | `RA_MAX_COST_USD` | `> 0`（美元） | 留空不限；达到上限后 `BudgetGuard` 优雅停止并保留已完成产物 |
+| Token 总量上限 | `RA_MAX_TOKENS` | `>= 1` 整数 | 留空不限；适合控制长程流水线开销 |
+| 最大交互轮次 | `RA_MAX_TURNS` | `>= 1` 整数 | 留空用内置默认值 |
+| 最大墙钟时长 | `RA_MAX_WALL_SECONDS` | `> 0`（秒） | 留空不限；防止异常任务长时间挂起 |
+| 模型请求最小间隔 | `LLM_REQUEST_INTERVAL` | `>= 0`（秒） | 默认 `2`，遇到限流频繁的网关可调大至 `3`–`5` |
+| 流式首字节超时 | `RA_LLM_FIRST_BYTE_TIMEOUT` | `>= 5`（秒） | 超过阈值无响应触发快速失败与重试 |
+| 单次调用墙钟上限 | `RA_LLM_ATTEMPT_WALL_TIMEOUT` | 正数（秒） | 单次请求最长等待时间 |
+| 自动重试与心跳超时 | `RA_MAX_RETRIES` / `RA_RETRY_BASE_DELAY` / `RA_HEARTBEAT_TIMEOUT` | 正数 | 默认 `3` 次重试、基数 `5` 秒、心跳 `300` 秒 |
+| 工具权限模式 | `RA_PERMISSION_MODE` | `deny_dangerous` / `off` | 默认 `deny_dangerous`（危险操作需确认或拦截） |
+| 命令行交互审批 | `RA_APPROVAL_MODE` | `off` / `interactive` | Web 桌面端默认通过页面审批卡交互；CLI 可设为 `interactive` |
+
+---
+
+### 3.8 进阶扩展配置（MCP、手动 `.env`、Browser、Docker）
+
+#### A. 接入外部 MCP 工具（`RA_MCP_SERVERS`）
+
+Research Assistant 支持标准 **MCP（Model Context Protocol, `2024-11-05` / `2025-03-26`）stdio 子进程**接入。在 `.env` 中配置 `RA_MCP_SERVERS` 为 JSON 数组后，所有远端工具会自动以 `mcp_<服务器名>_<工具名>` 注册进 Agent 工具箱：
+
+```env
+RA_MCP_SERVERS=[{"name":"sqlite","command":"uvx","args":["mcp-server-sqlite","--db-path","./data/lab.db"]},{"name":"github","command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"ghp_your_token_here"}}]
+```
+
+> 说明：仅支持 stdio 传输与文本内容返回；单个 MCP 服务器启动失败会记录警告并跳过，不会阻断主程序启动。
+
+#### B. 完整 `.env` 配置模板（适合 CLI / 批量部署 / 手动微调）
+
+可将以下模板保存为 `%APPDATA%\ResearchAssistant\.env`（或项目根 `.env`）：
+
+```env
+# === 1. 主力模型（必填）===
+LLM_API_KEY=sk-your-key-here
+LLM_PROVIDER=openai
+LLM_BASE_URL=https://api.deepseek.com
+LLM_MODEL=deepseek-chat
+
+# === 2. 模型分级与窗口（可选）===
+RA_FAST_MODEL=deepseek-chat
+RA_WRITING_MODEL=deepseek-reasoner
+RA_CONTEXT_WINDOW=128000
+
+# === 3. 学术文献检索（强烈建议填邮箱）===
+OPENALEX_EMAIL=you@example.com
+# SEMANTIC_SCHOLAR_API_KEY=
+# ELSEVIER_API_KEY=
+# SPRINGER_API_KEY=
+# PARALLEL_API_KEY=
+# TAVILY_API_KEY=
+
+# === 4. 图像生成与示意图（可选，与写作模型解耦）===
+# IMAGE_API_KEY=
+# IMAGE_BASE_URL=https://api.openai.com/v1
+# IMAGE_MODEL=gpt-image-1
+# IMAGE_REVIEW_MODEL=gpt-4o-mini
+
+# === 5. 预算与可靠性（可选）===
+RA_MAX_COST_USD=10
+LLM_REQUEST_INTERVAL=2
+RA_PERMISSION_MODE=deny_dangerous
+# RA_EXTRA_ORIGINS=192.168.1.50
+```
+
+#### C. 浏览器自动化、Docker 隔离与 Web 来源白名单
+
+- **浏览器自动化（Playwright）**：桌面版默认按需调用内置浏览器工具；首次使用若提示缺少 Chromium 驱动，可在联网环境安装浏览器内核或在命令行执行 Playwright 浏览器安装。
+- **Docker 沙箱隔离（可选，默认关闭）**：仅源码/运维环境需要强容器隔离时启用（详见 `docs/DOCKER-DEPLOY.md`）。打包桌面版默认通过内置进程沙箱 `run_python` / `run_script` 安全执行。
+- **远程局域网访问白名单（`RA_EXTRA_ORIGINS`）**：默认仅允许本机回环地址（`127.0.0.1`、`localhost`、`::1`）；如在 Docker 或内网映射 Web UI，可设置逗号分隔的允许 Origin 主机/IP，例如 `RA_EXTRA_ORIGINS=192.168.1.50,research.example.com`。
+
+---
+
+## 4. 界面总览与 10 分钟首轮验收
+
+### 4.1 三工作面信息架构
+
+v3.8.0 采用简洁的三工作面侧栏导航与底部工具簇：
+
+| 导航区 | 页面 / 入口 | 核心功能 |
+|---|---|---|
+| **主工作面 1** | **对话**（`/`） | 日常研究对话、附件上传、工具实时卡片、`/plan` / `/role` / `/skill` 命令、右侧产物预览 Dock |
+| **主工作面 2** | **任务**（`/runs`） | 论文生成流水线、动态多 Agent 编排监控、DAG 节点状态、耗时/费用统计，以及二级标签页「分析运行」 |
+| **主工作面 3** | **资料**（`/library`） | 统一项目与资料库：项目概览、研究台账（线程/主张/证据/决策）、文献资料导入与检索、论文库、版本变更与审阅闭环 |
+| **底部工具簇** | **全局搜索 / 通知 / 主题 / 设置** | `Ctrl+K` 全局命令面板与搜索、系统通知浮层、浅/深色主题切换、四标签页设置中心（`/settings`） |
+
+### 4.2 10 分钟首轮验收清单
+
+1. **测通模型**：在「设置 → 模型与分级」填入 Key，点 **「测试连接」** 提示成功并保存。
+2. **首轮数据实操**：切回「对话」，拖入任意 CSV/Excel 文件，发送：*“请先读取这个数据文件的基本统计分布，再用 Python 画一张带误差线或分布对比的 PNG 图表并给出结论。”*
+3. **验证产出预览**：观察右侧产出 Dock 自动弹出生成的 PNG 图表与分析脚本，点击即可预览或定位本地文件。
+4. **体验计划确认门**：发送 `/plan 基于上述数据趋势撰写一份 800 字实验结果与讨论`，确认助手先输出计划供你审批，再点击批准执行。
+
+---
+
+## 5. 对话工作台、Slash 命令与多角色/技能协作
+
+### 5.1 对话核心交互能力
+
+- **附件支持**：点击回形针图标、拖拽或直接粘贴文件/截图（单条消息最多 8 个附件、总量 ≤ 50 MB），图片支持直接多模态视觉理解，数据/文档自动写入会话目录供工具读取。
+- **运行中引导（Steer）与立即停止**：模型执行长工具链期间，直接在输入框发送补充指令即可作为引导注入当前回合；点击 **红色「停止（■）」按钮** 或按 `Ctrl + .` 立即安全中断。
+- **真·重新生成与编辑重发**：点击「重新生成」或「编辑重发」会在服务端真实回滚该节点之后的旧消息再重跑，不留脏历史。
+- **断线重连与后台保活**：回合运行期间即使切换页面或刷新窗口，服务端仍会继续执行并持久化到 `history.json`；重连后通过 4000 帧环形缓冲自动补播遗漏内容。
+
+### 5.2 Slash 命令速查表
+
+| 命令 | 用法示例 | 作用说明 |
+|---|---|---|
+| `/plan` | `/plan 调研近三年图神经网络分子性质预测进展` | 启用计划确认门：助手先产出结构化研究计划，经你确认后再执行 |
+| `/role` | `/role reviewer` | 为下一回合注入指定科研角色的专业协议（支持 7 个内置角色） |
+| `/skill` | `/skill scientific-writing` | 显式预加载 `.claude/skills/<name>/SKILL.md` 专业技能规范到下一回合 |
+| `/budget` | `/budget cost=5 turns=15` | 实时覆盖当前会话的预算上限（支持 `cost`、`tokens`、`turns`、`wall_seconds`） |
+| `/model` | `/model deepseek-reasoner` | 临时切换当前会话下一回合使用的推理/写作模型 |
+| `/rerun` | `/rerun figures 请把图 2 改为分组箱线图并放大字体` | 重跑论文流水线的指定阶段并附带修改意见 |
+| `/help` | `/help` | 在对话区显示所有可用 Slash 命令与语法 |
+
+### 5.3 内置 7 个深度科研角色（`/role` 与工作流可用）
+
+| 角色 ID | 角色名称 | 核心专长与内置协议约束 |
+|---|---|---|
+| `planner` | 研究规划 Agent | 拆解可证伪假设、变量与评价指标、风险登记表与阶段可验收标准 |
+| `literature_researcher` | 证据检索 Agent | 制定系统检索词、5–12 次检索后及时收敛、分级评估证据质量、**保留文献分歧而非抹平**、强制 `verify_citations` |
+| `data_analyst` | 数据分析 Agent | 先探查 Schema/缺失值/异常值，强制报告样本量 `n`、效应量与不确定性（CI/SD/SE），图表前执行脚本口径与 `Text.get_window_extent()` 防重叠校验 |
+| `scientific_writer` | 科研写作 Agent | 遵循 IMRaD 与目标期刊风格、定量结论逐一溯源、未提供作者时保持 `authors=None`（绝不写占位姓名）、`PaperBuilder` + `DocGate` 自检 |
+| `rebuttal_writer` | 审稿回复写作 Agent | 构建「审稿人编号 / Major vs Minor / 原文引用 / 核心关切 / 修改方案 / 精确修改位置」逐条回应矩阵 |
+| `reviewer` | 质量审阅 Agent | 采用对抗式同行评审视角，从创新性、统计与方法有效性、论据匹配度、引用完整性与图表数值一致性五维给出 Major/Minor 修订意见 |
+| `coordinator` | 动态编排协调 Agent | 评估任务复杂度，自主决定何时通过 `run_workflow` 扇出 `parallel` / `pipeline` 多 Agent 协同，汇总并交叉核验最终结论 |
+
+### 5.4 28 项渐进式技能（`<available_skills>`）
+
+助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。主要覆盖四大类：
+- **科研写作与评审**：`scientific-writing`（含 `PaperBuilder` 多轮配方）、`literature-review`、`venue-templates`、`peer-review`、`scholar-evaluation`、`scientific-critical-thinking`、`hypothesis-generation`、`research-grants`、`market-research-reports`、`citation-management`、`research-lookup`
+- **图表与学术演示**：`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`、`infographics`、`scientific-slides`、`latex-posters`、`pptx-posters`、`paper-2-web`
+- **工程与办公文档处理**：`document-skills`（`docx` / `pdf` / `pptx` / `xlsx`）、`markitdown`、`lca-carbon`（ISO 14040/14044 生命周期与碳核算）、`frontend-design`、`parallel-web`
+
+---
+
+## 6. 任务工作台、论文流水线与动态多 Agent 编排
+
+### 6.1 任务模式与实时 DAG 监控
+
+切换到左侧 **「任务」**（`/runs`），输入研究目标并选择工作流模板即可启动后台持久化任务（关闭或切换页面不中断）：
+- **论文科研流水线**：规划 → 并发分节检索 → 并发数据/示意图生成 → `PaperBuilder` 组装 → `CitationGate` + `DocGate` 质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`。
+- **动态多 Agent 编排（`dynamic` / `run_workflow`）**：由 `coordinator` 编写安全沙箱 Python 编排脚本，利用 `phase`、`agent`、`parallel`、`pipeline` 原语调度多个子 Agent 并行调研、分组分析或审校聚合。
+- **科研认识论红线（`<research_rigor>`）**：系统强制区分 `[已验证实证]`、`[文献转述]`、`[模型推断]`、`[待验证假设]` 四类信息来源，禁止无依据外推或编造数据/DOI。
+
+---
+
+## 7. 资料库、研究台账（科研 OS）与可复现分析
+
+在 **「资料」**（`/library`）工作面中可完成全生命周期科研资产管理：
+- **资料导入与离线检索**：支持导入 PDF、DOCX、Markdown、TXT、BibTeX；内置关键词、语义与混合三种离线检索模式（不依赖外部向量库），检索结果可精确回溯到文档片段、页码与哈希锚点。
+- **研究台账与证据矩阵**：结构化沉淀研究线程（Threads）、假设（Hypotheses）、主张（Claims）、支撑证据（Evidence）与方法决策（Decisions），并在综合写作前校验每条主张均已关联证据。
+- **可复现分析运行与版本恢复**：分析脚本与运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在变更页对比 Diff 并一键回滚，同时支持对产物发起「要求修改」的审阅闭环。
+- **研究包导出/导入**：支持一键导出整套项目研究图谱、文献与产出为安全研究包（自动剔除 `.env`、`.ra`、缓存与密钥）。
+
+---
+
+## 8. 浏览器自动化、执行隔离与记忆系统
+
+- **浏览器自动化**：内置 `browser` 工具支持网页导航、点击填表、滚动截图与下载，适合检索非开放 API 的动态学术页面或厂商规格页（受域策略与人工确认门保护）。
+- **双轨读写与执行隔离**：
+  - 当前会话产出默认写入 `<工作区>\outputs\<会话ID>\`；任务/论文模式产出写入 `<工作区>\writing_outputs\<时间戳>_<主题>\`。
+  - **打包版重要说明**：打包版 `.exe` 不包含外部独立 `python.exe`，`bash` 工具禁止直接调用裸 `python`/`pip`。所有数据分析、绘图与技能脚本均自动走内置 **`run_python` 进程沙箱**（已集成 `numpy`/`pandas`/`scipy`/`matplotlib`/`python-docx`）及 `run_script()` 契约。
+- **跨工作区记忆系统**：支持显式保存研究偏好与方法规范、运行中自动提取候选记忆并经用户确认后入库，后续对话按相关性自动注入。
+
+---
+
+## 9. 运行目录、常见排障与安全隐私基线
+
+### 9.1 重要文件与日志路径
+
+| 项目 | 默认路径 | 用途说明 |
+|---|---|---|
+| **全局配置** | `%APPDATA%\ResearchAssistant\.env` | 所有模型 Key、检索 Key、图像与预算全局配置 |
+| **桌面状态记忆** | `%APPDATA%\ResearchAssistant\desktop.json` | 记住上次打开的工作区目录与窗口状态 |
+| **桌面运行日志** | `<工作区>\.ra\logs\desktop.log` | 后端启动、报错与堆栈日志（1MB × 3 滚动） |
+| **会话历史** | `<工作区>\.ra\sessions\<会话ID>\history.json` | 会话消息与附件元数据唯一权威存储 |
+| **会话产物** | `<工作区>\outputs\<会话ID>\` | 会话生成的脚本、PNG 图表、报告与上传文件 |
+| **论文任务产物** | `<工作区>\writing_outputs\<时间戳>_<主题>\` | `drafts/`、`final/`、`references/`、`figures/`、`data/`、`sources/` |
+
+### 9.2 常见故障排查
+
+| 现象 | 常见原因 | 解决方案 |
+|---|---|---|
+| **双击启动无窗口或提示缺少组件** | 系统未安装 Edge WebView2 运行时，或绿色版移动了单独 `.exe` | 按弹窗提示安装微软 WebView2 Evergreen 运行时；绿色版保持 `.exe` 与 `_internal\` 同目录 |
+| **测试连接报 401 / 连接超时** | API Key 填错、Base URL 多了/少了 `/v1`、或未配置代理 | 对照第 3.3 节检查 `Base URL` 与 `Provider`；Anthropic 官方端点请将 Base URL 留空 |
+| **频繁报错 429 Too Many Requests** | 免费接口并发过高或匿名检索学术库受限 | 在「设置 → 预算与安全」将 `LLM_REQUEST_INTERVAL` 调大至 `3`–`5`；填入 `OPENALEX_EMAIL` 或 `SEMANTIC_SCHOLAR_API_KEY` |
+| **AI 示意图生成失败，但数据图正常** | 未配置独立的 `IMAGE_API_KEY` | `IMAGE_API_KEY` 与 `LLM_API_KEY` 相互独立；仅画统计数据图无需配置，需要 AI 示意图时再在设置页补充 |
+| **`bash` 中提示禁止运行 `python`** | 打包版无独立系统 Python（防误启动第二个桌面窗口） | 属正常安全拦截；所有 Python 分析与技能脚本请直接交由助手通过内置 `run_python` 执行 |
+| **MCP 外部工具未出现** | `RA_MCP_SERVERS` JSON 格式错误或缺少 `npx`/`uvx` | 核对 JSON 双引号转义与命令行工具是否在系统 `PATH` 中，并查看 `desktop.log` 警告详情 |
+
+### 9.3 安全与隐私基线
+
+- 服务端仅绑定本机回环 `127.0.0.1` 随机端口，并携带每进程动态鉴权 Token 与 Origin 白名单校验。
+- 所有工具文件读写受工作区路径围栏（`safe_resolve`）与写入锚点（`write_anchor`）约束，越界及符号链接逃逸一律拒绝。
+- 子进程执行环境自动剥离敏感密钥；构建发布前强制执行全仓密钥泄漏扫描。
+
+---
+
+## 10. 术语速查
+
+- **回合（Turn）**：一次完整的「用户消息 → 工具调用与思考 → 助手最终回复」闭环。
+- **帧（Frame）**：WebSocket 实时推送的事件单元（文本增量、工具卡片、审批请求、用量快照、最终结果），带递增序号支持断线按游标补播。
+- **双门禁（CitationGate & DocGate）**：论文定稿前自动执行的刚性检查——分别拦截未核验的虚假引用与缺失章节/图表/占位符文档。
+- **渐进式技能发现（`<available_skills>`）**：仅向系统提示词注入精简的技能路由清单，仅在任务匹配时按需读取完整 `SKILL.md`，兼顾低 Token 消耗与专业深度。

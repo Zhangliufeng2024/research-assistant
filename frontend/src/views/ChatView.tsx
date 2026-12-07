@@ -470,7 +470,8 @@ export function ChatView({ active = true }: { active?: boolean }) {
     else setInspectorDrawerOpen(!inspectorDrawerOpen);
   };
   const derivedArtifactsCount = derivedTasks.reduce((n, t) => n + t.artifacts.length, 0);
-  const canLaunchIdea = chat.items.length > 0 && chat.phase !== "running";
+  const showLaunchIdea = chat.items.length > 0;
+  const launchIdeaDisabled = chat.phase === "running";
 
   const firstMemory = chat.memoryCandidates[0] ?? null;
 
@@ -585,28 +586,23 @@ export function ChatView({ active = true }: { active?: boolean }) {
               )}
             </button>
 
-            {canLaunchIdea && (
+            {showLaunchIdea && (
               <button
                 type="button"
+                disabled={launchIdeaDisabled}
                 onClick={() => {
                   setBriefFocusText("");
                   setExecuteOpen(true);
                 }}
-                title="从当前对话提炼执行方案并一键启动落地"
-                className="flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-[12px] font-semibold text-on-accent shadow-xs transition-all hover:bg-accent-solid-hover active:scale-[0.98]"
+                title={
+                  launchIdeaDisabled
+                    ? "等待当前回复完成后可一键落地"
+                    : "从当前对话提炼执行方案并一键启动落地"
+                }
+                className="flex items-center gap-1.5 rounded-lg bg-accent-solid px-3 py-1.5 text-[12px] font-semibold text-on-accent shadow-xs transition-all hover:bg-accent-solid-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-accent-solid disabled:active:scale-100"
               >
                 <IconBolt className="h-3.5 w-3.5" />
                 <span>一键落地</span>
-              </button>
-            )}
-
-            {chat.phase === "running" && (
-              <button
-                type="button"
-                onClick={() => stop()}
-                className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-danger transition-colors hover:bg-surface-2"
-              >
-                停止
               </button>
             )}
 

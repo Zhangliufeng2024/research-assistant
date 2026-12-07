@@ -1,0 +1,623 @@
+"""Generate ``docs/Research_Assistant_使用说明与功能手册_3.8.0.docx``.
+
+Rebuilds the comprehensive Chinese desktop user & configuration manual for
+Research Assistant v3.8.0 with structured tables, callouts, and code blocks.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from docx import Document
+from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
+from docx.shared import Cm, Pt, RGBColor
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+OUTPUT_DOCX = REPO_ROOT / "docs" / "Research_Assistant_使用说明与功能手册_3.8.0.docx"
+
+FONT_CN = "Microsoft YaHei"
+FONT_MONO = "Consolas"
+NAVY = RGBColor(0x1B, 0x36, 0x5D)
+SLATE = RGBColor(0x2F, 0x55, 0x97)
+INK = RGBColor(0x22, 0x22, 0x22)
+MUTED = RGBColor(0x55, 0x55, 0x55)
+
+
+def _set_cell_shading(cell, hex_color: str) -> None:
+    shading = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{hex_color}"/>')
+    cell._tc.get_or_add_tcPr().append(shading)
+
+
+def _set_cell_margins(cell, top: int = 80, bottom: int = 80, left: int = 120, right: int = 120) -> None:
+    tc_pr = cell._tc.get_or_add_tcPr()
+    tc_mar = OxmlElement("w:tcMar")
+    for side, val in (("top", top), ("bottom", bottom), ("left", left), ("right", right)):
+        node = OxmlElement(f"w:{side}")
+        node.set(qn("w:w"), str(val))
+        node.set(qn("w:type"), "dxa")
+        tc_mar.append(node)
+    tc_pr.append(tc_mar)
+
+
+def _set_table_borders(table, color: str = "D0D7DE") -> None:
+    tbl_pr = table._tbl.tblPr
+    borders = parse_xml(
+        f'<w:tblBorders {nsdecls("w")}>'
+        f'<w:top w:val="single" w:sz="6" w:space="0" w:color="{color}"/>'
+        f'<w:bottom w:val="single" w:sz="6" w:space="0" w:color="{color}"/>'
+        f'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="{color}"/>'
+        f'<w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/>'
+        f"</w:tblBorders>"
+    )
+    tbl_pr.append(borders)
+
+
+def _format_run(run, *, size: int = 10, bold: bool = False, color: RGBColor = INK, font: str = FONT_CN) -> None:
+    run.font.name = font
+    run.font.size = Pt(size)
+    run.bold = bold
+    run.font.color.rgb = color
+    r_pr = run._element.get_or_add_rPr()
+    r_fonts = r_pr.rFonts
+    if r_fonts is None:
+        r_fonts = OxmlElement("w:rFonts")
+        r_pr.insert(0, r_fonts)
+    r_fonts.set(qn("w:eastAsia"), font)
+
+
+def _init_styles(doc: Document) -> None:
+    sec = doc.sections[0]
+    sec.top_margin = Cm(2.2)
+    sec.bottom_margin = Cm(2.2)
+    sec.left_margin = Cm(2.3)
+    sec.right_margin = Cm(2.3)
+
+    normal = doc.styles["Normal"]
+    normal.font.name = FONT_CN
+    normal.font.size = Pt(10.5)
+    normal.font.color.rgb = INK
+    normal.paragraph_format.space_after = Pt(5)
+    normal.paragraph_format.line_spacing = 1.25
+
+    for lvl, size, col in (("Heading 1", 16, NAVY), ("Heading 2", 13, SLATE), ("Heading 3", 11, NAVY)):
+        st = doc.styles[lvl]
+        st.font.name = FONT_CN
+        st.font.size = Pt(size)
+        st.font.bold = True
+        st.font.color.rgb = col
+        st.paragraph_format.space_before = Pt(12 if lvl == "Heading 1" else 8)
+        st.paragraph_format.space_after = Pt(4)
+
+
+def _h1(doc: Document, text: str) -> None:
+    p = doc.add_heading(text, level=1)
+    for r in p.runs:
+        _format_run(r, size=16, bold=True, color=NAVY)
+
+
+def _h2(doc: Document, text: str) -> None:
+    p = doc.add_heading(text, level=2)
+    for r in p.runs:
+        _format_run(r, size=13, bold=True, color=SLATE)
+
+
+def _p(doc: Document, text: str, *, bold_prefix: str = "") -> None:
+    p = doc.add_paragraph()
+    if bold_prefix:
+        r0 = p.add_run(bold_prefix)
+        _format_run(r0, size=10, bold=True, color=INK)
+    r1 = p.add_run(text)
+    _format_run(r1, size=10, bold=False, color=INK)
+
+
+def _bullets(doc: Document, items: list[tuple[str, str]]) -> None:
+    for head, body in items:
+        p = doc.add_paragraph(style="List Bullet")
+        p.paragraph_format.space_after = Pt(3)
+        if head:
+            r0 = p.add_run(head)
+            _format_run(r0, size=10, bold=True, color=INK)
+        r1 = p.add_run(body)
+        _format_run(r1, size=10, bold=False, color=INK)
+
+
+def _callout(doc: Document, title: str, body: str, fill: str = "EEF4FB") -> None:
+    tbl = doc.add_table(rows=1, cols=1)
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    cell = tbl.cell(0, 0)
+    _set_cell_shading(cell, fill)
+    _set_cell_margins(cell, top=100, bottom=100, left=160, right=140)
+    p = cell.paragraphs[0]
+    p.paragraph_format.space_after = Pt(2)
+    r0 = p.add_run(f"{title}：")
+    _format_run(r0, size=10, bold=True, color=NAVY)
+    r1 = p.add_run(body)
+    _format_run(r1, size=10, bold=False, color=INK)
+    doc.add_paragraph().paragraph_format.space_after = Pt(2)
+
+
+def _code(doc: Document, code_text: str) -> None:
+    tbl = doc.add_table(rows=1, cols=1)
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    cell = tbl.cell(0, 0)
+    _set_cell_shading(cell, "F6F8FA")
+    _set_cell_margins(cell, top=90, bottom=90, left=140, right=140)
+    p = cell.paragraphs[0]
+    p.paragraph_format.space_after = Pt(0)
+    p.paragraph_format.line_spacing = 1.15
+    r = p.add_run(code_text.strip())
+    _format_run(r, size=9, bold=False, color=INK, font=FONT_MONO)
+    doc.add_paragraph().paragraph_format.space_after = Pt(2)
+
+
+def _table(doc: Document, headers: list[str], rows: list[list[str]]) -> None:
+    tbl = doc.add_table(rows=len(rows) + 1, cols=len(headers))
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    _set_table_borders(tbl)
+    for j, h in enumerate(headers):
+        cell = tbl.rows[0].cells[j]
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        _set_cell_shading(cell, "1B365D")
+        _set_cell_margins(cell)
+        p = cell.paragraphs[0]
+        p.paragraph_format.space_after = Pt(0)
+        r = p.add_run(h)
+        _format_run(r, size=9, bold=True, color=RGBColor(0xFF, 0xFF, 0xFF))
+    for i, row in enumerate(rows, start=1):
+        bg = "F8FAFC" if i % 2 == 0 else "FFFFFF"
+        for j, val in enumerate(row):
+            cell = tbl.rows[i].cells[j]
+            cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+            _set_cell_shading(cell, bg)
+            _set_cell_margins(cell)
+            p = cell.paragraphs[0]
+            p.paragraph_format.space_after = Pt(0)
+            p.paragraph_format.line_spacing = 1.15
+            r = p.add_run(val)
+            _format_run(r, size=9, bold=(j == 0), color=INK)
+    doc.add_paragraph().paragraph_format.space_after = Pt(2)
+
+
+def _add_cover(doc: Document) -> None:
+    for size, text, color, space in (
+        (13, "科研工作平台 · 用户手册与配置指南", SLATE, 6),
+        (26, "Research Assistant", NAVY, 4),
+        (15, "使用说明与全场景配置手册（Windows 桌面版）", NAVY, 12),
+        (11, "适用于 3.8.0 安装包（ResearchAssistant_setup_3.8.0.exe）与绿色版（ResearchAssistant.exe）", MUTED, 24),
+    ):
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        p.paragraph_format.space_after = Pt(space)
+        r = p.add_run(text)
+        _format_run(r, size=size, bold=(size >= 15), color=color)
+
+    _p(
+        doc,
+        "本手册面向科研人员、研究生、工程技术人员与实验室管理员，以 Research Assistant 3.8.0 当前实装能力为准，"
+        "系统覆盖安装部署、模型与学术检索配置、三工作面操作路径、多 Agent 动态编排、科研台账以及安全排障指南。",
+    )
+    _p(doc, "更新日期：2026 年 12 月 6 日    |    适用版本：3.8.0")
+    doc.add_page_break()
+
+
+def _add_chapters_1_to_4(doc: Document) -> None:
+    _h1(doc, "目录与阅读导航")
+    _p(doc, "建议首次使用的读者优先阅读第 2–4 章完成安装、模型配置与 10 分钟首轮检查，再按科研场景查阅第 5–14 章。")
+    _table(
+        doc,
+        ["章节范围", "核心内容", "适用人群"],
+        [
+            ["第 1–2 章", "产品定位、3.8.0 核心能力、安装包/绿色版启动与工作区切换", "所有新用户"],
+            ["第 3 章（重点）", "GUI 四标签页配置、主流模型预设、分级模型、学术检索、图像解耦、预算与 MCP 扩展", "首次配置与调优必读"],
+            ["第 4–6 章", "三工作面界面、10 分钟验收、对话工作台、Slash 命令、论文流水线与动态编排", "日常科研与论文写作"],
+            ["第 7–11 章", "浏览器自动化、科研 OS 台账、资料库检索、记忆系统、执行隔离与产物审阅", "深度科研与团队协作"],
+            ["第 12–14 章 & 附录", "REST/Python API、日志目录、排障清单、安全合规基线与完整 .env 模板", "开发者与排障维护"],
+        ],
+    )
+
+    _h1(doc, "1. 产品定位与 3.8.0 核心能力")
+    _p(
+        doc,
+        "Research Assistant 是一个以工作区为边界的本地优先 AI 科研与写作平台：既能作为交互式科研协作者分析数据、检索核验文献并绘制出版级图表，"
+        "也能调度多阶段论文流水线与多 Agent 动态编排，并把假设、主张、证据、分析运行与版本变更沉淀为可审计资产。",
+    )
+    _table(
+        doc,
+        ["能力模块", "核心特性", "刚性保障机制"],
+        [
+            ["对话工作台", "流式回复、附件分析、工具卡片、运行中引导（Steer）、真·重发", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
+            ["论文流水线", "规划 → 并发文献检索 → 数据/示意图生成 → 组装 → 审阅定稿", "CitationGate 零造假引用拦截 + DocGate 完整性检查"],
+            ["多 Agent 与技能", "7 个深度科研角色协议 + 28 项渐进式技能（<available_skills>）", "四级科研认识论标注、保留文献分歧、脚本数值自检"],
+            ["科研 OS 与资料库", "线程/假设/主张/证据矩阵、PDF/DOCX/BibTeX 离线混合检索", "safe_resolve 路径围栏 + 研究包安全导出（剔除密钥）"],
+        ],
+    )
+
+    _h1(doc, "2. 安装、启动与工作区管理")
+    _h2(doc, "2.1 使用 3.8.0 安装包（推荐）")
+    _bullets(
+        doc,
+        [
+            ("运行安装向导：", "双击 ResearchAssistant_setup_3.8.0.exe，按提示选择安装目录并可勾选桌面快捷方式。"),
+            ("内置完整环境：", "解释器与 numpy、pandas、scipy、matplotlib、python-docx 等科学库均已打包，无需本机单独安装 Python。"),
+            ("WebView2 运行时：", "Windows 11 默认内置 Edge WebView2；若缺失，首次启动会弹出微软官方下载指引。"),
+        ],
+    )
+    _h2(doc, "2.2 免安装绿色版与源码启动")
+    _table(
+        doc,
+        ["启动方式", "操作方法", "注意事项"],
+        [
+            ["免安装绿色版", "进入 dist\\ResearchAssistant\\ 双击 ResearchAssistant.exe", "必须保持同级 _internal\\ 文件夹完整，勿单独移动 .exe"],
+            ["指定目录启动", "命令行执行 ResearchAssistant.exe \"D:\\MyProject\"", "适合为不同课题创建独立工作区快捷方式"],
+            ["源码 / CLI 启动", "安装依赖后执行 research-assistant-desktop 或 CLI", "开发态可直接运行系统 Python 与 pytest"],
+        ],
+    )
+    _h2(doc, "2.3 工作区（Workspace）规则")
+    _p(
+        doc,
+        "首次启动会自动创建默认工作区（通常在「文档\\研究助手」）。建议按科研课题建立独立工作区，互不干扰。"
+        "点击左上角工作区胶囊或进入设置页可随时切换；桌面端将历史工作区记忆保存在 %APPDATA%\\ResearchAssistant\\desktop.json。",
+    )
+
+    _h1(doc, "3. 完整配置指南（从零配通到进阶调优）")
+    _h2(doc, "3.1 配置存储层级与优先级")
+    _table(
+        doc,
+        ["配置文件路径", "作用域", "生效与覆盖规则"],
+        [
+            ["%APPDATA%\\ResearchAssistant\\.env", "全局共享（跨工作区）", "设置页保存写入此处，修改即时生效免重启；LLM 四键以全局为终局裁决"],
+            ["<工作区>\\.env", "单项目覆盖（可选）", "可覆盖非核心参数（如特定预算、检索邮箱或项目级 MCP）；不压过全局 LLM 四键"],
+            ["密钥脱敏与清除", "GUI 安全策略", "读取接口对所有密钥掩码展示；留空表示沿用旧值，点「清除」按钮后保存即删除"],
+        ],
+    )
+
+    _h2(doc, "3.2 桌面端四标签页设置向导（3 分钟配通）")
+    _table(
+        doc,
+        ["设置标签页", "主要配置项", "推荐操作"],
+        [
+            ["模型与分级", "服务商预设、LLM Key/URL/Model、快/写模型、上下文窗口、检索 Key、图像生成", "选预设 → 填 Key → 点「测试连接」→ 填 OpenAlex 邮箱 → 底部保存"],
+            ["预算与安全", "成本/Token/轮次/时长上限、请求间隔、首字节超时、审批与权限模式", "按需设置单次美元成本上限 RA_MAX_COST_USD 防止长任务超支"],
+            ["项目指令", "当前工作区持久系统补充指令（如学科规范、写作语言、目标期刊风格）", "仅作用于当前工作区，保存后下一回合生效"],
+            ["运行状态", "当前工作区、生效模型、核心依赖与系统运行状态只读诊断", "出现异常或核对生效配置时查看"],
+        ],
+    )
+
+    _h2(doc, "3.3 主流大模型服务商推荐配置")
+    _table(
+        doc,
+        ["服务商预设", "LLM_PROVIDER", "LLM_BASE_URL", "推荐 LLM_MODEL 与说明"],
+        [
+            ["DeepSeek 深度求索", "openai", "https://api.deepseek.com", "deepseek-chat / deepseek-reasoner（中文与推理性价比高）"],
+            ["通义千问（百炼）", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus / qwen-max（国内直连稳定、长上下文友好）"],
+            ["OpenAI 官方", "openai", "https://api.openai.com/v1", "gpt-4o / o3-mini（工具调用与结构化输出稳定）"],
+            ["Anthropic 官方", "anthropic", "留空（使用官方默认端点）", "claude-sonnet-4-5（sk-ant-* 密钥自动识别为 anthropic）"],
+            ["Ollama / vLLM 本地模型", "openai", "http://127.0.0.1:11434/v1", "本地模型名（如 qwen2.5:32b）；API Key 填任意占位符如 ollama"],
+        ],
+    )
+    _callout(
+        doc,
+        "连接测试安全说明",
+        "点击「测试连接」会使用表单当前值临时发起一次最小探测且不提前落盘；服务端会自动拦截云元数据网段与内嵌 @ 凭据 URL，同时保留对本机 Ollama/vLLM 的完整支持。",
+    )
+
+    _h2(doc, "3.4 分级模型配置（成本与速度兼顾）")
+    _table(
+        doc,
+        ["配置项", "环境变量", "适用节点与推荐策略"],
+        [
+            ["主力模型", "LLM_MODEL", "默认对话与通用步骤；建议选择综合能力稳健的主力模型"],
+            ["快模型", "RA_FAST_MODEL", "规划拆解、文献检索整理、质量审阅等高频节点；填速度更快、单价更低的模型"],
+            ["写作模型", "RA_WRITING_MODEL", "论文正文撰写与审稿回复信；填逻辑与语言表达最佳的强模型"],
+            ["上下文窗口", "RA_CONTEXT_WINDOW", "触发自动上下文压缩的 Token 阈值（须为 >= 1000 整数，如 128000）"],
+        ],
+    )
+
+    _h2(doc, "3.5 学术文献检索与联网研究配置")
+    _p(doc, "内置 academic_search 默认并发检索 Crossref 与 OpenAlex，无需 Key 即可使用；补充以下配置可显著提升稳定性与覆盖率：")
+    _table(
+        doc,
+        ["配置变量", "费用/门槛", "作用与收益"],
+        [
+            ["OPENALEX_EMAIL", "完全免费、无需注册", "填入常用邮箱即可进入 Crossref / OpenAlex / Unpaywall Polite Pool 高速通道"],
+            ["SEMANTIC_SCHOLAR_API_KEY", "免费申请", "提升 Semantic Scholar 检索与 TLDR 摘要配额，避免匿名并发触发 429 限流"],
+            ["ELSEVIER_API_KEY / INSTTOKEN", "免费注册 / 机构授权", "检索 ScienceDirect / Scopus 文献元数据；校外摘要可补填机构 INSTTOKEN"],
+            ["SPRINGER_API_KEY", "免费注册", "接入 Springer Nature Meta API v2 文献检索"],
+            ["PARALLEL_API_KEY / TAVILY_API_KEY", "商业按量（可选）", "供 parallel-web 深度联网调研及市场/网页新闻事实检索使用"],
+        ],
+    )
+
+    _h2(doc, "3.6 图像生成配置（与写作模型完全解耦）")
+    _table(
+        doc,
+        ["配置变量", "适用场景", "默认值与规则"],
+        [
+            ["本地数据图表（无需配置）", "柱状图、折线图、散点图、热力图、ROC、森林图", "默认走内置 run_python + matplotlib/seaborn 本地绘制，不消耗图像 Key"],
+            ["IMAGE_API_KEY", "AI 科学示意图、图文摘要、信息图、幻灯片配图", "nvapi- 开头自动走 NVIDIA NIM；其余走 OpenAI 兼容端点"],
+            ["IMAGE_BASE_URL", "OpenAI 兼容图像接口地址", "默认 https://api.openai.com/v1（NVIDIA NIM 模式下自动忽略）"],
+            ["IMAGE_MODEL / IMAGE_REVIEW_MODEL", "图像生成与自动质检模型", "默认 gpt-image-1 与 gpt-4o-mini"],
+        ],
+    )
+
+    _h2(doc, "3.7 预算护栏、请求节奏与安全审批配置")
+    _table(
+        doc,
+        ["配置变量", "合法范围", "默认值与作用"],
+        [
+            ["RA_MAX_COST_USD", "> 0（美元）", "单次运行费用硬上限；留空不限，超限优雅停止并保留已完成产物"],
+            ["RA_MAX_TOKENS / RA_MAX_TURNS", ">= 1 整数", "单次运行 Token 总量与最大工具交互轮次上限"],
+            ["RA_MAX_WALL_SECONDS", "> 0（秒）", "单次运行墙钟时长上限，防止异常长任务无限挂起"],
+            ["LLM_REQUEST_INTERVAL", ">= 0（秒）", "默认 2 秒；遇到并发限流频繁的网关可调大至 3–5 秒"],
+            ["RA_LLM_FIRST_BYTE_TIMEOUT", ">= 5（秒）", "流式首字节静默超时阈值，超时快速失败并触发重试"],
+            ["RA_PERMISSION_MODE", "deny_dangerous / off", "默认 deny_dangerous，对高风险工具操作启用安全拦截或审批门"],
+            ["RA_APPROVAL_MODE", "off / interactive", "Web 端默认使用页面审批卡；CLI 模式下可设为 interactive"],
+        ],
+    )
+
+    _h2(doc, "3.8 进阶配置：MCP 外部工具与 Web 白名单")
+    _p(doc, "支持通过环境变量 RA_MCP_SERVERS 接入标准 MCP（2024-11-05 / 2025-03-26）stdio 子进程工具，连接后自动以 mcp_<服务器名>_<工具名> 注册：")
+    _code(
+        doc,
+        'RA_MCP_SERVERS=[{"name":"sqlite","command":"uvx","args":["mcp-server-sqlite","--db-path","./data/lab.db"]}]',
+    )
+    _p(doc, "若在局域网或容器映射下访问 Web UI，可通过 RA_EXTRA_ORIGINS=192.168.1.50,research.example.com 追加允许访问的来源主机。")
+
+    _h1(doc, "4. 界面总览与 10 分钟首轮验收")
+    _table(
+        doc,
+        ["导航区域", "主工作面与路由", "覆盖功能"],
+        [
+            ["主入口 1", "对话（/）", "流式研究对话、附件上传、工具实时卡、Slash 命令、右侧产物 Dock"],
+            ["主入口 2", "任务（/runs）", "论文与工作流 DAG 实时监控、后台任务历史、二级页「分析运行」"],
+            ["主入口 3", "资料（/library）", "项目概览、研究台账（线程/主张/证据/决策）、文献库、论文库、变更 Diff 与审阅"],
+            ["底部工具簇", "搜索 / 通知 / 主题 / 设置", "Ctrl+K 全局搜索面板、系统通知中心、浅/深色主题切换、四标签页设置"],
+        ],
+    )
+    _h2(doc, "4.1 10 分钟首轮检查清单")
+    _table(
+        doc,
+        ["步骤", "操作", "预期通过标志"],
+        [
+            ["1. 测通模型", "在设置页选预设填 Key，点击「测试连接」并保存", "提示连接成功，顶部状态正常"],
+            ["2. 数据与画图", "在对话页拖入 CSV，发送「统计各列分布并画 PNG 图表」", "工具卡显示 run_python 执行成功，右侧产物 Dock 可预览 PNG"],
+            ["3. 体验 /plan", "发送「/plan 基于该数据写一份 600 字分析简报」", "助手先输出计划卡，点击批准后自动完成撰写并落盘"],
+        ],
+    )
+
+
+def _add_chapters_5_to_10(doc: Document) -> None:
+    _h1(doc, "5. 对话工作台、Slash 命令与多角色/技能协作")
+    _h2(doc, "5.1 对话核心交互与断线恢复")
+    _table(
+        doc,
+        ["功能", "操作方式", "底层保障"],
+        [
+            ["多模态与文件附件", "点击回形针、拖拽或粘贴（单条 <= 8 个 / <= 50 MB）", "图片支持直接视觉理解，数据与文档自动归入当前会话目录"],
+            ["运行中转向（Steer）", "模型执行期间在输入框直接发送补充指令", "作为高优先级引导注入当前运行回合；点停止或按 Ctrl+. 立即中断"],
+            ["真·重新生成/编辑重发", "点击消息下方「重新生成」或「编辑重发」", "服务端真实回滚该节点之后的旧消息再重跑，不留脏历史"],
+            ["断线重连与审批", "切换页面或刷新浏览器后重新打开会话", "后台继续运行并落盘；按游标补播最近 4000 帧；危险操作 120s 审批超时自动拒绝"],
+        ],
+    )
+
+    _h2(doc, "5.2 Slash 快捷命令速查")
+    _table(
+        doc,
+        ["命令", "语法示例", "说明"],
+        [
+            ["/plan", "/plan 调研图神经网络分子预测近三年进展", "启用计划确认门：先输出计划等待确认，批准后再执行"],
+            ["/role", "/role reviewer", "为下一回合注入 7 个内置科研角色之一的专业协议"],
+            ["/skill", "/skill scientific-writing", "显式加载指定 SKILL.md 作为前置专业规范"],
+            ["/budget", "/budget cost=5 turns=15", "实时覆盖当前会话预算上限（支持 cost/tokens/turns/wall_seconds）"],
+            ["/model", "/model deepseek-reasoner", "临时切换下一回合使用的写作/推理模型"],
+            ["/rerun", "/rerun figures 请把图 2 改为箱线图", "重跑论文流水线指定阶段并附带修改指令"],
+            ["/help", "/help", "显示全部可用 Slash 命令与用法"],
+        ],
+    )
+
+    _h2(doc, "5.3 内置 7 个深度科研角色与 28 项渐进式技能")
+    _table(
+        doc,
+        ["角色 ID", "角色名称", "专职协议核心约束"],
+        [
+            ["planner", "研究规划 Agent", "拆解可证伪假设、变量指标、风险登记与阶段可验收标准"],
+            ["literature_researcher", "证据检索 Agent", "5–12 次检索及时收敛、分级评价证据、保留文献分歧而非抹平、强制 verify_citations"],
+            ["data_analyst", "数据分析 Agent", "先查 Schema 与缺失值，必报样本量 n/效应量/CI，画图前脚本核对口径与防重叠检查"],
+            ["scientific_writer", "科研写作 Agent", "IMRaD 与目标期刊风格对齐、定量结论溯源、未提供作者保持 authors=None、DocGate 自检"],
+            ["rebuttal_writer", "审稿回复写作 Agent", "构建逐条回应矩阵（审稿人/严重度/关切/修改方案/精确修改位置）"],
+            ["reviewer", "质量审阅 Agent", "对抗式评审：从创新性、统计有效性、论据匹配、引用真实性与图表数值一致性五维出具意见"],
+            ["coordinator", "动态编排协调 Agent", "自主评估任务复杂度，通过 run_workflow 调度 parallel/pipeline 子代理并交叉综合结果"],
+        ],
+    )
+    _p(
+        doc,
+        "28 项技能通过 <available_skills> 索引按需加载，覆盖科研写作与评审（scientific-writing、literature-review、venue-templates、peer-review、"
+        "scholar-evaluation、scientific-critical-thinking、hypothesis-generation、research-grants、market-research-reports、citation-management、research-lookup）、"
+        "图表与演示（figure-generation、scientific-schematics、generate-image、infographics、scientific-slides、latex-posters、pptx-posters、paper-2-web）"
+        "以及办公与领域工程（docx/pdf/pptx/xlsx、markitdown、lca-carbon、frontend-design、parallel-web）。",
+    )
+
+    _h1(doc, "6. 任务工作台与论文生成流水线")
+    _table(
+        doc,
+        ["阶段", "执行内容", "核心门禁与输出"],
+        [
+            ["1. 规划（Planner）", "拆解章节结构、目标字数、检索词与必要图表清单", "遵循最小够用原则，避免无效凑数"],
+            ["2. 并发检索与出图", "各节并发调用 academic_search（Crossref+OpenAlex）；run_python 绘图", "原始文献记录写入 sources/，数据图优先"],
+            ["3. 组装（PaperBuilder）", "生成单栏学术 Word 文档并挂载 BibTeX 参考文献", "输出 drafts/v1_draft.docx"],
+            ["4. 双门禁与修订", "执行 CitationGate（DOI 真实性）与 DocGate（章节/图表/无占位符）", "不通过触发 <= 3 轮有界自动修订"],
+            ["5. 同行审阅与定稿", "输出对抗式审阅报告并拷贝最终定稿", "生成 PEER_REVIEW.md 与 final/manuscript.docx"],
+        ],
+    )
+
+    _h1(doc, "7. 浏览器自动化：打开网页、检索与下载")
+    _p(doc, "当需要检索非开放 API 的动态学术页面、厂商技术规格或公开数据库时，Agent 可通过内置 browser 工具执行受控浏览操作：")
+    _table(
+        doc,
+        ["动作类型", "适用场景", "安全边界"],
+        [
+            ["navigate / click / fill", "打开目标页面、输入检索词、翻页筛选", "受域访问策略与人工确认门管控"],
+            ["screenshot / extract", "截取动态图表或提取网页正文与表格", "自动保留来源 URL 与时间戳便于追溯"],
+            ["download", "下载公开数据集或 PDF 补充材料到会话目录", "受工作区 write_anchor 路径围栏约束"],
+        ],
+    )
+
+    _h1(doc, "8. 研究工作台（科研 OS）与资料库")
+    _table(
+        doc,
+        ["模块", "支持能力", "审计与可复现保障"],
+        [
+            ["科研台账", "管理研究线程、可检验假设、主张（Claim）、支撑证据（Evidence）与决策", "合成写作前校验每条主张均已关联证据来源"],
+            ["本地资料库", "导入 PDF、DOCX、Markdown、TXT、BibTeX", "支持关键词 / 语义 / 混合三种纯离线检索，定位页码与哈希锚点"],
+            ["可复现分析", "记录脚本、输入数据与输出产物的运行快照", "支持对比两次分析运行差异与复现重跑"],
+            ["研究包导出/导入", "打包导出整套研究图谱、任务、审阅与质量记录", "自动剔除 .env、.ra、VCS 与缓存目录，防止密钥外泄"],
+        ],
+    )
+
+    _h1(doc, "9. 记忆系统：显式保存、自动候选与跨工作区")
+    _table(
+        doc,
+        ["记忆类型", "触发方式", "作用域与管理"],
+        [
+            ["显式记忆", "对话中要求助手记住偏好，或由工具 record 写入", "持久化保存，后续新会话按相关性自动注入"],
+            ["候选记忆", "长任务结束时系统自动提取方法规范或项目约束候选", "需用户在界面确认后才正式入库，防止误记忆"],
+            ["项目长期指令", "在「设置 → 项目指令」手动编辑保存", "锁定当前工作区，适合写死目标期刊、语言与格式红线"],
+        ],
+    )
+
+    _h1(doc, "10. 执行隔离：bash、run_python 与 Docker")
+    _table(
+        doc,
+        ["运行形态", "Python 与脚本执行方式", "重要规则"],
+        [
+            ["打包桌面版（默认）", "内置进程沙箱 run_python（含 numpy/pandas/scipy/matplotlib/python-docx）", "bash 严禁调用裸 python/pip；技能脚本统一经 run_script(WS + ...) 运行"],
+            ["源码 / CLI 开发态", "可使用虚拟环境 Python 或 run_python", "同样受工作区路径围栏与超时控制约束"],
+            ["Docker 容器隔离（可选）", "在独立 Linux 容器内执行不可信分析代码", "仅运维/服务器部署按 docs/DOCKER-DEPLOY.md 启用"],
+        ],
+    )
+
+
+def _add_chapters_11_to_appendix(doc: Document) -> None:
+    _h1(doc, "11. 产物审阅、版本恢复与通知")
+    _table(
+        doc,
+        ["功能", "用途说明", "关键细节"],
+        [
+            ["版本 Diff 与回滚", "每次 Agent 修改文件均记录版本快照", "可在资料/变更视图对比前后差异并一键恢复到历史版本"],
+            ["审阅闭环", "预览生成文档/图表并直接提交「要求修改」意见", "自动索引路径、SHA-256 校验与质量门摘要，意见回写线程与通知"],
+            ["审批与通知中心", "集中处理待确认的高风险操作与长任务完成提醒", "审批请求带一次性 request_id，防重复消费与过期错配"],
+        ],
+    )
+
+    _h1(doc, "12. API 与自动化集成")
+    _p(doc, "桌面端与 Web 服务共享同一套 FastAPI REST 与 WebSocket 接口（默认绑定 127.0.0.1），支持外部脚本与 CI 自动化集成：")
+    _table(
+        doc,
+        ["接口类别", "代表端点", "用途"],
+        [
+            ["会话与对话", "POST /api/chat/sessions · WS /ws/chat", "创建会话、实时流式对话与 Slash 命令分派"],
+            ["任务与工作流", "POST /api/tasks · GET /api/runs", "提交论文/动态编排任务、查询 DAG 节点状态与历史"],
+            ["设置与状态", "GET/PUT /api/settings · POST /api/settings/test · GET /api/status", "读写全局配置、无落盘连通性探测、查询服务健康"],
+            ["科研 OS 与资料", "GET /api/project/home · POST /api/project/export", "获取证据矩阵、导出/导入安全研究包"],
+        ],
+    )
+
+    _h1(doc, "13. 运行目录、日志与常见排障")
+    _table(
+        doc,
+        ["类别", "默认路径", "说明"],
+        [
+            ["全局配置文件", "%APPDATA%\\ResearchAssistant\\.env", "所有模型、检索、图像与预算全局设置"],
+            ["工作区记忆", "%APPDATA%\\ResearchAssistant\\desktop.json", "记录最近打开的工作区路径与桌面窗口状态"],
+            ["桌面运行日志", "<工作区>\\.ra\\logs\\desktop.log", "后端运行与报错日志（1MB × 3 滚动），反馈问题时请附带"],
+            ["会话历史与产物", "<工作区>\\.ra\\sessions\\<ID>\\history.json 与 outputs\\<ID>\\", "会话记录唯一权威文件及会话生成的图表、脚本、文档"],
+            ["论文任务产物", "<工作区>\\writing_outputs\\<时间戳>_<主题>\\", "包含 drafts/、final/、references/、figures/、data/、sources/"],
+        ],
+    )
+    _h2(doc, "13.1 高频故障排查表")
+    _table(
+        doc,
+        ["故障现象", "排查方向", "处理方法"],
+        [
+            ["启动无窗口", "WebView2 缺失或绿色版缺少 _internal", "安装微软 WebView2 运行时；绿色版保持 .exe 与 _internal\\ 同目录"],
+            ["测试连接报错 401 / 超时", "Key、Base URL 或 Provider 错配", "对照第 3.3 节检查；Anthropic 官方端点请把 Base URL 留空"],
+            ["频繁触发 429 限流", "请求间隔过短或匿名访问学术库", "调大 LLM_REQUEST_INTERVAL 至 3–5 秒，并填入 OPENALEX_EMAIL"],
+            ["bash 报错提示禁裸 python", "打包版防自启回环保护触发", "属预期安全机制；交由助手走内置 run_python / run_script 执行即可"],
+            ["MCP 工具未加载", "JSON 语法错误或命令行工具不在 PATH", "检查 RA_MCP_SERVERS 格式并确认 npx/uvx 可在终端直接运行"],
+        ],
+    )
+
+    _h1(doc, "14. 安全、隐私与合规建议")
+    _table(
+        doc,
+        ["安全维度", "实现机制"],
+        [
+            ["网络监听隔离", "仅绑定 127.0.0.1 随机端口，携带每进程鉴权 Token 与 Origin 校验"],
+            ["路径与写入围栏", "所有工具读写经过 safe_resolve 与 write_anchor 校验，拒绝越界与符号链接逃逸"],
+            ["密钥隔离与扫描", "子进程默认剥离敏感密钥；构建发布前强制执行全仓密钥泄漏扫描；导出自动剔除 .env"],
+            ["科研合规红线", "强制四级认识论标注与 CitationGate 核验，严禁编造 DOI、文献或实验数值"],
+        ],
+    )
+
+    _h1(doc, "附录 A：完整 .env 配置模板（可直接复制修改）")
+    _code(
+        doc,
+        """# 1. 主力模型（必填）
+LLM_API_KEY=sk-your-key-here
+LLM_PROVIDER=openai
+LLM_BASE_URL=https://api.deepseek.com
+LLM_MODEL=deepseek-chat
+
+# 2. 模型分级与窗口（可选）
+RA_FAST_MODEL=deepseek-chat
+RA_WRITING_MODEL=deepseek-reasoner
+RA_CONTEXT_WINDOW=128000
+
+# 3. 学术文献检索（强烈建议填个人邮箱，完全免费）
+OPENALEX_EMAIL=you@example.com
+# SEMANTIC_SCHOLAR_API_KEY=
+# ELSEVIER_API_KEY=
+# SPRINGER_API_KEY=
+
+# 4. 图像生成（可选，与写作模型完全解耦）
+# IMAGE_API_KEY=
+# IMAGE_BASE_URL=https://api.openai.com/v1
+# IMAGE_MODEL=gpt-image-1
+
+# 5. 预算与安全（可选）
+RA_MAX_COST_USD=10
+LLM_REQUEST_INTERVAL=2
+RA_PERMISSION_MODE=deny_dangerous""",
+    )
+
+    _h1(doc, "附录 B：核心术语速查")
+    _table(
+        doc,
+        ["术语", "含义说明"],
+        [
+            ["回合（Turn）", "一次完整的「用户消息 → 工具调用与思考 → 助手最终回复」闭环"],
+            ["帧（Frame）", "WebSocket 实时推送的消息单元（文本增量、工具卡、审批、用量、结果），支持断线按游标补播"],
+            ["CitationGate / DocGate", "论文定稿前双门禁：分别校验引用真实性与章节/图表/去占位符完整性"],
+            ["<available_skills>", "渐进式技能索引：仅注入精简技能路由表，匹配任务时按需读取完整 SKILL.md"],
+            ["<research_rigor>", "科研严密性协议：区分已验证实证、文献转述、模型推断与待验证假设，禁止抹平分歧"],
+        ],
+    )
+
+
+def build_manual() -> Path:
+    doc = Document()
+    _init_styles(doc)
+    _add_cover(doc)
+    _add_chapters_1_to_4(doc)
+    _add_chapters_5_to_10(doc)
+    _add_chapters_11_to_appendix(doc)
+    OUTPUT_DOCX.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(OUTPUT_DOCX))
+    return OUTPUT_DOCX
+
+
+if __name__ == "__main__":
+    out = build_manual()
+    print(f"Generated: {out}")
