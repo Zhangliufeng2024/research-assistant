@@ -654,3 +654,123 @@ class TestAcademicSearchSettings:
         assert env_key not in os.environ
         assert c.get("/api/settings").json()[f"{field}_masked"] == ""
 
+
+class TestSiteModelsAndEnabledModels:
+    def test_enabled_models_roundtrip_and_dedup(self, tmp_path):
+        c = _app(tmp_path)
+        r = c.put(
+            "/api/settings",
+            json=_payload(ra_enabled_models=" gpt-4o , deepseek-chat, gpt-4o , claude-sonnet-5 "),
+        )
+        assert r.status_code == 200
+        body = c.get("/api/settings").json()
+        assert body["ra_enabled_models"] == "gpt-4o,deepseek-chat,claude-sonnet-5"
+
+    def test_list_provider_models_openai_with_fallback(self, tmp_path, monkeypatch):
+        import httpx
+
+        calls: list[tuple[str, dict]] = []
+
+        class FakeResp:
+            def __init__(self, status_code: int, body: object):
+                self.status_code = status_code
+                self._body = body
+                self.text = str(body)
+
+            def json(self):
+                return self._body
+
+        class FakeAsyncClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                calls.append((url, dict(headers or {})))
+                if url.endswith("/v1/models"):
+                    return FakeResp(404, {})
+                return FakeResp(
+                    200,
+                    {"data": [{"id": "deepseek-reasoner"}, {"id": "deepseek-chat"}, {"id": "deepseek-chat"}]},
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+        c = _app(tmp_path)
+        r = c.post(
+            "/api/settings/models",
+            json={"llm_base_url": "https://api.deepseek.com", "llm_api_key": "sk-test-123456"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["models"] == ["deepseek-chat", "deepseek-reasoner"]
+        assert body["count"] == 2
+        assert calls[0][0] == "https://api.deepseek.com/v1/models"
+        assert calls[1][0] == "https://api.deepseek.com/models"
+        assert calls[0][1]["Authorization"] == "Bearer sk-test-123456"
+
+    def test_list_provider_models_anthropic(self, tmp_path, monkeypatch):
+        import httpx
+
+        calls: list[tuple[str, dict]] = []
+
+        class FakeResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"data": [{"id": "claude-sonnet-5"}, {"id": "claude-opus-4"}]}
+
+        class FakeAsyncClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                calls.append((url, dict(headers or {})))
+                return FakeResp()
+
+        monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+        c = _app(tmp_path)
+        r = c.post(
+            "/api/settings/models",
+            json={"llm_api_key": "sk-ant-1234567890", "llm_provider": "anthropic"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["models"] == ["claude-opus-4", "claude-sonnet-5"]
+        assert calls[0][0] == "https://api.anthropic.com/v1/models"
+        assert calls[0][1]["x-api-key"] == "sk-ant-1234567890"
+
+    def test_list_provider_models_security_checks(self, tmp_path):
+        c = _app(tmp_path)
+        assert (
+            c.post("/api/settings/models", json={"llm_base_url": "https://api.openai.com/v1"}).status_code
+            == 422
+        )
+        assert (
+            c.post(
+                "/api/settings/models",
+                json={"llm_base_url": "http://169.254.169.254/v1", "llm_api_key": "sk-123"},
+            ).status_code
+            == 400
+        )
+        c.post("/api/settings", json=_payload(llm_base_url="https://api.openai.com/v1"))
+        r = c.post(
+            "/api/settings/models",
+            json={"llm_base_url": "https://other.proxy.example/v1", "llm_api_key": ""},
+        )
+        assert r.status_code == 400
+
+

@@ -58,6 +58,7 @@ MANAGED_KEYS = (
 EXTENDED_KEYS: dict[str, dict] = {
     "RA_FAST_MODEL": {"type": "str"},
     "RA_WRITING_MODEL": {"type": "str"},
+    "RA_ENABLED_MODELS": {"type": "str"},
     "RA_CONTEXT_WINDOW": {
         "type": "number", "min": 1000, "int": True,
         "error": "上下文窗口必须是不小于 1000 的整数",
@@ -187,6 +188,7 @@ class SettingsPayload(BaseModel):
     image_api_key: str | None = None
     ra_fast_model: str | None = None
     ra_writing_model: str | None = None
+    ra_enabled_models: str | list[str] | None = None
     ra_context_window: float | str | None = None
     image_base_url: str | None = None
     image_model: str | None = None
@@ -252,6 +254,19 @@ def _validate_env_value(key: str, raw: object) -> str:
 def _normalize_extended(key: str, raw) -> str:
     """校验扩展键新值并归一化为 .env 存储串；非法值抛 ValueError（中文）。"""
     spec = EXTENDED_KEYS[key]
+    if key == "RA_ENABLED_MODELS":
+        items = raw if isinstance(raw, list) else str(raw or "").split(",")
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            part = _validate_env_value(key, item).strip()
+            if not part or part in seen:
+                continue
+            seen.add(part)
+            cleaned.append(part)
+            if len(cleaned) >= 100:
+                break
+        return ",".join(cleaned)
     text = _validate_env_value(key, raw)
     if not text:  # 显式空串 = 清除该键（在 choice/number 校验之前短路）
         return ""
@@ -534,3 +549,143 @@ async def test_settings(payload: SettingsPayload, request: Request):
 
     reply = (resp.content or "") or "".join(chunks)
     return {"ok": True, "model": model, "reply": reply[:60]}
+
+
+def _extract_model_ids(data: object) -> list[str]:
+    """从 /models 响应体中提取去重并排序后的模型 ID 列表。"""
+    raw_items: list[object] = []
+    if isinstance(data, dict):
+        if isinstance(data.get("data"), list):
+            raw_items = data["data"]
+        elif isinstance(data.get("models"), list):
+            raw_items = data["models"]
+    elif isinstance(data, list):
+        raw_items = data
+
+    seen: set[str] = set()
+    ids: list[str] = []
+    for item in raw_items:
+        mid = ""
+        if isinstance(item, str):
+            mid = item.strip()
+        elif isinstance(item, dict):
+            mid = str(item.get("id") or item.get("name") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        ids.append(mid)
+    ids.sort()
+    return ids[:500]
+
+
+def _candidate_models_urls(base_url: str, provider: str) -> list[str]:
+    """根据 provider 与 base_url 推导 /models 候选端点（兼容有/无 /v1 后缀）。"""
+    if provider == "anthropic":
+        root = (base_url or "https://api.anthropic.com").rstrip("/")
+        if root.endswith("/models"):
+            return [root]
+        if root.endswith("/v1"):
+            return [f"{root}/models"]
+        return [f"{root}/v1/models", f"{root}/models"]
+
+    root = (base_url or "https://api.openai.com/v1").rstrip("/")
+    if root.endswith("/models"):
+        return [root]
+    if root.endswith("/v1") or root.endswith("/v1beta") or "/v1/" in root:
+        return [f"{root}/models"]
+    return [f"{root}/v1/models", f"{root}/models"]
+
+
+@router.post("/settings/models")
+async def list_provider_models(payload: SettingsPayload, request: Request):
+    """使用表单当前 Base URL 与 API Key 拉取站点可用模型列表（不落盘）。"""
+    import httpx
+
+    base_url = (payload.llm_base_url or "").strip()
+    if base_url:
+        try:
+            _validate_test_base_url(base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    current = _read_managed(_env_path(request))
+    explicit_api_key = (payload.llm_api_key or "").strip()
+    if explicit_api_key:
+        api_key = explicit_api_key
+    elif not current["LLM_API_KEY"]:
+        api_key = ""
+    else:
+        persisted_base_url = current["LLM_BASE_URL"].strip()
+        if base_url and base_url != persisted_base_url:
+            raise HTTPException(
+                status_code=400,
+                detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
+            )
+        api_key = current["LLM_API_KEY"]
+
+    if not api_key:
+        raise HTTPException(status_code=422, detail="请先填写 API Key")
+
+    raw_provider = (payload.llm_provider or "").strip().lower()
+    if raw_provider in ("anthropic", "openai"):
+        provider = raw_provider
+    elif api_key.startswith("sk-ant-") and not base_url:
+        provider = "anthropic"
+    else:
+        provider = "openai"
+
+    headers = (
+        {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        if provider == "anthropic"
+        else {"Authorization": f"Bearer {api_key}"}
+    )
+    urls = _candidate_models_urls(base_url, provider)
+
+    last_err = ""
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            for idx, url in enumerate(urls):
+                resp = await client.get(url, headers=headers)
+                if resp.status_code in (404, 405) and idx + 1 < len(urls):
+                    last_err = f"HTTP {resp.status_code}"
+                    continue
+                if resp.status_code != 200:
+                    detail = resp.text[:200].strip()
+                    return {
+                        "ok": False,
+                        "models": [],
+                        "error": f"拉取模型失败（HTTP {resp.status_code}）{f'：{detail}' if detail else ''}",
+                    }
+                try:
+                    data = resp.json()
+                except ValueError:
+                    return {
+                        "ok": False,
+                        "models": [],
+                        "error": "站点返回了非 JSON 响应，无法解析模型列表",
+                    }
+                ids = _extract_model_ids(data)
+                return {
+                    "ok": True,
+                    "models": ids,
+                    "count": len(ids),
+                    "endpoint": url,
+                }
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "models": [],
+            "error": "拉取模型超时（15s），请检查 Base URL 与网络连通性",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "models": [],
+            "error": f"拉取模型失败：{str(exc)[:240]}",
+        }
+
+    return {
+        "ok": False,
+        "models": [],
+        "error": f"该站点未提供 /models 接口（{last_err or '404'}），请手动填写模型名",
+    }

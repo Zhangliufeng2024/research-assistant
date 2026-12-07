@@ -57,11 +57,30 @@ export function recordConfiguredModels(
   return sliced;
 }
 
+export function parseEnabledModels(raw: unknown): string[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(",")
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 export function buildModelOptions(
   settings: {
     llm_model?: unknown;
     ra_fast_model?: unknown;
     ra_writing_model?: unknown;
+    ra_enabled_models?: unknown;
   } | null,
 ): ModelOption[] {
   const out: ModelOption[] = [];
@@ -79,6 +98,14 @@ export function buildModelOptions(
     push(settings.llm_model, "当前");
     push(settings.ra_fast_model, "快速");
     push(settings.ra_writing_model, "写作");
+  }
+
+  const enabled = parseEnabledModels(settings?.ra_enabled_models);
+  if (enabled.length > 0) {
+    for (const id of enabled) {
+      push(id, "已启用");
+    }
+    return out;
   }
 
   for (const prev of loadRecentModels()) {

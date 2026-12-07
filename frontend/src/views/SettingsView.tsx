@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { api } from "@/lib/api";
-import { recordConfiguredModels } from "@/lib/modelHistory";
+import { parseEnabledModels, recordConfiguredModels } from "@/lib/modelHistory";
 import type { SettingsData } from "@/lib/types";
 import { toast } from "@/stores/toastStore";
 
@@ -34,6 +34,7 @@ type ExtendedSettings = SettingsData & {
   image_model?: string;
   ra_fast_model?: string;
   ra_writing_model?: string;
+  ra_enabled_models?: string;
   ra_context_window?: number | string | null;
   ra_max_cost_usd?: number | string | null;
   ra_max_tokens?: number | string | null;
@@ -58,6 +59,7 @@ type SavePayload = {
   llm_provider: string;
   ra_fast_model: string;
   ra_writing_model: string;
+  ra_enabled_models: string;
   ra_context_window: string;
   parallel_api_key: string;
   image_api_key: string;
@@ -222,6 +224,13 @@ export function SettingsView() {
   // —— 分级模型与上下文窗口 ——
   const [fastModel, setFastModel] = useState("");
   const [writingModel, setWritingModel] = useState("");
+  const [enabledModels, setEnabledModels] = useState<string[]>([]);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [modelQuery, setModelQuery] = useState("");
+  const [fetchNote, setFetchNote] = useState<{ kind: "" | "ok" | "err"; text: string }>({
+    kind: "",
+    text: "",
+  });
   const [contextWindow, setContextWindow] = useState("");
   // —— 学术文献检索与联网研究 ——
   const [openalexEmail, setOpenalexEmail] = useState("");
@@ -250,7 +259,7 @@ export function SettingsView() {
     kind: "",
     text: "",
   });
-  const [busy, setBusy] = useState<"" | "test" | "save" | "instructions">("");
+  const [busy, setBusy] = useState<"" | "test" | "models" | "save" | "instructions">("");
   const [instructions, setInstructions] = useState("");
   const [instrStatus, setInstrStatus] = useState("");
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
@@ -274,6 +283,7 @@ export function SettingsView() {
           setProvider(c.llm_provider || "");
           setFastModel(c.ra_fast_model || "");
           setWritingModel(c.ra_writing_model || "");
+          setEnabledModels(parseEnabledModels(c.ra_enabled_models));
           setContextWindow(fmt(c.ra_context_window));
           setOpenalexEmail(c.openalex_email || "");
           setClearedSecrets({});
@@ -356,6 +366,7 @@ export function SettingsView() {
     llm_api_key: key.trim(),
     ra_fast_model: fastModel.trim(),
     ra_writing_model: writingModel.trim(),
+    ra_enabled_models: enabledModels.join(","),
     ra_context_window: contextWindow.trim(),
     parallel_api_key: secretPayloadVal("parallel_api_key", parallelKey),
     image_api_key: secretPayloadVal("image_api_key", imageKey),
@@ -397,6 +408,63 @@ export function SettingsView() {
       setBusy("");
     }
   }
+
+  async function fetchSiteModels() {
+    setBusy("models");
+    setFetchNote({ kind: "", text: "" });
+    try {
+      const r = await api.post<{
+        ok: boolean;
+        models?: string[];
+        count?: number;
+        error?: string;
+      }>(
+        "/api/settings/models",
+        {
+          llm_base_url: base.trim(),
+          llm_api_key: key.trim(),
+          llm_provider: provider,
+        },
+        20_000,
+      );
+      if (r.ok && Array.isArray(r.models)) {
+        setFetchedModels(r.models);
+        setFetchNote({
+          kind: "ok",
+          text:
+            r.models.length > 0
+              ? `已拉取 ${r.models.length} 个站点模型，勾选并保存后即可在对话框快速切换。`
+              : "连接成功，但该站点未返回任何模型条目，请手动填写模型名称。",
+        });
+      } else {
+        setFetchNote({ kind: "err", text: r.error || "拉取站点模型失败" });
+      }
+    } catch (e) {
+      setFetchNote({ kind: "err", text: (e as Error).message || "拉取站点模型失败" });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const toggleEnabledModel = (id: string) => {
+    setEnabledModels((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const selectAllFilteredModels = (ids: string[]) => {
+    setEnabledModels((prev) => {
+      const seen = new Set(prev);
+      const next = [...prev];
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          next.push(id);
+        }
+      }
+      return next;
+    });
+  };
 
   async function performSave() {
     setBusy("save");
@@ -573,7 +641,7 @@ export function SettingsView() {
                     </div>
                   )}
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       onClick={() => void testConn()}
@@ -582,8 +650,164 @@ export function SettingsView() {
                     >
                       {busy === "test" ? "测试中…" : "测试连接"}
                     </button>
-                    <Hint>试连不会落盘；修改后请在下方统一保存。</Hint>
+                    <button
+                      type="button"
+                      data-testid="fetch-models-btn"
+                      onClick={() => void fetchSiteModels()}
+                      disabled={busy !== ""}
+                      className="rounded-xl border border-accent/40 bg-accent-tint/70 px-4 py-2 text-[13px] font-medium text-accent transition-colors hover:bg-accent-tint disabled:opacity-50"
+                    >
+                      {busy === "models" ? "拉取中…" : "拉取站点模型"}
+                    </button>
+                    <Hint>试连与拉取不会落盘；修改后请在下方统一保存。</Hint>
                   </div>
+
+                  {fetchNote.text && (
+                    <div
+                      data-testid="fetch-models-note"
+                      className={`rounded-xl px-3.5 py-2.5 text-[13px] ${
+                        fetchNote.kind === "ok"
+                          ? "bg-ok/10 text-ok"
+                          : "bg-danger/10 text-danger"
+                      }`}
+                    >
+                      {fetchNote.text}
+                    </div>
+                  )}
+
+                  {(enabledModels.length > 0 || fetchedModels.length > 0) && (
+                    <div className="space-y-3 rounded-2xl border border-edge bg-canvas/60 p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-medium text-ink-2">
+                          已启用到对话框的模型（{enabledModels.length}）
+                        </span>
+                        {enabledModels.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setEnabledModels([])}
+                            className="text-[11.5px] text-ink-3 transition-colors hover:text-danger"
+                          >
+                            清空已选
+                          </button>
+                        )}
+                      </div>
+
+                      {enabledModels.length === 0 ? (
+                        <div className="text-[12px] text-ink-3">
+                          尚未勾选模型；未勾选时对话框将沿用主/快/写作模型与最近历史。
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5" data-testid="enabled-models-chips">
+                          {enabledModels.map((id) => {
+                            const isPrimary = id === model.trim();
+                            return (
+                              <span
+                                key={id}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11.5px] ${
+                                  isPrimary
+                                    ? "border-accent/45 bg-accent-tint text-accent"
+                                    : "border-edge bg-surface text-ink-2"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setModel(id)}
+                                  title={isPrimary ? "当前主模型" : "点击设为主模型"}
+                                  className="hover:text-accent"
+                                >
+                                  {isPrimary ? `★ ${id}` : id}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`移除启用模型 ${id}`}
+                                  onClick={() => toggleEnabledModel(id)}
+                                  className="ml-0.5 text-ink-3 transition-colors hover:text-danger"
+                                >
+                                  ✕
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {fetchedModels.length > 0 && (() => {
+                        const q = modelQuery.trim().toLowerCase();
+                        const filtered = fetchedModels.filter(
+                          (id) => !q || id.toLowerCase().includes(q),
+                        );
+                        return (
+                          <div className="space-y-2 border-t border-edge/60 pt-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="search"
+                                value={modelQuery}
+                                onChange={(e) => setModelQuery(e.target.value)}
+                                placeholder="搜索筛选站点模型…"
+                                aria-label="搜索筛选站点模型"
+                                className="min-w-0 flex-1 rounded-lg border border-edge bg-surface px-2.5 py-1.5 text-[12.5px] outline-none placeholder:text-ink-3 focus:border-accent/60"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => selectAllFilteredModels(filtered)}
+                                disabled={filtered.length === 0}
+                                className="shrink-0 rounded-lg border border-edge bg-surface px-2.5 py-1.5 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-40"
+                              >
+                                全选当前列表（{filtered.length}）
+                              </button>
+                            </div>
+                            <div
+                              data-testid="fetched-models-list"
+                              className="max-h-56 space-y-1 overflow-y-auto rounded-xl border border-edge/70 bg-surface p-1.5"
+                            >
+                              {filtered.length === 0 ? (
+                                <div className="px-2 py-3 text-center text-[12px] text-ink-3">
+                                  无匹配的站点模型
+                                </div>
+                              ) : (
+                                filtered.map((id) => {
+                                  const checked = enabledModels.includes(id);
+                                  const isPrimary = id === model.trim();
+                                  return (
+                                    <div
+                                      key={id}
+                                      className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[12.5px] hover:bg-surface-2"
+                                    >
+                                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 select-none">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleEnabledModel(id)}
+                                          className="accent-[var(--ra-accent)]"
+                                        />
+                                        <span className="truncate font-mono text-[12px] text-ink">
+                                          {id}
+                                        </span>
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setModel(id);
+                                          if (!checked) toggleEnabledModel(id);
+                                        }}
+                                        className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                          isPrimary
+                                            ? "bg-accent-tint text-accent"
+                                            : "border border-edge text-ink-2 hover:border-accent/40 hover:text-accent"
+                                        }`}
+                                      >
+                                        {isPrimary ? "主模型" : "设为主模型"}
+                                      </button>
+                                    </div>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
               </Card>
 

@@ -312,3 +312,88 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
     });
   });
 });
+
+describe("SettingsView 拉取站点模型与启用列表联动", () => {
+  it("点击「拉取站点模型」后可搜索、勾选启用、设为主模型并随设置保存 ra_enabled_models", async () => {
+    const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/settings/models") {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        postCalls.push({ url, body });
+        return jsonResp({
+          ok: true,
+          models: ["claude-sonnet-5", "deepseek-chat", "gpt-4o", "gpt-4o-mini"],
+          count: 4,
+        });
+      }
+      if (url === "/api/settings" && (init?.method === "POST" || init?.method === "PUT")) {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        postCalls.push({ url, body });
+        return jsonResp({ ok: true, env_file: ".env", llm_api_key_masked: "sk-1***9" });
+      }
+      if (url === "/api/settings") {
+        return jsonResp({
+          configured: true,
+          llm_provider: "openai",
+          llm_model: "gpt-4o",
+          llm_base_url: "https://api.openai.com/v1",
+          llm_api_key: "sk-1***9",
+          ra_fast_model: "gpt-4o-mini",
+          ra_enabled_models: "gpt-4o",
+        });
+      }
+      if (url === "/api/status") return jsonResp({ model: "gpt-4o", model_profiles: {} });
+      return jsonResp({});
+    }) as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter>
+        <SettingsView />
+      </MemoryRouter>,
+    );
+
+    const fetchBtn = await screen.findByTestId("fetch-models-btn");
+    await waitFor(() => expect((fetchBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(fetchBtn);
+
+    const list = await screen.findByTestId("fetched-models-list");
+    expect(list.textContent).toContain("deepseek-chat");
+    expect(list.textContent).toContain("claude-sonnet-5");
+
+    // 勾选 deepseek-chat
+    const checkbox = screen.getByLabelText("deepseek-chat") as HTMLInputElement;
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(screen.getByTestId("enabled-models-chips").textContent).toContain("deepseek-chat");
+
+    // 搜索过滤只剩 claude-sonnet-5
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索筛选站点模型" }), {
+      target: { value: "claude" },
+    });
+    expect(list.textContent).toContain("claude-sonnet-5");
+    expect(list.textContent).not.toContain("deepseek-chat");
+
+    // 保存设置并核对 ra_enabled_models
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    fireEvent.click(await screen.findByRole("button", { name: "覆盖保存" }));
+
+    await waitFor(() => {
+      const saveReq = postCalls.find((c) => c.url === "/api/settings");
+      expect(saveReq).toBeTruthy();
+      expect(saveReq?.body.ra_enabled_models).toBe("gpt-4o,deepseek-chat");
+    });
+  });
+
+  it("buildModelOptions 优先使用 ra_enabled_models 且不限制 12 条上限", async () => {
+    const { buildModelOptions } = await import("@/lib/modelHistory");
+    const many = Array.from({ length: 15 }, (_, i) => `model-${i + 1}`).join(",");
+    const opts = buildModelOptions({
+      llm_model: "model-1",
+      ra_enabled_models: many,
+    });
+    expect(opts.length).toBe(15);
+    expect(opts[0]).toEqual({ id: "model-1", badge: "当前" });
+    expect(opts[14]).toEqual({ id: "model-15", badge: "已启用" });
+  });
+});

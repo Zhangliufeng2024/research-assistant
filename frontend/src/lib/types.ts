@@ -409,6 +409,7 @@ export interface SettingsData {
   llm_model: string;
   llm_base_url: string;
   llm_api_key: string; // 掩码回显：first4***last4 或 ***
+  ra_enabled_models?: string;
   cost_cap_enforceable?: boolean;
   [k: string]: unknown;
 }
