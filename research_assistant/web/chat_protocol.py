@@ -647,14 +647,18 @@ OUTBOX_MAXSIZE = _outbox_maxsize()
 ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "rebuttal", "dynamic")
 
 IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
-现在准备将其交给自动化执行引擎去落地。请根据对话内容提炼一份结构化的可执行方案，
+现在准备将其交给自动化执行引擎去落地。请根据完整对话内容提炼一份结构化的可执行交接方案（400-2000字），
 严格只输出一个 JSON 对象，不要附加任何解释或 Markdown 围栏：
 {
   "title": "不超过24字的简洁任务标题",
-  "goal": "可直接交给 Agent 执行的清晰指令（150-350字，包含具体目标、关键数据/方法、交付产物）",
+  "goal": "可直接交给执行引擎的完整结构化 Markdown 方案（包含：## 目标与交付物、## 已确认方法与硬约束、## 已有数据与中间结论、## 验收要点）",
   "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic",
   "reason": "不超过25字的推荐执行引擎理由"
 }
+提炼要求：
+- 忠实保留对话开头与中间定下的全部硬约束、排除路线（不要做什么）、关键参数、目标期刊/格式与交付物清单；
+- 若对话中已上传数据/文献或生成了中间文件，在「已有数据与中间结论」中明确写出文件名与用途；
+- 不要泛泛而谈或遗漏关键细节。
 工作流选择原则：
 - single：快速生成一段分析脚本、方案文档、报告或图表，一步直出；
 - research_sprint：需要多角度调研、澄清研究问题、汇总文献证据并给行动计划；
@@ -662,6 +666,168 @@ IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用�
 - paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）；
 - rebuttal：针对审稿意见逐条拆解、修订稿件并撰写返修回复信；
 - dynamic：需要运行时动态编排多 Agent 并行或流水线协同的复杂跨阶段科研任务。"""
+
+IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户在对话中已经制定了一份明确的执行计划，
+我们将**原样保留该计划正文**。请你结合其余对话上下文，只做两件事：
+1. 生成简洁的任务标题、推荐最合适的工作流及一句话理由；
+2. 检查对话的其他轮次，提取“计划正文里未明确写出、但用户明确提出过的补充约束/参数/排除项/数据说明”（若没有则输出空字符串）。
+严格只输出一个 JSON 对象，不要附加任何解释或 Markdown 围栏：
+{
+  "title": "不超过24字的简洁任务标题",
+  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic",
+  "reason": "不超过25字的推荐执行引擎理由",
+  "extra_constraints": "无补充则为空字符串；如有则用简洁的 Markdown 无序列表列出（每条不超过60字）"
+}"""
+
+EARLY_CONTEXT_COMPRESS_SYSTEM_PROMPT = """你是科研对话记忆整理助手。请把以下较早轮次的科研讨论压缩为高密度要点摘要（不超过1500字），
+必须完整保留：
+1. 研究目标、核心假设与最终选定/否定的方案；
+2. 用户明确提出的硬约束（格式、期刊、语言、范围边界、排除项）；
+3. 提到的关键数值、参数、数据集、文件名或工具结论。
+只输出纯文本要点列表，不要寒暄。"""
+
+_PLAN_FILE_NAMES = ("sources/chat_plan.md", "plan.md", "research_plan.md")
+_SESSION_ARTIFACT_SUFFIXES = frozenset({
+    ".py", ".csv", ".tsv", ".xlsx", ".xls", ".json",
+    ".md", ".docx", ".doc", ".tex", ".png", ".svg", ".pdf", ".bib", ".txt",
+})
+_PLAN_STEP_RE = re.compile(
+    r"(?m)^\s*(?:#{1,4}\s+\S+|(?:\d+[.、)）]|[-*])\s+\S+|第[一二三四五六七八九十\d]+[步阶段章部分])"
+)
+_PLAN_KEYWORD_RE = re.compile(
+    r"(?:执行计划|实施计划|研究计划|实验方案|工作流|阶段|步骤|交付物|验收标准|Step\s*\d+|Phase\s*\d+)",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_structured_plan(text: str, *, min_chars: int = 160) -> bool:
+    """判断一段文本是否已是结构化执行计划/方案。"""
+    clean = (text or "").strip()
+    if len(clean) < min_chars:
+        return False
+    step_hits = len(_PLAN_STEP_RE.findall(clean))
+    kw_hits = len(_PLAN_KEYWORD_RE.findall(clean))
+    return step_hits >= 3 or (step_hits >= 2 and kw_hits >= 1)
+
+
+def _session_output_roots(cwd: Path, session_id: str) -> list[Path]:
+    """返回源会话可能的产出根目录（优先新目录，兼容旧目录）。"""
+    from . import chat_state
+
+    if not session_id or not chat_state._valid_session_id(session_id):
+        return []
+    roots: list[Path] = []
+    for base in (_outputs_root(cwd), cwd / "outputs"):
+        candidate = base / session_id
+        if candidate.is_dir():
+            roots.append(candidate)
+    return roots
+
+
+def detect_session_plan(
+    cwd: Path,
+    session_id: str,
+    messages: list[dict],
+    focus_text: str = "",
+) -> dict[str, Any] | None:
+    """按优先级探测会话内是否已形成明确执行计划：file > focus > assistant message。"""
+    # 1. 会话目录中的显式计划文档
+    for out_root in _session_output_roots(cwd, session_id):
+        seen: set[Path] = set()
+        candidates: list[tuple[Path, str]] = []
+        for rel_name in _PLAN_FILE_NAMES:
+            p = out_root / rel_name
+            candidates.append((p, rel_name))
+        for search_dir in (out_root, out_root / "sources", out_root / "drafts"):
+            if not search_dir.is_dir():
+                continue
+            try:
+                items = sorted(search_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
+            except OSError:
+                continue
+            for item in items:
+                if item.is_file() and item.suffix.lower() == ".md":
+                    low = item.name.lower()
+                    if ("plan" in low or "方案" in item.name) and item.name != "INDEX.md":
+                        try:
+                            rel = item.relative_to(out_root).as_posix()
+                        except ValueError:
+                            rel = item.name
+                        candidates.append((item, rel))
+        for p, rel in candidates:
+            if p in seen or not p.is_file() or p.is_symlink():
+                continue
+            seen.add(p)
+            try:
+                resolved = safe_resolve(p, out_root)
+                if resolved.stat().st_size > 200 * 1024:
+                    continue
+                content = resolved.read_text(encoding="utf-8", errors="replace").strip()
+            except (OSError, ValueError):
+                continue
+            if len(content) >= 80:
+                return {"text": content[:8000], "source": "file", "file": rel}
+
+    # 2. 用户焦点文本（气泡「按此思路落地」或草稿）已成结构化计划
+    clean_focus = (focus_text or "").strip()
+    if _looks_like_structured_plan(clean_focus, min_chars=160):
+        return {"text": clean_focus[:8000], "source": "focus", "file": None}
+
+    # 3. 最近助手回复中的结构化分步计划
+    assistant_msgs = [
+        str(m.get("content") or "").strip()
+        for m in messages
+        if m.get("role") == "assistant"
+    ]
+    for msg in reversed(assistant_msgs[-6:]):
+        if _looks_like_structured_plan(msg, min_chars=240):
+            return {"text": msg[:8000], "source": "message", "file": None}
+
+    return None
+
+
+def collect_session_artifacts_preview(
+    cwd: Path,
+    session_id: str,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """收集会话期在输出目录产出的有效脚本、数据、草稿与图表（排除内部缓存与 uploads）。"""
+    cwd_resolved = Path(cwd).resolve()
+    found: list[tuple[float, dict[str, Any]]] = []
+    seen_rel: set[str] = set()
+    for out_root in _session_output_roots(cwd, session_id):
+        for p in out_root.rglob("*"):
+            if not p.is_file() or p.is_symlink():
+                continue
+            try:
+                rel_inside = p.relative_to(out_root).as_posix()
+            except ValueError:
+                continue
+            if (
+                rel_inside.startswith(".ra/")
+                or "/.ra/" in rel_inside
+                or rel_inside.startswith("uploads/")
+                or rel_inside.startswith("sources/")
+                or p.name.startswith("_ra_exec")
+            ):
+                continue
+            if p.suffix.lower() not in _SESSION_ARTIFACT_SUFFIXES:
+                continue
+            try:
+                resolved = safe_resolve(p, out_root)
+                st = resolved.stat()
+                rel_ws = resolved.relative_to(cwd_resolved).as_posix()
+            except (OSError, ValueError):
+                continue
+            if rel_inside in seen_rel:
+                continue
+            seen_rel.add(rel_inside)
+            found.append((
+                st.st_mtime,
+                {"name": p.name, "path": rel_ws, "size": st.st_size},
+            ))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in found[:limit]]
 
 
 def collect_session_attachments(messages: list[dict]) -> list[dict[str, Any]]:
@@ -691,6 +857,7 @@ def build_chat_context_excerpt(
     *,
     max_messages: int = 20,
     max_chars: int = 6000,
+    max_msg_chars: int = 500,
 ) -> str:
     """从最近若干条消息构建受预算限制的对话上下文摘录。"""
     tail = messages[-max_messages:]
@@ -701,13 +868,17 @@ def build_chat_context_excerpt(
         content = str(msg.get("content") or "").strip()
         if not content:
             continue
-        chunk = f"{role}: {content[:500]}"
+        snippet = content[:max_msg_chars]
+        chunk = f"{role}: {snippet}"
         if budget - len(chunk) < 0:
+            if not parts and budget > 120:
+                chunk = f"{role}: {snippet[: max(80, budget - 8)]}"
+                parts.append(chunk)
             break
         parts.append(chunk)
         budget -= len(chunk)
     parts.reverse()
-    return "\n".join(parts)
+    return "\n\n".join(parts)
 
 
 def suggest_workflow_from_text(
@@ -734,6 +905,9 @@ def fallback_idea_brief(
     session_title: str,
     messages: list[dict],
     focus_text: str = "",
+    *,
+    detected_plan: dict[str, Any] | None = None,
+    mode: str = "auto",
 ) -> dict[str, Any]:
     """不依赖外部 LLM 的确定性兜底简报（离线/未配置 Key 时立即可用）。"""
     attachments = collect_session_attachments(messages)
@@ -747,13 +921,33 @@ def fallback_idea_brief(
     raw_title = session_title.strip() or (user_msgs[-1] if user_msgs else "对话想法落地")
     title = raw_title.splitlines()[0].strip()[:36]
 
+    use_plan = (mode == "plan" or (mode == "auto" and detected_plan is not None)) and bool(
+        detected_plan and str(detected_plan.get("text") or "").strip()
+    )
+    handoff_mode = "plan" if use_plan else "summary"
+
+    if use_plan and detected_plan is not None:
+        goal_text = str(detected_plan["text"]).strip()
+        combined = "\n".join([title, goal_text[:1500], *user_msgs[-4:], focus_text])
+        workflow_id, reason = suggest_workflow_from_text(
+            combined, has_attachments=bool(attachments),
+        )
+        return {
+            "title": title or "对话想法落地",
+            "goal": goal_text,
+            "workflow_id": workflow_id,
+            "reason": reason,
+            "attachments": attachments,
+            "handoff_mode": "plan",
+        }
+
     goal_parts: list[str] = []
     if focus_text.strip():
-        goal_parts.append(f"核心落地方向：\n{focus_text.strip()[:1200]}")
+        goal_parts.append(f"核心落地方向：\n{focus_text.strip()[:3000]}")
     elif user_msgs:
-        goal_parts.append(f"任务目标：\n{user_msgs[-1][:800]}")
+        goal_parts.append(f"任务目标：\n{user_msgs[-1][:1600]}")
         if assistant_msgs:
-            goal_parts.append(f"参考对话结论摘要：\n{assistant_msgs[-1][:800]}")
+            goal_parts.append(f"参考对话结论摘要：\n{assistant_msgs[-1][:1600]}")
     else:
         goal_parts.append(f"基于会话「{title}」继续完成并产出可交付结果。")
 
@@ -771,11 +965,11 @@ def fallback_idea_brief(
         "workflow_id": workflow_id,
         "reason": reason,
         "attachments": attachments,
+        "handoff_mode": handoff_mode,
     }
 
 
-def parse_brief_json(raw: str) -> dict[str, str] | None:
-    """从模型输出中容错提取 Idea 简报 JSON。"""
+def _strip_json_object(raw: str) -> dict[str, Any] | None:
     text = (raw or "").strip()
     if not text:
         return None
@@ -790,7 +984,13 @@ def parse_brief_json(raw: str) -> dict[str, str] | None:
         data = json.loads(text[start : end + 1])
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def parse_brief_json(raw: str) -> dict[str, str] | None:
+    """从模型输出中容错提取 Idea 简报 JSON。"""
+    data = _strip_json_object(raw)
+    if data is None:
         return None
     goal = str(data.get("goal") or "").strip()
     if not goal:
@@ -800,7 +1000,28 @@ def parse_brief_json(raw: str) -> dict[str, str] | None:
         wf = "single"
     return {
         "title": str(data.get("title") or "").strip()[:48],
-        "goal": goal[:4000],
+        "goal": goal[:12000],
         "workflow_id": wf,
         "reason": str(data.get("reason") or "").strip()[:80],
+    }
+
+
+def parse_plan_supplement_json(raw: str) -> dict[str, str] | None:
+    """从模型输出中提取继承计划模式下的元数据与补充约束 JSON。"""
+    data = _strip_json_object(raw)
+    if data is None:
+        return None
+    wf = str(data.get("workflow_id") or "single").strip()
+    if wf not in ALLOWED_IDEA_WORKFLOWS:
+        wf = "single"
+    extra = str(data.get("extra_constraints") or "").strip()[:2000]
+    title = str(data.get("title") or "").strip()[:48]
+    reason = str(data.get("reason") or "").strip()[:80]
+    if not title and not reason and not extra and "workflow_id" not in data:
+        return None
+    return {
+        "title": title,
+        "workflow_id": wf,
+        "reason": reason,
+        "extra_constraints": extra,
     }

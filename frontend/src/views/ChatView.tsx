@@ -7,7 +7,7 @@ import { candidatePreviewPaths } from "@/lib/artifacts";
 import { sessionTitle } from "@/lib/format";
 import { recordConfiguredModels } from "@/lib/modelHistory";
 import { shouldShowWaitHint } from "@/lib/waitHint";
-import type { DerivedJob, DerivedTask, IdeaWorkflowId } from "@/lib/types";
+import type { DerivedJob, DerivedTask, IdeaHandoffMode, IdeaWorkflowId } from "@/lib/types";
 import { useChatStore } from "@/stores/chatStore";
 import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
 import { usePrefsStore, type Verbosity } from "@/stores/prefsStore";
@@ -362,28 +362,22 @@ export function ChatView({ active = true }: { active?: boolean }) {
     goal: string;
     workflowId: IdeaWorkflowId;
     includeContext: boolean;
+    handoffMode: IdeaHandoffMode;
     attachments: Array<{ name: string; path: string }>;
   }): Promise<boolean> => {
     try {
       const sid = chat.sessionId;
-      const contextLines = spec.includeContext
-        ? draftMessages
-            .slice(-10)
-            .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content.trim().slice(0, 400)}`)
-            .join("\n")
-        : "";
-      const fullQuery = contextLines
-        ? `${spec.goal}\n\n[来源对话上下文（节选，仅供参考，勿逐条回复）]\n${contextLines}`
-        : spec.goal;
+      const pureQuery = spec.goal.trim();
 
       const dataFiles = spec.attachments.map((a) => a.path);
       const busy = liveTask.phase === "running";
       if (sid && busy) {
         const jobId = await promoteSession(sid, {
-          prompt: spec.goal,
+          prompt: pureQuery,
           workflowId: spec.workflowId,
           title: spec.title,
           includeContext: spec.includeContext,
+          handoffMode: spec.handoffMode,
           dataFiles,
         });
         if (jobId) {
@@ -396,11 +390,13 @@ export function ChatView({ active = true }: { active?: boolean }) {
       }
 
       const res = await startTask({
-        query: fullQuery,
+        query: pureQuery,
         title: spec.title,
         multiAgent: spec.workflowId !== "single",
         workflowId: spec.workflowId,
         sourceSessionId: sid,
+        includeContext: spec.includeContext,
+        handoffMode: spec.handoffMode,
         dataFiles,
       });
       if (res === "ok") {
@@ -415,10 +411,11 @@ export function ChatView({ active = true }: { active?: boolean }) {
       }
       if (sid) {
         const jobId = await promoteSession(sid, {
-          prompt: spec.goal,
+          prompt: pureQuery,
           workflowId: spec.workflowId,
           title: spec.title,
           includeContext: spec.includeContext,
+          handoffMode: spec.handoffMode,
           dataFiles,
         });
         if (jobId) {

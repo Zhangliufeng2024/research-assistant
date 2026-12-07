@@ -27,6 +27,8 @@ export interface StartOptions {
   workflowId?: string;
   sourceSessionId?: string | null;
   dataFiles?: string[];
+  includeContext?: boolean;
+  handoffMode?: "plan" | "summary";
   maxCostUsd?: number | null;
   maxWallSeconds?: number | null;
 }
@@ -345,6 +347,8 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
       workflow_id: opts.workflowId || (opts.multiAgent === false ? "single" : "paper"),
       ...(opts.sourceSessionId ? { source_session_id: opts.sourceSessionId } : {}),
       ...(opts.dataFiles?.length ? { data_files: opts.dataFiles } : {}),
+      ...(opts.includeContext !== undefined ? { include_context: opts.includeContext } : {}),
+      ...(opts.handoffMode ? { handoff_mode: opts.handoffMode } : {}),
       max_cost_usd: opts.maxCostUsd || null,
       max_wall_seconds: opts.maxWallSeconds || null,
     });

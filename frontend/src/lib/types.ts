@@ -461,6 +461,8 @@ export type IdeaWorkflowId =
   | "paper"
   | "dynamic";
 
+export type IdeaHandoffMode = "plan" | "summary";
+
 export interface IdeaBrief {
   title: string;
   goal: string;
@@ -468,6 +470,12 @@ export interface IdeaBrief {
   reason: string;
   attachments: AttachmentRef[];
   used_llm?: boolean;
+  handoff_mode?: IdeaHandoffMode;
+  plan_detected?: boolean;
+  plan_source?: "file" | "focus" | "message" | null;
+  plan_file?: string | null;
+  message_count?: number;
+  session_artifacts?: AttachmentRef[];
 }
 
 export interface DerivedTaskStep {

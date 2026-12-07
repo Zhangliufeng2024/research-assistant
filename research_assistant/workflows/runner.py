@@ -284,6 +284,12 @@ async def run_registered_workflow(
         if project_instructions.strip() else ""
     )
     retrieval_context = f"\n\n{retrieval_block.strip()}" if retrieval_block.strip() else ""
+    locked_plan_anchor = (
+        "\n\n[锁定计划契约] 本任务存在用户审定锁定的执行计划（详见 `sources/prior_chat/LOCKED_PLAN.md`），"
+        "请严格对齐其范围、方法与交付物清单执行。"
+        if "LOCKED_PLAN.md" in retrieval_context
+        else ""
+    )
     data_context = ""
     if data_files:
         from ..core import get_data_files, process_data_files
@@ -351,6 +357,8 @@ async def run_registered_workflow(
                 or step.role == "data_analyst"
             ):
                 upstream += retrieval_context + data_context
+            elif locked_plan_anchor:
+                upstream += locked_plan_anchor
             role = registry.get_role(step.role)
             step_model = resolve_role_model(model, role.model_tier)
             step_budget = BudgetGuard(

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
-import type { AttachmentRef, IdeaBrief, IdeaWorkflowId } from "@/lib/types";
+import type { AttachmentRef, IdeaBrief, IdeaHandoffMode, IdeaWorkflowId } from "@/lib/types";
 
 type ModalWorkflowId = IdeaWorkflowId | "rebuttal";
 
@@ -153,6 +153,7 @@ export function IdeaExecuteModal({
     goal: string;
     workflowId: IdeaWorkflowId;
     includeContext: boolean;
+    handoffMode: IdeaHandoffMode;
     attachments: AttachmentRef[];
   }) => Promise<boolean | void>;
 }) {
@@ -162,7 +163,12 @@ export function IdeaExecuteModal({
   const [recommendedId, setRecommendedId] = useState<ModalWorkflowId>("single");
   const [reason, setReason] = useState("");
   const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
+  const [sessionArtifacts, setSessionArtifacts] = useState<AttachmentRef[]>([]);
   const [usedLlm, setUsedLlm] = useState<boolean | null>(null);
+  const [handoffMode, setHandoffMode] = useState<IdeaHandoffMode>("summary");
+  const [planDetected, setPlanDetected] = useState(false);
+  const [messageCount, setMessageCount] = useState(0);
+  const [requestedMode, setRequestedMode] = useState<"auto" | "plan" | "summary">("auto");
   const [includeContext, setIncludeContext] = useState(true);
   const [extracting, setExtracting] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -174,18 +180,30 @@ export function IdeaExecuteModal({
   });
 
   useEffect(() => {
+    if (!open) {
+      setRequestedMode("auto");
+    }
+  }, [open]);
+
+  useEffect(() => {
     if (!open) return;
     userEditedRef.current = false;
-    const local = buildLocalFallbackBrief(draftMessages, focusText, pendingAttachments);
-    setTitle(local.title);
-    setGoal(local.goal);
-    setWorkflowId(local.workflow_id);
-    setRecommendedId(local.workflow_id);
-    setReason(local.reason);
-    setAttachments(local.attachments);
-    setUsedLlm(null);
-    setIncludeContext(true);
-    setAdvancedOpen(local.workflow_id === "dynamic");
+    if (requestedMode === "auto") {
+      const local = buildLocalFallbackBrief(draftMessages, focusText, pendingAttachments);
+      setTitle(local.title);
+      setGoal(local.goal);
+      setWorkflowId(local.workflow_id);
+      setRecommendedId(local.workflow_id);
+      setReason(local.reason);
+      setAttachments(local.attachments);
+      setSessionArtifacts([]);
+      setUsedLlm(null);
+      setHandoffMode("summary");
+      setPlanDetected(false);
+      setMessageCount(draftMessages.length);
+      setIncludeContext(true);
+      setAdvancedOpen(local.workflow_id === "dynamic");
+    }
 
     if (!sessionId) {
       setExtracting(false);
@@ -197,7 +215,10 @@ export function IdeaExecuteModal({
     api
       .post<IdeaBrief & { ok?: boolean }>(
         `/api/chat/sessions/${encodeURIComponent(sessionId)}/brief`,
-        focusText ? { focus_text: focusText } : {},
+        {
+          ...(focusText ? { focus_text: focusText } : {}),
+          mode: requestedMode,
+        },
         30_000,
       )
       .then((res) => {
@@ -213,6 +234,12 @@ export function IdeaExecuteModal({
         if (res.workflow_id) setRecommendedId(res.workflow_id);
         if (res.reason) setReason(res.reason);
         if (typeof res.used_llm === "boolean") setUsedLlm(res.used_llm);
+        if (res.handoff_mode === "plan" || res.handoff_mode === "summary") {
+          setHandoffMode(res.handoff_mode);
+        }
+        if (typeof res.plan_detected === "boolean") setPlanDetected(res.plan_detected);
+        if (typeof res.message_count === "number") setMessageCount(res.message_count);
+        if (Array.isArray(res.session_artifacts)) setSessionArtifacts(res.session_artifacts);
         if (Array.isArray(res.attachments)) {
           const merged = [...res.attachments];
           for (const p of pendingAttachments) {
@@ -231,9 +258,9 @@ export function IdeaExecuteModal({
     return () => {
       cancelled = true;
     };
-    // 仅在弹窗打开瞬间根据当前会话状态提炼一次
+    // 仅在弹窗打开瞬间或用户显式切换模式时提炼
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sessionId, focusText]);
+  }, [open, sessionId, focusText, requestedMode]);
 
   if (!open) return null;
 
@@ -247,6 +274,7 @@ export function IdeaExecuteModal({
         goal: cleanGoal,
         workflowId: workflowId as IdeaWorkflowId,
         includeContext,
+        handoffMode,
         attachments,
       });
       if (ok !== false) onClose();
@@ -277,16 +305,20 @@ export function IdeaExecuteModal({
                   <span className="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
                   正在提炼对话要点…
                 </span>
-              ) : usedLlm !== null && (
+              ) : (handoffMode === "plan" || usedLlm !== null) && (
                 <span
                   data-testid="brief-source-badge"
                   className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                    usedLlm
+                    handoffMode === "plan" || usedLlm
                       ? "bg-accent-tint text-accent-hover dark:text-accent"
                       : "bg-surface-2 text-ink-3"
                   }`}
                 >
-                  {usedLlm ? "AI 智能提炼" : "本地规则提炼"}
+                  {handoffMode === "plan"
+                    ? "已继承对话计划（锁定执行）"
+                    : usedLlm
+                      ? "AI 智能提炼"
+                      : "本地规则提炼"}
                 </span>
               )}
             </div>
@@ -322,19 +354,35 @@ export function IdeaExecuteModal({
             />
           </label>
 
-          <label className="block">
-            <span className="mb-1.5 block text-[12px] font-medium text-ink-2">执行方案（可直接编辑）</span>
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-ink-2">执行方案（可直接编辑）</span>
+              {sessionId && (planDetected || handoffMode === "plan") && (
+                <button
+                  type="button"
+                  data-testid="toggle-handoff-mode"
+                  disabled={extracting || launching}
+                  onClick={() =>
+                    setRequestedMode(handoffMode === "plan" ? "summary" : "plan")
+                  }
+                  className="rounded-lg border border-edge bg-canvas px-2 py-0.5 text-[11px] font-medium text-accent transition-colors hover:border-accent/40 hover:bg-accent-tint/50 disabled:opacity-50"
+                >
+                  {handoffMode === "plan" ? "切换为全量对话提炼" : "恢复继承对话计划"}
+                </button>
+              )}
+            </div>
             <textarea
+              aria-label="执行方案（可直接编辑）"
               value={goal}
               onChange={(e) => {
                 userEditedRef.current = true;
                 setGoal(e.target.value);
               }}
-              rows={5}
+              rows={8}
               placeholder="描述要完成的具体目标、方法、约束与期望产出文件…"
               className="w-full resize-y rounded-xl border border-edge bg-canvas px-3 py-2.5 text-[13px] leading-6 outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60"
             />
-          </label>
+          </div>
 
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
@@ -536,7 +584,12 @@ export function IdeaExecuteModal({
                   onChange={(e) => setIncludeContext(e.target.checked)}
                   className="accent-[var(--ra-accent)]"
                 />
-                附带当前对话上下文摘要
+                带入本会话完整对话记录与产物（零截断，按需查阅）
+                {messageCount > 0 && (
+                  <span className="rounded-md bg-surface px-1.5 py-px text-[11px] text-ink-3">
+                    共 {messageCount} 条记录
+                  </span>
+                )}
               </label>
               {taskBusy && (
                 <span className="ml-auto text-[11px] text-warn">
@@ -544,10 +597,12 @@ export function IdeaExecuteModal({
                 </span>
               )}
             </div>
-            {attachments.length > 0 && (
+            {(attachments.length > 0 || sessionArtifacts.length > 0) && (
               <div className="flex flex-wrap items-center gap-1.5 border-t border-edge/50 pt-2 text-[11px]">
-                <span className="text-ink-3">已关联 {attachments.length} 个会话附件：</span>
-                {attachments.map((att) => (
+                <span className="text-ink-3">
+                  将自动继承 {attachments.length + sessionArtifacts.length} 个会话文件：
+                </span>
+                {[...attachments, ...sessionArtifacts].map((att) => (
                   <span
                     key={att.path || att.name}
                     title={att.path}

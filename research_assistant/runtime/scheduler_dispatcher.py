@@ -19,6 +19,7 @@ from ..config import resolve_model
 from ..core import safe_resolve
 from ..kernel.approval import QueueApprover
 from ..kernel.budget import BudgetLimits
+from ..models import IdeaSpec
 from ..pipeline.context_staging import stage_prior_chat_sources
 from ..workflows import get_workflow_registry
 from ..workflows.runner import run_registered_workflow
@@ -165,6 +166,9 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
         model = resolve_model(payload.get("model") or None)
         provider = payload.get("provider")
         source_session_id = str(payload.get("source_session_id") or "").strip() or None
+        include_context = payload.get("include_context", True) is not False
+        raw_handoff = str(payload.get("handoff_mode") or "").strip().lower()
+        handoff_mode = "plan" if raw_handoff == "plan" else "summary"
         env_limits = BudgetLimits.from_env()
         budget_limits = BudgetLimits(
             max_cost_usd=(
@@ -209,7 +213,13 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                     [query.strip()] if query.strip() else [],
                 )
             prior_block = await asyncio.to_thread(
-                stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
+                stage_prior_chat_sources,
+                cwd,
+                str(output_dir),
+                source_session_id,
+                include_context=include_context,
+                handoff_mode=handoff_mode,
+                locked_plan=query if handoff_mode == "plan" else "",
             )
             if prior_block:
                 retrieval_block = (
@@ -220,6 +230,17 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
             live_project = await asyncio.to_thread(store.ensure_project, cwd)
             instructions = str((live_project or project).get("instructions") or "")
             data_files = _fence_data_files(cwd, payload.get("data_files"))
+            idea_spec: IdeaSpec | None = None
+            if handoff_mode == "plan" or source_session_id is not None:
+                idea_spec = IdeaSpec(
+                    title=str(payload.get("title") or "").strip()[:120] or query.splitlines()[0][:60],
+                    goal=query,
+                    approved_plan=query if handoff_mode == "plan" else "",
+                    workflow_id=workflow_id,
+                    data_files=list(data_files or []),
+                    source_session_id=source_session_id,
+                    prior_sources_index="sources/prior_chat/INDEX.md" if prior_block else "",
+                )
             if workflow_id == "paper":
                 generation = generate_paper(
                     query=query, cwd=str(cwd), model=payload.get("model"),
@@ -233,6 +254,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                     rerun_targets=payload.get("rerun_targets"),
                     stage_instructions=payload.get("stage_instructions"),
                     source_store=source_store,
+                    idea_spec=idea_spec,
                 )
             elif workflow_id == "single":
                 generation = generate_paper(
@@ -244,6 +266,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                     output_dir=str(output_dir), project_instructions=instructions,
                     retrieval_block=retrieval_block,
                     source_store=source_store,
+                    idea_spec=idea_spec,
                 )
             else:
                 generation = run_registered_workflow(
@@ -268,6 +291,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
         }
         if task_title:
             task_meta["title"] = task_title
+        task_meta["handoff_mode"] = handoff_mode
         handle = hub.start(
             project_id=project["id"], query=query,
             mode="pipeline" if workflow_id == "paper" else ("single" if workflow_id == "single" else f"workflow:{workflow_id}"),

@@ -275,4 +275,95 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
     expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
   });
+
+  it("IdeaExecuteModal 支持继承对话计划徽章、切换全量提炼与展示继承产物", async () => {
+    const calls: Array<{ body: string }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/brief")) {
+        const bodyStr = String(init?.body || "{}");
+        calls.push({ body: bodyStr });
+        const parsed = JSON.parse(bodyStr) as { mode?: string };
+        if (parsed.mode === "summary") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "application/json" }),
+            json: async () => ({
+              ok: true,
+              title: "全量提炼方案",
+              goal: "## 目标与交付物\n完整总结",
+              workflow_id: "data_analysis",
+              reason: "数据分析",
+              attachments: [],
+              session_artifacts: [{ name: "analysis.py", path: "outputs/s1/analysis.py", size: 1024 }],
+              handoff_mode: "summary",
+              plan_detected: true,
+              message_count: 12,
+              used_llm: true,
+            }),
+          } as unknown as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            ok: true,
+            title: "继承计划任务",
+            goal: "1. 第一步\n2. 第二步",
+            workflow_id: "paper",
+            reason: "已制定完整计划",
+            attachments: [],
+            session_artifacts: [{ name: "analysis.py", path: "outputs/s1/analysis.py", size: 1024 }],
+            handoff_mode: "plan",
+            plan_detected: true,
+            message_count: 12,
+            used_llm: true,
+          }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({}),
+      } as unknown as Response;
+    }) as typeof globalThis.fetch;
+
+    const onLaunch = vi.fn(async () => {});
+    render(
+      <IdeaExecuteModal
+        open
+        sessionId="s1"
+        draftMessages={[{ role: "user", content: "按计划执行" }]}
+        pendingAttachments={[]}
+        taskBusy={false}
+        onClose={() => {}}
+        onLaunch={onLaunch}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("brief-source-badge").textContent).toBe("已继承对话计划（锁定执行）");
+    });
+    expect(screen.getByText("共 12 条记录")).toBeTruthy();
+    expect(screen.getByText("analysis.py")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("toggle-handoff-mode"));
+    await waitFor(() => {
+      expect(screen.getByTestId("brief-source-badge").textContent).toBe("AI 智能提炼");
+    });
+    expect(calls.some((c) => c.body.includes('"mode":"summary"'))).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+    await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
+    expect(onLaunch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        goal: "## 目标与交付物\n完整总结",
+        handoffMode: "summary",
+        includeContext: true,
+      }),
+    );
+  });
 });

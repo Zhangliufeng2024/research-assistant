@@ -1156,19 +1156,22 @@ async def _run_pipeline_impl(
                 return
 
             box = []
-            assemble_prompt = _ASSEMBLE_PROMPT.format(
-                paper_title=plan.paper_title, paper_type=plan.paper_type,
-                venue=plan.venue, total_words=plan.total_estimated_words,
-                citation_target=plan.citation_target,
-                sections_info="\n".join(
-                    f"- {s.title}: {s.description} (~{s.estimated_words} words)"
-                    for s in plan.sections),
-                coherence_report=_check_section_coherence(plan, sources_dir),
-                research_summaries=_summaries_text(),
-                figures_info="\n".join(
-                    f"- {fg.name}: {figures_dir / _sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
-                    for fg in plan.figures),
-                docx_file=docx_file, bib_file=bib_file,
+            assemble_prompt = _append_context_blocks(
+                _ASSEMBLE_PROMPT.format(
+                    paper_title=plan.paper_title, paper_type=plan.paper_type,
+                    venue=plan.venue, total_words=plan.total_estimated_words,
+                    citation_target=plan.citation_target,
+                    sections_info="\n".join(
+                        f"- {s.title}: {s.description} (~{s.estimated_words} words)"
+                        for s in plan.sections),
+                    coherence_report=_check_section_coherence(plan, sources_dir),
+                    research_summaries=_summaries_text(),
+                    figures_info="\n".join(
+                        f"- {fg.name}: {figures_dir / _sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
+                        for fg in plan.figures),
+                    docx_file=docx_file, bib_file=bib_file,
+                ),
+                idea_block,
             ) + _instructions_for("assemble")
             try:
                 async for frame in _agent(

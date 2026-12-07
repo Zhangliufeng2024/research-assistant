@@ -375,3 +375,182 @@ class TestIdeaSpecAndPipelineWiring:
             assert "Key note from library" in prompt, f"{stage} missing retrieval_block"
             assert "metrics.csv" in prompt, f"{stage} missing data_context"
 
+
+class TestDualModeHandoffAndColdArchive:
+    def test_brief_inherits_structured_plan_from_file_and_supports_mode_switch(self, tmp_path):
+        app = _make_app(tmp_path)
+        client = TestClient(app)
+        sid = _create_session(client, "数值试验计划")
+        _write_history(
+            tmp_path / ".ra" / "sessions" / sid,
+            [
+                {"role": "user", "content": "请帮我制定一个桥梁非线性分析计划"},
+                {"role": "assistant", "content": "好的，先了解基本需求。"},
+            ],
+        )
+        plan_dir = tmp_path / ".ra" / "outputs" / sid / "sources"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        long_plan = (
+            "# 桥梁非线性地震响应分析计划\n\n"
+            "1. 第一阶段：数据清洗与传感器标定（采样率 200Hz，剔除异常漂移）。\n"
+            "2. 第二阶段：建立 OpenSees 三维纤维梁柱有限元模型，验证基频误差 < 3%。\n"
+            "3. 第三阶段：输入 15 条地震动记录进行 IDA 增量动力分析并绘制易损性曲线。\n"
+            + ("补充参数说明：阻尼比取 0.05，积分步长 0.005s，输出 PNG 与 CSV。\n" * 10)
+        )
+        (plan_dir / "chat_plan.md").write_text(long_plan, encoding="utf-8")
+
+        resp_plan = client.post(f"/api/chat/sessions/{sid}/brief", json={})
+        assert resp_plan.status_code == 200
+        d1 = resp_plan.json()
+        assert d1["handoff_mode"] == "plan"
+        assert d1["plan_detected"] is True
+        assert d1["plan_source"] == "file"
+        assert d1["plan_file"] == "sources/chat_plan.md"
+        assert "阻尼比取 0.05" in d1["goal"]
+        assert len(d1["goal"]) > 500
+
+        resp_sum = client.post(f"/api/chat/sessions/{sid}/brief", json={"mode": "summary"})
+        assert resp_sum.status_code == 200
+        d2 = resp_sum.json()
+        assert d2["handoff_mode"] == "summary"
+        assert d2["plan_detected"] is True
+
+    def test_brief_summary_does_not_truncate_500_char_turns_and_compresses_over_16k(
+        self, tmp_path, monkeypatch,
+    ):
+        monkeypatch.setenv("LLM_API_KEY", "sk-mock")
+        captured_calls: list[dict] = []
+
+        class RecordingClient:
+            async def chat(self, messages, **kwargs):
+                captured_calls.append({"system": kwargs.get("system", ""), "content": messages[0]["content"]})
+                if "压缩" in kwargs.get("system", ""):
+                    return LLMResponse(content="- 早期约束：必须使用 Python + Matplotlib，严禁使用 R 语言。")
+                return LLMResponse(
+                    content='{"title":"综合分析落地","goal":"## 目标与交付物\\n完成分析","workflow_id":"data_analysis","reason":"数据分析"}'
+                )
+
+            async def close(self):
+                return None
+
+        monkeypatch.setattr(
+            "research_assistant.llm.factory.create_llm_client",
+            lambda **kw: RecordingClient(),
+        )
+
+        app = _make_app(tmp_path)
+        client = TestClient(app)
+        sid = _create_session(client, "长对话测试")
+        early_msgs = [
+            {"role": "user", "content": f"第{i}轮讨论：" + ("背景细节" * 750)}
+            for i in range(1, 7)
+        ]
+        tail_long = "第7轮核心结论：" + ("前面铺垫" * 160) + "TAIL_MARKER_BEYOND_500"
+        _write_history(
+            tmp_path / ".ra" / "sessions" / sid,
+            [*early_msgs, {"role": "assistant", "content": tail_long}, {"role": "user", "content": "补充一句"}, {"role": "assistant", "content": "好的"}],
+        )
+
+        resp = client.post(f"/api/chat/sessions/{sid}/brief", json={"mode": "summary"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["used_llm"] is True
+        assert data["handoff_mode"] == "summary"
+        assert len(captured_calls) == 2
+        assert "早期对话压缩摘要" in captured_calls[1]["content"]
+        assert "TAIL_MARKER_BEYOND_500" in captured_calls[1]["content"]
+
+    def test_stage_prior_chat_sources_exports_transcript_artifacts_and_locked_plan(self, tmp_path):
+        from research_assistant.pipeline.context_staging import stage_prior_chat_sources
+
+        app = _make_app(tmp_path)
+        client = TestClient(app)
+        sid = _create_session(client, "完整冷档案")
+        long_turn = "A" * 1200 + "_END_TOKEN"
+        _write_history(
+            tmp_path / ".ra" / "sessions" / sid,
+            [
+                {"role": "user", "content": "请分析数据"},
+                {"role": "assistant", "content": long_turn},
+            ],
+        )
+        sess_out = tmp_path / ".ra" / "outputs" / sid
+        sess_out.mkdir(parents=True, exist_ok=True)
+        (sess_out / "analysis.py").write_text("print('ok')\n", encoding="utf-8")
+
+        out_dir = tmp_path / "writing_outputs" / "task_run_1"
+        block = stage_prior_chat_sources(
+            tmp_path,
+            out_dir,
+            sid,
+            include_context=True,
+            handoff_mode="plan",
+            locked_plan="1. Step one\n2. Step two",
+        )
+        assert "LOCKED PLAN CONTRACT" in block
+        assert "LOCKED_PLAN.md" in block
+        assert (out_dir / "sources" / "prior_chat" / "LOCKED_PLAN.md").is_file()
+        transcript = (out_dir / "sources" / "prior_chat" / "chat_transcript.md").read_text(encoding="utf-8")
+        assert "_END_TOKEN" in transcript
+        assert (out_dir / "sources" / "prior_chat" / "artifacts" / "analysis.py").is_file()
+
+        out_dir_no_ctx = tmp_path / "writing_outputs" / "task_run_2"
+        stage_prior_chat_sources(
+            tmp_path,
+            out_dir_no_ctx,
+            sid,
+            include_context=False,
+            handoff_mode="summary",
+        )
+        assert not (out_dir_no_ctx / "sources" / "prior_chat" / "chat_transcript.md").exists()
+
+    def test_promote_keeps_query_pure_and_ws_wires_locked_plan(self, tmp_path, monkeypatch):
+        app = _make_app(tmp_path)
+        client = TestClient(app)
+        sid = _create_session(client, "纯净传参")
+        _write_history(
+            tmp_path / ".ra" / "sessions" / sid,
+            [{"role": "user", "content": "旧对话闲聊不应污染query"}],
+        )
+
+        resp = client.post(
+            f"/api/chat/sessions/{sid}/promote",
+            json={
+                "prompt": "严格执行这三步",
+                "workflow_id": "research_sprint",
+                "include_context": True,
+                "handoff_mode": "plan",
+            },
+        )
+        assert resp.status_code == 200
+        store: PlatformStore = app.state.platform_store
+        job = store.list_jobs(app.state.project["id"])[0]
+        assert job["payload"]["query"] == "严格执行这三步"
+        assert job["payload"]["handoff_mode"] == "plan"
+        assert job["payload"]["include_context"] is True
+
+        captured: dict = {}
+
+        async def fake_workflow(**kwargs):
+            captured.update(kwargs)
+            yield {"type": "result", "status": "success"}
+
+        monkeypatch.setattr("research_assistant.web.ws.run_registered_workflow", fake_workflow)
+        with client.websocket_connect("/ws/generate") as ws:
+            ws.send_json({
+                "action": "start",
+                "query": "1. 第一步\n2. 第二步",
+                "title": "锁定计划测试",
+                "multi_agent": True,
+                "workflow_id": "research_sprint",
+                "source_session_id": sid,
+                "include_context": True,
+                "handoff_mode": "plan",
+            })
+            for _ in range(10):
+                if ws.receive_json().get("type") == "done":
+                    break
+        assert "LOCKED PLAN CONTRACT" in captured["retrieval_block"]
+        assert "LOCKED_PLAN.md" in captured["retrieval_block"]
+
+

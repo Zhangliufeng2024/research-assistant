@@ -83,6 +83,7 @@ export interface PromoteOptions {
   workflowId?: string;
   title?: string;
   includeContext?: boolean;
+  handoffMode?: "plan" | "summary";
   dataFiles?: string[];
 }
 
@@ -926,6 +927,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
               ...(opts.workflowId ? { workflow_id: opts.workflowId } : {}),
               ...(opts.title ? { title: opts.title } : {}),
               ...(opts.includeContext !== undefined ? { include_context: opts.includeContext } : {}),
+              ...(opts.handoffMode ? { handoff_mode: opts.handoffMode } : {}),
               ...(opts.dataFiles?.length ? { data_files: opts.dataFiles } : {}),
             }
           : {};

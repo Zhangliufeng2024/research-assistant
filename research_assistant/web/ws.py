@@ -14,6 +14,7 @@ from ..api import generate_paper
 from ..config import resolve_model
 from ..core import safe_resolve
 from ..kernel.budget import BudgetLimits
+from ..models import IdeaSpec
 from ..pipeline.context_staging import stage_prior_chat_sources
 from ..runtime.approval_push import push_platform_approval
 from ..runtime.output_alloc import allocate_output_dir as _allocate_output_dir
@@ -73,9 +74,10 @@ def _stage_prior_chat_sources(
     cwd: Path,
     output_dir: str,
     source_session_id: str | None,
+    **kwargs: Any,
 ) -> str:
     """Delegate prior chat literature staging to the shared pipeline helper."""
-    return stage_prior_chat_sources(cwd, output_dir, source_session_id)
+    return stage_prior_chat_sources(cwd, output_dir, source_session_id, **kwargs)
 
 
 def _validate_task_output_dir(cwd: Path, value: object) -> Path | None:
@@ -326,6 +328,9 @@ async def ws_generate(websocket: WebSocket):
                     raise ValueError("source_session_id 不合法")
                 source_session_id = raw_source_sid
             task_title = str(msg.get("title") or "").strip()[:120] or None
+            include_context = msg.get("include_context", True) is not False
+            raw_handoff = str(msg.get("handoff_mode") or "").strip().lower()
+            handoff_mode = "plan" if raw_handoff == "plan" else "summary"
             raw_data_files = msg.get("data_files")
             safe_data_files: list[str] | None = None
             if isinstance(raw_data_files, list) and raw_data_files:
@@ -378,13 +383,30 @@ async def ws_generate(websocket: WebSocket):
                         if app_source_store is not None else ""
                     )
                     prior_block = await asyncio.to_thread(
-                        _stage_prior_chat_sources, cwd, str(output_dir), source_session_id,
+                        _stage_prior_chat_sources,
+                        cwd,
+                        str(output_dir),
+                        source_session_id,
+                        include_context=include_context,
+                        handoff_mode=handoff_mode,
+                        locked_plan=query if handoff_mode == "plan" else "",
                     )
                     if prior_block:
                         retrieval_block = (
                             f"{retrieval_block}\n\n{prior_block}".strip()
                             if retrieval_block
                             else prior_block
+                        )
+                    idea_spec: IdeaSpec | None = None
+                    if handoff_mode == "plan" or source_session_id is not None:
+                        idea_spec = IdeaSpec(
+                            title=task_title or query.splitlines()[0][:60],
+                            goal=query,
+                            approved_plan=query if handoff_mode == "plan" else "",
+                            workflow_id=workflow_id,
+                            data_files=list(safe_data_files or []),
+                            source_session_id=source_session_id,
+                            prior_sources_index="sources/prior_chat/INDEX.md" if prior_block else "",
                         )
                     project_instructions = str(
                         (
@@ -408,6 +430,7 @@ async def ws_generate(websocket: WebSocket):
                             rerun_targets=rerun_targets,
                             stage_instructions=stage_instructions,
                             source_store=app_source_store,
+                            idea_spec=idea_spec,
                         )
                     elif workflow_id == "single":
                         generation = generate_paper(
@@ -420,6 +443,7 @@ async def ws_generate(websocket: WebSocket):
                             project_instructions=project_instructions,
                             retrieval_block=retrieval_block,
                             source_store=app_source_store,
+                            idea_spec=idea_spec,
                         )
                     else:
                         generation = run_registered_workflow(
@@ -460,6 +484,7 @@ async def ws_generate(websocket: WebSocket):
                 start_meta["stage_instructions"] = stage_instructions
             if task_title:
                 start_meta["title"] = task_title
+            start_meta["handoff_mode"] = handoff_mode
             handle = hub.start(
                 project_id=app_project_id, query=query,
                 mode=("pipeline" if workflow_id == "paper" else f"workflow:{workflow_id}")

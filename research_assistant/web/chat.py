@@ -76,7 +76,9 @@ from ..workflows.registry import get_workflow_registry
 from .chat_history import router as _chat_history_router
 from .chat_protocol import (
     COMMAND_HELP_TEXT,
+    EARLY_CONTEXT_COMPRESS_SYSTEM_PROMPT,
     IDEA_BRIEF_SYSTEM_PROMPT,
+    IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT,
     MAX_STEER_LENGTH,
     MAX_USER_LENGTH,
     OUTBOX_MAXSIZE,
@@ -99,9 +101,12 @@ from .chat_protocol import (
     _split_slash,
     bounded_put,
     build_chat_context_excerpt,
+    collect_session_artifacts_preview,
+    detect_session_plan,
     extract_artifact_paths,
     fallback_idea_brief,
     parse_brief_json,
+    parse_plan_supplement_json,
 )
 from .chat_state import (
     _ACTIVE,
@@ -361,7 +366,7 @@ def _scan_task_artifacts(cwd: Path, output_dir: str | None, limit: int = 25) -> 
 
 @rest_router.post("/chat/sessions/{session_id}/brief")
 async def build_idea_brief(session_id: str, request: Request):
-    """从当前会话对话提炼「可执行落地简报」：标题 + 执行指令 + 推荐工作流。
+    """从当前会话对话提炼「可执行落地简报」：支持「继承已有计划」与「全量上下文提炼」双分支。
 
     未配置模型或超时/失败时自动降级为确定性局部摘要，确保「一键落地」永远可用。
     """
@@ -370,7 +375,10 @@ async def build_idea_brief(session_id: str, request: Request):
     except Exception:
         body = None
     body = body if isinstance(body, dict) else {}
-    focus_text = str(body.get("focus_text") or "").strip()[:3000]
+    focus_text = str(body.get("focus_text") or "").strip()[:8000]
+    raw_mode = str(body.get("mode") or "auto").strip().lower()
+    mode = raw_mode if raw_mode in ("auto", "plan", "summary") else "auto"
+
     cwd = _cwd_of(request)
     try:
         run_dir = _resolve_session_dir(cwd, session_id)
@@ -384,36 +392,156 @@ async def build_idea_brief(session_id: str, request: Request):
     state = _load_run_state(run_dir) or {}
     session_title = str(state.get("query") or "").strip()
     messages = _read_history(run_dir)
-    base = fallback_idea_brief(session_title, messages, focus_text=focus_text)
-    if not messages and not focus_text:
-        return {"ok": True, **base, "used_llm": False}
+    detected_plan = detect_session_plan(cwd, session_id, messages, focus_text=focus_text)
+    session_artifacts = collect_session_artifacts_preview(cwd, session_id)
+    base = fallback_idea_brief(
+        session_title,
+        messages,
+        focus_text=focus_text,
+        detected_plan=detected_plan,
+        mode=mode,
+    )
+    meta_fields: dict[str, Any] = {
+        "handoff_mode": base["handoff_mode"],
+        "plan_detected": bool(detected_plan),
+        "plan_source": detected_plan["source"] if detected_plan else None,
+        "plan_file": detected_plan.get("file") if detected_plan else None,
+        "message_count": len(messages),
+        "session_artifacts": session_artifacts,
+    }
+    if not messages and not focus_text and not detected_plan:
+        return {"ok": True, **base, **meta_fields, "used_llm": False}
 
     try:
         api_key = get_api_key()
     except ValueError:
-        return {"ok": True, **base, "used_llm": False}
+        return {"ok": True, **base, **meta_fields, "used_llm": False}
 
-    excerpt = build_chat_context_excerpt(messages, max_messages=16, max_chars=5000)
-    prompt_lines = [f"会话标题：{session_title or '未命名'}"]
-    if focus_text:
-        prompt_lines.append(f"用户重点选中的想法片段：\n{focus_text}")
-    if excerpt:
-        prompt_lines.append(f"近期对话上下文：\n{excerpt}")
-    if base["attachments"]:
-        names = ", ".join(a["name"] for a in base["attachments"][:8])
-        prompt_lines.append(f"已上传附件：{names}")
-
-    model = getattr(request.app.state, "model", None) or resolve_model(None)
+    from ..config import get_fast_model
     from ..llm.factory import create_llm_client
 
+    model = getattr(request.app.state, "model", None) or resolve_model(None)
     client = create_llm_client(api_key=api_key, model=model)
-    chunks: list[str] = []
     try:
+        if base["handoff_mode"] == "plan" and detected_plan is not None:
+            plan_text = str(detected_plan["text"]).strip()
+            excerpt = build_chat_context_excerpt(
+                messages, max_messages=24, max_chars=8000, max_msg_chars=2000,
+            )
+            prompt_lines = [
+                f"会话标题：{session_title or '未命名'}",
+                f"已制定的执行计划正文（将原样保留）：\n{plan_text[:6000]}",
+            ]
+            if excerpt:
+                prompt_lines.append(f"对话上下文：\n{excerpt}")
+            if base["attachments"]:
+                names = ", ".join(a["name"] for a in base["attachments"][:8])
+                prompt_lines.append(f"已上传附件：{names}")
+            if session_artifacts:
+                art_names = ", ".join(a["name"] for a in session_artifacts[:8])
+                prompt_lines.append(f"会话期已生成文件：{art_names}")
+
+            chunks: list[str] = []
+            resp = await asyncio.wait_for(
+                client.chat(
+                    [{"role": "user", "content": "\n\n".join(prompt_lines)}],
+                    system=IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT,
+                    max_tokens=700,
+                    on_chunk=lambda d: chunks.append(d) if d else None,
+                ),
+                timeout=BRIEF_LLM_TIMEOUT_S,
+            )
+            raw = ((getattr(resp, "content", "") or "") or "".join(chunks)).strip()
+            parsed_sup = parse_plan_supplement_json(raw)
+            if parsed_sup:
+                extra = parsed_sup["extra_constraints"]
+                final_goal = (
+                    f"{plan_text}\n\n## 对话补充约束\n{extra}"
+                    if extra
+                    else plan_text
+                )
+                return {
+                    "ok": True,
+                    "title": parsed_sup["title"] or base["title"],
+                    "goal": final_goal,
+                    "workflow_id": parsed_sup["workflow_id"],
+                    "reason": parsed_sup["reason"] or base["reason"],
+                    "attachments": base["attachments"],
+                    **meta_fields,
+                    "used_llm": True,
+                }
+            parsed_fallback = parse_brief_json(raw)
+            if parsed_fallback:
+                return {
+                    "ok": True,
+                    "title": parsed_fallback["title"] or base["title"],
+                    "goal": plan_text,
+                    "workflow_id": parsed_fallback["workflow_id"],
+                    "reason": parsed_fallback["reason"] or base["reason"],
+                    "attachments": base["attachments"],
+                    **meta_fields,
+                    "used_llm": True,
+                }
+            return {"ok": True, **base, **meta_fields, "used_llm": False}
+
+        # summary 分支：全量保留（超长时先用快模型压缩早期轮次）
+        total_chars = sum(len(str(m.get("content") or "")) for m in messages)
+        if total_chars > 16000 and len(messages) > 8:
+            early_raw = build_chat_context_excerpt(
+                messages[:-8], max_messages=40, max_chars=16000, max_msg_chars=2500,
+            )
+            recent_raw = build_chat_context_excerpt(
+                messages[-8:], max_messages=8, max_chars=12000, max_msg_chars=4000,
+            )
+            early_summary = ""
+            if early_raw:
+                fast_client = create_llm_client(api_key=api_key, model=get_fast_model(model))
+                try:
+                    fast_resp = await asyncio.wait_for(
+                        fast_client.chat(
+                            [{"role": "user", "content": early_raw}],
+                            system=EARLY_CONTEXT_COMPRESS_SYSTEM_PROMPT,
+                            max_tokens=1000,
+                        ),
+                        timeout=12,
+                    )
+                    early_summary = (getattr(fast_resp, "content", "") or "").strip()
+                except Exception:
+                    LOG.debug("早期对话压缩失败，回退局部摘录", exc_info=True)
+                finally:
+                    try:
+                        await fast_client.close()
+                    except Exception:
+                        pass
+            if early_summary:
+                excerpt = f"[早期对话压缩摘要]\n{early_summary}\n\n[近期完整对话]\n{recent_raw}"
+            else:
+                excerpt = build_chat_context_excerpt(
+                    messages, max_messages=60, max_chars=16000, max_msg_chars=6000,
+                )
+        else:
+            excerpt = build_chat_context_excerpt(
+                messages, max_messages=60, max_chars=16000, max_msg_chars=6000,
+            )
+
+        prompt_lines = [f"会话标题：{session_title or '未命名'}"]
+        if focus_text:
+            prompt_lines.append(f"用户重点选中的想法片段：\n{focus_text}")
+        if excerpt:
+            prompt_lines.append(f"完整对话上下文：\n{excerpt}")
+        if base["attachments"]:
+            names = ", ".join(a["name"] for a in base["attachments"][:8])
+            prompt_lines.append(f"已上传附件：{names}")
+        if session_artifacts:
+            art_names = ", ".join(a["name"] for a in session_artifacts[:8])
+            prompt_lines.append(f"会话期已生成文件：{art_names}")
+
+        chunks = []
         resp = await asyncio.wait_for(
             client.chat(
                 [{"role": "user", "content": "\n\n".join(prompt_lines)}],
                 system=IDEA_BRIEF_SYSTEM_PROMPT,
-                max_tokens=900,
+                max_tokens=2000,
                 on_chunk=lambda d: chunks.append(d) if d else None,
             ),
             timeout=BRIEF_LLM_TIMEOUT_S,
@@ -428,6 +556,7 @@ async def build_idea_brief(session_id: str, request: Request):
                 "workflow_id": parsed["workflow_id"],
                 "reason": parsed["reason"] or base["reason"],
                 "attachments": base["attachments"],
+                **meta_fields,
                 "used_llm": True,
             }
     except Exception:
@@ -437,7 +566,7 @@ async def build_idea_brief(session_id: str, request: Request):
             await client.close()
         except Exception:
             pass
-    return {"ok": True, **base, "used_llm": False}
+    return {"ok": True, **base, **meta_fields, "used_llm": False}
 
 
 @rest_router.get("/chat/sessions/{session_id}/tasks")
@@ -536,17 +665,9 @@ async def promote_session_to_task(session_id: str, request: Request):
 
     state = _load_run_state(run_dir) or {}
     title = str(state.get("query") or session_id).strip()
-    messages = _read_history(run_dir)
     include_context = body.get("include_context", True) is not False
-    context_block = (
-        build_chat_context_excerpt(
-            messages,
-            max_messages=PROMOTE_CONTEXT_MESSAGES,
-            max_chars=PROMOTE_CONTEXT_CHARS,
-        )
-        if include_context
-        else ""
-    )
+    raw_handoff = str(body.get("handoff_mode") or "").strip().lower()
+    handoff_mode = "plan" if raw_handoff == "plan" else "summary"
 
     goal = str(body.get("prompt") or "").strip()[:MAX_USER_LENGTH]
     custom_title = str(body.get("title") or "").strip()[:120]
@@ -571,12 +692,12 @@ async def promote_session_to_task(session_id: str, request: Request):
         query = goal
     else:
         query = f"继续完成会话「{title[:60]}」中的工作"
-    if context_block:
-        query += (
-            "\n\n[来源对话上下文（节选，仅供参考，勿逐条回复）]\n"
-            f"{context_block}"
-        )
-    job_payload: dict[str, Any] = {"query": query, "source_session_id": session_id}
+    job_payload: dict[str, Any] = {
+        "query": query,
+        "source_session_id": session_id,
+        "include_context": include_context,
+        "handoff_mode": handoff_mode,
+    }
     if custom_title:
         job_payload["title"] = custom_title
     raw_data_files = body.get("data_files")
@@ -1726,6 +1847,13 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 if plan_text:
                     messages.append({"role": "assistant", "content": plan_text})
                     _write_history(run_dir, messages)
+                    if decision == "approve":
+                        try:
+                            plan_file = outputs_abs / "sources" / "chat_plan.md"
+                            plan_file.parent.mkdir(parents=True, exist_ok=True)
+                            plan_file.write_text(plan_text, encoding="utf-8")
+                        except OSError:
+                            pass
                 return decision == "approve", plan_text
 
             async def _feeder(agent_task):
