@@ -228,7 +228,7 @@ def setup_claude_skills(package_dir: Path, work_dir: Path) -> None:
 def get_api_key(api_key: str | None = None) -> str:
     """Get the LLM API key.
 
-    Checks: explicit param -> LLM_API_KEY env.
+    Checks: explicit param -> LLM_API_KEY env -> local Magpie/loopback fallback.
 
     Raises:
         ValueError: If no API key is found.
@@ -239,6 +239,12 @@ def get_api_key(api_key: str | None = None) -> str:
     ensure_dotenv_loaded()
     env_key = os.getenv("LLM_API_KEY")
     if not env_key:
+        from .llm.factory import MAGPIE_DEFAULT_API_KEY, is_loopback_base_url
+
+        raw_prov = (os.getenv("LLM_PROVIDER") or "").strip().lower()
+        raw_base = (os.getenv("LLM_BASE_URL") or "").strip()
+        if raw_prov == "magpie" or is_loopback_base_url(raw_base):
+            return MAGPIE_DEFAULT_API_KEY
         raise ValueError(
             "No API key found. Set LLM_API_KEY in .env"
         )

@@ -379,3 +379,81 @@ class TestOpenAIStreamingUsage:
         finally:
             await client.close()
         assert len(calls) == 1
+
+
+class TestMagpieHybridProvider:
+    def test_is_loopback_base_url(self):
+        from research_assistant.llm.factory import is_loopback_base_url
+
+        assert is_loopback_base_url("http://127.0.0.1:3425")
+        assert is_loopback_base_url("http://127.0.0.1:3425/v1")
+        assert is_loopback_base_url("http://localhost:3425/v1")
+        assert is_loopback_base_url("http://[::1]:3425")
+        assert not is_loopback_base_url("https://api.openai.com/v1")
+        assert not is_loopback_base_url("http://169.254.169.254/v1")
+        assert not is_loopback_base_url("")
+
+    def test_detect_provider_magpie_routes_by_model(self):
+        assert detect_provider("magpie", "magpie", "http://127.0.0.1:3425/v1", model="claude-sonnet-4-6") == "anthropic"
+        assert detect_provider("magpie", "magpie", "http://127.0.0.1:3425/v1", model="anthropic/claude-opus-4-6") == "anthropic"
+        assert detect_provider("magpie", "magpie", "http://127.0.0.1:3425/v1", model="gpt-5.2") == "openai"
+        assert detect_provider("magpie", "magpie", "http://127.0.0.1:3425/v1", model="deepseek-chat") == "openai"
+        assert detect_provider("magpie", "magpie", "http://127.0.0.1:3425/v1") == "magpie"
+
+    @pytest.mark.asyncio
+    async def test_create_client_magpie_keyless_and_hybrid_routing(self, monkeypatch):
+        monkeypatch.delenv("LLM_API_KEY", raising=False)
+        monkeypatch.delenv("RA_MODEL_FALLBACK", raising=False)
+
+        c_claude = create_llm_client(
+            api_key="",
+            base_url="http://127.0.0.1:3425/v1",
+            provider="magpie",
+            model="claude-sonnet-4-6",
+        )
+        c_openai = create_llm_client(
+            api_key="",
+            base_url="http://127.0.0.1:3425/v1",
+            provider="magpie",
+            model="gpt-5.2",
+        )
+        try:
+            assert isinstance(c_claude, AnthropicClient)
+            assert c_claude.api_key == "magpie"
+            assert isinstance(c_openai, OpenAICompatClient)
+            assert c_openai.api_key == "magpie"
+        finally:
+            await c_claude.close()
+            await c_openai.close()
+
+    @pytest.mark.asyncio
+    async def test_create_client_magpie_fallback_mixed_protocols(self, monkeypatch):
+        from research_assistant.llm.fallback import FallbackLLMClient
+
+        monkeypatch.setenv("RA_MODEL_FALLBACK", "gpt-5.2,claude-sonnet-4-6")
+        client = create_llm_client(
+            api_key="",
+            base_url="http://127.0.0.1:3425/v1",
+            provider="magpie",
+            model="claude-opus-4-6",
+        )
+        try:
+            assert isinstance(client, FallbackLLMClient)
+            assert isinstance(client.clients[0], AnthropicClient)
+            assert isinstance(client.clients[1], OpenAICompatClient)
+            assert isinstance(client.clients[2], AnthropicClient)
+        finally:
+            await client.close()
+
+    def test_get_api_key_magpie_fallback(self, monkeypatch):
+        from research_assistant.core import get_api_key
+
+        monkeypatch.setattr("research_assistant.core.ensure_dotenv_loaded", lambda: None)
+        monkeypatch.delenv("LLM_API_KEY", raising=False)
+        monkeypatch.setenv("LLM_PROVIDER", "magpie")
+        monkeypatch.delenv("LLM_BASE_URL", raising=False)
+        assert get_api_key() == "magpie"
+
+        monkeypatch.delenv("LLM_PROVIDER", raising=False)
+        with pytest.raises(ValueError):
+            get_api_key()

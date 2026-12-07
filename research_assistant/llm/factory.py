@@ -1,6 +1,8 @@
 """Factory for creating LLM clients based on configuration."""
 
+import ipaddress
 import os
+from urllib.parse import urlparse
 
 from ..constants import DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL
 from .anthropic import AnthropicClient
@@ -8,17 +10,61 @@ from .base import LLMClient
 from .fallback import FallbackLLMClient
 from .openai_compat import OpenAICompatClient
 
+MAGPIE_DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
+MAGPIE_DEFAULT_API_KEY = "magpie"
 
-def detect_provider(api_key: str, provider: str = "", base_url: str = "") -> str:
-    """探测 LLM provider：显式设置 > Base URL > Key 前缀 > openai 兜底。
+
+def is_loopback_base_url(base_url: str) -> bool:
+    """Return True iff *base_url* is an http(s) URL pointing to a loopback host."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.split("%", 1)[0].rstrip(".").lower()
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
+
+
+def is_anthropic_model(model: str) -> bool:
+    """Return True if *model* identifies a Claude model (supports vendor/model prefix)."""
+    leaf = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return leaf == "claude" or leaf.startswith(("claude-", "claude.", "claude_"))
+
+
+def detect_provider(
+    api_key: str,
+    provider: str = "",
+    base_url: str = "",
+    model: str = "",
+) -> str:
+    """探测 LLM provider：显式设置（含 magpie 混合路由） > Base URL > Key 前缀 > openai 兜底。
 
     Base URL 判定优先于 Key 前缀的动机：第三方 Anthropic 兼容网关签发的
     key 往往不是 sk-ant- 前缀（聚合代理自定义格式），但 URL 里带有
     anthropic 字样——按 URL 归类才能选对 Messages 协议；sk-ant- 前缀仅
     作为官方直连时的最后识别手段。
     """
-    if provider:
-        return provider.lower()
+    prov = (provider or "").strip().lower()
+    if prov == "magpie":
+        if (model or "").strip():
+            return "anthropic" if is_anthropic_model(model) else "openai"
+        return "magpie"
+    if prov:
+        return prov
     if "anthropic" in (base_url or "").lower():
         return "anthropic"
     if api_key.startswith("sk-ant-"):
@@ -52,7 +98,7 @@ def create_llm_client(
         LLM_API_KEY — API key
         LLM_BASE_URL — base URL
         LLM_MODEL — model name
-        LLM_PROVIDER — "anthropic" or "openai"
+        LLM_PROVIDER — "anthropic", "openai", or "magpie"
 
     A+ 阶段 5 / G-5：``RA_MODEL_FALLBACK`` 提供有序备选后返回
     :class:`FallbackLLMClient`，消除"主模型不可用即整个任务失败"的单点。
@@ -63,22 +109,26 @@ def create_llm_client(
     （provider 按 key/URL 推断，与主项同一套规则）。备选与主项共用同一把
     API key 与 base_url——跨 provider 混用时 key 也通常同源（聚合网关）。
     """
+    # url 与 provider 先解析：本地 Magpie / loopback 网关可免密兜底
+    url = base_url or os.getenv("LLM_BASE_URL") or ""
+    raw_prov = (provider or os.getenv("LLM_PROVIDER") or "").strip().lower()
+    mdl = model or os.getenv("LLM_MODEL") or ""
+    if raw_prov == "magpie" and not url:
+        url = MAGPIE_DEFAULT_BASE_URL
+
     key = api_key or os.getenv("LLM_API_KEY") or ""
     if not key:
-        raise ValueError(
-            "No LLM API key found. Set LLM_API_KEY in .env"
-        )
+        if raw_prov == "magpie" or is_loopback_base_url(url):
+            key = MAGPIE_DEFAULT_API_KEY
+        else:
+            raise ValueError(
+                "No LLM API key found. Set LLM_API_KEY in .env"
+            )
 
-    # url 先于 provider 探测解析：探测需要参考 base_url（见 detect_provider）
-    url = base_url or os.getenv("LLM_BASE_URL") or ""
-    prov = detect_provider(
-        key,
-        provider or os.getenv("LLM_PROVIDER") or "",
-        url,
-    )
-    mdl = model or os.getenv("LLM_MODEL") or ""
+    prov = detect_provider(key, raw_prov, url, model=mdl)
+    wire_prov = "openai" if prov == "magpie" else prov
 
-    primary = _build_client(api_key=key, base_url=url, provider=prov, model=mdl)
+    primary = _build_client(api_key=key, base_url=url, provider=wire_prov, model=mdl)
 
     fallback_spec = (os.getenv("RA_MODEL_FALLBACK") or "").strip()
     if not fallback_spec:
@@ -86,7 +136,7 @@ def create_llm_client(
 
     # primary.model：LLMClient 基类未声明该属性（FallbackLLMClient 以 property
     # 提供），故用 getattr 兜底；具体客户端均在 __init__ 里设置 self.model。
-    labels = [f"{prov}:{getattr(primary, 'model', '') or mdl or 'default'}"]
+    labels = [f"{wire_prov}:{getattr(primary, 'model', '') or mdl or 'default'}"]
     clients: list[LLMClient] = [primary]
     for raw in fallback_spec.split(","):
         spec = raw.strip()
@@ -94,11 +144,18 @@ def create_llm_client(
             continue
         if ":" in spec:
             fb_provider, _, fb_model = spec.partition(":")
+            fb_prov_norm = fb_provider.strip().lower()
+            fb_mdl_norm = fb_model.strip()
         else:
-            fb_provider, fb_model = prov, spec
+            fb_mdl_norm = spec
+            if raw_prov == "magpie":
+                detected = detect_provider(key, raw_prov, url, model=fb_mdl_norm)
+                fb_prov_norm = "openai" if detected == "magpie" else detected
+            else:
+                fb_prov_norm = wire_prov
         clients.append(_build_client(
             api_key=key, base_url=url,
-            provider=fb_provider.strip().lower(), model=fb_model.strip(),
+            provider=fb_prov_norm, model=fb_mdl_norm,
         ))
-        labels.append(f"{fb_provider.strip().lower()}:{fb_model.strip()}")
+        labels.append(f"{fb_prov_norm}:{fb_mdl_norm}")
     return FallbackLLMClient(clients, labels=labels)

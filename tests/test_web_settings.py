@@ -773,4 +773,163 @@ class TestSiteModelsAndEnabledModels:
         )
         assert r.status_code == 400
 
+    def test_magpie_save_without_key_autofills_defaults(self, tmp_path):
+        c = _app(tmp_path)
+        r = c.post(
+            "/api/settings",
+            json=_payload(
+                llm_api_key="",
+                llm_base_url="",
+                llm_provider="magpie",
+                llm_model="claude-sonnet-4-6",
+                image_base_url="http://127.0.0.1:3425/v1",
+                image_api_key="",
+            ),
+        )
+        assert r.status_code == 200
+        g = c.get("/api/settings").json()
+        assert g["configured"] is True
+        assert g["llm_provider"] == "magpie"
+        assert g["llm_base_url"] == "http://127.0.0.1:3425/v1"
+        assert g["llm_api_key_masked"] == "***"
+        assert g["image_api_key_masked"] == "***"
+
+    def test_magpie_switch_from_remote_does_not_leak_key(self, tmp_path, monkeypatch):
+        import httpx
+
+        c = _app(tmp_path)
+        c.post(
+            "/api/settings",
+            json=_payload(
+                llm_api_key="sk-remote-secret-9999",
+                llm_base_url="https://api.openai.com/v1",
+                llm_provider="openai",
+            ),
+        )
+        seen_auth: list[str] = []
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                seen_auth.append((headers or {}).get("Authorization", ""))
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "claude-sonnet-4-6"}, {"id": "gpt-image-1"}]},
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+        r = c.post(
+            "/api/settings/models",
+            json={
+                "llm_base_url": "http://127.0.0.1:3425/v1",
+                "llm_api_key": "",
+                "llm_provider": "magpie",
+            },
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert seen_auth == ["Bearer magpie"]
+        assert body["image_models"] == ["gpt-image-1"]
+
+    def test_magpie_probe_endpoint_and_security(self, tmp_path, monkeypatch):
+        import httpx
+
+        c = _app(tmp_path)
+        # Non-loopback must be rejected with 400
+        assert c.get("/api/settings/magpie/probe?base_url=https://example.com/v1").status_code == 400
+        assert c.get("/api/settings/magpie/probe?base_url=http://169.254.169.254/v1").status_code == 400
+
+        class _FakeReachableClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "claude-sonnet-4-6"}, {"id": "gpt-image-2"}, {"id": "gemini-2.5-flash-image-preview"}]},
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", _FakeReachableClient)
+        ok_resp = c.get("/api/settings/magpie/probe")
+        assert ok_resp.status_code == 200
+        ok_body = ok_resp.json()
+        assert ok_body["ok"] is True
+        assert ok_body["reachable"] is True
+        assert ok_body["image_models"] == ["gemini-2.5-flash-image-preview", "gpt-image-2"]
+
+        class _FakeOfflineClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                raise httpx.ConnectError("Connection refused")
+
+        monkeypatch.setattr(httpx, "AsyncClient", _FakeOfflineClient)
+        off_resp = c.get("/api/settings/magpie/probe")
+        assert off_resp.status_code == 200
+        off_body = off_resp.json()
+        assert off_body["ok"] is False
+        assert off_body["reachable"] is False
+
+    def test_list_image_models_for_magpie(self, tmp_path, monkeypatch):
+        import httpx
+
+        c = _app(tmp_path)
+        calls: list[tuple[str, dict]] = []
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                calls.append((url, dict(headers or {})))
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "gpt-5.2"}, {"id": "openai/gpt-image-2"}, {"id": "gemini-2.5-flash-image-preview"}]},
+                )
+
+        monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+        r = c.post(
+            "/api/settings/models",
+            json={
+                "target": "image",
+                "image_base_url": "http://127.0.0.1:3425/v1",
+                "image_api_key": "",
+            },
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["models"] == ["gemini-2.5-flash-image-preview", "gpt-5.2", "openai/gpt-image-2"]
+        assert body["image_models"] == ["gemini-2.5-flash-image-preview", "openai/gpt-image-2"]
+        assert calls[0][0] == "http://127.0.0.1:3425/v1/models"
+        assert calls[0][1]["Authorization"] == "Bearer magpie"
+
 

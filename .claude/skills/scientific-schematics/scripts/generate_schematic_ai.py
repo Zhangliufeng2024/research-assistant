@@ -162,12 +162,34 @@ IMPORTANT - NO FIGURE NUMBERS:
             verbose: Print detailed progress information
         """
         # Priority: 1) explicit api_key param, 2) model_config, 3) environment variable, 4) .env file
+        raw_base = (os.environ.get("IMAGE_BASE_URL") or "").strip()
         self.api_key = api_key or os.getenv("IMAGE_API_KEY")
 
         # If not found in environment, try loading from .env file
         if not self.api_key:
             _load_env_file()
+            raw_base = raw_base or (os.environ.get("IMAGE_BASE_URL") or "").strip()
             self.api_key = os.getenv("IMAGE_API_KEY")
+
+        is_loopback = False
+        if raw_base:
+            try:
+                from urllib.parse import urlparse
+                import ipaddress
+
+                parsed = urlparse(raw_base)
+                host = (parsed.hostname or "").split("%", 1)[0].rstrip(".").lower()
+                if parsed.scheme.lower() in {"http", "https"} and host:
+                    if host == "localhost":
+                        is_loopback = True
+                    else:
+                        ip = ipaddress.ip_address(host)
+                        is_loopback = ip.ipv4_mapped.is_loopback if (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None) else ip.is_loopback
+            except Exception:
+                is_loopback = False
+
+        if not self.api_key and is_loopback:
+            self.api_key = "magpie"
 
         if not self.api_key:
             raise ValueError(
@@ -179,7 +201,16 @@ IMPORTANT - NO FIGURE NUMBERS:
 
         self.verbose = verbose
         self._last_error = None  # Track last error for better reporting
-        self.base_url = os.environ.get("IMAGE_BASE_URL", "https://api.openai.com/v1")
+        cleaned_base = (raw_base or "https://api.openai.com/v1").rstrip("/")
+        if is_loopback:
+            try:
+                from urllib.parse import urlparse
+
+                if urlparse(cleaned_base).path.rstrip("/") == "":
+                    cleaned_base = f"{cleaned_base}/v1"
+            except Exception:
+                pass
+        self.base_url = cleaned_base
         self.image_model = os.getenv("IMAGE_MODEL", "gpt-image-1")
         self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "gpt-4o-mini")
         

@@ -42,6 +42,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ..config import ensure_global_config, resolve_model
+from ..llm.factory import (
+    MAGPIE_DEFAULT_API_KEY,
+    MAGPIE_DEFAULT_BASE_URL,
+    is_loopback_base_url,
+)
 
 router = APIRouter()
 
@@ -181,6 +186,7 @@ class SettingsPayload(BaseModel):
     llm_base_url: str | None = None
     llm_model: str | None = None
     llm_provider: str | None = None
+    target: str | None = None
     # —— A2 扩展键：全部可选。None（payload 未携带）= 本次不动该键；
     # 显式空串 = 清除。两个 API Key 字段例外：空串同样表示「沿用已配置
     # 值」，与 LLM_API_KEY 的既有契约一致（GET 不回明文，无法回填空值语义）。
@@ -438,6 +444,15 @@ async def save_settings(payload: SettingsPayload, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
+    next_base = managed_updates.get("LLM_BASE_URL", current["LLM_BASE_URL"]).strip()
+    next_prov = managed_updates.get("LLM_PROVIDER", current["LLM_PROVIDER"]).strip().lower()
+    if next_prov == "magpie" and not next_base:
+        next_base = MAGPIE_DEFAULT_BASE_URL
+        managed_updates["LLM_BASE_URL"] = next_base
+    if not api_key and (next_prov == "magpie" or is_loopback_base_url(next_base)):
+        api_key = MAGPIE_DEFAULT_API_KEY
+        managed_updates["LLM_API_KEY"] = api_key
+
     if not api_key:
         raise HTTPException(status_code=422, detail="API Key 不能为空")
 
@@ -455,6 +470,17 @@ async def save_settings(payload: SettingsPayload, request: Request):
                 updates[env_key] = _normalize_extended(env_key, raw)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    next_image_base = (
+        updates["IMAGE_BASE_URL"] if "IMAGE_BASE_URL" in updates else current["IMAGE_BASE_URL"]
+    ).strip()
+    explicit_image_clear = (payload.image_api_key or "").strip() == CLEAR_SECRET_SENTINEL
+    if (
+        is_loopback_base_url(next_image_base)
+        and not managed_updates["IMAGE_API_KEY"]
+        and not explicit_image_clear
+    ):
+        managed_updates["IMAGE_API_KEY"] = MAGPIE_DEFAULT_API_KEY
 
     values = {k: current[k] for k in ALL_KEYS}
     values.update(managed_updates)
@@ -483,8 +509,11 @@ async def save_settings(payload: SettingsPayload, request: Request):
 
 @router.post("/settings/test")
 async def test_settings(payload: SettingsPayload, request: Request):
-    """用表单当前值试连一次，不落盘（D4）；Key 留空则用已配置的。"""
+    """用表单当前值试连一次，不落盘（D4）；Key 留空则用已配置的（本地 Magpie 自动兜底）。"""
+    provider = (payload.llm_provider or "").strip().lower()
     base_url = (payload.llm_base_url or "").strip()
+    if provider == "magpie" and not base_url:
+        base_url = MAGPIE_DEFAULT_BASE_URL
     if base_url:
         try:
             _validate_test_base_url(base_url)
@@ -493,12 +522,18 @@ async def test_settings(payload: SettingsPayload, request: Request):
 
     current = _read_managed(_env_path(request))
     explicit_api_key = (payload.llm_api_key or "").strip()
+    persisted_base_url = current["LLM_BASE_URL"].strip()
     if explicit_api_key:
         api_key = explicit_api_key
+    elif provider == "magpie" or is_loopback_base_url(base_url):
+        api_key = (
+            current["LLM_API_KEY"]
+            if (current["LLM_API_KEY"] and base_url == persisted_base_url)
+            else MAGPIE_DEFAULT_API_KEY
+        )
     elif not current["LLM_API_KEY"]:
         api_key = ""
     else:
-        persisted_base_url = current["LLM_BASE_URL"].strip()
         if base_url and base_url != persisted_base_url:
             raise HTTPException(
                 status_code=400,
@@ -507,7 +542,6 @@ async def test_settings(payload: SettingsPayload, request: Request):
         api_key = current["LLM_API_KEY"]
 
     model = (payload.llm_model or "").strip()
-    provider = (payload.llm_provider or "").strip()
     if not api_key:
         raise HTTPException(status_code=422, detail="请先填写 API Key")
     if not model:
@@ -596,43 +630,121 @@ def _candidate_models_urls(base_url: str, provider: str) -> list[str]:
     return [f"{root}/v1/models", f"{root}/models"]
 
 
+_IMAGE_MODEL_TOKENS = (
+    "gpt-image",
+    "dall-e",
+    "dalle",
+    "imagen",
+    "flux",
+    "sdxl",
+    "stable-diffusion",
+    "midjourney",
+    "ideogram",
+    "recraft",
+    "kolors",
+    "cogview",
+    "wanx",
+    "seedream",
+    "banana",
+    "agnes-image",
+    "-image",
+    "_image",
+    "/image",
+)
+
+
+def _filter_image_models(models: list[str]) -> list[str]:
+    """筛选适合作为生图端点的模型 ID（保留原排序）。"""
+    return [
+        mid
+        for mid in models
+        if any(tok in mid.lower() for tok in _IMAGE_MODEL_TOKENS)
+    ]
+
+
 @router.post("/settings/models")
 async def list_provider_models(payload: SettingsPayload, request: Request):
-    """使用表单当前 Base URL 与 API Key 拉取站点可用模型列表（不落盘）。"""
+    """使用表单当前 Base URL 与 API Key 拉取站点可用模型列表（不落盘；支持 llm / image）。"""
     import httpx
 
-    base_url = (payload.llm_base_url or "").strip()
-    if base_url:
+    target = (payload.target or "llm").strip().lower()
+    current = _read_managed(_env_path(request))
+
+    if target == "image":
+        base_url = (payload.image_base_url or "").strip()
+        if not base_url:
+            raise HTTPException(
+                status_code=422,
+                detail="请先填写生图 Base URL，或点击「使用 Magpie 本地网关」",
+            )
         try:
             _validate_test_base_url(base_url)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
 
-    current = _read_managed(_env_path(request))
-    explicit_api_key = (payload.llm_api_key or "").strip()
-    if explicit_api_key:
-        api_key = explicit_api_key
-    elif not current["LLM_API_KEY"]:
-        api_key = ""
-    else:
-        persisted_base_url = current["LLM_BASE_URL"].strip()
-        if base_url and base_url != persisted_base_url:
-            raise HTTPException(
-                status_code=400,
-                detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
+        raw_img_key = (payload.image_api_key or "").strip()
+        explicit_api_key = "" if raw_img_key == CLEAR_SECRET_SENTINEL else raw_img_key
+        persisted_img_base = current["IMAGE_BASE_URL"].strip()
+        if explicit_api_key:
+            api_key = explicit_api_key
+        elif is_loopback_base_url(base_url):
+            api_key = (
+                current["IMAGE_API_KEY"]
+                if (current["IMAGE_API_KEY"] and base_url == persisted_img_base)
+                else MAGPIE_DEFAULT_API_KEY
             )
-        api_key = current["LLM_API_KEY"]
-
-    if not api_key:
-        raise HTTPException(status_code=422, detail="请先填写 API Key")
-
-    raw_provider = (payload.llm_provider or "").strip().lower()
-    if raw_provider in ("anthropic", "openai"):
-        provider = raw_provider
-    elif api_key.startswith("sk-ant-") and not base_url:
-        provider = "anthropic"
-    else:
+        elif not current["IMAGE_API_KEY"]:
+            raise HTTPException(status_code=422, detail="请先填写 IMAGE_API_KEY")
+        else:
+            if base_url != persisted_img_base:
+                raise HTTPException(
+                    status_code=400,
+                    detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
+                )
+            api_key = current["IMAGE_API_KEY"]
         provider = "openai"
+    else:
+        raw_provider = (payload.llm_provider or "").strip().lower()
+        base_url = (payload.llm_base_url or "").strip()
+        if raw_provider == "magpie" and not base_url:
+            base_url = MAGPIE_DEFAULT_BASE_URL
+        if base_url:
+            try:
+                _validate_test_base_url(base_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+
+        explicit_api_key = (payload.llm_api_key or "").strip()
+        persisted_base_url = current["LLM_BASE_URL"].strip()
+        if explicit_api_key:
+            api_key = explicit_api_key
+        elif raw_provider == "magpie" or is_loopback_base_url(base_url):
+            api_key = (
+                current["LLM_API_KEY"]
+                if (current["LLM_API_KEY"] and base_url == persisted_base_url)
+                else MAGPIE_DEFAULT_API_KEY
+            )
+        elif not current["LLM_API_KEY"]:
+            api_key = ""
+        else:
+            if base_url and base_url != persisted_base_url:
+                raise HTTPException(
+                    status_code=400,
+                    detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
+                )
+            api_key = current["LLM_API_KEY"]
+
+        if not api_key:
+            raise HTTPException(status_code=422, detail="请先填写 API Key")
+
+        if raw_provider == "anthropic":
+            provider = "anthropic"
+        elif raw_provider in ("openai", "magpie"):
+            provider = "openai"
+        elif api_key.startswith("sk-ant-") and not base_url:
+            provider = "anthropic"
+        else:
+            provider = "openai"
 
     headers = (
         {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
@@ -668,6 +780,7 @@ async def list_provider_models(payload: SettingsPayload, request: Request):
                 return {
                     "ok": True,
                     "models": ids,
+                    "image_models": _filter_image_models(ids),
                     "count": len(ids),
                     "endpoint": url,
                 }
@@ -688,4 +801,102 @@ async def list_provider_models(payload: SettingsPayload, request: Request):
         "ok": False,
         "models": [],
         "error": f"该站点未提供 /models 接口（{last_err or '404'}），请手动填写模型名",
+    }
+
+
+@router.get("/settings/magpie/probe")
+async def probe_magpie(request: Request, base_url: str = MAGPIE_DEFAULT_BASE_URL):
+    """快速探测本机 Magpie 网关是否在线并返回可用模型列表（仅允许回环地址）。"""
+    import httpx
+
+    cleaned_base = (base_url or "").strip() or MAGPIE_DEFAULT_BASE_URL
+    try:
+        _validate_test_base_url(cleaned_base)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not is_loopback_base_url(cleaned_base):
+        raise HTTPException(
+            status_code=400,
+            detail="Magpie 探活仅允许连接本机回环地址（127.0.0.1 / localhost）",
+        )
+
+    current = _read_managed(_env_path(request))
+    api_key = (
+        current["LLM_API_KEY"]
+        if (current["LLM_API_KEY"] and cleaned_base == current["LLM_BASE_URL"].strip())
+        else MAGPIE_DEFAULT_API_KEY
+    )
+    headers = {"Authorization": f"Bearer {api_key}"}
+    urls = _candidate_models_urls(cleaned_base, "openai")
+
+    last_err = ""
+    try:
+        async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
+            for idx, url in enumerate(urls):
+                resp = await client.get(url, headers=headers)
+                if resp.status_code in (404, 405) and idx + 1 < len(urls):
+                    last_err = f"HTTP {resp.status_code}"
+                    continue
+                if resp.status_code != 200:
+                    detail = resp.text[:200].strip()
+                    return {
+                        "ok": False,
+                        "reachable": False,
+                        "base_url": cleaned_base,
+                        "models": [],
+                        "image_models": [],
+                        "count": 0,
+                        "error": f"Magpie 返回 HTTP {resp.status_code}{f'：{detail}' if detail else ''}",
+                    }
+                try:
+                    data = resp.json()
+                except ValueError:
+                    return {
+                        "ok": False,
+                        "reachable": False,
+                        "base_url": cleaned_base,
+                        "models": [],
+                        "image_models": [],
+                        "count": 0,
+                        "error": "Magpie 返回了非 JSON 响应",
+                    }
+                ids = _extract_model_ids(data)
+                return {
+                    "ok": True,
+                    "reachable": True,
+                    "base_url": cleaned_base,
+                    "endpoint": url,
+                    "models": ids,
+                    "image_models": _filter_image_models(ids),
+                    "count": len(ids),
+                }
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "reachable": False,
+            "base_url": cleaned_base,
+            "models": [],
+            "image_models": [],
+            "count": 0,
+            "error": "未检测到本地 Magpie 网关（连接超时）",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "reachable": False,
+            "base_url": cleaned_base,
+            "models": [],
+            "image_models": [],
+            "count": 0,
+            "error": f"未检测到本地 Magpie 网关：{str(exc)[:200]}",
+        }
+
+    return {
+        "ok": False,
+        "reachable": False,
+        "base_url": cleaned_base,
+        "models": [],
+        "image_models": [],
+        "count": 0,
+        "error": f"Magpie 端点未提供 /models 接口（{last_err or '404'}）",
     }

@@ -174,7 +174,11 @@ def _llm_provider() -> str | None:
         key = get_api_key(None)
     except ValueError:
         return None
-    return detect_provider(key, os.getenv("LLM_PROVIDER", ""))
+    return detect_provider(
+        key,
+        os.getenv("LLM_PROVIDER", ""),
+        os.getenv("LLM_BASE_URL", ""),
+    )
 
 
 def _base_url_host() -> str | None:

@@ -5,9 +5,19 @@ import { parseEnabledModels, recordConfiguredModels } from "@/lib/modelHistory";
 import type { SettingsData } from "@/lib/types";
 import { toast } from "@/stores/toastStore";
 
+const MAGPIE_DEFAULT_BASE = "http://127.0.0.1:3425/v1";
+const LOOPBACK_URL_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
+
 /** 服务商预设：选择后自动填 Base URL 与模型名（均可再改）。 */
 const PRESETS = [
   { id: "custom", label: "自定义", base: "", model: "", provider: "" },
+  {
+    id: "magpie",
+    label: "Magpie 本地网关（混合协议 · 127.0.0.1:3425）",
+    base: MAGPIE_DEFAULT_BASE,
+    model: "",
+    provider: "magpie",
+  },
   { id: "deepseek", label: "DeepSeek 深度求索", base: "https://api.deepseek.com", model: "deepseek-chat", provider: "openai" },
   { id: "qwen", label: "通义千问（百炼）", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", provider: "openai" },
   { id: "openai", label: "OpenAI 官方", base: "https://api.openai.com/v1", model: "gpt-4o", provider: "openai" },
@@ -231,6 +241,10 @@ export function SettingsView() {
     kind: "",
     text: "",
   });
+  const [magpieProbe, setMagpieProbe] = useState<{
+    state: "" | "checking" | "ok" | "offline";
+    text: string;
+  }>({ state: "", text: "" });
   const [contextWindow, setContextWindow] = useState("");
   // —— 学术文献检索与联网研究 ——
   const [openalexEmail, setOpenalexEmail] = useState("");
@@ -245,6 +259,14 @@ export function SettingsView() {
   const [imageKey, setImageKey] = useState("");
   const [imageBase, setImageBase] = useState("");
   const [imageModel, setImageModel] = useState("");
+  const [imageFetchedModels, setImageFetchedModels] = useState<string[]>([]);
+  const [imageRecommendedModels, setImageRecommendedModels] = useState<string[]>([]);
+  const [imageModelFilter, setImageModelFilter] = useState<"recommended" | "all">("recommended");
+  const [imageModelQuery, setImageModelQuery] = useState("");
+  const [imageFetchNote, setImageFetchNote] = useState<{ kind: "" | "ok" | "err"; text: string }>({
+    kind: "",
+    text: "",
+  });
   // —— 预算与节奏 ——
   const [maxCost, setMaxCost] = useState("");
   const [maxTokens, setMaxTokens] = useState("");
@@ -259,7 +281,9 @@ export function SettingsView() {
     kind: "",
     text: "",
   });
-  const [busy, setBusy] = useState<"" | "test" | "models" | "save" | "instructions">("");
+  const [busy, setBusy] = useState<
+    "" | "test" | "models" | "magpie-probe" | "image-models" | "save" | "instructions"
+  >("");
   const [instructions, setInstructions] = useState("");
   const [instrStatus, setInstrStatus] = useState("");
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
@@ -276,7 +300,13 @@ export function SettingsView() {
         if (r2.status === "fulfilled") {
           const c = r2.value;
           setCfg(c);
-          const hit = PRESETS.find((p) => p.base && p.base === c.llm_base_url);
+          const isMagpie =
+            c.llm_provider === "magpie" ||
+            c.llm_base_url === MAGPIE_DEFAULT_BASE ||
+            c.llm_base_url === "http://127.0.0.1:3425";
+          const hit = isMagpie
+            ? PRESETS.find((p) => p.id === "magpie")
+            : PRESETS.find((p) => p.base && p.base === c.llm_base_url);
           setPreset(hit ? hit.id : "custom");
           setBase(c.llm_base_url || "");
           setModel(c.llm_model || "");
@@ -344,12 +374,61 @@ export function SettingsView() {
     }
   }
 
+  async function probeMagpie(targetBase?: string) {
+    const probeBase = (targetBase ?? base).trim() || MAGPIE_DEFAULT_BASE;
+    setBusy("magpie-probe");
+    setMagpieProbe({ state: "checking", text: "正在检测本地 Magpie 网关…" });
+    try {
+      const r = await api.get<{
+        ok: boolean;
+        reachable?: boolean;
+        models?: string[];
+        image_models?: string[];
+        count?: number;
+        error?: string;
+      }>(`/api/settings/magpie/probe?base_url=${encodeURIComponent(probeBase)}`, { timeoutMs: 6_000 });
+      if (r.ok && r.reachable && Array.isArray(r.models)) {
+        setFetchedModels(r.models);
+        setMagpieProbe({
+          state: "ok",
+          text: `✓ 本地 Magpie 网关在线（共 ${r.models.length} 个可用模型）`,
+        });
+        setFetchNote({
+          kind: "ok",
+          text:
+            r.models.length > 0
+              ? `已检测到本地 Magpie 网关，共 ${r.models.length} 个可用模型，勾选并保存后即可在对话框切换。`
+              : "已检测到本地 Magpie 网关，但暂未返回模型，请检查 Magpie 内是否已添加订阅/API。",
+        });
+      } else {
+        setMagpieProbe({
+          state: "offline",
+          text: r.error || "未检测到本地 Magpie 网关（请先启动 Magpie）",
+        });
+      }
+    } catch (e) {
+      setMagpieProbe({
+        state: "offline",
+        text: (e as Error).message || "本地 Magpie 网关探活失败",
+      });
+    } finally {
+      setBusy("");
+    }
+  }
+
   function pickPreset(id: string) {
     setPreset(id);
     const p = PRESETS.find((x) => x.id === id) || PRESETS[0];
     setBase(p.base);
-    setModel(p.model);
     setProvider(p.provider);
+    if (id === "magpie") {
+      setStatus({ kind: "", text: "" });
+      if (!model.trim()) setModel("");
+      void probeMagpie(p.base);
+      return;
+    }
+    setModel(p.model);
+    setMagpieProbe({ state: "", text: "" });
   }
 
   const toggleClearSecret = (field: string) => {
@@ -446,6 +525,59 @@ export function SettingsView() {
     }
   }
 
+  async function fetchImageModels(overrideBase?: string, overrideKey?: string) {
+    const targetBase = (overrideBase ?? imageBase).trim();
+    const targetKey = (overrideKey ?? imageKey).trim();
+    setBusy("image-models");
+    setImageFetchNote({ kind: "", text: "" });
+    try {
+      const r = await api.post<{
+        ok: boolean;
+        models?: string[];
+        image_models?: string[];
+        count?: number;
+        error?: string;
+      }>(
+        "/api/settings/models",
+        {
+          target: "image",
+          image_base_url: targetBase,
+          image_api_key: clearedSecrets.image_api_key ? "" : targetKey,
+        },
+        20_000,
+      );
+      if (r.ok && Array.isArray(r.models)) {
+        const recommended = Array.isArray(r.image_models) ? r.image_models : [];
+        setImageFetchedModels(r.models);
+        setImageRecommendedModels(recommended);
+        setImageModelFilter(recommended.length > 0 ? "recommended" : "all");
+        setImageFetchNote({
+          kind: "ok",
+          text:
+            r.models.length > 0
+              ? `已拉取 ${r.models.length} 个模型${recommended.length > 0 ? `（含 ${recommended.length} 个推荐生图模型）` : ""}，点击下方模型即可填入 IMAGE_MODEL。`
+              : "连接成功，但该站点未返回模型条目，请手动填写 IMAGE_MODEL。",
+        });
+      } else {
+        setImageFetchNote({ kind: "err", text: r.error || "拉取生图站点模型失败" });
+      }
+    } catch (e) {
+      setImageFetchNote({ kind: "err", text: (e as Error).message || "拉取生图站点模型失败" });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function useMagpieForImage() {
+    setImageBase(MAGPIE_DEFAULT_BASE);
+    setClearedSecrets((prev) => ({ ...prev, image_api_key: false }));
+    const effectiveKey = imageKey.trim() || (cfg?.image_api_key_masked ? "" : "magpie");
+    if (!imageKey.trim() && !cfg?.image_api_key_masked) {
+      setImageKey("magpie");
+    }
+    void fetchImageModels(MAGPIE_DEFAULT_BASE, effectiveKey);
+  }
+
   const toggleEnabledModel = (id: string) => {
     setEnabledModels((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
@@ -525,9 +657,14 @@ export function SettingsView() {
     await performSave();
   }
 
-  const keyPlaceholder = cfg?.configured
-    ? `已配置（${cfg.llm_api_key_masked || "***"}），留空则沿用现有`
-    : "sk-…";
+  const isLocalGateway =
+    preset === "magpie" || provider === "magpie" || LOOPBACK_URL_RE.test(base.trim());
+
+  const keyPlaceholder = isLocalGateway && (!cfg?.configured || (cfg.llm_base_url || "").trim() !== base.trim())
+    ? "可留空（本地 Magpie 默认使用 magpie）"
+    : cfg?.configured
+      ? `已配置（${cfg.llm_api_key_masked || "***"}），留空则沿用现有`
+      : "sk-…";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -621,6 +758,7 @@ export function SettingsView() {
                     <Field label="Provider">
                       <select value={provider} onChange={(e) => setProvider(e.target.value)} className={inputCls}>
                         <option value="">自动识别</option>
+                        <option value="magpie">magpie（混合协议：Claude 走 Anthropic，其余走 OpenAI）</option>
                         <option value="openai">openai（OpenAI 兼容）</option>
                         <option value="anthropic">anthropic</option>
                       </select>
@@ -659,8 +797,34 @@ export function SettingsView() {
                     >
                       {busy === "models" ? "拉取中…" : "拉取站点模型"}
                     </button>
+                    {isLocalGateway && (
+                      <button
+                        type="button"
+                        data-testid="probe-magpie-btn"
+                        onClick={() => void probeMagpie()}
+                        disabled={busy !== ""}
+                        className="rounded-xl border border-edge bg-surface px-3.5 py-2 text-[13px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                      >
+                        {busy === "magpie-probe" ? "检测中…" : "检测本地 Magpie"}
+                      </button>
+                    )}
                     <Hint>试连与拉取不会落盘；修改后请在下方统一保存。</Hint>
                   </div>
+
+                  {magpieProbe.text && (
+                    <div
+                      data-testid="magpie-probe-status"
+                      className={`rounded-xl px-3.5 py-2 text-[12.5px] ${
+                        magpieProbe.state === "ok"
+                          ? "bg-ok/10 text-ok"
+                          : magpieProbe.state === "offline"
+                            ? "bg-danger/10 text-danger"
+                            : "bg-surface-2 text-ink-2"
+                      }`}
+                    >
+                      {magpieProbe.text}
+                    </div>
+                  )}
 
                   {fetchNote.text && (
                     <div
@@ -812,9 +976,15 @@ export function SettingsView() {
               </Card>
 
               <Card title="模型分级与上下文窗口">
+                <datalist id="ra-available-models-datalist">
+                  {Array.from(new Set([...enabledModels, ...fetchedModels])).map((id) => (
+                    <option key={id} value={id} />
+                  ))}
+                </datalist>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="快速模型 · RA_FAST_MODEL">
                     <input
+                      list="ra-available-models-datalist"
                       value={fastModel}
                       onChange={(e) => setFastModel(e.target.value)}
                       placeholder={sys?.model_profiles?.fast ? `默认：${sys.model_profiles.fast}` : "留空 = 沿用主模型（用于规划/质检）"}
@@ -823,6 +993,7 @@ export function SettingsView() {
                   </Field>
                   <Field label="写作模型 · RA_WRITING_MODEL">
                     <input
+                      list="ra-available-models-datalist"
                       value={writingModel}
                       onChange={(e) => setWritingModel(e.target.value)}
                       placeholder="留空 = 沿用主模型（用于调研/写作）"
@@ -947,13 +1118,13 @@ export function SettingsView() {
                       masked={cfg?.image_api_key_masked}
                       cleared={Boolean(clearedSecrets.image_api_key)}
                       onToggleClear={() => toggleClearSecret("image_api_key")}
-                      defaultPlaceholder="nvapi-… 或 sk-…"
+                      defaultPlaceholder="nvapi-… / sk-…（本地 Magpie 可填 magpie 或留空）"
                     />
                     <Field label="IMAGE_MODEL">
                       <input
                         value={imageModel}
                         onChange={(e) => setImageModel(e.target.value)}
-                        placeholder="agnes-image-2.0-flash"
+                        placeholder="gpt-image-1 / gemini-2.5-flash-image-preview"
                         className={inputCls}
                       />
                     </Field>
@@ -962,10 +1133,127 @@ export function SettingsView() {
                     <input
                       value={imageBase}
                       onChange={(e) => setImageBase(e.target.value)}
-                      placeholder="https://apihub.agnes-ai.com/v1"
+                      placeholder="http://127.0.0.1:3425/v1 或 https://api.openai.com/v1"
                       className={inputCls}
                     />
                   </Field>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      data-testid="image-use-magpie-btn"
+                      onClick={() => useMagpieForImage()}
+                      disabled={busy !== ""}
+                      className="rounded-xl border border-accent/40 bg-accent-tint/70 px-3.5 py-2 text-[13px] font-medium text-accent transition-colors hover:bg-accent-tint disabled:opacity-50"
+                    >
+                      使用 Magpie 本地网关
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="fetch-image-models-btn"
+                      onClick={() => void fetchImageModels()}
+                      disabled={busy !== ""}
+                      className="rounded-xl border border-edge bg-surface px-3.5 py-2 text-[13px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                    >
+                      {busy === "image-models" ? "拉取中…" : "拉取生图站点模型"}
+                    </button>
+                    <Hint>支持从 Magpie 或 OpenAI 兼容站点拉取并点选生图模型。</Hint>
+                  </div>
+
+                  {imageFetchNote.text && (
+                    <div
+                      data-testid="image-fetch-note"
+                      className={`rounded-xl px-3.5 py-2.5 text-[13px] ${
+                        imageFetchNote.kind === "ok"
+                          ? "bg-ok/10 text-ok"
+                          : "bg-danger/10 text-danger"
+                      }`}
+                    >
+                      {imageFetchNote.text}
+                    </div>
+                  )}
+
+                  {imageFetchedModels.length > 0 && (() => {
+                    const hasRecommended = imageRecommendedModels.length > 0;
+                    const pool =
+                      imageModelFilter === "recommended" && hasRecommended
+                        ? imageRecommendedModels
+                        : imageFetchedModels;
+                    const q = imageModelQuery.trim().toLowerCase();
+                    const filtered = pool.filter((id) => !q || id.toLowerCase().includes(q));
+                    return (
+                      <div
+                        data-testid="image-models-picker"
+                        className="space-y-2.5 rounded-2xl border border-edge bg-canvas/60 p-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {hasRecommended && (
+                              <button
+                                type="button"
+                                onClick={() => setImageModelFilter("recommended")}
+                                className={`rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                                  imageModelFilter === "recommended"
+                                    ? "bg-accent-tint text-accent ring-1 ring-accent/25"
+                                    : "border border-edge bg-surface text-ink-2 hover:text-ink"
+                                }`}
+                              >
+                                生图推荐（{imageRecommendedModels.length}）
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setImageModelFilter("all")}
+                              className={`rounded-lg px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                                imageModelFilter === "all" || !hasRecommended
+                                  ? "bg-accent-tint text-accent ring-1 ring-accent/25"
+                                  : "border border-edge bg-surface text-ink-2 hover:text-ink"
+                              }`}
+                            >
+                              全部模型（{imageFetchedModels.length}）
+                            </button>
+                          </div>
+                          <input
+                            type="search"
+                            value={imageModelQuery}
+                            onChange={(e) => setImageModelQuery(e.target.value)}
+                            placeholder="搜索筛选生图模型…"
+                            aria-label="搜索筛选生图模型"
+                            className="min-w-[160px] flex-1 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] outline-none placeholder:text-ink-3 focus:border-accent/60 sm:max-w-xs"
+                          />
+                        </div>
+
+                        <div className="flex max-h-44 flex-wrap gap-1.5 overflow-y-auto rounded-xl border border-edge/70 bg-surface p-2">
+                          {filtered.length === 0 ? (
+                            <div className="w-full py-2 text-center text-[12px] text-ink-3">
+                              无匹配的生图模型
+                            </div>
+                          ) : (
+                            filtered.map((id) => {
+                              const selected = id === imageModel.trim();
+                              return (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  onClick={() => setImageModel(id)}
+                                  className={`rounded-lg border px-2.5 py-1 font-mono text-[11.5px] transition-colors ${
+                                    selected
+                                      ? "border-accent/50 bg-accent-tint font-medium text-accent"
+                                      : "border-edge bg-canvas text-ink-2 hover:border-accent/40 hover:text-accent"
+                                  }`}
+                                >
+                                  {selected ? `★ ${id}` : id}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                        <Hint>
+                          点击模型即可填入 IMAGE_MODEL；gpt-image-* / dall-e-* 自动走 /v1/images/generations，Gemini 等多模态生图模型自动走 /v1/chat/completions。
+                        </Hint>
+                      </div>
+                    );
+                  })()}
                 </div>
               </Card>
             </>

@@ -396,4 +396,73 @@ describe("SettingsView 拉取站点模型与启用列表联动", () => {
     expect(opts[0]).toEqual({ id: "model-1", badge: "当前" });
     expect(opts[14]).toEqual({ id: "model-15", badge: "已启用" });
   });
+
+  it("支持选择 Magpie 预设自动探活并支持生图模型点选", async () => {
+    const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const probeUrls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST") {
+        const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        postCalls.push({ url, body });
+        if (url === "/api/settings/models" && body.target === "image") {
+          return jsonResp({
+            ok: true,
+            models: ["claude-sonnet-4-6", "gpt-image-2", "gemini-2.5-flash-image-preview"],
+            image_models: ["gemini-2.5-flash-image-preview", "gpt-image-2"],
+            count: 3,
+          });
+        }
+        return jsonResp({ ok: true });
+      }
+      if (url.startsWith("/api/settings/magpie/probe")) {
+        probeUrls.push(url);
+        return jsonResp({
+          ok: true,
+          reachable: true,
+          models: ["claude-sonnet-4-6", "gpt-5.2", "gpt-image-2"],
+          image_models: ["gpt-image-2"],
+          count: 3,
+        });
+      }
+      if (url === "/api/settings") {
+        return jsonResp({
+          configured: false,
+          llm_provider: "",
+          llm_model: "",
+          llm_base_url: "",
+          llm_api_key_masked: "",
+        });
+      }
+      if (url === "/api/status") return jsonResp({ model: "", model_profiles: {} });
+      return jsonResp({});
+    }) as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter>
+        <SettingsView />
+      </MemoryRouter>,
+    );
+
+    const presetSelect = await screen.findByLabelText("服务商预设");
+    fireEvent.change(presetSelect, { target: { value: "magpie" } });
+
+    await waitFor(() => {
+      expect(probeUrls.length).toBe(1);
+    });
+    expect((await screen.findByTestId("magpie-probe-status")).textContent).toContain("本地 Magpie 网关在线");
+    expect((await screen.findByTestId("fetched-models-list")).textContent).toContain("claude-sonnet-4-6");
+
+    // 点击生图卡片「使用 Magpie 本地网关」并点选生图模型
+    fireEvent.click(screen.getByTestId("image-use-magpie-btn"));
+    const imagePicker = await screen.findByTestId("image-models-picker");
+    expect(imagePicker.textContent).toContain("gpt-image-2");
+    expect(imagePicker.textContent).toContain("gemini-2.5-flash-image-preview");
+
+    fireEvent.click(screen.getByRole("button", { name: "gpt-image-2" }));
+    const imageModelInput = screen.getByLabelText("IMAGE_MODEL") as HTMLInputElement;
+    expect(imageModelInput.value).toBe("gpt-image-2");
+    expect(postCalls.some((c) => c.url === "/api/settings/models" && c.body.target === "image")).toBe(true);
+  });
 });

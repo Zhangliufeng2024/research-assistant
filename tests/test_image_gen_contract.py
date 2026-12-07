@@ -393,3 +393,18 @@ def test_research_lookup_openalex_relevance_sort_fallback_logging_and_model_info
     assert mod.main() == 0
     info_out = capsys.readouterr().out
     assert "openalex" in info_out and "semantic_scholar" in info_out
+
+
+def test_magpie_loopback_image_config_and_prefixed_model(monkeypatch):
+    mod = _load_module(GEN_IMAGE, "gen_image_magpie_test")
+    assert mod._is_images_api_model("openai/gpt-image-2")
+    assert mod._is_images_api_model("openai/dall-e-3")
+    assert not mod._is_images_api_model("google/gemini-2.5-flash-image-preview")
+
+    monkeypatch.delenv("IMAGE_API_KEY", raising=False)
+    monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425")
+    monkeypatch.setenv("IMAGE_MODEL", "openai/gpt-image-2")
+    api_key, base_url, model = mod.get_image_config()
+    assert api_key == "magpie"
+    assert base_url == "http://127.0.0.1:3425/v1"
+    assert model == "openai/gpt-image-2"

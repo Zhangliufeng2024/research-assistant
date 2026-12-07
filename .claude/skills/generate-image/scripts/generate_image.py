@@ -159,14 +159,56 @@ def _is_nvidia_key(key: str) -> bool:
     return key.startswith("nvapi-")
 
 
+def _is_loopback_url(url: str) -> bool:
+    """Return True if *url* points to localhost / 127.0.0.1 / ::1."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    try:
+        from urllib.parse import urlparse
+        import ipaddress
+
+        parsed = urlparse(raw)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return False
+        host = parsed.hostname.split("%", 1)[0].rstrip(".").lower()
+        if host == "localhost":
+            return True
+        ip = ipaddress.ip_address(host)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped.is_loopback
+        return ip.is_loopback
+    except Exception:
+        return False
+
+
+def _normalize_openai_base(url: str) -> str:
+    """Strip trailing slash and append /v1 when a loopback gateway omits path."""
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned:
+        return DEFAULT_OPENAI_BASE_URL
+    try:
+        from urllib.parse import urlparse
+
+        if _is_loopback_url(cleaned) and urlparse(cleaned).path.rstrip("/") == "":
+            return f"{cleaned}/v1"
+    except Exception:
+        pass
+    return cleaned
+
+
 def _is_images_api_model(model: str) -> bool:
     """Detect models that use the /images/generations endpoint (DALL-E-style API)."""
-    return model.startswith(("gpt-image", "dall-e"))
+    leaf = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return leaf.startswith(("gpt-image", "dall-e"))
 
 
 def get_image_config() -> tuple:
     """Get IMAGE_API_KEY, IMAGE_BASE_URL, IMAGE_MODEL from environment."""
+    raw_base = (os.environ.get("IMAGE_BASE_URL") or "").strip()
     api_key = os.environ.get("IMAGE_API_KEY") or ""
+    if not api_key and _is_loopback_url(raw_base):
+        api_key = "magpie"
     if not api_key:
         raise ValueError(
             "[ERROR] IMAGE_API_KEY not found!\n\n"
@@ -181,7 +223,7 @@ def get_image_config() -> tuple:
     if _is_nvidia_key(api_key):
         default_base = ""
     else:
-        default_base = os.environ.get("IMAGE_BASE_URL", DEFAULT_OPENAI_BASE_URL).rstrip("/")
+        default_base = _normalize_openai_base(raw_base or DEFAULT_OPENAI_BASE_URL)
 
     model = os.environ.get("IMAGE_MODEL", DEFAULT_IMAGE_MODEL)
     return api_key, default_base, model
