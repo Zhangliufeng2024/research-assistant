@@ -618,3 +618,48 @@ class TestRateLimitHardeningAndTierOrdering:
             assert "openalex" not in cv_mod._COOLDOWN_UNTIL
         finally:
             cv_mod.reset_provider_cooldowns()
+
+
+class TestSharedBatchSemaphore:
+    @pytest.mark.asyncio
+    async def test_concurrent_verify_batches_share_loop_semaphore(self, monkeypatch):
+        from types import SimpleNamespace
+
+        sem1 = cv_mod._shared_semaphore()
+        sem2 = cv_mod._shared_semaphore()
+        assert sem1 is sem2
+
+        in_flight = 0
+        peak = 0
+
+        async def fake_verify_one(ref, client, ss_key, oa_email, *, elsevier_api_key=""):
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.02)
+            in_flight -= 1
+            return cv_mod.CitationResult(
+                key=ref.key,
+                title=ref.title,
+                doi=ref.doi,
+                year=ref.year,
+                authors=ref.authors,
+                status="verified",
+                confidence=0.95,
+            )
+
+        monkeypatch.setattr(cv_mod, "_verify_one", fake_verify_one)
+        monkeypatch.setattr(cv_mod, "_REQUEST_DELAY", 0.0)
+
+        refs_a = [SimpleNamespace(key=f"a{i}", title=f"T{i}", doi="", year=2025, authors="A") for i in range(6)]
+        refs_b = [SimpleNamespace(key=f"b{i}", title=f"U{i}", doi="", year=2025, authors="B") for i in range(6)]
+
+        try:
+            res_a, res_b = await asyncio.gather(
+                cv_mod._verify_batch(refs_a, "", ""),
+                cv_mod._verify_batch(refs_b, "", ""),
+            )
+            assert len(res_a) == 6 and len(res_b) == 6
+            assert peak <= cv_mod._MAX_CONCURRENT
+        finally:
+            await cv_mod.close_shared_clients()

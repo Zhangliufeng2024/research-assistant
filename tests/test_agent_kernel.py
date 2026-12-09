@@ -576,7 +576,14 @@ async def test_near_turn_limit_notice_allows_tools_when_write_reminder_enabled(t
         config=RunConfig(auto_continue=False, max_turns=6, write_reminder_turn=2),
     )
     assert result.stop_reason == "max_turns"
-    # turn == max_turns - 2 (turn index 4 -> before turn 5 LLM call, observed_messages[5])
+    # turn == max_turns - 3 (turn index 3 -> before turn 4 LLM call, observed_messages[-2]),
+    # leaving 2 full turns (turns 4 and 5) after the notice arrives.
+    notices_at_minus2 = [
+        str(m.get("content", ""))
+        for m in observed_messages[-2]
+        if "[System Notice]" in str(m.get("content", ""))
+    ]
+    assert any("Immediately invoke write_file or run_python" in n for n in notices_at_minus2)
     notices = [str(m.get("content", "")) for m in observed_messages[-1] if "[System Notice]" in str(m.get("content", ""))]
     assert any("Immediately invoke write_file or run_python" in n for n in notices)
     assert not any("Stop calling tools now" in n for n in notices)

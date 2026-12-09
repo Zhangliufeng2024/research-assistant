@@ -318,9 +318,10 @@ class TestOpenAICompatCachedTokens:
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         try:
             resp = await client.chat([{"role": "user", "content": "hi"}])
-            assert resp.usage.input_tokens == 500
+            assert resp.usage.input_tokens == 180
             assert resp.usage.output_tokens == 40
             assert resp.usage.cache_read_input_tokens == 320
+            assert resp.usage.input_tokens + resp.usage.cache_read_input_tokens == 500
         finally:
             await client.close()
 
@@ -352,9 +353,10 @@ class TestOpenAICompatCachedTokens:
                 on_chunk=lambda t: chunks.append(t),
             )
             assert resp.content == "hello"
-            assert resp.usage.input_tokens == 800
+            assert resp.usage.input_tokens == 160
             assert resp.usage.output_tokens == 50
             assert resp.usage.cache_read_input_tokens == 640
+            assert resp.usage.input_tokens + resp.usage.cache_read_input_tokens == 800
         finally:
             await client.close()
 
@@ -377,7 +379,38 @@ class TestOpenAICompatCachedTokens:
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         try:
             resp = await client.chat([{"role": "user", "content": "hi"}])
+            assert resp.usage.input_tokens == 300
             assert resp.usage.cache_read_input_tokens == 150
             assert resp.usage.cache_creation_input_tokens == 45
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_parses_deepseek_prompt_cache_hit_tokens_without_double_count(self):
+        from research_assistant.kernel.budget import BudgetGuard
+        from research_assistant.llm.openai_compat import OpenAICompatClient
+
+        def handler(_req: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 50_000,
+                    "completion_tokens": 200,
+                    "prompt_cache_hit_tokens": 46_000,
+                },
+            })
+
+        client = OpenAICompatClient(api_key="k", model="deepseek-chat")
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            resp = await client.chat([{"role": "user", "content": "hi"}])
+            assert resp.usage.input_tokens == 4_000
+            assert resp.usage.cache_read_input_tokens == 46_000
+            assert resp.usage.input_tokens + resp.usage.cache_read_input_tokens == 50_000
+
+            guard = BudgetGuard(model="deepseek-chat")
+            guard.record(resp)
+            expected_cost = (4_000 * 0.27 + 200 * 1.10 + 46_000 * 0.07) / 1_000_000.0
+            assert guard.state.cost_usd == pytest.approx(expected_cost)
         finally:
             await client.close()

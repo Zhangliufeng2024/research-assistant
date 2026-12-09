@@ -66,6 +66,9 @@ _LOGGER = logging.getLogger(__name__)
 _SHARED_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
     weakref.WeakKeyDictionary()
 )
+_SHARED_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def reset_provider_cooldowns() -> None:
@@ -91,6 +94,15 @@ def _shared_client() -> httpx.AsyncClient:
         )
         _SHARED_CLIENTS[loop] = client
     return client
+
+
+def _shared_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _SHARED_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_MAX_CONCURRENT)
+        _SHARED_SEMAPHORES[loop] = sem
+    return sem
 
 
 def _parse_retry_after(resp: httpx.Response) -> float | None:
@@ -147,6 +159,9 @@ async def close_shared_clients() -> None:
                 await client.aclose()
         elif loop.is_closed():
             _SHARED_CLIENTS.pop(loop, None)
+    for loop in list(_SHARED_SEMAPHORES.keys()):
+        if loop is current_loop or loop.is_closed():
+            _SHARED_SEMAPHORES.pop(loop, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1046,7 +1061,7 @@ async def _verify_batch(
     elsevier_api_key: str = "",
 ) -> list:
     """Verify all refs with bounded concurrency and polite rate limiting."""
-    semaphore = asyncio.Semaphore(_MAX_CONCURRENT)
+    semaphore = _shared_semaphore()
 
     async def _limited(ref, idx: int) -> CitationResult:
         async with semaphore:

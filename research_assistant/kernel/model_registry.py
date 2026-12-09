@@ -59,6 +59,7 @@ MODEL_WINDOWS: tuple[tuple[str, int], ...] = (
     ("o1", 200_000),
     ("deepseek-reasoner", 128_000),
     ("deepseek-chat", 128_000),
+    ("deepseek-", 128_000),
     ("qwen", 128_000),
 )
 
@@ -149,5 +150,6 @@ PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     "o1": {"input": 15.0, "output": 60.0, "cache_write": 15.0, "cache_read": 7.50},
     "deepseek-chat": {"input": 0.27, "output": 1.10, "cache_write": 0.27, "cache_read": 0.07},
     "deepseek-reasoner": {"input": 0.55, "output": 2.19, "cache_write": 0.55, "cache_read": 0.14},
+    "deepseek-": {"input": 0.55, "output": 2.19, "cache_write": 0.55, "cache_read": 0.14},
     "qwen": {"input": 0.4, "output": 1.2, "cache_write": 0.4, "cache_read": 0.1},
 }

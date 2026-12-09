@@ -23,6 +23,7 @@ from pathlib import Path
 from research_assistant.agent import RunConfig, _TurnCancelled, run_agent
 from research_assistant.kernel.context import (
     COMPACTION_TRIGGER_FRACTION,
+    SUMMARY_MAX_TOKENS,
     externalize_tool_result,
     maybe_compact,
     summarize_span,
@@ -397,6 +398,61 @@ class TestCompactionResilience:
         assert "[CONTEXT SUMMARY" in str(out[1]["content"])
         assert "deterministic fallback" in str(out[1]["content"])
         assert info and info["deleted"] > 0
+
+    async def test_maybe_compact_retries_and_falls_back_on_empty_summary(self):
+        """Thinking models that exhaust max_tokens in reasoning_content return empty content;
+        maybe_compact must retry once and then fall back rather than inserting a blank summary.
+        """
+        msgs = _long_history()
+        orig_len = len(msgs)
+        attempts = 0
+
+        async def _always_empty(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            return _summary_response("")
+
+        out, compacted, info = await maybe_compact(
+            msgs,
+            llm_client=_BareCallForbiddenClient(),
+            model="claude-sonnet-5",
+            last_input_tokens=over_trigger("claude-sonnet-5"),
+            supervised_chat=_always_empty,
+        )
+
+        assert compacted
+        assert attempts == 2
+        assert len(out) < orig_len
+        assert "[CONTEXT SUMMARY" in str(out[1]["content"])
+        assert "deterministic fallback" in str(out[1]["content"])
+        assert info and info["summary_chars"] > 0
+
+    async def test_maybe_compact_passes_expanded_summary_max_tokens(self):
+        msgs = _long_history()
+        seen_max_tokens: list[int] = []
+        attempts = 0
+
+        async def _empty_then_valid(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            seen_max_tokens.append(kwargs["max_tokens"])
+            if attempts == 1:
+                return _summary_response("   ")
+            return _summary_response("## Goal\nrecovered with expanded budget\n")
+
+        out, compacted, info = await maybe_compact(
+            msgs,
+            llm_client=_BareCallForbiddenClient(),
+            model="claude-sonnet-5",
+            last_input_tokens=over_trigger("claude-sonnet-5"),
+            supervised_chat=_empty_then_valid,
+        )
+
+        assert compacted
+        assert attempts == 2
+        assert seen_max_tokens == [SUMMARY_MAX_TOKENS, SUMMARY_MAX_TOKENS]
+        assert "recovered with expanded budget" in str(out[1]["content"])
+        assert info and info["summary_chars"] > 0
 
     def test_three_calls_same_tool_same_turn_all_preserved(self, tmp_path):
         for i in range(3):

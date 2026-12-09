@@ -55,17 +55,34 @@ def uses_completion_tokens(model: str) -> bool:
 
 
 def _parse_openai_usage(usage_data: dict[str, Any] | None) -> TokenUsage:
-    """Parse OpenAI-compatible usage payload, including cached prompt tokens."""
+    """Parse OpenAI-compatible usage payload into Anthropic-aligned exclusive counts.
+
+    In OpenAI/DeepSeek responses, ``prompt_tokens`` includes cached tokens
+    reported under ``prompt_tokens_details.cached_tokens`` (or DeepSeek's
+    ``prompt_cache_hit_tokens``). Subtract them so ``input_tokens`` holds
+    uncached input tokens only—matching ``AnthropicClient``, ``BudgetGuard``
+    pricing, and ``agent._compact_if_needed`` without double-counting.
+    Direct top-level ``cache_read_input_tokens`` (Anthropic-style passthrough)
+    is left additive.
+    """
     if not isinstance(usage_data, dict):
         return TokenUsage()
+    prompt_tokens = int(usage_data.get("prompt_tokens") or 0)
     details = usage_data.get("prompt_tokens_details")
     cached_tokens = 0
+    prompt_includes_cached = False
     if isinstance(details, dict) and details.get("cached_tokens") is not None:
         cached_tokens = int(details["cached_tokens"] or 0)
-    if not cached_tokens and usage_data.get("cache_read_input_tokens") is not None:
+        prompt_includes_cached = True
+    elif usage_data.get("prompt_cache_hit_tokens") is not None:
+        cached_tokens = int(usage_data["prompt_cache_hit_tokens"] or 0)
+        prompt_includes_cached = True
+    elif usage_data.get("cache_read_input_tokens") is not None:
         cached_tokens = int(usage_data["cache_read_input_tokens"] or 0)
+
+    input_tokens = max(0, prompt_tokens - cached_tokens) if prompt_includes_cached else prompt_tokens
     return TokenUsage(
-        input_tokens=int(usage_data.get("prompt_tokens") or 0),
+        input_tokens=input_tokens,
         output_tokens=int(usage_data.get("completion_tokens") or 0),
         cache_read_input_tokens=cached_tokens,
         cache_creation_input_tokens=int(usage_data.get("cache_creation_input_tokens") or 0),

@@ -595,7 +595,7 @@ async def run_agent(
                 if state.consecutive_denied_turns >= 4:
                     state.stop_reason = "loop_detected"
                     break
-                if cfg.max_turns >= 6 and turn == cfg.max_turns - 2:
+                if cfg.max_turns >= 6 and turn == cfg.max_turns - 3:
                     if cfg.write_reminder_turn is not None:
                         notice = (
                             "[System Notice] You have only 2 turns left before the turn limit. "

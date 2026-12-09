@@ -28,6 +28,7 @@ PREVIEW_CHARS = 800
 COMPACTION_TRIGGER_FRACTION = 0.7
 KEEP_RECENT_MESSAGES = 12
 MIN_SPAN_MESSAGES = 6
+SUMMARY_MAX_TOKENS = 4_096
 
 # 窗口数据已收敛到 model_registry（P2-5）：新增/核实模型只改那一处。
 # 匹配语义（first-match）与 env 覆盖统一在 model_registry.context_window_for。
@@ -306,21 +307,30 @@ async def maybe_compact(
 
     span = messages[1:cut]
     span_text = render_span_for_summary(span)
-    try:
-        summary = await summarize_span(
-            llm_client, span_text, budget=budget, supervised_chat=supervised_chat,
+
+    async def _summarize_non_empty() -> str:
+        text = await summarize_span(
+            llm_client,
+            span_text,
+            max_tokens=SUMMARY_MAX_TOKENS,
+            budget=budget,
+            supervised_chat=supervised_chat,
         )
+        if not text:
+            raise ValueError("compaction summary returned empty content")
+        return text
+
+    try:
+        summary = await _summarize_non_empty()
     except Exception as exc:
         if (
             type(exc).__name__ in ("_TurnCancelled", "HeartbeatTimeoutError")
             or isinstance(exc, (KeyboardInterrupt, SystemExit, TimeoutError))
         ):
             raise
-        # Retry once on transient upstream malformed output before falling back.
+        # Retry once on transient upstream malformed output or empty summary before falling back.
         try:
-            summary = await summarize_span(
-                llm_client, span_text, budget=budget, supervised_chat=supervised_chat,
-            )
+            summary = await _summarize_non_empty()
         except Exception as exc2:
             if (
                 type(exc2).__name__ in ("_TurnCancelled", "HeartbeatTimeoutError")
