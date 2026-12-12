@@ -171,6 +171,12 @@ export function ChatView({ active = true }: { active?: boolean }) {
     (message) => toast.error(message),
   );
 
+  useEffect(() => {
+    if (!active) return;
+    const title = sessions.find((s) => s.id === chat.sessionId)?.title?.trim();
+    document.title = title ? `研究助手 · ${title}` : "研究助手 · 对话";
+  }, [active, chat.sessionId, sessions]);
+
   const {
     isWide,
     inspectorOpen,

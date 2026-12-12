@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { api } from "@/lib/api";
 import { toast } from "@/stores/toastStore";
 
@@ -131,6 +132,8 @@ export function SourcesView() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [profiles, setProfiles] = useState<DatasetProfile[]>([]);
+  const [pendingRemove, setPendingRemove] = useState<Source | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const [paperOpen, setPaperOpen] = useState(false);
   const [paperTitle, setPaperTitle] = useState("");
@@ -262,21 +265,28 @@ export function SourcesView() {
     }
   }
 
-  async function remove(source: Source) {
-    if (!window.confirm(`从资料库移除「${source.name}」？不会删除原始文件。`)) return;
+  async function confirmRemove() {
+    if (!pendingRemove || removing) return;
+    setRemoving(true);
     try {
-      await api.del(`/api/sources/${encodeURIComponent(source.id)}`);
-      setHits((items) => items.filter((item) => item.anchor?.source_id !== source.id));
+      await api.del(`/api/sources/${encodeURIComponent(pendingRemove.id)}`);
+      setHits((items) => items.filter((item) => item.anchor?.source_id !== pendingRemove.id));
+      toast.success(`已移除「${pendingRemove.name}」`);
+      setPendingRemove(null);
       load();
     } catch (e) {
-      setNotice(`移除失败：${(e as Error).message}`);
+      const msg = `移除失败：${(e as Error).message}`;
+      setNotice(msg);
+      toast.error(msg);
+    } finally {
+      setRemoving(false);
     }
   }
 
   return (
     <div className="mx-auto max-w-5xl px-7 py-8">
       <header className="mb-6">
-        <h1 className="text-[20px] font-semibold tracking-tight">资料库</h1>
+        <h2 className="text-[20px] font-semibold tracking-tight">资料库</h2>
         <p className="mt-1 text-[14px] text-ink-2">上传项目资料，研究代理会按页码和片段检索，并保留可追溯锚点。</p>
       </header>
 
@@ -454,8 +464,19 @@ export function SourcesView() {
 
       <section className="mt-5 overflow-hidden rounded-2xl border border-edge bg-surface shadow-card">
         <div className="flex items-center justify-between border-b border-edge px-5 py-3"><h2 className="text-[14px] font-semibold">已导入资料</h2><span className="text-[12px] text-ink-3">{sources.length} 份</span></div>
-        {sources.length === 0 ? <p className="p-5 text-[13px] text-ink-3">尚未导入资料。</p> : <ul>{sources.map((source) => <li key={source.id} className="flex items-center gap-3 border-b border-edge/60 px-5 py-3 last:border-0"><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-tint text-sm">{source.kind === "pdf" ? "PDF" : "文"}</span><div className="min-w-0 flex-1"><div className="truncate text-[13px] font-medium">{source.name}</div><div className="mt-0.5 text-[12px] text-ink-3">{source.kind.toUpperCase()} · {source.chunks} 个检索片段</div></div><button type="button" onClick={() => void remove(source)} className="rounded-lg px-2 py-1 text-[12px] text-ink-3 hover:text-danger">移除</button></li>)}</ul>}
+        {sources.length === 0 ? <p className="p-5 text-[13px] text-ink-3">尚未导入资料。</p> : <ul>{sources.map((source) => <li key={source.id} className="flex items-center gap-3 border-b border-edge/60 px-5 py-3 last:border-0"><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-tint text-sm">{source.kind === "pdf" ? "PDF" : "文"}</span><div className="min-w-0 flex-1"><div className="truncate text-[13px] font-medium">{source.name}</div><div className="mt-0.5 text-[12px] text-ink-3">{source.kind.toUpperCase()} · {source.chunks} 个检索片段</div></div><button type="button" onClick={() => setPendingRemove(source)} className="rounded-lg px-2 py-1 text-[12px] text-ink-3 hover:text-danger">移除</button></li>)}</ul>}
       </section>
+
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title="从资料库移除？"
+        description={pendingRemove ? `确认从资料库移除「${pendingRemove.name}」？不会删除原始文件。` : ""}
+        confirmLabel="移除"
+        danger
+        busy={removing}
+        onCancel={() => { if (!removing) setPendingRemove(null); }}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 }

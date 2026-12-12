@@ -97,3 +97,24 @@ export function diffStats(rows: DiffRow[]): { added: number; removed: number } {
   }
   return { added, removed };
 }
+
+/** 将 unified diff 文本解析为行级 DiffRow 序列，供着色 diff 预览使用。 */
+export function parseUnifiedDiff(diffText: string): DiffRow[] {
+  if (!diffText) return [];
+  const lines = diffText.split("\n");
+  const rows: DiffRow[] = [];
+  for (const line of lines) {
+    if (line.startsWith("+++") || line.startsWith("---")) {
+      rows.push({ type: "ctx", text: line });
+    } else if (line.startsWith("+")) {
+      rows.push({ type: "add", text: line.slice(1) });
+    } else if (line.startsWith("-")) {
+      rows.push({ type: "del", text: line.slice(1) });
+    } else if (line.startsWith(" ")) {
+      rows.push({ type: "ctx", text: line.slice(1) });
+    } else {
+      rows.push({ type: "ctx", text: line });
+    }
+  }
+  return rows;
+}

@@ -295,7 +295,7 @@ export function TaskLaunchSection({
           {bgRunning.length > 0 && (
             <div className="space-y-1.5">
               <div className="px-1 text-[11px] font-semibold text-warn">
-                进行中 / 排队 ({bgRunning.length})
+                进行中 ({bgRunning.length})
               </div>
               {bgRunning.map((t) => {
                 const selected = effectiveTaskId === t.id;
@@ -342,59 +342,51 @@ export function TaskLaunchSection({
             </div>
           )}
 
-          {recoverable.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="px-1 text-[11px] font-semibold text-ink-2">
-                可恢复任务 ({recoverable.length})
-              </div>
-              {recoverable.slice(0, 6).map((t) => {
-                const selected = effectiveTaskId === t.id;
-                const reason = gateReason(gateCtx, t.id);
-                return (
-                  <div
-                    key={t.id}
-                    className={`rounded-xl border px-3 py-2 transition-colors ${
-                      selected
-                        ? "border-accent bg-accent-tint/40"
-                        : "border-edge bg-surface hover:border-accent/35"
-                    }`}
-                  >
-                    {/* 同上：外层不再承担 button 角色，选中有独立按钮 */}
-                    <button
-                      type="button"
-                      onClick={() => onSelectDurableTask(t)}
-                      aria-pressed={selected}
-                      className="block w-full truncate text-left text-[12px] font-medium text-ink"
-                    >
-                      {t.query}
-                    </button>
-                    <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-3">
-                      <span className={`rounded px-1.5 py-0.5 ${RUN_BADGE[t.status] || "bg-surface-2"}`}>
-                        {RUN_STATUS_LABEL[t.status] || t.status}
-                      </span>
-                      <span>{formatRelative(t.updated_at)}</span>
-                      <button
-                        type="button"
-                        disabled={!!reason}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRestartTask(t);
-                        }}
-                        className="ml-auto rounded border border-edge px-1.5 py-0.5 text-[11px] hover:border-accent/50 hover:text-accent disabled:opacity-50"
-                      >
-                        重跑
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
           <div className="space-y-1.5">
             <div className="px-1 text-[11px] font-semibold text-ink-2">
-              运行记录 ({filteredRuns.length})
+              历史任务 ({recoverable.length + filteredRuns.length})
             </div>
+            {recoverable.slice(0, 6).map((t) => {
+              const selected = effectiveTaskId === t.id;
+              const reason = gateReason(gateCtx, t.id);
+              return (
+                <div
+                  key={t.id}
+                  className={`rounded-xl border px-3 py-2 transition-colors ${
+                    selected
+                      ? "border-accent bg-accent-tint/40"
+                      : "border-edge bg-surface hover:border-accent/35"
+                  }`}
+                >
+                  {/* 同上：外层不再承担 button 角色，选中有独立按钮 */}
+                  <button
+                    type="button"
+                    onClick={() => onSelectDurableTask(t)}
+                    aria-pressed={selected}
+                    className="block w-full truncate text-left text-[12px] font-medium text-ink"
+                  >
+                    {t.query}
+                  </button>
+                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-3">
+                    <span className={`rounded px-1.5 py-0.5 ${RUN_BADGE[t.status] || "bg-surface-2"}`}>
+                      {RUN_STATUS_LABEL[t.status] || t.status}
+                    </span>
+                    <span>{formatRelative(t.updated_at)}</span>
+                    <button
+                      type="button"
+                      disabled={!!reason}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRestartTask(t);
+                      }}
+                      className="ml-auto rounded border border-edge px-1.5 py-0.5 text-[11px] hover:border-accent/50 hover:text-accent disabled:opacity-50"
+                    >
+                      重跑
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
             {runsLoading && runs.length === 0 && (
               <div aria-hidden className="space-y-2">
                 {[0, 1, 2].map((i) => (
@@ -405,8 +397,8 @@ export function TaskLaunchSection({
                 ))}
               </div>
             )}
-            {!runsLoading && filteredRuns.length === 0 && (
-              <div className="px-1 py-4 text-center text-[12px] text-ink-3">暂无匹配的运行记录</div>
+            {!runsLoading && recoverable.length === 0 && filteredRuns.length === 0 && (
+              <div className="px-1 py-4 text-center text-[12px] text-ink-3">暂无历史任务</div>
             )}
             {filteredRuns.slice(0, 30).map((r) => {
               const selected = effectiveRunName === r.name;

@@ -104,7 +104,6 @@ describe("ResearchView 证据/关联 CRUD", () => {
   it("点击矩阵行的「关联证据」会渲染证据下拉 select", async () => {
     await renderView();
 
-    fireEvent.click(screen.getByRole("button", { name: "证据矩阵" }));
     const linkBtn = await screen.findByRole("button", { name: "关联证据" });
     fireEvent.click(linkBtn);
 

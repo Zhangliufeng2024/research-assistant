@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "@/lib/api";
 import { isCompleteStatus } from "@/lib/protocolTask";
 import { toast } from "@/stores/toastStore";
@@ -24,6 +25,8 @@ type ResearchClaim = {
 };
 
 export function AnalysisRunsView() {
+  const [searchParams] = useSearchParams();
+  const deepId = searchParams.get("id");
   const [runs, setRuns] = useState<AnalysisRun[]>([]);
   const [claims, setClaims] = useState<ResearchClaim[]>([]);
   const [selected, setSelected] = useState<AnalysisRun | null>(null);
@@ -40,8 +43,14 @@ export function AnalysisRunsView() {
     ]);
     setRuns(items);
     setClaims(Array.isArray(claimItems) ? claimItems : []);
-    setSelected((current) => items.find((item) => item.id === current?.id) || items[0] || null);
-  }, []);
+    setSelected((current) => {
+      if (deepId) {
+        const matched = items.find((item) => item.id === deepId);
+        if (matched) return matched;
+      }
+      return items.find((item) => item.id === current?.id) || items[0] || null;
+    });
+  }, [deepId]);
 
   const selectedId = selected?.id ?? null;
   useEffect(() => {
@@ -159,7 +168,7 @@ export function AnalysisRunsView() {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto p-6">
+      <section aria-label="分析运行详情" className="min-w-0 flex-1 overflow-y-auto p-6">
         {selected ? (
           <div className="mx-auto max-w-4xl">
             <div className="mb-5">
@@ -260,7 +269,7 @@ export function AnalysisRunsView() {
         ) : (
           <div className="flex h-full items-center justify-center text-sm text-ink-3">选择一条分析运行记录</div>
         )}
-      </main>
+      </section>
     </div>
   );
 }

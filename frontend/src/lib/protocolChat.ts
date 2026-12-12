@@ -6,7 +6,6 @@
  * 流模型：items 是有序聊天流（用户气泡 / 助手文本气泡 / 工具卡占位），
  * 卡片实体存于 cards 映射、按 ref 引用——工具卡的多次推送合并在同一位置。
  */
-import { reduceDynamicWorkflow } from "./dynamicWorkflow";
 import type {
   ApprovalInfo,
   AttachmentRef,
@@ -210,33 +209,7 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
     }
 
     case "workflow_event": {
-      const ev = msg.event;
-      if (!ev || typeof ev !== "object") return prev;
-      const c = clone(prev);
-      const msgId = typeof msg.id === "string" ? msg.id : "";
-      let targetId = msgId && c.cards[msgId] ? msgId : "";
-      if (!targetId) {
-        // Prefer active running run_workflow card, fallback to latest run_workflow card.
-        for (let i = c.items.length - 1; i >= 0; i -= 1) {
-          const item = c.items[i];
-          if (item.kind !== "tool") continue;
-          const card = c.cards[item.ref];
-          if (card?.tool === "run_workflow" && card.status === "running") {
-            targetId = card.id;
-            break;
-          }
-          if (!targetId && card?.tool === "run_workflow") {
-            targetId = card.id;
-          }
-        }
-      }
-      if (!targetId || !c.cards[targetId]) return prev;
-      const prevCard = c.cards[targetId];
-      c.cards[targetId] = {
-        ...prevCard,
-        workflow: reduceDynamicWorkflow(prevCard.workflow, ev as ServerFrame),
-      };
-      return c;
+      return prev;
     }
 
     case "usage": {

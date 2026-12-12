@@ -134,7 +134,7 @@ describe("核心视图鉴权与交互回归锁", () => {
       return jsonResponse(HOME_PAYLOAD);
     });
     globalThis.fetch = fetchSpy as typeof globalThis.fetch;
-    localStorage.setItem("ra.recentProjects", JSON.stringify([{ root: "D:/bad/ws", name: "坏目录" }]));
+    localStorage.setItem("ra.recent-workspaces.v1", JSON.stringify([{ root: "D:/bad/ws", name: "坏目录" }]));
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
     renderWithRouter(<LibraryView defaultTab="overview" />);

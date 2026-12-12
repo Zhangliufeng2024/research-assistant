@@ -155,7 +155,6 @@ describe("ResearchView · 跨主张共享项目证据", () => {
       expect(calls.some((c) => c.url === "/api/research/evidence" && c.method === "GET")).toBe(true);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "证据矩阵" }));
     const linkButtons = await screen.findAllByRole("button", { name: "关联证据" });
     expect(linkButtons).toHaveLength(2);
     // 点开「主张二」的关联证据

@@ -3,7 +3,6 @@
  * 旧前端 protocol.js 的忠实移植；与 docs/protocol.md「生成协议 (/ws/generate)」
  * 及 web/ws.py 对齐。时间轴阶段与 pipeline 状态机一一映射。
  */
-import { reduceDynamicWorkflow } from "./dynamicWorkflow";
 import type {
   ActivityEntry,
   ActivityKind,
@@ -66,7 +65,6 @@ export function emptyTask(): TaskState {
     result: null,
     error: null,
     lastStage: "",
-    dynamicWorkflow: null,
   };
 }
 
@@ -237,7 +235,6 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       if (!rawEv || typeof rawEv !== "object") return prev;
       const ev = rawEv as Record<string, unknown>;
       const t = clone(prev);
-      t.dynamicWorkflow = reduceDynamicWorkflow(t.dynamicWorkflow, ev as ServerFrame);
       if (ev.type === "phase" && typeof ev.phase === "string" && ev.phase) {
         const statusLabel = ev.status === "done" ? "完成阶段" : ev.status === "failed" ? "阶段失败" : "进入阶段";
         t.activity = addActivity(t, ev.status === "failed" ? "err" : "info", `${statusLabel}：${ev.phase}`);

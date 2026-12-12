@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   IconArchive,
   IconBolt,
@@ -10,30 +10,20 @@ import {
   IconTasks,
 } from "@/components/icons";
 import { api } from "@/lib/api";
+import { loadRecentWorkspaces, recordRecentWorkspace, type RecentWorkspace } from "@/lib/workspaceHistory";
+import { useTaskStore } from "@/stores/taskStore";
 import { toast } from "@/stores/toastStore";
 import { ArtifactReviewView } from "./ArtifactReviewView";
-import { ChangesView } from "./ChangesView";
-import { PapersView } from "./PapersView";
 import { ResearchView } from "./ResearchView";
 import { SourcesView } from "./SourcesView";
 
 export type LibraryTabKey =
   | "overview"
   | "sources"
-  | "papers"
   | "reviews"
-  | "changes"
   | "evidence";
 
 type TaskItem = { id: string; query: string; status: string; updated_at: number };
-type ApprovalItem = {
-  id: string;
-  agent_id: string;
-  role: string;
-  tool_name: string;
-  summary: string;
-  created_at: number;
-};
 type ProjectHomeData = {
   project: { id: string; name: string; root: string; instructions: string };
   overview: { counts: Record<string, number>; uncovered_claims: number };
@@ -50,26 +40,21 @@ type ProjectHomeData = {
   };
 };
 
-const TABS: ReadonlyArray<{ key: LibraryTabKey; label: string }> = [
-  { key: "overview", label: "项目总览" },
-  { key: "sources", label: "参考资料" },
-  { key: "papers", label: "成果文库" },
-  { key: "reviews", label: "产物审阅" },
-  { key: "changes", label: "文件变更" },
-  { key: "evidence", label: "证据与主张" },
+const TABS: ReadonlyArray<{ key: LibraryTabKey; label: string; path: string }> = [
+  { key: "overview", label: "项目总览", path: "/library" },
+  { key: "sources", label: "参考资料", path: "/sources" },
+  { key: "reviews", label: "产物审阅", path: "/artifacts" },
+  { key: "evidence", label: "证据与主张", path: "/research" },
 ];
-
 
 function tabFromPath(
   pathname: string,
   fallbackTab: LibraryTabKey,
 ): LibraryTabKey {
-  if (pathname === "/papers") return "papers";
-  if (pathname === "/artifacts") return "reviews";
-  if (pathname === "/changes") return "changes";
+  if (pathname === "/artifacts" || pathname === "/changes") return "reviews";
   if (pathname === "/sources") return "sources";
   if (pathname === "/research") return "evidence";
-  if (pathname === "/overview") return "overview";
+  if (pathname === "/overview" || pathname === "/library") return "overview";
   return fallbackTab;
 }
 
@@ -80,6 +65,7 @@ function LibraryOverviewPanel({
   onExport,
   onGoSources,
   onGoEvidence,
+  onWorkspaceSwitched,
 }: {
   home: ProjectHomeData | null;
   error: string;
@@ -87,59 +73,28 @@ function LibraryOverviewPanel({
   onExport: () => void;
   onGoSources: () => void;
   onGoEvidence: () => void;
+  onWorkspaceSwitched: () => Promise<void>;
 }) {
-  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
-  const [recentProjects, setRecentProjects] = useState<
-    Array<{ name: string; root: string; pinned?: boolean }>
-  >([]);
-
-  const refreshApprovals = useCallback(
-    () =>
-      api
-        .get<ApprovalItem[]>("/api/approvals")
-        .then(setApprovals)
-        .catch(() => setApprovals([])),
-    [],
-  );
-
-  useEffect(() => {
-    void refreshApprovals();
-  }, [refreshApprovals]);
+  const [recentProjects, setRecentProjects] = useState<RecentWorkspace[]>([]);
 
   const projectRoot = home?.project?.root;
   const projectName = home?.project?.name;
   useEffect(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem("ra.recentProjects") || "[]") as Array<{
-        name: string;
-        root: string;
-        pinned?: boolean;
-      }>;
-      setRecentProjects(stored);
-      if (projectRoot && !stored.some((item) => item.root === projectRoot)) {
-        const next = [{ name: projectName ?? projectRoot, root: projectRoot }, ...stored].slice(0, 12);
-        localStorage.setItem("ra.recentProjects", JSON.stringify(next));
-        setRecentProjects(next);
-      }
-    } catch {
-      setRecentProjects([]);
+    if (projectRoot) {
+      setRecentProjects(
+        recordRecentWorkspace({ root: projectRoot, name: projectName ?? projectRoot }),
+      );
+    } else {
+      setRecentProjects(loadRecentWorkspaces());
     }
   }, [projectRoot, projectName]);
-
-  async function resolveApproval(id: string, approved: boolean) {
-    try {
-      await api.post(`/api/approvals/${encodeURIComponent(id)}/resolve`, { approved });
-      setApprovals((items) => items.filter((item) => item.id !== id));
-    } catch (e) {
-      toast.error(`审批处理失败：${e instanceof Error ? e.message : "未知错误"}`);
-    }
-  }
 
   async function switchWorkspace(root: string) {
     if (!root) return;
     try {
       await api.post("/api/workspace/root", { path: root });
-      window.location.reload();
+      await onWorkspaceSwitched();
+      toast.success("已切换工作区");
     } catch (e) {
       toast.error(`切换工作区失败：${e instanceof Error ? e.message : "路径不可用"}`);
     }
@@ -185,7 +140,6 @@ function LibraryOverviewPanel({
             <option value="">切换最近项目…</option>
             {recentProjects.map((item) => (
               <option key={item.root} value={item.root}>
-                {item.pinned ? "★ " : ""}
                 {item.name}
               </option>
             ))}
@@ -336,71 +290,59 @@ function LibraryOverviewPanel({
           </div>
         </div>
       </section>
-
-      {approvals.length > 0 && (
-        <section className="rounded-2xl border border-warn/35 bg-warn/5 p-4">
-          <h3 className="text-sm font-semibold text-ink">待人工审批（{approvals.length}）</h3>
-          <div className="mt-2.5 grid gap-2 md:grid-cols-2">
-            {approvals.map((item) => (
-              <div key={item.id} className="rounded-xl border border-edge bg-surface p-3">
-                <div className="flex items-center justify-between text-xs font-medium">
-                  <span>{item.tool_name}</span>
-                  <span className="text-[11px] text-ink-3">{item.role || item.agent_id}</span>
-                </div>
-                <p className="mt-1 line-clamp-2 text-[12px] text-ink-2">{item.summary}</p>
-                <div className="mt-2 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void resolveApproval(item.id, true)}
-                    className="rounded-lg bg-accent-solid px-3 py-1 text-[11px] font-medium text-on-accent"
-                  >
-                    批准
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void resolveApproval(item.id, false)}
-                    className="rounded-lg border border-edge px-3 py-1 text-[11px] text-ink-2"
-                  >
-                    拒绝
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
     </div>
   );
 }
 
-/** 统一资料工作面（Phase 5）：4 个清晰标签页统一总览、参考资料、成果与变更、证据与主张。 */
+/** 统一资料工作面：4 个平级标签页与 URL 双向同步。 */
 export function LibraryView({
   defaultTab = "overview",
 }: {
   defaultTab?: LibraryTabKey;
 }) {
   const { pathname } = useLocation();
-  const initial = tabFromPath(pathname, defaultTab);
-  const [tab, setTab] = useState<LibraryTabKey>(initial);
+  const navigate = useNavigate();
+  const tab = tabFromPath(pathname, defaultTab);
   const [home, setHome] = useState<ProjectHomeData | null>(null);
   const [homeError, setHomeError] = useState("");
   const [exporting, setExporting] = useState(false);
 
-  useEffect(() => {
-    const resolved = tabFromPath(pathname, defaultTab);
-    setTab(resolved);
-  }, [pathname, defaultTab]);
+  const loadHome = useCallback(async () => {
+    try {
+      const data = await api.get<ProjectHomeData>("/api/project/home");
+      setHome(data);
+      setHomeError("");
+    } catch (e) {
+      setHomeError(e instanceof Error ? e.message : "加载失败");
+    }
+  }, []);
 
   useEffect(() => {
     document.title = "研究助手 · 资料";
   }, []);
 
   useEffect(() => {
-    api
-      .get<ProjectHomeData>("/api/project/home")
-      .then(setHome)
-      .catch((e: Error) => setHomeError(e.message));
-  }, []);
+    void loadHome();
+  }, [loadHome]);
+
+  const selectTab = useCallback(
+    (next: LibraryTabKey) => {
+      const target = TABS.find((t) => t.key === next);
+      if (target && pathname !== target.path) {
+        navigate(target.path);
+      }
+    },
+    [navigate, pathname],
+  );
+
+  const handleWorkspaceSwitched = useCallback(async () => {
+    window.dispatchEvent(new CustomEvent("ra:workspace-switched"));
+    await Promise.all([
+      loadHome(),
+      useTaskStore.getState().refreshRuns().catch(() => {}),
+      useTaskStore.getState().refreshDurableTasks().catch(() => {}),
+    ]);
+  }, [loadHome]);
 
   const exportProjectPackage = useCallback(async () => {
     if (exporting) return;
@@ -431,7 +373,7 @@ export function LibraryView({
                 type="button"
                 role="tab"
                 aria-selected={tab === item.key}
-                onClick={() => setTab(item.key)}
+                onClick={() => selectTab(item.key)}
                 className={`rounded-lg px-3 py-1.5 text-[13px] font-medium transition-all duration-150 ${
                   tab === item.key
                     ? "bg-accent-tint font-semibold text-accent ring-1 ring-accent/15"
@@ -444,33 +386,15 @@ export function LibraryView({
           </div>
         </div>
 
-        <div className="flex min-w-0 items-center gap-2" data-testid="library-header-workspace">
-          {home?.project?.name && (
-            <div className="flex min-w-0 items-center gap-2 rounded-full border border-edge bg-surface px-3 py-1 text-[12px] shadow-2xs">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden />
-              <span className="max-w-32 truncate font-medium text-ink" title={home.project.name}>
-                {home.project.name}
-              </span>
-              {home.project.root && (
-                <span
-                  className="hidden max-w-44 truncate font-mono text-[11px] text-ink-3 md:inline"
-                  title={home.project.root}
-                >
-                  {home.project.root}
-                </span>
-              )}
-            </div>
-          )}
-          <button
-            type="button"
-            data-testid="library-header-export"
-            disabled={exporting}
-            onClick={() => void exportProjectPackage()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-edge bg-surface px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
-          >
-            <span>{exporting ? "导出中…" : "导出 .research.zip"}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          data-testid="library-header-export"
+          disabled={exporting}
+          onClick={() => void exportProjectPackage()}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-edge bg-surface px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+        >
+          <span>{exporting ? "导出中…" : "导出 .research.zip"}</span>
+        </button>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -480,14 +404,13 @@ export function LibraryView({
             error={homeError}
             exporting={exporting}
             onExport={() => void exportProjectPackage()}
-            onGoSources={() => setTab("sources")}
-            onGoEvidence={() => setTab("evidence")}
+            onGoSources={() => selectTab("sources")}
+            onGoEvidence={() => selectTab("evidence")}
+            onWorkspaceSwitched={handleWorkspaceSwitched}
           />
         )}
         {tab === "sources" && <SourcesView />}
-        {tab === "papers" && <PapersView />}
         {tab === "reviews" && <ArtifactReviewView />}
-        {tab === "changes" && <ChangesView />}
         {tab === "evidence" && <ResearchView />}
       </div>
     </div>

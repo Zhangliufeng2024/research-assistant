@@ -16,10 +16,10 @@ describe("searchHitPath（深链映射：收敛后仍直达成员页）", () => 
     expect(searchHitPath({ kind: "thread", id: "t-9" })).toBe("/research");
   });
 
-  it("其余类别落到对应成员页", () => {
-    expect(searchHitPath(hit("task"))).toBe("/tasks");
+  it("其余类别落到对应成员页（含 ?id= 深链）", () => {
+    expect(searchHitPath(hit("task"))).toBe("/runs?id=x1");
     expect(searchHitPath(hit("source"))).toBe("/sources");
-    expect(searchHitPath(hit("artifact"))).toBe("/artifacts");
+    expect(searchHitPath(hit("artifact"))).toBe("/artifacts?id=x1");
     expect(searchHitPath(hit("research_item"))).toBe("/research");
     expect(searchHitPath(hit("claim"))).toBe("/research");
     expect(searchHitPath(hit("decision"))).toBe("/research");

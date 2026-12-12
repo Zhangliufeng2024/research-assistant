@@ -136,11 +136,10 @@ describe("LibraryView（统一资料工作面）", () => {
 
     expect(screen.getByRole("tab", { name: "项目总览" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "参考资料" })).toBeTruthy();
-    // B-2：原「成果与变更」已拆成三个平级 tab
-    expect(screen.getByRole("tab", { name: "成果文库" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "产物审阅" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "文件变更" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "证据与主张" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "成果文库" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "文件变更" })).toBeNull();
 
     const cards = await screen.findByTestId("library-action-cards");
     expect(cards.children).toHaveLength(3);
@@ -150,15 +149,15 @@ describe("LibraryView（统一资料工作面）", () => {
     fireEvent.click(screen.getByRole("tab", { name: "参考资料" }));
     expect(await screen.findByText("导入资料")).toBeTruthy();
 
-    // B-2：三层 Tab 已扁平化，「文件变更」是平级 tab（不再是成果与变更下的二级）
-    fireEvent.click(screen.getByRole("tab", { name: "文件变更" }));
-    expect(await screen.findByRole("heading", { name: "产物变更" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "产物审阅" }));
+    expect(await screen.findByRole("heading", { name: "产物审阅" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "文件变更" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "证据与主张" }));
     expect(await screen.findByText("研究工作台")).toBeTruthy();
   });
 
-  it("兼容 /papers 与 /sources 深链初始落点", async () => {
+  it("兼容 /sources 与 /artifacts 深链初始落点", async () => {
     const { unmount } = render(
       <MemoryRouter initialEntries={["/sources"]}>
         <LibraryView />
@@ -168,12 +167,11 @@ describe("LibraryView（统一资料工作面）", () => {
     unmount();
 
     render(
-      <MemoryRouter initialEntries={["/papers"]}>
+      <MemoryRouter initialEntries={["/artifacts"]}>
         <LibraryView />
       </MemoryRouter>,
     );
-    // B-2：/papers 深链直落平级「成果文库」标签
-    expect(screen.getByRole("tab", { name: "成果文库" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "产物审阅" }).getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -199,7 +197,7 @@ describe("SettingsView（4 标签设置页 + 唯一吸底保存栏）", () => {
     expect(screen.getByLabelText(/爱思唯尔机构令牌/)).toBeTruthy();
     expect(screen.getByLabelText(/Springer Nature API Key/)).toBeTruthy();
     expect(screen.getByLabelText(/Semantic Scholar API Key/)).toBeTruthy();
-    expect(screen.getByLabelText(/TAVILY_API_KEY/)).toBeTruthy();
+    expect(screen.getByLabelText(/Tavily 网页检索 API Key/)).toBeTruthy();
     expect(screen.getAllByTestId("settings-save-bar")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("tab", { name: "预算与安全" }));
@@ -252,7 +250,6 @@ describe("SettingsView（4 标签设置页 + 唯一吸底保存栏）", () => {
     fireEvent.change(s2Input, { target: { value: "s2-new-key-123456" } });
 
     fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "覆盖保存" }));
 
     await waitFor(() => {
       expect(postBodies).toHaveLength(1);
@@ -297,7 +294,7 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
     expect(await screen.findByText("论文流水线已完成")).toBeTruthy();
   });
 
-  it("App 路由支持 /runs、/library 与兼容别名 /tasks、/papers", async () => {
+  it("App 路由支持 /runs、/library 与兼容重定向 /papers、/changes", async () => {
     window.location.hash = "#/runs";
     render(<App />);
     expect(await screen.findByText("运行与队列")).toBeTruthy();
@@ -307,8 +304,14 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
 
     window.location.hash = "#/papers";
     await waitFor(() => {
-      // B-2：三层 Tab 已扁平化，/papers 直落到平级的「成果文库」标签
-      expect(screen.getByRole("tab", { name: "成果文库" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByRole("tab", { name: "项目总览" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    cleanup();
+    window.location.hash = "#/changes";
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "产物审阅" }).getAttribute("aria-selected")).toBe("true");
     });
   });
 });
@@ -376,7 +379,6 @@ describe("SettingsView 拉取站点模型与启用列表联动", () => {
 
     // 保存设置并核对 ra_enabled_models
     fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-    fireEvent.click(await screen.findByRole("button", { name: "覆盖保存" }));
 
     await waitFor(() => {
       const saveReq = postCalls.find((c) => c.url === "/api/settings");
@@ -397,9 +399,8 @@ describe("SettingsView 拉取站点模型与启用列表联动", () => {
     expect(opts[14]).toEqual({ id: "model-15", badge: "已启用" });
   });
 
-  it("支持选择 Magpie 预设自动探活并支持生图模型点选", async () => {
+  it("支持拉取生图站点模型并点选生图模型", async () => {
     const postCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
-    const probeUrls: string[] = [];
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -415,16 +416,6 @@ describe("SettingsView 拉取站点模型与启用列表联动", () => {
           });
         }
         return jsonResp({ ok: true });
-      }
-      if (url.startsWith("/api/settings/magpie/probe")) {
-        probeUrls.push(url);
-        return jsonResp({
-          ok: true,
-          reachable: true,
-          models: ["claude-sonnet-4-6", "gpt-5.2", "gpt-image-2"],
-          image_models: ["gpt-image-2"],
-          count: 3,
-        });
       }
       if (url === "/api/settings") {
         return jsonResp({
@@ -445,23 +436,14 @@ describe("SettingsView 拉取站点模型与启用列表联动", () => {
       </MemoryRouter>,
     );
 
-    const presetSelect = await screen.findByLabelText("服务商预设");
-    fireEvent.change(presetSelect, { target: { value: "magpie" } });
-
-    await waitFor(() => {
-      expect(probeUrls.length).toBe(1);
-    });
-    expect((await screen.findByTestId("magpie-probe-status")).textContent).toContain("本地 Magpie 网关在线");
-    expect((await screen.findByTestId("fetched-models-list")).textContent).toContain("claude-sonnet-4-6");
-
-    // 点击生图卡片「使用 Magpie 本地网关」并点选生图模型
-    fireEvent.click(screen.getByTestId("image-use-magpie-btn"));
+    await screen.findByLabelText("服务商预设");
+    fireEvent.click(screen.getByTestId("fetch-image-models-btn"));
     const imagePicker = await screen.findByTestId("image-models-picker");
     expect(imagePicker.textContent).toContain("gpt-image-2");
     expect(imagePicker.textContent).toContain("gemini-2.5-flash-image-preview");
 
     fireEvent.click(screen.getByRole("button", { name: "gpt-image-2" }));
-    const imageModelInput = screen.getByLabelText("IMAGE_MODEL") as HTMLInputElement;
+    const imageModelInput = screen.getByLabelText("生图模型名称") as HTMLInputElement;
     expect(imageModelInput.value).toBe("gpt-image-2");
     expect(postCalls.some((c) => c.url === "/api/settings/models" && c.body.target === "image")).toBe(true);
   });

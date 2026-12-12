@@ -182,16 +182,10 @@ export function buildCommands(): HotkeyCommand[] {
     { id: "nav.chat", title: "前往：对话工作台", key: "", run: () => go("/") },
     { id: "nav.tasks", title: "前往：任务运行工作台", key: "", run: () => go("/runs") },
     { id: "nav.library", title: "前往：资料与项目库", key: "", run: () => go("/library") },
-    { id: "nav.board", title: "前往：任务看板", key: "", run: () => go("/tasks/board") },
-    { id: "nav.scheduler", title: "前往：运行队列与定时触发器", key: "", run: () => go("/scheduler") },
-    { id: "nav.papers", title: "前往：成果文库与工作区文件", key: "", run: () => go("/papers") },
     { id: "nav.sources", title: "前往：参考资料库", key: "", run: () => go("/sources") },
-    { id: "nav.artifacts", title: "前往：产物审阅", key: "", run: () => go("/artifacts") },
+    { id: "nav.artifacts", title: "前往：产物审阅与文件变更", key: "", run: () => go("/artifacts") },
     { id: "nav.research", title: "前往：研究工作台（证据矩阵）", key: "", run: () => go("/research") },
-    { id: "nav.changes", title: "前往：文件变更记录", key: "", run: () => go("/changes") },
     { id: "nav.analysis", title: "前往：可复现分析运行", key: "", run: () => go("/analysis") },
-    { id: "nav.notifications", title: "前往：通知中心", key: "", run: () => go("/notifications") },
-    { id: "nav.overview", title: "前往：项目总览大盘", key: "", run: () => go("/overview") },
   ];
 }
 

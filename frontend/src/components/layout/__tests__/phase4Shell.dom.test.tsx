@@ -10,7 +10,6 @@ import { Composer } from "@/components/chat/Composer";
 import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
 import { NavRail } from "@/components/layout/NavRail";
 import { ChatView } from "@/views/ChatView";
-import { SessionDrawer } from "@/components/layout/SessionDrawer";
 import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
 import { recordConfiguredModels } from "@/lib/modelHistory";
@@ -111,28 +110,6 @@ describe("U-11 检查器形态与按需展开", () => {
     fireEvent.click(entry);
     expect(await screen.findByText(/本会话还没有产物目录/)).toBeTruthy();
     expect(screen.queryByTestId("inspector-drawer")).toBeNull();
-  });
-});
-
-describe("导航栏会话二级抽屉", () => {
-  it("打开时渲染会话列表（含新会话草稿行），全局 Esc 关闭", async () => {
-    useUiStore.getState().setSessionDrawerOpen(true);
-    function HotkeyHost() {
-      useHotkeys();
-      return null;
-    }
-    render(
-      <>
-        <HotkeyHost />
-        <SessionDrawer />
-      </>,
-    );
-    expect(screen.getByRole("complementary", { name: "会话列表" })).toBeTruthy();
-    expect(screen.getByText("点击输入第一条消息")).toBeTruthy();
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    await waitFor(() => {
-      expect(useUiStore.getState().sessionDrawerOpen).toBe(false);
-    });
   });
 });
 

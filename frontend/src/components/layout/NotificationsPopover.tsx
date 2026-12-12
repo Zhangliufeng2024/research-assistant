@@ -21,15 +21,16 @@ function objectLink(objectType: string | null | undefined, objectId: string | nu
   if (kind.includes("session") || kind.includes("chat")) {
     return `/chat/${encodeURIComponent(objectId)}`;
   }
-  if (kind.includes("artifact")) return "/artifacts";
-  if (kind.includes("analysis")) return "/analysis";
+  const encodedId = encodeURIComponent(objectId);
+  if (kind.includes("artifact")) return `/artifacts?id=${encodedId}`;
+  if (kind.includes("analysis")) return `/analysis?id=${encodedId}`;
   if (kind.includes("task") || kind.includes("job") || kind.includes("run") || kind.includes("approval")) {
-    return "/runs";
+    return `/runs?id=${encodedId}`;
   }
   return null;
 }
 
-/** 侧栏铃铛通知浮层（Task 1）：展示最新通知与待审批摘要，保留 `/notifications` 路由兜底。 */
+/** 侧栏铃铛通知浮层：展示最新通知与待审批摘要。 */
 export function NotificationsPopover({
   open,
   pendingApprovals = 0,
@@ -113,13 +114,6 @@ export function NotificationsPopover({
           >
             刷新
           </button>
-          <Link
-            to="/notifications"
-            onClick={onClose}
-            className="text-[11px] font-medium text-accent hover:underline"
-          >
-            全部 →
-          </Link>
         </div>
       </div>
 

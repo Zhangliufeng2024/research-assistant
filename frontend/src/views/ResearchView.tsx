@@ -36,7 +36,6 @@ export function ResearchView() {
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [evidenceList, setEvidenceList] = useState<ResearchEvidence[]>([]);
   const [matrix, setMatrix] = useState<Matrix | null>(null);
-  const [tab, setTab] = useState<"overview" | "matrix">("overview");
   const [title, setTitle] = useState("");
   const [claimText, setClaimText] = useState("");
   /** 当前进行中的异步动作名（null 表示空闲）；同一时刻只允许一个写操作。 */
@@ -222,7 +221,7 @@ export function ResearchView() {
 
   return <div className="mx-auto max-w-6xl p-6">
     <div className="mb-6 flex items-start justify-between gap-4">
-      <div><h1 className="text-xl font-semibold">研究工作台</h1><p className="mt-1 text-sm text-ink-2">把问题、证据、结论和决策串成可追溯的研究图谱。</p></div>
+      <div><h2 className="text-xl font-semibold">研究工作台</h2><p className="mt-1 text-sm text-ink-2">把问题、证据、结论和决策串成可追溯的研究图谱。</p></div>
       <button type="button" onClick={() => refresh().catch((e: unknown) => { toast.error(`刷新失败：${errText(e)}`); })} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:border-accent/50">刷新</button>
     </div>
     <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-6">
@@ -259,8 +258,7 @@ export function ResearchView() {
       </section>
     </div>
 
-    <div className="mb-4 flex gap-1 rounded-xl bg-surface-2 p-1"><button onClick={() => setTab("overview")} className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-medium ${tab === "overview" ? "bg-surface shadow-sm" : "text-ink-2"}`}>对象总览</button><button onClick={() => setTab("matrix")} className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-medium ${tab === "matrix" ? "bg-surface shadow-sm" : "text-ink-2"}`}>证据矩阵</button></div>
-    {tab === "matrix" ? <section className="rounded-xl border border-edge bg-surface p-4">
+    <section className="mb-4 rounded-xl border border-edge bg-surface p-4">
       <div className="mb-3 flex items-center justify-between">
         <div><h2 className="text-sm font-semibold">主张—证据矩阵</h2><p className="mt-1 text-[11px] text-ink-3">每条主张都应能追溯到来源片段或分析产物。</p></div>
         <div className="text-right text-xs text-ink-3"><div>{matrix?.summary.claims.supported ?? 0}/{matrix?.summary.claims.total ?? 0} 已覆盖</div><div className="mt-0.5 text-[11px]">冲突 {matrix?.summary.claims.conflicted ?? 0} · 过期证据 {matrix?.summary.stale_evidence ?? 0}</div></div>
@@ -309,10 +307,11 @@ export function ResearchView() {
           </div>;
         })}
       </div> : <p className="py-8 text-center text-xs text-ink-3">尚无主张或证据链接。</p>}
-    </section> : <div className="grid gap-4 lg:grid-cols-3">
+    </section>
+    <div className="grid gap-4 lg:grid-cols-3">
       <section className="rounded-xl border border-edge bg-surface p-4"><h2 className="mb-3 text-sm font-semibold">研究问题与假设</h2>{items.length === 0 ? <p className="text-xs text-ink-3">尚未记录。</p> : <div className="space-y-2">{items.slice(0, 12).map(item => <div key={item.id} className="rounded-lg border border-edge/70 p-2.5"><div className="flex justify-between gap-2"><span className="text-xs font-medium">{item.title}</span><span className="text-[11px] text-accent">{KIND_LABEL[item.kind] || item.kind}</span></div><div className="mt-1 text-[11px] text-ink-3">v{item.version} · {item.status}</div></div>)}</div>}</section>
       <section className="rounded-xl border border-edge bg-surface p-4"><h2 className="mb-3 text-sm font-semibold">证据覆盖</h2>{claims.length === 0 ? <p className="text-xs text-ink-3">尚未记录主张。</p> : <div className="space-y-2">{claims.slice(0, 12).map(claim => <div key={claim.id} className="rounded-lg border border-edge/70 p-2.5"><div className="text-xs">{claim.text}</div><div className={`mt-1 text-[11px] ${claim.evidence_links.length ? "text-ok" : "text-warn"}`}>{claim.evidence_links.length ? `${claim.evidence_links.length} 条证据已关联` : "待补证据"}</div></div>)}</div>}</section>
       <section className="rounded-xl border border-edge bg-surface p-4"><h2 className="mb-3 text-sm font-semibold">决策日志</h2>{decisions.length === 0 ? <p className="text-xs text-ink-3">工作流完成后可在此沉淀决策。</p> : <div className="space-y-2">{decisions.slice(0, 12).map(decision => <div key={decision.id} className="rounded-lg border border-edge/70 p-2.5"><div className="text-xs font-medium">{decision.title}</div><div className="mt-1 line-clamp-2 text-[11px] text-ink-3">{decision.rationale || "无理由"}</div></div>)}</div>}</section>
-    </div>}
+    </div>
   </div>;
 }

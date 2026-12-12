@@ -70,15 +70,6 @@ const PRIMARY_INTENTS: Array<{
   },
 ];
 
-const ADVANCED_OPTION: {
-  id: IdeaWorkflowId;
-  label: string;
-  desc: string;
-} = {
-  id: "dynamic",
-  label: "动态编排",
-  desc: "由协调 Agent 在运行时自主编写多 Agent 并行/流水线脚本",
-};
 
 interface DraftMsg {
   role: "user" | "assistant";
@@ -170,7 +161,6 @@ export function IdeaExecuteModal({
   const [includeContext, setIncludeContext] = useState(true);
   const [extracting, setExtracting] = useState(false);
   const [launching, setLaunching] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const userEditedRef = useRef(false);
 
   useEscapeStack(open, () => {
@@ -200,7 +190,6 @@ export function IdeaExecuteModal({
       setPlanDetected(false);
       setMessageCount(draftMessages.length);
       setIncludeContext(true);
-      setAdvancedOpen(local.workflow_id === "dynamic");
     }
 
     if (!sessionId) {
@@ -226,7 +215,6 @@ export function IdeaExecuteModal({
           if (res.goal) setGoal(res.goal);
           if (res.workflow_id) {
             setWorkflowId(res.workflow_id);
-            if (res.workflow_id === "dynamic") setAdvancedOpen(true);
           }
         }
         if (res.workflow_id) setRecommendedId(res.workflow_id);
@@ -507,69 +495,6 @@ export function IdeaExecuteModal({
                   </div>
                 );
               })}
-            </div>
-
-            <div className="mt-2.5 rounded-xl border border-edge/80 bg-canvas/70 px-3 py-2">
-              <button
-                type="button"
-                aria-expanded={advancedOpen}
-                onClick={() => setAdvancedOpen((prev) => !prev)}
-                className="flex w-full items-center justify-between gap-2 text-left text-[12px] font-medium text-ink-2 transition-colors hover:text-ink"
-              >
-                <span className="flex items-center gap-2">
-                  <span>高级编排</span>
-                  <span className="text-[11px] font-normal text-ink-3">
-                    自定义多 Agent 动态脚本
-                  </span>
-                  {workflowId === ADVANCED_OPTION.id && (
-                    <span className="rounded-md bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-hover dark:text-accent">
-                      已选
-                    </span>
-                  )}
-                  {recommendedId === ADVANCED_OPTION.id && (
-                    <span className="rounded-md bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-hover dark:text-accent">
-                      推荐
-                    </span>
-                  )}
-                </span>
-                <span className="text-[11px] text-ink-3">{advancedOpen ? "收起" : "展开"}</span>
-              </button>
-              {advancedOpen && (
-                <div className="mt-2 border-t border-edge/60 pt-2">
-                  <button
-                    type="button"
-                    data-workflow-id={ADVANCED_OPTION.id}
-                    onClick={() => {
-                      userEditedRef.current = true;
-                      setWorkflowId(ADVANCED_OPTION.id);
-                    }}
-                    aria-pressed={workflowId === ADVANCED_OPTION.id}
-                    className={`w-full rounded-xl border px-3 py-2 text-left transition-all ${
-                      workflowId === ADVANCED_OPTION.id
-                        ? "border-accent bg-accent-tint/50 ring-1 ring-accent/30"
-                        : "border-edge bg-surface hover:border-accent/40 hover:bg-surface-2/60"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`text-[12px] font-semibold ${
-                          workflowId === ADVANCED_OPTION.id
-                            ? "text-accent-hover dark:text-accent"
-                            : "text-ink"
-                        }`}
-                      >
-                        {ADVANCED_OPTION.label}
-                      </span>
-                      {recommendedId === ADVANCED_OPTION.id && (
-                        <span className="rounded-md bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-hover dark:text-accent">
-                          推荐
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[11px] leading-4 text-ink-3">{ADVANCED_OPTION.desc}</p>
-                  </button>
-                </div>
-              )}
             </div>
           </div>
 

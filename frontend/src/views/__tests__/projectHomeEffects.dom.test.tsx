@@ -95,32 +95,28 @@ describe("LibraryView 项目概览数据加载", () => {
     expect(countOf("/api/project/home")).toBe(1);
   });
 
-  it("挂载后 /api/approvals 恰好请求 1 次", async () => {
+  it("不再重复请求 /api/approvals（由通知中心统一承载）", async () => {
     renderView();
     await awaitHome();
     await settle();
 
-    expect(countOf("/api/approvals")).toBe(1);
+    expect(countOf("/api/approvals")).toBe(0);
   });
 
-  it("总请求数恰为 2（两个端点各一次）", async () => {
+  it("总请求数恰为 1（仅 /api/project/home）", async () => {
     renderView();
     await awaitHome();
     await settle();
 
-    // 精确断言而非上限断言：写成 `toBeLessThanOrEqual(4)` 时，缺陷版本的
-    // 2 次 home + 2 次 approvals 也落在范围内 —— 那条断言是**假绿**的，
-    // 抓不到缺陷。这里必须与修复后行为严格一致。
-    // （若日后启用 StrictMode，开发态会双调用，届时需同步调整为 4。）
-    expect(calls.length).toBe(2);
+    expect(calls.length).toBe(1);
   });
 
-  it("仍会把当前项目写入最近项目列表（拆分 effect 未丢功能）", async () => {
+  it("仍会把当前项目写入最近工作区列表（统一 workspaceHistory）", async () => {
     renderView();
     await awaitHome();
     await settle();
 
-    const stored = JSON.parse(localStorage.getItem("ra.recentProjects") || "[]");
+    const stored = JSON.parse(localStorage.getItem("ra.recent-workspaces.v1") || "[]");
     expect(stored).toEqual([{ name: "测试项目", root: "D:/ws/proj" }]);
   });
 

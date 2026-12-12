@@ -29,9 +29,13 @@ export function searchHitPath(hit: SearchHit): string {
   if (hit.kind === "artifact_file" && hit.sessionId) {
     return `/chat/${encodeURIComponent(hit.sessionId)}`;
   }
-  if (hit.kind === "artifact") return "/artifacts";
+  if (hit.kind === "artifact") {
+    return hit.id ? `/artifacts?id=${encodeURIComponent(hit.id)}` : "/artifacts";
+  }
   if (hit.kind === "source") return "/sources";
-  if (hit.kind === "task") return "/tasks";
+  if (hit.kind === "task") {
+    return hit.id ? `/runs?id=${encodeURIComponent(hit.id)}` : "/runs";
+  }
   return "/research";
 }
 

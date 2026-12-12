@@ -31,9 +31,6 @@ const LibraryView = lazy(() =>
 const AnalysisRunsView = lazy(() =>
   import("@/views/AnalysisRunsView").then((m) => ({ default: m.AnalysisRunsView })),
 );
-const NotificationsView = lazy(() =>
-  import("@/views/NotificationsView").then((m) => ({ default: m.NotificationsView })),
-);
 const SettingsView = lazy(() =>
   import("@/views/SettingsView").then((m) => ({ default: m.SettingsView })),
 );
@@ -121,22 +118,16 @@ function MainContent({
               <Route path="/library" element={<LibraryView />} />
               <Route path="/overview" element={<LibraryView defaultTab="overview" />} />
               <Route path="/sources" element={<LibraryView defaultTab="sources" />} />
-              <Route
-                path="/papers"
-                element={<LibraryView defaultTab="papers" />}
-              />
+              <Route path="/papers" element={<Navigate to="/library" replace />} />
               <Route
                 path="/artifacts"
                 element={<LibraryView defaultTab="reviews" />}
               />
-              <Route
-                path="/changes"
-                element={<LibraryView defaultTab="changes" />}
-              />
+              <Route path="/changes" element={<Navigate to="/artifacts" replace />} />
               <Route path="/research" element={<LibraryView defaultTab="evidence" />} />
               {/* /threads 已下线（后端从不创建 thread，该视图是空壳）：保留兼容重定向 */}
               <Route path="/threads/*" element={<Navigate to="/runs" replace />} />
-              <Route path="/notifications" element={<NotificationsView />} />
+              <Route path="/notifications" element={<Navigate to="/" replace />} />
               <Route path="/settings" element={<SettingsView />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

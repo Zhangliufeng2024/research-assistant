@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
@@ -6,7 +7,6 @@ import { Markdown } from "@/components/Markdown";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { BudgetBar } from "@/components/chat/BudgetBar";
 import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
-import { DynamicWorkflowPanel } from "@/components/tasks/DynamicWorkflowPanel";
 import { StageRerunModal } from "@/components/tasks/StageRerunModal";
 import { StageStepper } from "@/components/tasks/StageStepper";
 import {
@@ -30,7 +30,6 @@ import {
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api } from "@/lib/api";
 import { resolveTaskDockRoot } from "@/lib/artifacts";
-import { reduceDynamicWorkflow } from "@/lib/dynamicWorkflow";
 import { sessionTitle } from "@/lib/format";
 import {
   derivePipelineStages,
@@ -189,10 +188,29 @@ export function TasksView() {
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
 
+  const [searchParams] = useSearchParams();
+  const deepId = searchParams.get("id");
+
   const [selection, setSelection] = useState<SelectionState>({
     runName: null,
     taskId: null,
   });
+
+  useEffect(() => {
+    if (!deepId) return;
+    const matchedTask = durableTasks.find((t) => t.id === deepId);
+    if (matchedTask) {
+      setSelection({
+        taskId: matchedTask.id,
+        runName: runNameFromOutputDir(matchedTask.output_dir),
+      });
+      return;
+    }
+    const matchedRun = runs.find((r) => r.name === deepId);
+    if (matchedRun) {
+      setSelection({ runName: matchedRun.name, taskId: null });
+    }
+  }, [deepId, durableTasks, runs]);
 
   const [paperDetail, setPaperDetail] = useState<PaperDetail | null>(null);
   const [paperLoading, setPaperLoading] = useState(false);
@@ -525,7 +543,7 @@ export function TasksView() {
     (isLiveSelected && liveDurableTask?.status === "stopping") || stopBusy;
 
   // 只有论文流水线才有 5 阶段；其它工作流（research_sprint / data_analysis /
-  // rebuttal / dynamic）展示各自的工作流步骤进度。
+  // rebuttal）展示各自的工作流步骤进度。
   const selectedWorkflowId =
     selectedDurableTask?.workflow_id ??
     (isLiveSelected && task.mode?.startsWith("workflow:")
@@ -533,23 +551,6 @@ export function TasksView() {
       : "");
   // 旧运行（无 workflow_id）按论文流水线处理，保持向后兼容。
   const isPaperWorkflow = selectedWorkflowId === "paper" || selectedWorkflowId === "";
-
-  // 动态编排面板的历史回放：live 会话直接用实时状态；历史运行则从已回放的
-  // taskEvents 重建（刷新/切换后仍能看到拓扑与各节点状态）。
-  const dynamicWorkflowView = useMemo(() => {
-    if (isLiveSelected && task.dynamicWorkflow) return task.dynamicWorkflow;
-    let acc: ReturnType<typeof reduceDynamicWorkflow> | null = null;
-    for (const ev of taskEvents) {
-      if (ev.kind !== "workflow_event") continue;
-      const payload = ev.data && typeof ev.data === "object"
-        ? (ev.data as { event?: unknown }).event
-        : undefined;
-      if (payload && typeof payload === "object") {
-        acc = reduceDynamicWorkflow(acc, payload as never);
-      }
-    }
-    return acc;
-  }, [isLiveSelected, task.dynamicWorkflow, taskEvents]);
 
   const stages = useMemo(
     () =>
@@ -602,29 +603,8 @@ export function TasksView() {
       }
     }
 
-    if (dynamicWorkflowView) {
-      for (const w of dynamicWorkflowView.workers) {
-        if (!statusById.has(w.id)) {
-          statusById.set(w.id, {
-            status: normalizeStepStatus(w.status),
-            elapsed: w.elapsed,
-          });
-        }
-      }
-      for (const p of dynamicWorkflowView.phases) {
-        if (!statusByPhase.has(p.name)) {
-          statusByPhase.set(p.name, normalizeStepStatus(p.status));
-        }
-      }
-    }
-
     if (defs.length === 0) {
-      if (!dynamicWorkflowView?.phases?.length) return [];
-      return dynamicWorkflowView.phases.map((p, idx) => ({
-        id: `phase-${idx}`,
-        title: p.name,
-        status: normalizeStepStatus(p.status),
-      }));
+      return [];
     }
 
     const overallDone = isCompleteStatus(selectedStatus);
@@ -655,7 +635,6 @@ export function TasksView() {
     workflows,
     runEvents,
     taskEvents,
-    dynamicWorkflowView,
     selectedStatus,
   ]);
 
@@ -1095,11 +1074,6 @@ export function TasksView() {
             </div>
           ) : (
             <div className="mx-auto max-w-5xl space-y-5">
-              {/* 动态编排：live 用实时状态，历史运行从已回放的 taskEvents 重建 */}
-              {dynamicWorkflowView && (
-                <DynamicWorkflowPanel workflow={dynamicWorkflowView} />
-              )}
-
               {/* 1. 核心交付文件 + 摘要预览 */}
               <section className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
                 <div className="flex flex-wrap items-center justify-between gap-3">
