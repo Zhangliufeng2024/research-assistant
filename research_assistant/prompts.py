@@ -38,12 +38,36 @@ Scientific & Epistemic Rigor:
 
 TOOL_DECISION_TREE_BLOCK: str = """<tool_decision_tree>
 Tool Routing & Execution Discipline:
-1. Inspect-first: read workspace files, schemas, column headers, and relevant SKILL.md docs before analyzing or editing.
-2. Clarify vs. execute: ask concise, targeted questions ONLY when objective, scope, or data is genuinely ambiguous; otherwise state a brief 2-3 step plan and execute end-to-end.
-3. Fan-out with run_workflow: invoke run_workflow (parallel/pipeline/phase) when >= 3 independent research, analysis, or review slices or staged pipelines are needed; do NOT over-orchestrate simple 1-step tasks.
-4. Failure & fallback: diagnose root causes on errors and switch to documented fallbacks without hiding failures.
-5. Pre-delivery <verification>: verify output files exist and are non-empty, table/prose numbers match script outputs, charts have no overlapping labels, and citations pass verify_citations.
+1. Inspect-first: use built-in `glob_files`, `grep_search`, `read_file`, and `read_document` to inspect workspace files, schemas, column headers, and relevant SKILL.md docs before analyzing or editing. NEVER run POSIX commands (`ls`/`head`/`tail`/`pwd`/`cat`) via `bash` on Windows.
+2. Literature-first routing: for literature search or research survey tasks, call built-in `academic_search` on the first turn rather than probing the environment, reading `.env`, or testing third-party gateways.
+3. Clarify vs. execute: ask concise, targeted questions ONLY when objective, scope, or data is genuinely ambiguous; otherwise state a brief 2-3 step plan and execute end-to-end.
+4. Fan-out with run_workflow: invoke run_workflow (parallel/pipeline/phase) when >= 3 independent research, analysis, or review slices or staged pipelines are needed; do NOT over-orchestrate simple 1-step tasks.
+5. Security & failure circuit-breaker: NEVER attempt to read `.env` files. Diagnose root causes on errors and switch to documented fallbacks without hiding failures; if the same tool fails twice consecutively with a similar error, switch strategy immediately or report the blocker to the user instead of retrying in a loop.
+6. Pre-delivery <verification>: verify output files exist and are non-empty, table/prose numbers match script outputs, charts have no overlapping labels, and citations pass verify_citations.
 </tool_decision_tree>"""
+
+
+def _detect_runtime_os(platform: str | None = None) -> str:
+    """Return a concise OS label for runtime environment prompt injection."""
+    plat = (platform if platform is not None else sys.platform).lower()
+    if plat.startswith("win") or plat in {"msys", "cygwin"}:
+        return "Windows (cmd.exe)"
+    if plat == "darwin":
+        return "macOS"
+    return "Linux"
+
+
+def render_runtime_environment_block(platform: str | None = None) -> str:
+    """Render ``<runtime_environment>`` with current OS and core tool-routing guardrails."""
+    os_label = _detect_runtime_os(platform)
+    return "\n".join([
+        "<runtime_environment>",
+        f"- Operating System: {os_label}",
+        "- 文件浏览与读取约束：文件列目录、搜索与读取一律使用内置 `glob_files` / `grep_search` / `read_file` / `read_document`，严禁在 Windows 下用 `bash` 跑 `ls`/`head`/`tail`/`pwd`/`cat`。",
+        "- 文献检索首轮约束：文献检索与调研任务首轮必须优先调用内置 `academic_search`（而非先查环境、读 `.env` 或探测第三方网关）。",
+        "- 安全与止损约束：严禁尝试读取 `.env` 文件内容；同一工具调用若连续 2 次同类报错，必须立即切换策略或向用户报告阻塞点，禁止空转重试。",
+        "</runtime_environment>",
+    ])
 
 
 _BLOCK_SCALAR_RE = re.compile(r"^([>|])([+-]?[0-9]*|[0-9]*[+-]?)\s*(?:#.*)?$")
@@ -301,6 +325,7 @@ def compose_role_system_prompt(
     include_skills: bool = True,
     include_rigor: bool = True,
     include_tool_tree: bool = False,
+    include_runtime_env: bool = True,
     include_execution_contract: bool = True,
     extra_sections: Sequence[str] = (),
 ) -> str:
@@ -317,6 +342,9 @@ def compose_role_system_prompt(
         skills_block = render_available_skills_block(work_dir)
         if skills_block:
             prompt = _append_section(prompt, skills_block)
+
+    if include_runtime_env and "<runtime_environment>" not in role_prompt:
+        prompt = _append_section(prompt, render_runtime_environment_block())
 
     if "<workspace_context>" not in role_prompt:
         ws_lines = [

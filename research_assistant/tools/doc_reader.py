@@ -23,8 +23,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from ..core import safe_resolve
-from .file_ops import _unquote_path, read_file
+from .file_ops import _resolve_anchored_path, read_file
 
 #: 直接回退 ``read_file`` 的纯文本类型。
 _TEXT_SUFFIXES = frozenset({".md", ".txt"})
@@ -32,20 +31,24 @@ _TEXT_SUFFIXES = frozenset({".md", ".txt"})
 _DEFAULT_LIMIT = 40
 
 
-def _resolve_target(file_path: str, sandbox: str | None) -> Path:
-    """按 ``file_ops.read_file`` 的口径解析路径（引号 → 围栏 → 绝对化）。
+def _resolve_target(
+    file_path: str,
+    sandbox: str | None,
+    write_anchor: str | None = None,
+) -> Path:
+    """按 ``file_ops.read_file`` 的口径解析路径（引号 → anchor/sandbox 围栏 → 绝对化）。
+
+    相对路径在设置了 ``write_anchor`` 时优先检查 ``<write_anchor>/<file_path>``，
+    命中则读取该副本，否则回退到 ``<sandbox>/<file_path>``；所有候选路径均经
+    ``safe_resolve`` 严格校验，严禁逃逸工作区边界。
 
     沙箱越界**必须**抛 ``ValueError``：这是权限判定信号，不能被吞成一条
     普通错误文本，否则调用方（Agent 循环 / 审批钩子）无法区分"路径非法"
     与"文件读不到"。
     """
-    clean = _unquote_path(file_path)
-    raw = Path(clean)
-    if sandbox:
-        sandbox_path = Path(sandbox)
-        target = raw if raw.is_absolute() else sandbox_path / raw
-        return safe_resolve(target, sandbox_path)
-    return raw.resolve()
+    return _resolve_anchored_path(
+        file_path, sandbox, write_anchor, prefer_anchor=False,
+    )
 
 
 def _window(offset: Any, limit: Any) -> tuple[int, int]:
@@ -206,19 +209,21 @@ async def read_document(
     offset: int = 0,
     limit: int = _DEFAULT_LIMIT,
     sandbox: str | None = None,
+    write_anchor: str | None = None,
 ) -> str:
     """读取 PDF / DOCX / 文本，返回带页码或段落锚点的内容。
 
     Args:
-        file_path: 文件路径（可带两端包裹引号；相对路径按 ``sandbox`` 解析）。
+        file_path: 文件路径（可带两端包裹引号；相对路径按 ``write_anchor``/``sandbox`` 解析）。
         offset: PDF 为起始页序号，DOCX 为起始段落块序号（均 0 基）。
         limit: 最多返回的页数 / 段落块数，默认 40。
         sandbox: 设置时限制在该目录树内；``None`` 表示不做围栏。
+        write_anchor: 相对路径优先锚点目录（与 ``file_ops.read_file`` 口径一致，须位于 ``sandbox`` 内）。
 
     Raises:
         ValueError: 解析后的路径逃出 ``sandbox``。
     """
-    path = _resolve_target(file_path, sandbox)
+    path = _resolve_target(file_path, sandbox, write_anchor=write_anchor)
 
     if not path.exists():
         return f"Error: 文件不存在: {file_path}"
@@ -235,7 +240,11 @@ async def read_document(
         # 行——与 read_file 语义相同，先归一以防模型传入字符串等垃圾值。
         start, count = _window(offset, limit)
         return await read_file(
-            str(path), offset=start, limit=count, sandbox=sandbox,
+            str(path),
+            offset=start,
+            limit=count,
+            sandbox=sandbox,
+            write_anchor=write_anchor,
         )
     shown = suffix or "（无扩展名）"
     return (

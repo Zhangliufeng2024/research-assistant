@@ -308,3 +308,60 @@ def test_compose_role_system_prompt_prefix_and_deduplication(
     assert deduped.count("<research_rigor>") == 1
     assert deduped.count("<available_skills>") == 1
     assert "run_script" not in deduped
+
+
+def test_runtime_environment_block_injects_os_and_routing_guardrails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from research_assistant.prompts import (
+        TOOL_DECISION_TREE_BLOCK,
+        render_runtime_environment_block,
+    )
+
+    for plat, expected_os in (
+        ("win32", "Windows (cmd.exe)"),
+        ("linux", "Linux"),
+        ("darwin", "macOS"),
+    ):
+        monkeypatch.setattr(sys, "platform", plat)
+        block = render_runtime_environment_block()
+        assert "<runtime_environment>" in block
+        assert expected_os in block
+        assert "glob_files" in block
+        assert "grep_search" in block
+        assert "read_file" in block
+        assert "read_document" in block
+        assert "academic_search" in block
+        assert ".env" in block
+        assert "连续 2 次" in block
+        assert "run_script" not in block
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    composed = compose_role_system_prompt(
+        "<role_identity>\nResearcher\n</role_identity>",
+        work_dir=tmp_path,
+        include_tool_tree=True,
+    )
+    assert "<runtime_environment>" in composed
+    assert "Windows (cmd.exe)" in composed
+    assert "academic_search" in composed
+    assert ".env" in composed
+    assert "run_script" not in composed
+
+    # Deduplication when role_prompt already provides <runtime_environment>
+    pre_env = (
+        "<role_identity>\nCustom\n</role_identity>\n\n"
+        "<runtime_environment>\nCustom OS\n</runtime_environment>"
+    )
+    deduped = compose_role_system_prompt(
+        pre_env, work_dir=tmp_path, include_execution_contract=False,
+    )
+    assert deduped.count("<runtime_environment>") == 1
+
+    # TOOL_DECISION_TREE_BLOCK also carries academic_search & .env guardrails
+    assert "academic_search" in TOOL_DECISION_TREE_BLOCK
+    assert ".env" in TOOL_DECISION_TREE_BLOCK
+    assert "glob_files" in TOOL_DECISION_TREE_BLOCK
+    assert "grep_search" in TOOL_DECISION_TREE_BLOCK
+    assert "run_script" not in TOOL_DECISION_TREE_BLOCK
