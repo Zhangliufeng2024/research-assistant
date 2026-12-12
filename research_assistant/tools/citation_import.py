@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import re
+import tempfile
 import threading
+import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urljoin
 
 import httpx
+
+if TYPE_CHECKING:
+    from ..context.sources import SourceStore
 
 from ..core import atomic_write_text, safe_resolve
 from ..docgen.bibtex import (
@@ -710,6 +715,96 @@ def download_oa_pdf(
     finally:
         if should_close:
             http.close()
+
+
+def fetch_and_ingest_oa_pdf(
+    identifier_or_url: str,
+    source_store: SourceStore,
+    *,
+    dest_dir: str | Path | None = None,
+    workspace_root: str | Path | None = None,
+    name: str | None = None,
+    source_type: str = "paper",
+    replace: bool = False,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Resolve an identifier or direct OA PDF URL, download the PDF, and ingest into *source_store*."""
+    raw = str(identifier_or_url or "").strip()
+    if not raw:
+        raise ValueError("identifier_or_url must not be empty")
+
+    kind, normalized = detect_identifier_kind(raw)
+    entry: dict[str, Any]
+    if kind in {"doi", "arxiv", "pmid"}:
+        entry = resolve_identifier(raw, client=client)
+        oa_url = resolve_oa_pdf_url(entry, client=client)
+        if not oa_url:
+            raise ValueError(f"No open-access PDF URL found for {kind}: {normalized}")
+    elif raw.lower().startswith(("http://", "https://")):
+        oa_url = raw
+        entry = {
+            "entry_type": "article",
+            "title": name or Path(raw.split("?", 1)[0]).stem or "oa_paper",
+            "url": raw,
+            "oa_pdf_url": raw,
+        }
+    else:
+        raise ValueError(f"Unsupported identifier or URL: {raw}")
+
+    source_id = uuid.uuid4().hex
+    suggested_key = _suggest_bib_key(entry) if entry.get("title") else "oa_paper"
+    display_name = str(name or "").strip() or f"{suggested_key}.pdf"
+    if not display_name.lower().endswith(".pdf"):
+        display_name = f"{display_name}.pdf"
+    safe_base = Path(display_name.replace("\\", "/")).name
+
+    if dest_dir is not None:
+        target_dir = Path(dest_dir)
+        pdf_path = download_oa_pdf(
+            oa_url,
+            target_dir,
+            filename=f"{source_id}_{safe_base}",
+            client=client,
+        )
+        rel_path = ""
+        if workspace_root is not None:
+            try:
+                rel_path = pdf_path.resolve().relative_to(Path(workspace_root).resolve()).as_posix()
+            except ValueError:
+                rel_path = ""
+        source_row = source_store.ingest_file(
+            pdf_path,
+            name=display_name,
+            file_rel_path=rel_path,
+            source_id=source_id,
+            replace=replace,
+            source_type=source_type,
+        )
+        saved_path = str(pdf_path)
+    else:
+        with tempfile.TemporaryDirectory(prefix="ra_oa_pdf_") as tmp_dir:
+            pdf_path = download_oa_pdf(
+                oa_url,
+                Path(tmp_dir),
+                filename=safe_base,
+                client=client,
+            )
+            source_row = source_store.ingest_file(
+                pdf_path,
+                name=display_name,
+                source_id=source_id,
+                replace=replace,
+                source_type=source_type,
+            )
+            saved_path = ""
+
+    return {
+        "ok": True,
+        "source": source_row,
+        "oa_pdf_url": oa_url,
+        "entry": entry,
+        "pdf_path": saved_path,
+    }
 
 
 # ---------------------------------------------------------------------------

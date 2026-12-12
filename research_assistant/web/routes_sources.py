@@ -16,12 +16,14 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
 
+from ..context.zotero import import_zotero_collection, list_zotero_collections
 from ..core import atomic_write_text, safe_resolve
 from ..docgen import parse_bibtex
 from ..runtime.analysis import format_dataset_profile_markdown, profile_dataset
 from ..tools.academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
 from ..tools.citation_import import (
     download_oa_pdf,
+    fetch_and_ingest_oa_pdf,
     format_entries_as_ris,
     parse_bibtex_text,
     parse_ris_text,
@@ -199,6 +201,7 @@ async def upload_source(request: Request):
     last_tabular_profile: dict[str, Any] | None = None
     tabular_paths: dict[str, str] = {}
     query_replace = _is_truthy(request.query_params.get("replace"))
+    query_source_type = str(request.query_params.get("source_type") or "").strip()
 
     async def ingest_with_change_tracking(
         path: Path,
@@ -207,6 +210,7 @@ async def upload_source(request: Request):
         file_rel_path: str = "",
         source_id: str | None = None,
         replace: bool = False,
+        source_type: str = "general",
     ) -> dict:
         if replace and name:
             existing = await asyncio.to_thread(store.list_sources, limit=500)
@@ -228,6 +232,7 @@ async def upload_source(request: Request):
             file_rel_path=file_rel_path,
             source_id=source_id,
             replace=replace,
+            source_type=source_type,
         )
 
     async def ingest_tabular(
@@ -264,6 +269,7 @@ async def upload_source(request: Request):
     if "multipart/form-data" in content_type:
         form = await request.form()
         replace = query_replace or _is_truthy(form.get("replace"))
+        source_type = str(form.get("source_type") or query_source_type or "general").strip() or "general"
         # Starlette returns ``starlette.datastructures.FormData`` (a MultiDict):
         # ``form.values()`` drops earlier entries when multiple files share the
         # same field name (e.g. ``files``), so iterate ``multi_items()``.
@@ -308,6 +314,7 @@ async def upload_source(request: Request):
                         file_rel_path=rel_path,
                         source_id=source_id,
                         replace=replace,
+                        source_type=source_type,
                     )
                     saved.append({**source_row, "path": rel_path})
                 except Exception:
@@ -316,6 +323,7 @@ async def upload_source(request: Request):
     else:
         body = await _routes._json_dict(request)
         replace = query_replace or _is_truthy(body.get("replace"))
+        source_type = str(body.get("source_type") or query_source_type or "general").strip() or "general"
         raw_path = str(body.get("path") or "").strip()
         if not raw_path:
             raise HTTPException(status_code=400, detail="path 不能为空")
@@ -355,6 +363,7 @@ async def upload_source(request: Request):
                 name=resolved.name,
                 file_rel_path=rel_path,
                 replace=replace,
+                source_type=source_type,
             )
             saved.append({**source_row, "path": rel_path})
     response: dict[str, Any] = {
@@ -611,6 +620,123 @@ async def import_identifier_source(request: Request):
         "imported_count": len(imported),
         "bib_keys": [key for key, _ in sync_results],
         "pdf_downloaded": any_pdf_downloaded,
+    }
+
+
+@router.post("/sources/import-zotero")
+async def import_zotero_sources(request: Request):
+    """List collections or import items/PDFs from a local Zotero data directory (read-only)."""
+    from . import routes as _routes
+
+    body = await _routes._json_dict(request)
+    action = str(body.get("action") or "import").strip().lower()
+    if action not in {"list", "import"}:
+        raise HTTPException(status_code=422, detail="action 必须为 'list' 或 'import'")
+
+    raw_data_dir = str(body.get("data_dir") or "").strip() or None
+    collection_name = str(body.get("collection_name") or "").strip() or None
+    limit_raw = body.get("limit", 50)
+    try:
+        limit = max(1, min(int(limit_raw), 500))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="limit 必须为正整数") from exc
+
+    if action == "list":
+        try:
+            collections = await asyncio.to_thread(list_zotero_collections, raw_data_dir)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"读取 Zotero 目录失败: {exc}") from exc
+        return {
+            "ok": True,
+            "action": "list",
+            "collections": collections,
+        }
+
+    store = getattr(request.app.state, "source_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="资料库不可用")
+
+    root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+    uploads_dir = root / "sources" / "uploads"
+    source_type = str(body.get("source_type") or "paper").strip() or "paper"
+
+    try:
+        result = await asyncio.to_thread(
+            import_zotero_collection,
+            raw_data_dir,
+            store,
+            collection_name=collection_name,
+            limit=limit,
+            uploads_dir=uploads_dir,
+            workspace_root=root,
+            source_type=source_type,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Zotero 导入失败: {exc}") from exc
+    return result
+
+
+@router.post("/sources/import-oa")
+async def import_oa_source(request: Request):
+    """Resolve an identifier or direct OA PDF URL, download PDF, and ingest into SourceStore."""
+    from . import routes as _routes
+
+    store = getattr(request.app.state, "source_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="资料库不可用")
+
+    body = await _routes._json_dict(request)
+    identifier_or_url = str(
+        body.get("identifier_or_url") or body.get("identifier") or body.get("url") or ""
+    ).strip()
+    if not identifier_or_url:
+        raise HTTPException(status_code=422, detail="identifier_or_url 不能为空")
+
+    name = str(body.get("name") or "").strip() or None
+    source_type = str(body.get("source_type") or "paper").strip() or "paper"
+    replace = _is_truthy(body.get("replace"))
+    sync_bib = _is_truthy(body.get("sync_bib", True))
+
+    root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+    uploads_dir = root / "sources" / "uploads"
+
+    try:
+        result = await asyncio.to_thread(
+            fetch_and_ingest_oa_pdf,
+            identifier_or_url,
+            store,
+            dest_dir=uploads_dir,
+            workspace_root=root,
+            name=name,
+            source_type=source_type,
+            replace=replace,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        status = 404 if "not found" in msg.lower() or "no open-access" in msg.lower() else 422
+        raise HTTPException(status_code=status, detail=msg) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OA 全文获取或入库失败: {exc}") from exc
+
+    entry = result.get("entry") or {}
+    bib_key = ""
+    added_to_bib = False
+    if sync_bib and entry.get("title") and (entry.get("doi") or entry.get("authors")):
+        bib_path = root / "references" / "project_library.bib"
+        sync_res = await asyncio.to_thread(sync_entries_to_bib, bib_path, [entry])
+        if sync_res:
+            bib_key, added_to_bib = sync_res[0]
+
+    return {
+        **result,
+        "bib_key": bib_key,
+        "added_to_bib": added_to_bib,
     }
 
 
