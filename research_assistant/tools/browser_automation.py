@@ -8,16 +8,20 @@ keeps cookies/page state for the lifetime of that agent run.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import os
-import socket
 import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urljoin, urlparse
 
 from ..core import safe_resolve
+from .ssrf import (
+    ValidatedURL,
+    async_validate_public_url,
+    strip_proxy_env,
+    validate_public_url,
+)
 
 _DEFAULT_SEARCH_URL = "https://duckduckgo.com/?q={query}"
 
@@ -37,48 +41,34 @@ def _build_search_url(query: str) -> str:
     return f"{template}{sep}q={encoded}"
 
 
+def _strict_dns_enabled() -> bool:
+    return os.getenv("RA_BROWSER_STRICT_DNS", "").strip().lower() not in {"0", "false", "no"}
+
+
+_BROWSER_SSRF_KWARGS = {
+    "invalid_url_msg": "browser URL 必须是 http/https 地址",
+    "private_host_msg": "browser 默认禁止访问本机/内网地址（可用 RA_BROWSER_ALLOW_PRIVATE=1 显式放开）",
+    "dns_error_msg": "browser 无法解析目标域名：{host}",
+    "private_ip_msg": "browser 默认禁止访问本机/内网地址",
+}
+
+
 def _validate_url(url: str) -> str:
-    parsed = urlparse(str(url).strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("browser URL 必须是 http/https 地址")
-    host = parsed.hostname.rstrip(".").lower()
-    if not host:
-        raise ValueError("browser URL 必须是 http/https 地址")
-    if _allow_private_hosts():
-        return parsed.geturl()
-    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
-        raise ValueError("browser 默认禁止访问本机/内网地址（可用 RA_BROWSER_ALLOW_PRIVATE=1 显式放开）")
-    addresses: set[str] = set()
-    try:
-        # Literal IPs are always checked (including non-canonical IPv4 forms such as
-        # 0x7f000001, 2130706433, 0177.0.0.1, or 127.1 parsed via socket.inet_aton).
-        ipaddress.ip_address(host)
-        addresses.add(host)
-    except ValueError:
-        try:
-            addresses.add(socket.inet_ntoa(socket.inet_aton(host)))
-        except OSError:
-            strict_dns = os.getenv("RA_BROWSER_STRICT_DNS", "").strip().lower()
-            if strict_dns not in {"0", "false", "no"}:
-                try:
-                    addresses = {
-                        str(item[4][0]).split("%", 1)[0]
-                        for item in socket.getaddrinfo(host, parsed.port or 443)
-                    }
-                except OSError as exc:
-                    raise ValueError(f"browser 无法解析目标域名：{host}") from exc
-    for address in addresses:
-        ip = ipaddress.ip_address(address)
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
-            raise ValueError("browser 默认禁止访问本机/内网地址")
-    return parsed.geturl()
+    return validate_public_url(
+        url,
+        allow_private=_allow_private_hosts(),
+        strict_dns=_strict_dns_enabled(),
+        **_BROWSER_SSRF_KWARGS,
+    ).url
+
+
+async def _async_validate_url(url: str) -> ValidatedURL:
+    return await async_validate_public_url(
+        url,
+        allow_private=_allow_private_hosts(),
+        strict_dns=_strict_dns_enabled(),
+        **_BROWSER_SSRF_KWARGS,
+    )
 
 
 _MAX_DOWNLOAD_REDIRECTS = 5
@@ -106,6 +96,17 @@ def _is_safe_navigation_url(url: str) -> bool:
         return False
 
 
+async def _is_safe_navigation_url_async(url: str) -> bool:
+    scheme = urlparse(str(url).strip()).scheme.lower()
+    if scheme in _SAFE_INLINE_SCHEMES:
+        return True
+    try:
+        await _async_validate_url(url)
+        return True
+    except ValueError:
+        return False
+
+
 class BrowserAutomation:
     """Lazy, stateful Playwright session with workspace-confined downloads."""
 
@@ -123,7 +124,7 @@ class BrowserAutomation:
 
         async def _guard(route: Any) -> None:
             req_url = str(getattr(route.request, "url", "") or "")
-            if _is_safe_navigation_url(req_url):
+            if await _is_safe_navigation_url_async(req_url):
                 await route.continue_()
             else:
                 await route.abort("blockedbyclient")
@@ -132,17 +133,21 @@ class BrowserAutomation:
 
     async def _validated_download_get(self, url: str, timeout_ms: int) -> tuple[str, Any]:
         """Fetch *url* via Playwright APIRequestContext while validating every redirect hop."""
-        current_url = _validate_url(url)
+        current_url = (await _async_validate_url(url)).url
         for _ in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            await _async_validate_url(current_url)
             response = await self._context.request.get(
                 current_url, timeout=timeout_ms, max_redirects=0,
             )
+            resp_url = getattr(response, "url", None)
+            if isinstance(resp_url, str) and resp_url and resp_url != current_url:
+                await _async_validate_url(resp_url)
             if response.status in _REDIRECT_STATUSES:
                 headers = getattr(response, "headers", None) or {}
                 location = headers.get("location") or headers.get("Location")
                 if not location:
                     raise RuntimeError(f"下载重定向缺少 Location：HTTP {response.status}")
-                current_url = _validate_url(urljoin(current_url, str(location)))
+                current_url = (await _async_validate_url(urljoin(current_url, str(location)))).url
                 continue
             return current_url, response
         raise RuntimeError("下载失败：重定向次数过多")
@@ -163,14 +168,18 @@ class BrowserAutomation:
             self._pw = await async_playwright().start()
             headless = os.getenv("RA_BROWSER_HEADLESS", "1").strip().lower() not in {"0", "false", "no"}
             channel = os.getenv("RA_BROWSER_CHANNEL", "").strip() or ("msedge" if sys.platform == "win32" else "")
+            launch_kwargs: dict[str, Any] = {"headless": headless}
+            if not _allow_private_hosts():
+                launch_kwargs["env"] = strip_proxy_env()
+                launch_kwargs["args"] = ["--no-proxy-server"]
             try:
                 self._browser = await self._pw.chromium.launch(
-                    headless=headless, **({"channel": channel} if channel else {}),
+                    **launch_kwargs, **({"channel": channel} if channel else {}),
                 )
             except Exception:
                 if not channel:
                     raise
-                self._browser = await self._pw.chromium.launch(headless=headless)
+                self._browser = await self._pw.chromium.launch(**launch_kwargs)
             downloads = self.output_root / "browser" / "downloads"
             downloads.mkdir(parents=True, exist_ok=True)
             self._context = await self._browser.new_context(accept_downloads=True)
@@ -210,10 +219,10 @@ class BrowserAutomation:
             page = await self._ensure_page()
             page.set_default_timeout(timeout_ms)
             if action == "search":
-                target = _validate_url(url or _build_search_url(query))
+                target = (await _async_validate_url(url or _build_search_url(query))).url
                 await page.goto(target, wait_until="domcontentloaded")
             elif action == "open":
-                await page.goto(_validate_url(url), wait_until="domcontentloaded")
+                await page.goto((await _async_validate_url(url)).url, wait_until="domcontentloaded")
             elif action == "click":
                 if not selector:
                     raise ValueError("click 需要 selector")

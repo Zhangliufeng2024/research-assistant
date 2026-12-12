@@ -322,3 +322,40 @@ class TestTimeoutClamp:
         registry = ToolRegistry(work_dir=str(tmp_path), exec_provider=fake)
         await registry.execute("bash", {"command": "echo hi", "timeout": "abc"})
         assert fake.calls[0][1]["timeout"] == 120
+
+    @pytest.mark.asyncio
+    async def test_docker_provider_blocks_stateful_kernel_host_bypass(self, tmp_path, monkeypatch):
+        from research_assistant.tools.exec_provider import DockerExecProvider
+
+        docker_provider = DockerExecProvider(tmp_path)
+        docker_calls: list[dict] = []
+
+        async def fake_run_python(code: str, timeout: int, cwd: str, workspace_root=None) -> str:
+            docker_calls.append({"code": code, "timeout": timeout, "cwd": cwd, "ws": workspace_root})
+            return "docker_ok"
+
+        monkeypatch.setattr(docker_provider, "run_python", fake_run_python)
+        registry = ToolRegistry(
+            work_dir=str(tmp_path),
+            exec_provider=docker_provider,
+            stateful_python=True,
+        )
+        res = await registry.execute("run_python", {"code": "print(1)"})
+        assert res == "docker_ok"
+        assert len(docker_calls) == 1
+        assert registry._py_kernel is None
+
+    @pytest.mark.asyncio
+    async def test_py_kernel_rejects_out_of_workspace_cwd(self, tmp_path):
+        from research_assistant.tools.py_kernel import PersistentPythonKernel
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        kernel = PersistentPythonKernel(cwd=ws, workspace_root=ws)
+        try:
+            with pytest.raises(ValueError, match="workspace|escapes|outside|围栏|路径"):
+                await kernel.execute("print(1)", cwd=str(outside))
+        finally:
+            await kernel.close()

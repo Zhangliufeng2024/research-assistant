@@ -296,6 +296,33 @@ def test_download_oa_pdf_checks_magic_bytes(tmp_path: Path, monkeypatch: pytest.
             ci.download_oa_pdf("https://example.org/html.pdf", tmp_path / "uploads", client=client)
 
 
+def test_download_oa_pdf_pins_resolved_ip_against_dns_rebinding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_public_dns(monkeypatch)
+    pdf_file = _make_sample_pdf(tmp_path / "src.pdf", ["Pinned IP PDF"])
+    pdf_bytes = pdf_file.read_bytes()
+    seen_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append(request)
+        return httpx.Response(200, content=pdf_bytes)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        saved = ci.download_oa_pdf(
+            "https://example.org/paper.pdf",
+            tmp_path / "uploads",
+            filename="pinned.pdf",
+            client=client,
+        )
+    assert saved.is_file()
+    assert len(seen_requests) == 1
+    req = seen_requests[0]
+    assert req.url.host == "93.184.216.34"
+    assert req.headers.get("host") == "example.org"
+    assert req.extensions.get("sni_hostname") == "example.org"
+
+
 # ---------------------------------------------------------------------------
 # 4. PyMuPDF extraction, pypdf fallback & get_source_page
 # ---------------------------------------------------------------------------

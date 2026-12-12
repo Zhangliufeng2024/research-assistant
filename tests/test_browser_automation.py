@@ -160,3 +160,90 @@ def test_browser_search_url_configurable_via_env(monkeypatch):
     monkeypatch.setenv("RA_BROWSER_SEARCH_URL", "https://search.example.org/find?q={query}&lang=zh")
     custom_url = _build_search_url("solid state")
     assert custom_url == "https://search.example.org/find?q=solid+state&lang=zh"
+
+
+@pytest.mark.asyncio
+async def test_browser_route_guard_blocks_async_dns_rebind_and_strips_proxy_env(tmp_path, monkeypatch):
+    import socket
+    import sys
+    import types
+
+    monkeypatch.delenv("RA_BROWSER_ALLOW_PRIVATE", raising=False)
+    monkeypatch.delenv("RA_BROWSER_STRICT_DNS", raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:8888")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:8888")
+
+    captured_launch_kwargs: list[dict] = []
+    captured_guard = []
+
+    class _FakePage:
+        def is_closed(self) -> bool:
+            return False
+
+    class _FakeContext:
+        async def route(self, _pat, handler):
+            captured_guard.append(handler)
+
+        async def new_page(self):
+            return _FakePage()
+
+        async def close(self):
+            return None
+
+    class _FakeBrowser:
+        async def new_context(self, **_kw):
+            return _FakeContext()
+
+        async def close(self):
+            return None
+
+    class _FakePwInstance:
+        class _Chromium:
+            async def launch(self, **kw):
+                captured_launch_kwargs.append(kw)
+                return _FakeBrowser()
+
+        chromium = _Chromium()
+
+        async def stop(self):
+            return None
+
+    class _FakeStarter:
+        async def start(self):
+            return _FakePwInstance()
+
+    fake_mod = types.ModuleType("playwright.async_api")
+    fake_mod.async_playwright = lambda: _FakeStarter()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", fake_mod)
+
+    browser = BrowserAutomation(tmp_path)
+    await browser._ensure_page()
+    try:
+        assert captured_launch_kwargs
+        launch_kw = captured_launch_kwargs[0]
+        assert "--no-proxy-server" in launch_kw.get("args", [])
+        assert "HTTP_PROXY" not in launch_kw.get("env", {})
+        assert "HTTPS_PROXY" not in launch_kw.get("env", {})
+
+        # Verify async route guard blocks DNS resolving to private IP
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port))],
+        )
+        actions: list[str] = []
+
+        class _FakeRoute:
+            request = type("Req", (), {"url": "https://rebind.evil.test/secret"})()
+
+            async def continue_(self):
+                actions.append("continue")
+
+            async def abort(self, reason=""):
+                actions.append(f"abort:{reason}")
+
+        await captured_guard[0](_FakeRoute())
+        assert actions == ["abort:blockedbyclient"]
+    finally:
+        await browser.close()

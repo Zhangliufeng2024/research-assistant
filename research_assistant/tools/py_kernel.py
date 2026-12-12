@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
 from ..constants import truncate_tool_output
+from ..core import safe_resolve
 from .exec_provider import sanitized_exec_env
 
 LOG = logging.getLogger(__name__)
@@ -185,7 +188,10 @@ for _raw_line in sys.stdin:
     req_cwd = req.get("cwd")
     if isinstance(req_cwd, str) and req_cwd.strip():
         try:
-            os.chdir(req_cwd)
+            ws_resolved = Path(_WS).resolve()
+            cand_dir = Path(req_cwd).resolve()
+            if cand_dir == ws_resolved or cand_dir.is_relative_to(ws_resolved):
+                os.chdir(cand_dir)
         except OSError:
             pass
 
@@ -231,6 +237,107 @@ for _raw_line in sys.stdin:
 """
 
 
+def _memory_limit_bytes() -> int:
+    raw_mem_bytes = os.getenv("RA_EXEC_MEMORY_BYTES")
+    if raw_mem_bytes is not None:
+        return int(raw_mem_bytes)
+    mem_mb = int(os.getenv("RA_EXEC_MEM_LIMIT_MB", "4096"))
+    return max(64, mem_mb) * 1024 * 1024
+
+
+def _attach_windows_job(pid: int, timeout: int) -> Any:
+    """Attach a Windows child process (by PID) to a bounded Job Object."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class BASIC_LIMITS(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class EXTENDED_LIMITS(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BASIC_LIMITS),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        limits = EXTENDED_LIMITS()
+        limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0004 | 0x0008 | 0x0100 | 0x0200
+        limits.BasicLimitInformation.PerJobUserTimeLimit = max(1, timeout) * 10_000_000
+        limits.BasicLimitInformation.ActiveProcessLimit = int(os.getenv("RA_EXEC_PIDS", "128"))
+        memory = _memory_limit_bytes()
+        limits.ProcessMemoryLimit = memory
+        limits.JobMemoryLimit = memory
+        ok = kernel32.SetInformationJobObject(
+            job, 9, ctypes.byref(limits), ctypes.sizeof(limits),
+        )
+        proc_handle = kernel32.OpenProcess(0x1F0FFF, False, pid)
+        if not ok or not proc_handle:
+            if proc_handle:
+                kernel32.CloseHandle(proc_handle)
+            kernel32.CloseHandle(job)
+            return None
+        try:
+            assigned = kernel32.AssignProcessToJobObject(job, proc_handle)
+        finally:
+            kernel32.CloseHandle(proc_handle)
+        if not assigned:
+            kernel32.CloseHandle(job)
+            return None
+        return job
+    except Exception:
+        return None
+
+
+def _close_windows_job(job: Any) -> None:
+    if job is None or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
+    except Exception:
+        pass
+
+
 class PersistentPythonKernel:
     """Session-scoped long-lived Python subprocess over JSON-lines stdio.
 
@@ -245,14 +352,26 @@ class PersistentPythonKernel:
         workspace_root: str | Path | None = None,
         seed: int = 42,
         timeout: int = 120,
+        restricted: bool = True,
     ) -> None:
-        self.cwd = str(Path(cwd).resolve())
-        self.workspace_root = str(Path(workspace_root or cwd).resolve())
+        ws_path = Path(workspace_root or cwd).resolve()
+        self.workspace_root = str(ws_path)
+        raw_cwd = Path(cwd)
+        self.cwd = str(safe_resolve(raw_cwd if raw_cwd.is_absolute() else ws_path / raw_cwd, ws_path))
         self.seed = int(seed)
         self.default_timeout = max(1, int(timeout))
+        self.restricted = bool(restricted)
         self._proc: asyncio.subprocess.Process | None = None
+        self._win_job: Any = None
         self._lock = asyncio.Lock()
         self._restart_count = 0
+
+    def _resolve_cwd(self, cwd: str | None) -> str:
+        if not cwd or not str(cwd).strip():
+            return self.cwd
+        ws = Path(self.workspace_root)
+        raw = Path(str(cwd))
+        return str(safe_resolve(raw if raw.is_absolute() else ws / raw, ws))
 
     @property
     def is_alive(self) -> bool:
@@ -270,6 +389,29 @@ class PersistentPythonKernel:
             "PYTHONUNBUFFERED": "1",
             "MPLBACKEND": "Agg",
         }
+        kwargs: dict[str, Any] = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        elif self.restricted:
+            timeout_limit = max(1, self.default_timeout)
+            mem_limit = _memory_limit_bytes()
+
+            def _restrict_child() -> None:
+                import resource
+
+                def _set_clamped(limit: int, value: int) -> None:
+                    _cur_soft, cur_hard = resource.getrlimit(limit)
+                    hard = value if cur_hard == resource.RLIM_INFINITY else min(value, cur_hard)
+                    resource.setrlimit(limit, (hard, hard))
+
+                _set_clamped(resource.RLIMIT_CPU, timeout_limit)
+                _set_clamped(resource.RLIMIT_FSIZE, 256 * 1024 * 1024)
+                _set_clamped(resource.RLIMIT_CORE, 0)
+                _set_clamped(resource.RLIMIT_AS, mem_limit)
+
+            kwargs["start_new_session"] = True
+            kwargs["preexec_fn"] = _restrict_child
+
         self._proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-u",
@@ -282,11 +424,17 @@ class PersistentPythonKernel:
             stderr=asyncio.subprocess.PIPE,
             cwd=self.cwd,
             env=child_env,
+            **kwargs,
         )
+        if sys.platform == "win32" and self.restricted and self._proc.pid:
+            self._win_job = _attach_windows_job(self._proc.pid, self.default_timeout)
 
     async def _kill_proc(self) -> None:
         proc = self._proc
         self._proc = None
+        job = self._win_job
+        self._win_job = None
+        _close_windows_job(job)
         if proc is None:
             return
         if proc.returncode is None:
@@ -397,10 +545,11 @@ class PersistentPythonKernel:
         cwd: str | None = None,
     ) -> dict[str, Any]:
         """Execute *code* in the persistent namespace and return structured output."""
+        target_cwd = self._resolve_cwd(cwd)
         eff_timeout = max(1, int(timeout if timeout is not None else self.default_timeout))
         async with self._lock:
             res = await self._send_request(
-                {"action": "exec", "code": code, "cwd": cwd or self.cwd},
+                {"action": "exec", "code": code, "cwd": target_cwd},
                 timeout=eff_timeout,
             )
 

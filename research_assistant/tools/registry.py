@@ -21,7 +21,12 @@ from .bash import BASH_TIMEOUT_MAX_S
 from .browser_automation import BrowserAutomation
 from .citation_verify import verify_citations
 from .doc_reader import read_document
-from .exec_provider import ExecProvider, build_exec_provider
+from .exec_provider import (
+    DockerExecProvider,
+    ExecProvider,
+    LocalExecProvider,
+    build_exec_provider,
+)
 from .file_ops import (
     _unquote_path,
     apply_patch,
@@ -902,10 +907,17 @@ class ToolRegistry:
                 return await self.exec_provider.run_bash(
                     command=arguments.get("command", ""), timeout=timeout, cwd=cwd,
                 )
-            if self.stateful_python and not getattr(sys, "frozen", False):
+            if (
+                self.stateful_python
+                and not getattr(sys, "frozen", False)
+                and not isinstance(self.exec_provider, DockerExecProvider)
+            ):
                 if self._py_kernel is None:
                     self._py_kernel = PersistentPythonKernel(
-                        cwd=cwd, workspace_root=self.work_dir, timeout=timeout,
+                        cwd=cwd,
+                        workspace_root=self.work_dir,
+                        timeout=timeout,
+                        restricted=type(self.exec_provider) is not LocalExecProvider,
                     )
                 kres = await self._py_kernel.execute(
                     code=arguments.get("code", ""), timeout=timeout, cwd=cwd,

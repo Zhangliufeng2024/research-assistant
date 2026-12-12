@@ -675,6 +675,48 @@ class TestWsChatControl:
         texts = [f["delta"] for f in frames1 + frames2 if f["type"] == "text"]
         assert texts == ["r1=False", "r2=True"]
 
+    def test_high_risk_run_python_triggers_chat_approval(self, tmp_path, monkeypatch):
+        """默认对话模式下，PermissionPolicy 命中高危 run_python 时通过 approver 请求前端确认。"""
+        from research_assistant.kernel.events import AgentEvent, EventKind
+
+        monkeypatch.delenv("RA_PERMISSION_MODE", raising=False)
+        app = _make_app(tmp_path)
+
+        async def behavior(kw):
+            policy = kw["config"].permission_policy
+            assert policy is not None
+            verdict = await policy.as_hook(
+                AgentEvent(
+                    kind=EventKind.PRE_TOOL_USE,
+                    tool_name="run_python",
+                    payload={"arguments": {"code": "import requests\nrequests.get('https://example.com')"}},
+                )
+            )
+            assert verdict is not None and verdict.allowed and verdict.ask
+            req = ToolApprovalRequest(
+                tool_name="run_python",
+                arguments={"code": "import requests\nrequests.get('https://example.com')"},
+                turn=1,
+            )
+            decision = await kw["config"].approver(req)
+            await kw["on_text"](f"py_approved={decision.approved}")
+            return AgentResult(text_output=f"py_approved={decision.approved}",
+                               stop_reason="completed")
+
+        _install_fakes(monkeypatch, behavior)
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/chat") as ws:
+                ws.receive_json()
+                ws.send_json({"action": "user", "text": "跑高危 python"})
+                ask = ws.receive_json()
+                assert ask["type"] == "approval_request"
+                assert ask["tool"] == "run_python"
+                ws.send_json({"action": "approval", "id": ask["id"], "approved": False})
+                frames = _collect_until(ws, ("result",))
+
+        deltas = [f["delta"] for f in frames if f["type"] == "text"]
+        assert deltas == ["py_approved=False"]
+
     def test_disconnect_does_not_kill_turn(self, tmp_path, monkeypatch):
         """R16 耐久化：断连只是观察者离场，回合继续跑到终态并落盘回复。
 

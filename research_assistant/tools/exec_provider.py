@@ -235,11 +235,11 @@ class DockerExecProvider:
         workspace_root: str | None = None,
     ) -> str:
         temp = Path(cwd) / f"_ra_exec_{uuid.uuid4().hex[:8]}.py"
-        temp.write_text(self._wrap_python_code(code), encoding="utf-8")
+        await asyncio.to_thread(temp.write_text, self._wrap_python_code(code), encoding="utf-8")
         try:
             return await self._run(["python", temp.name], timeout=timeout, cwd=cwd)
         finally:
-            temp.unlink(missing_ok=True)
+            await asyncio.to_thread(temp.unlink, missing_ok=True)
 
 
 def build_exec_provider(workspace_root: str | Path) -> ExecProvider:
