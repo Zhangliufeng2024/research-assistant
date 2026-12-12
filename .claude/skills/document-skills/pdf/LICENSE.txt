@@ -1,1 +1,0 @@
-License terms for document-skills/pdf: see ../LICENSE.txt in the parent directory.

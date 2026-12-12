@@ -32,39 +32,49 @@ import random
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 # ── Shared Runtime & Helpers ─────────────────────────────────────────────────
 _SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
-from skill_runtime import load_skill_env as _shared_load_skill_env  # noqa: E402
 from image_gen import (  # noqa: E402
     ASPECT_RATIO_SIZES,
     DEFAULT_IMAGE_MODEL,
-    DEFAULT_IMAGE_REQUEST_INTERVAL,
     DEFAULT_MAX_RETRIES,
     DEFAULT_OPENAI_BASE_URL,
     DEFAULT_REQUEST_TIMEOUT,
     HttpRequestError,
     HttpTimeoutError,
     configure_utf8_stdio,
-    extract_image_from_chat_response as _extract_image_from_chat_response,
     format_api_error,
     has_requests,
     http_request,
-    is_images_api_model as _is_images_api_model,
-    is_loopback_url as _is_loopback_url,
-    load_image_as_base64 as _load_image_as_base64,
-    load_style_directives as _shared_load_style_directives,
-    normalize_openai_base as _normalize_openai_base,
     parse_retry_after,
     request_chat_completions,
     request_images_api,
     resolve_endpoint_style,
-    throttle_image as _throttle_image,
     validate_and_inspect_image,
 )
+from image_gen import (  # noqa: E402
+    extract_image_from_chat_response as _extract_image_from_chat_response,
+)
+from image_gen import (  # noqa: E402
+    is_loopback_url as _is_loopback_url,
+)
+from image_gen import (  # noqa: E402
+    load_image_as_base64 as _load_image_as_base64,
+)
+from image_gen import (  # noqa: E402
+    load_style_directives as _shared_load_style_directives,
+)
+from image_gen import (  # noqa: E402
+    normalize_openai_base as _normalize_openai_base,
+)
+from image_gen import (  # noqa: E402
+    throttle_image as _throttle_image,
+)
+from skill_runtime import load_skill_env as _shared_load_skill_env  # noqa: E402
 
 configure_utf8_stdio()
 
@@ -132,7 +142,7 @@ _load_env()
 
 
 def _load_style_directives() -> str:
-    """Load unified style directives from sci_figure_style, with fallback."""
+    """Load unified Okabe-Ito style directives via _shared/image_gen."""
     return _shared_load_style_directives(__file__)
 
 
@@ -178,9 +188,9 @@ def _generate_nvidia(
     api_key: str,
     width: int = 1024,
     height: int = 1024,
-    steps: Optional[int] = None,
-    cfg_scale: Optional[float] = None,
-    seed: Optional[int] = None,
+    steps: int | None = None,
+    cfg_scale: float | None = None,
+    seed: int | None = None,
     negative_prompt: str = "",
     scientific_mode: bool = True,
     timeout: int = REQUEST_TIMEOUT,
@@ -213,7 +223,7 @@ def _generate_nvidia(
         "Content-Type": "application/json",
     }
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "text_prompts": [{"text": full_prompt, "weight": 1.0}],
         "cfg_scale": cfg_scale,
         "sampler": "K_DPM_2_ANCESTRAL",
@@ -226,7 +236,7 @@ def _generate_nvidia(
     if negative_prompt and model_info["supports_negative"]:
         payload["text_prompts"].append({"text": negative_prompt, "weight": -1.0})
 
-    last_exception: Optional[Exception] = None
+    last_exception: Exception | None = None
     attempts = max(1, max_retries)
     response = None
     for attempt in range(attempts):
@@ -319,7 +329,7 @@ def _generate_chat_completions(
     model: str,
     api_key: str,
     base_url: str,
-    input_image: Optional[str] = None,
+    input_image: str | None = None,
     scientific_mode: bool = True,
     timeout: int = REQUEST_TIMEOUT,
     max_retries: int = MAX_RETRIES,
@@ -372,10 +382,10 @@ def _generate_chat_completions(
 
 # ── Preflight Check (--check) ────────────────────────────────────────────────
 def run_preflight_check(
-    model: Optional[str] = None,
-    api_key: Optional[str] = None,
-    base_url: Optional[str] = None,
-    endpoint: Optional[str] = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    endpoint: str | None = None,
     timeout: int = 15,
 ) -> int:
     """Verify image-generation configuration, endpoint routing, and gateway reachability."""
@@ -452,23 +462,23 @@ def run_preflight_check(
 def generate_image(
     prompt: str,
     output_path: str = "generated_image.png",
-    model: Optional[str] = None,
-    api_key: Optional[str] = None,
-    base_url: Optional[str] = None,
-    input_image: Optional[str] = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    input_image: str | None = None,
     width: int = 1024,
     height: int = 1024,
-    steps: Optional[int] = None,
-    cfg_scale: Optional[float] = None,
-    seed: Optional[int] = None,
+    steps: int | None = None,
+    cfg_scale: float | None = None,
+    seed: int | None = None,
     negative_prompt: str = "",
     scientific_mode: bool = True,
-    endpoint: Optional[str] = None,
-    aspect: Optional[str] = None,
-    style: Optional[str] = None,
-    timeout: Optional[int] = None,
-    max_retries: Optional[int] = None,
-) -> Dict[str, Any]:
+    endpoint: str | None = None,
+    aspect: str | None = None,
+    style: str | None = None,
+    timeout: int | None = None,
+    max_retries: int | None = None,
+) -> dict[str, Any]:
     """Generate an image, routing to NVIDIA NIM, /images/generations, or /chat/completions.
 
     Provider / endpoint detection (or explicit endpoint / IMAGE_API_STYLE):

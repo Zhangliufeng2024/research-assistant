@@ -1,1 +1,0 @@
-License terms for document-skills/pptx: see ../LICENSE.txt in the parent directory.

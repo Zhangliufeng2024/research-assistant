@@ -1,7 +1,7 @@
 ---
 name: statistical-analysis
 description: "Rigorous statistical analysis and reporting workflow: power and sample size estimation, assumption diagnostics, multiple-comparison correction, effect sizes with confidence intervals, and causal/mixed-effects modeling."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
 # Statistical Analysis and Quantitative Reporting

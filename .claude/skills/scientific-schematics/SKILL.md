@@ -1,20 +1,20 @@
 ---
 name: scientific-schematics
-description: "Create publication-quality scientific diagrams using Nano Banana Pro AI with smart iterative refinement. Uses Gemini 3 Pro for quality review. Only regenerates if quality is below threshold for your document type. Specialized in neural network architectures, system diagrams, flowcharts, biological pathways, and complex scientific visualizations."
-allowed-tools: [Read, Write, Edit, Bash]
+description: "Create publication-quality scientific diagrams using AI image generation (IMAGE_MODEL, default gpt-image-1) with smart iterative refinement and automated quality review (IMAGE_REVIEW_MODEL, default gpt-4o-mini). Only regenerates if quality is below threshold for your document type. Specialized in neural network architectures, system diagrams, flowcharts, biological pathways, and complex scientific visualizations."
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
 # Scientific Schematics and Diagrams
 
 ## Overview
 
-Scientific schematics and diagrams transform complex concepts into clear visual representations for publication. **This skill uses Nano Banana Pro AI for diagram generation with Gemini 3 Pro quality review.**
+Scientific schematics and diagrams transform complex concepts into clear visual representations for publication. **This skill uses AI diagram generation (`IMAGE_MODEL`, default `gpt-image-1`) with automated vision quality review (`IMAGE_REVIEW_MODEL`, default `gpt-4o-mini`).**
 
 **How it works:**
 - Describe your diagram in natural language
-- Nano Banana Pro generates publication-quality images automatically
-- **Gemini 3 Pro reviews quality** against document-type thresholds
-- **Smart iteration**: Only regenerates if quality is below threshold
+- The configured `IMAGE_MODEL` generates publication-quality images automatically
+- **`IMAGE_REVIEW_MODEL` reviews quality** against document-type thresholds
+- **Smart iteration**: Only regenerates if quality is below threshold (max 2 iterations)
 - Publication-ready output in minutes
 - No coding, templates, or manual drawing required
 
@@ -35,11 +35,11 @@ Scientific schematics and diagrams transform complex concepts into clear visual 
 
 All diagrams MUST follow the **Unified Visual Style Guide** at `figure-generation/references/unified_visual_style.md`. Before generating any diagram, read that file and include its "AI-Generated Diagrams" directives in your prompt to ensure visual consistency with all other figures in the project.
 
-**Simply describe what you want, and Nano Banana Pro creates it.** All diagrams are stored in the figures/ subfolder and referenced in papers/posters.
+**Simply describe what you want, and the AI pipeline creates it.** All diagrams are stored in the `figures/` subfolder and referenced in papers or technical reports.
 
 ## Quick Start: Generate Any Diagram
 
-Create any scientific diagram by simply describing it. Nano Banana Pro handles everything automatically with **smart iteration**:
+Create any scientific diagram by simply describing it. The pipeline handles everything automatically with **smart iteration**:
 
 ```bash
 # Generate for journal paper (highest quality threshold: 8.5/10)
@@ -60,40 +60,42 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 ```
 
 **What happens behind the scenes:**
-1. **Generation 1**: Nano Banana Pro creates initial image following scientific diagram best practices
-2. **Review 1**: **Gemini 3 Pro** evaluates quality against document-type threshold
-3. **Decision**: If quality >= threshold 闁?**DONE** (no more iterations needed!)
+1. **Generation 1**: `IMAGE_MODEL` (default `gpt-image-1`) creates the initial image following scientific diagram best practices
+2. **Review 1**: **`IMAGE_REVIEW_MODEL`** (default `gpt-4o-mini`) evaluates quality against the document-type threshold
+3. **Decision**: If quality >= threshold -> **DONE** (no more iterations needed!)
 4. **If below threshold**: Improved prompt based on critique, regenerate
 5. **Repeat**: Until quality meets threshold OR max iterations reached
 
 **Smart Iteration Benefits:**
-- 闁?Saves API calls if first generation is good enough
-- 闁?Higher quality standards for journal papers
-- 闁?Faster turnaround for presentations/posters
-- 闁?Appropriate quality for each use case
+- Saves API calls if first generation is good enough
+- Higher quality standards for journal papers
+- Faster turnaround for presentations/posters
+- Appropriate quality for each use case
 
 **Output**: Versioned images plus a detailed review log with quality scores, critiques, and early-stop information.
 
 ### Configuration
 
-Set your LLM API key:
+Set your image generation environment variables (decoupled from `LLM_*`):
 ```bash
-export LLM_API_KEY='your_api_key_here'
+export IMAGE_API_KEY='your_api_key_here'
+# Optional overrides:
+export IMAGE_BASE_URL='https://api.openai.com/v1'
+export IMAGE_MODEL='gpt-image-1'
+export IMAGE_REVIEW_MODEL='gpt-4o-mini'
 ```
-
-Get an API key at: https://openrouter.ai/keys
 
 ### AI Generation Best Practices
 
 **Effective Prompts for Scientific Diagrams:**
 
-闁?**Good prompts** (specific, detailed):
+**Good prompts** (specific, detailed):
 - "CONSORT flowchart showing participant flow from screening (n=500) through randomization to final analysis"
 - "Transformer neural network architecture with encoder stack on left, decoder stack on right, showing multi-head attention and cross-attention connections"
-- "Biological signaling cascade: EGFR receptor 闁?RAS 闁?RAF 闁?MEK 闁?ERK 闁?nucleus, with phosphorylation steps labeled"
-- "Block diagram of IoT system: sensors 闁?microcontroller 闁?WiFi module 闁?cloud server 闁?mobile app"
+- "Biological signaling cascade: EGFR receptor -> RAS -> RAF -> MEK -> ERK -> nucleus, with phosphorylation steps labeled"
+- "Block diagram of IoT system: sensors -> microcontroller -> WiFi module -> cloud server -> mobile app"
 
-闁?**Avoid vague prompts**:
+**Avoid vague prompts**:
 - "Make a flowchart" (too generic)
 - "Neural network" (which type? what components?)
 - "Pathway diagram" (which pathway? what molecules?)
@@ -144,7 +146,7 @@ This skill should be used when:
 
 ## How to Use This Skill
 
-**Simply describe your diagram in natural language.** Nano Banana Pro generates it automatically:
+**Simply describe your diagram in natural language.** The AI pipeline generates it automatically:
 
 ```bash
 run_python
@@ -152,11 +154,11 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 ```
 
 **That's it!** The AI handles:
-- 闁?Layout and composition
-- 闁?Labels and annotations
-- 闁?Colors and styling
-- 闁?Quality review and refinement
-- 闁?Publication-ready output
+- Layout and composition
+- Labels and annotations
+- Colors and styling
+- Quality review and refinement
+- Publication-ready output
 
 **Works for all diagram types:**
 - Flowcharts (CONSORT, PRISMA, etc.)
@@ -171,7 +173,7 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 
 ---
 
-# AI Generation Mode (Nano Banana Pro + Gemini 3 Pro Review)
+# AI Generation Mode (`IMAGE_MODEL` + `IMAGE_REVIEW_MODEL` Review)
 
 ## Smart Iterative Refinement Workflow
 
@@ -180,17 +182,20 @@ The AI generation system uses **smart iteration** - it only regenerates if quali
 ### How Smart Iteration Works
 
 ```
-闁崇懓澶囬弨銏ゅ煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘?
-闁? 1. Generate image with Nano Banana Pro             闁?
-闁?                   闁?                               闁?
-闁? 2. Review quality with Gemini 3 Pro                闁?
-闁?                   闁?                               闁?
-闁? 3. Score >= threshold?                             闁?
-闁?      YES 闁?DONE! (early stop)                      闁?
-闁?      NO  闁?Improve prompt, go to step 1            闁?
-闁?                   闁?                               闁?
-闁? 4. Repeat until quality met OR max iterations      闁?
-闁宠鏌￠弨銏ゅ煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘閳ь剟鍩為埀顒勫煘?
++------------------------------------------------------+
+| 1. Generate image with IMAGE_MODEL (gpt-image-1)     |
+|                        |                             |
+|                        v                             |
+| 2. Review quality with IMAGE_REVIEW_MODEL            |
+|                        |                             |
+|                        v                             |
+| 3. Score >= threshold?                               |
+|      YES -> DONE! (early stop)                       |
+|      NO  -> Improve prompt, go to step 1             |
+|                        |                             |
+|                        v                             |
+| 4. Repeat until quality met OR max iterations (2)    |
++------------------------------------------------------+
 ```
 
 ### Iteration 1: Initial Generation
@@ -201,9 +206,9 @@ Scientific diagram guidelines + User request
 
 **Output:** `diagram_v1.png`
 
-### Quality Review by Gemini 3 Pro
+### Quality Review (`IMAGE_REVIEW_MODEL`)
 
-Gemini 3 Pro evaluates the diagram on:
+The review model (default `gpt-4o-mini`) evaluates the diagram on:
 1. **Scientific Accuracy** (0-2 points) - Correct concepts, notation, relationships
 2. **Clarity and Readability** (0-2 points) - Easy to understand, clear hierarchy
 3. **Label Quality** (0-2 points) - Complete, readable, consistent labels
@@ -234,16 +239,16 @@ VERDICT: ACCEPTABLE (for poster, threshold 7.0)
 | < threshold | Continue to next iteration with improved prompt |
 
 **Example:**
-- For a **poster** (threshold 7.0): Score of 7.5 闁?**DONE after 1 iteration!**
-- For a **journal** (threshold 8.5): Score of 7.5 闁?Continue improving
+- For a **poster** (threshold 7.0): Score of 7.5 -> **DONE after 1 iteration!**
+- For a **journal** (threshold 8.5): Score of 7.5 -> Continue improving
 
 ### Subsequent Iterations (Only If Needed)
 
 If quality is below threshold, the system:
-1. Extracts specific issues from Gemini 3 Pro's review
+1. Extracts specific issues from the review critique
 2. Enhances the prompt with improvement instructions
-3. Regenerates with Nano Banana Pro
-4. Reviews again with Gemini 3 Pro
+3. Regenerates with `IMAGE_MODEL`
+4. Reviews again with `IMAGE_REVIEW_MODEL`
 5. Repeats until threshold met or max iterations reached
 
 ### Review Log
@@ -279,7 +284,7 @@ from scripts.generate_schematic_ai import ScientificSchematicGenerator
 
 # Initialize generator
 generator = ScientificSchematicGenerator(
-    api_key="your_llm_api_key",
+    api_key="your_image_api_key",
     verbose=True
 )
 
@@ -309,13 +314,10 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 
 # Specify document type for appropriate quality threshold
 run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'journal', '#', '8.5/10'])
-run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'conference', '#', '8.0/10'])
-run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'poster', '#', '7.0/10'])
-run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'presentation', '#', '6.5/10'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'journal'])       # 8.5/10
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'conference'])    # 8.0/10
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'poster'])        # 7.0/10
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '--doc-type', 'presentation'])  # 6.5/10
 
 # Custom max iterations (1-2)
 run_python
@@ -338,37 +340,37 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 
 **1. Be Specific About Layout:**
 ```
-闁?"Flowchart with vertical flow, top to bottom"
-闁?"Architecture diagram with encoder on left, decoder on right"
-闁?"Circular pathway diagram with clockwise flow"
++ "Flowchart with vertical flow, top to bottom"
++ "Architecture diagram with encoder on left, decoder on right"
++ "Circular pathway diagram with clockwise flow"
 ```
 
 **2. Include Quantitative Details:**
 ```
-闁?"Neural network with input layer (784 nodes), hidden layer (128 nodes), output (10 nodes)"
-闁?"Flowchart showing n=500 screened, n=150 excluded, n=350 randomized"
-闁?"Circuit with 1k閹?resistor, 10绾板瓗 capacitor, 5V source"
++ "Neural network with input layer (784 nodes), hidden layer (128 nodes), output (10 nodes)"
++ "Flowchart showing n=500 screened, n=150 excluded, n=350 randomized"
++ "Circuit with 1kΩ resistor, 10µF capacitor, 5V source"
 ```
 
 **3. Specify Visual Style:**
 ```
-闁?"Minimalist block diagram with clean lines"
-闁?"Detailed biological pathway with protein structures"
-闁?"Technical schematic with engineering notation"
++ "Minimalist block diagram with clean lines"
++ "Detailed biological pathway with protein structures"
++ "Technical schematic with engineering notation"
 ```
 
 **4. Request Specific Labels:**
 ```
-闁?"Label all arrows with activation/inhibition"
-闁?"Include layer dimensions in each box"
-闁?"Show time progression with timestamps"
++ "Label all arrows with activation/inhibition"
++ "Include layer dimensions in each box"
++ "Show time progression with timestamps"
 ```
 
 **5. Mention Color Requirements:**
 ```
-闁?"Use colorblind-friendly colors"
-闁?"Grayscale-compatible design"
-闁?"Color-code by function: blue for input, green for processing, red for output"
++ "Use colorblind-friendly colors"
++ "Grayscale-compatible design"
++ "Color-code by function: blue for input, green for processing, red for output"
 ```
 
 ## AI Generation Examples
@@ -400,13 +402,13 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 ### Example 5: Structural Analysis Diagram (Civil Engineering)
 ```bash
 run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Structural analysis diagram of a simply supported reinforced concrete beam.  Span 6m, distributed load 10 kN/m, point load 50 kN at midspan.  Show the beam with supports (pin left, roller right) at top.  Below: Bending moment diagram (parabolic, max 112.5 kN鐠虹棳 at center, labeled).  Below that: Shear force diagram (step function, max 55 kN at supports).  Label reactions: R1=55 kN (left), R2=55 kN (right).  Use blue for beam, red for sagging moment, green for hogging.', '-o', 'figures/beam_analysis.png', '--doc-type', 'journal'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Structural analysis diagram of a simply supported reinforced concrete beam.  Span 6m, distributed load 10 kN/m, point load 50 kN at midspan.  Show the beam with supports (pin left, roller right) at top.  Below: Bending moment diagram (parabolic, max 112.5 kN·m at center, labeled).  Below that: Shear force diagram (step function, max 55 kN at supports).  Label reactions: R1=55 kN (left), R2=55 kN (right).  Use blue for beam, red for sagging moment, green for hogging.', '-o', 'figures/beam_analysis.png', '--doc-type', 'journal'])
 ```
 
 ### Example 6: Water Treatment Process Flow (Environmental Engineering)
 ```bash
 run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Water treatment plant process flow diagram.  Horizontal layout left-to-right:  Raw water intake (river icon) 闁?Coagulation tank (alum dosing, 30 mg/L) 闁? Flocculation (3 chambers) 闁?Sedimentation basin (HRT 3h) 闁? Rapid sand filtration 闁?Activated carbon adsorption 闁? Chlorine disinfection (contact 30 min) 闁?Clear water storage 闁?Distribution.  Show sludge line below: Sedimentation sludge 闁?Thickener 闁?Dewatering 闁?Disposal.  Label removal efficiencies: turbidity 99%, BOD 95%, bacteria 99.9%.  Use blue for water, brown for sludge, green for treatment units.', '-o', 'figures/water_treatment.png', '--doc-type', 'journal'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Water treatment plant process flow diagram.  Horizontal layout left-to-right:  Raw water intake (river icon) -> Coagulation tank (alum dosing, 30 mg/L) -> Flocculation (3 chambers) -> Sedimentation basin (HRT 3h) -> Rapid sand filtration -> Activated carbon adsorption -> Chlorine disinfection (contact 30 min) -> Clear water storage -> Distribution.  Show sludge line below: Sedimentation sludge -> Thickener -> Dewatering -> Disposal.  Label removal efficiencies: turbidity 99%, BOD 95%, bacteria 99.9%.  Use blue for water, brown for sludge, green for treatment units.', '-o', 'figures/water_treatment.png', '--doc-type', 'journal'])
 ```
 
 ### Example 7: LCA System Boundary (Environmental / Sustainability)
@@ -418,7 +420,7 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 ### Example 8: Digital Twin Architecture (AI + Engineering)
 ```bash
 run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["Digital twin architecture for bridge structural health monitoring.  Left: Physical bridge with sensors (strain gauges, accelerometers, GPS, temperature).  Middle: Data pipeline - DAQ system 闁?Edge computing (feature extraction) 闁?Cloud platform.  Right: Digital model - Physics-based FEA model + ML surrogate model running in parallel.  Bottom: Feedback loop - Predictions 闁?Decision support 闁?Maintenance scheduling 闁?Physical bridge.  Show real-time data streaming with arrow labeled '5G/LoRa'.  Use color coding: blue for physical, green for digital, orange for data flow.", '-o', 'figures/digital_twin.png', '--doc-type', 'journal'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["Digital twin architecture for bridge structural health monitoring.  Left: Physical bridge with sensors (strain gauges, accelerometers, GPS, temperature).  Middle: Data pipeline - DAQ system -> Edge computing (feature extraction) -> Cloud platform.  Right: Digital model - Physics-based FEA model + ML surrogate model running in parallel.  Bottom: Feedback loop - Predictions -> Decision support -> Maintenance scheduling -> Physical bridge.  Show real-time data streaming with arrow labeled '5G/LoRa'.  Use color coding: blue for physical, green for digital, orange for data flow.", '-o', 'figures/digital_twin.png', '--doc-type', 'journal'])
 ```
 
 ---
@@ -441,7 +443,7 @@ run_python
 run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '-v'])
 ```
 
-**Note:** The Nano Banana Pro AI generation system includes automatic quality review in its iterative refinement process. Each iteration is evaluated for scientific accuracy, clarity, and accessibility.
+**Note:** The AI generation system includes automatic quality review (`IMAGE_REVIEW_MODEL`) in its iterative refinement process. Each iteration is evaluated for scientific accuracy, clarity, and accessibility.
 
 ## Best Practices Summary
 
@@ -560,8 +562,7 @@ Load these files for comprehensive information on specific topics:
 This skill works synergistically with:
 
 - **Scientific Writing** - Diagrams follow figure best practices
-- **Scientific Visualization** - Shares color palettes and styling
-- **LaTeX Posters** - Generate diagrams for poster presentations
+- **Figure Generation** - Shares unified visual style and Okabe-Ito color palettes
 - **Research Grants** - Methodology diagrams for proposals
 - **Peer Review** - Evaluate diagram clarity and accessibility
 
@@ -623,9 +624,12 @@ Before submitting diagrams, verify:
 
 ```bash
 # Required
-export LLM_API_KEY='your_api_key_here'
+export IMAGE_API_KEY='your_api_key_here'
 
-# Get key at: https://openrouter.ai/keys
+# Optional
+export IMAGE_BASE_URL='https://api.openai.com/v1'
+export IMAGE_MODEL='gpt-image-1'
+export IMAGE_REVIEW_MODEL='gpt-4o-mini'
 ```
 
 ## Getting Started

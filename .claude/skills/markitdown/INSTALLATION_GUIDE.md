@@ -281,7 +281,8 @@ run_script(f"{WS}/.claude/skills/markitdown/convert_literature.py", ['--help'])
 
 Create a test file to verify everything works:
 
-```run_script(f"{WS}/.claude/skills/markitdown/# test_markitdown.py", [])
+```python
+# Save as test_markitdown_demo and run via run_python
 from markitdown import MarkItDown
 
 def test_basic():
@@ -292,7 +293,7 @@ def test_basic():
     
     # Convert it
     result = md.convert("test.txt")
-    print("闁?Basic conversion works")
+    print("✓ Basic conversion works")
     print(result.text_content)
     
     # Cleanup

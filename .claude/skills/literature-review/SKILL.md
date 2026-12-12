@@ -1,16 +1,16 @@
 ---
 name: literature-review
-description: Conduct comprehensive, systematic literature reviews using multiple academic databases (PubMed, arXiv, bioRxiv, Semantic Scholar, Scopus, Web of Science, IEEE Xplore, ASCE Library, Compendex, ACM DL, DBLP, etc.). This skill should be used when conducting systematic literature reviews, meta-analyses, research synthesis, or comprehensive literature searches across biomedical, engineering, computer science, environmental science, and technical domains. Creates professionally formatted markdown documents and docx (PaperBuilder)s with verified citations in multiple citation styles (APA, Nature, Vancouver, IEEE, etc.).
-allowed-tools: [Read, Write, Edit, Bash]
+description: Conduct comprehensive, systematic literature reviews using multiple academic databases (PubMed, arXiv, bioRxiv, Semantic Scholar, OpenAlex, Crossref, Scopus, Web of Science, IEEE Xplore, ASCE Library, Compendex, ACM DL, DBLP, etc.). This skill should be used when conducting systematic literature reviews, meta-analyses, research synthesis, or comprehensive literature searches across biomedical, engineering, computer science, environmental science, and technical domains. Creates professionally formatted Markdown, Word (.docx via PaperBuilder), and optional PDF documents with verified citations in multiple citation styles (APA, Nature, Vancouver, IEEE, etc.).
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # Literature Review
 
 ## Overview
 
-Conduct systematic, comprehensive literature reviews following rigorous academic methodology. Search multiple literature databases, synthesize findings thematically, verify all citations for accuracy, and generate professional output documents in markdown and docx (PaperBuilder) formats.
+Conduct systematic, comprehensive literature reviews following rigorous academic methodology. Search multiple literature databases, synthesize findings thematically, verify all citations for accuracy, and generate professional output documents in Markdown, `.docx` (`PaperBuilder`), and optional PDF formats.
 
-This skill integrates with multiple scientific skills for database access (gget, bioservices, datacommons-client) and provides specialized tools for citation verification, result aggregation, and document generation.
+This skill integrates with the built-in `academic_search` and `verify_citations` tools as well as `citation-management` and `prisma-synthesis` for systematic search, citation verification, result aggregation, and document generation.
 
 ## When to Use This Skill
 
@@ -66,26 +66,24 @@ Literature reviews follow a structured, multi-phase workflow:
    Select databases appropriate for the domain:
 
    **Biomedical & Life Sciences:**
-   - Use `gget` skill: `gget search pubmed "search terms"` for PubMed/PMC
-   - Use `gget` skill: `gget search biorxiv "search terms"` for preprints
-   - Use `bioservices` skill for ChEMBL, KEGG, UniProt, etc.
+   - Use built-in `academic_search` (queries PubMed/PMC, OpenAlex, Semantic Scholar, Crossref, arXiv)
+   - Use `browser` or PubMed/bioRxiv REST APIs for targeted preprint or MeSH queries
 
    **General Scientific Literature:**
-   - Search arXiv via direct API (preprints in physics, math, CS, q-bio)
-   - Search Semantic Scholar via API (200M+ papers, cross-disciplinary)
-   - Use Google Scholar for comprehensive coverage (manual or careful scraping)
+   - Use `academic_search` for arXiv, OpenAlex, Semantic Scholar, and Crossref coverage
+   - Use `browser` for grey literature or institutional repositories
 
    **Engineering (Civil, Structural, Geotechnical):**
    - Search Scopus or Web of Science via institutional API (broad engineering)
    - Search ASCE Library for civil engineering journals and standards
    - Search Compendex / Engineering Village for comprehensive engineering
-   - Use Google Scholar for conference proceedings and grey literature
+   - Use `academic_search` for conference proceedings and cross-disciplinary coverage
 
    **Computer Science & Machine Learning:**
    - Search DBLP via free API (CS bibliography, 6M+ publications)
    - Search ACM Digital Library for full-text CS publications
    - Search IEEE Xplore for applications, signal processing, robotics
-   - Search arXiv cs.* and stat.ML categories for preprints
+   - Search arXiv cs.* and stat.ML categories via `academic_search`
 
    **Environmental Engineering:**
    - Search Scopus or Web of Science (Environmental Sciences category)
@@ -95,10 +93,7 @@ Literature reviews follow a structured, multi-phase workflow:
    - For Chinese-language environmental literature: search CNKI and Wanfang Data (use `主题`/`关键词` fields with Chinese terms)
 
    **Specialized Databases:**
-   - Use `gget alphafold` for protein structures
-   - Use `gget cosmic` for cancer genomics
-   - Use `datacommons-client` for demographic/statistical data
-   - Use specialized databases as appropriate for the domain
+   - Query domain REST APIs directly via `run_python` (e.g., UniProt, ChEMBL, KEGG, PDB, AlphaFold DB, Data Commons) or inspect records via `browser`
 
 2. **Document Search Parameters**:
    ```markdown
@@ -246,26 +241,29 @@ Literature reviews follow a structured, multi-phase workflow:
 
 ### Phase 7: Document Generation
 
-1. **Generate docx (PaperBuilder)**:
-   ```bash
-   run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ['my_literature_review.md', '--citation-style', 'apa', '--output', 'my_review.pdf'])
-   ```
+1. **Generate `.docx` (Default via `PaperBuilder`) or Optional PDF**:
+   - **Default**: Generate a publication-ready `.docx` document using `PaperBuilder` in `run_python` (see `.claude/skills/scientific-writing/references/paper_builder_and_formats.md`).
+   - **Optional PDF (requires `pandoc` + `xelatex`)**:
+     ```python
+     # Export markdown review to PDF
+     run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ['my_literature_review.md', '--citation-style', 'apa', '--output', 'my_review.pdf'])
+     ```
 
-   Options:
+   Options for `generate_pdf.py`:
    - `--citation-style`: apa, nature, chicago, vancouver, ieee
    - `--no-toc`: Disable table of contents
    - `--no-numbers`: Disable section numbering
    - `--check-deps`: Check if pandoc/xelatex are installed
 
 2. **Review Final Output**:
-   - Check docx (PaperBuilder) formatting and layout
+   - Check `.docx` (`PaperBuilder`) or PDF formatting and layout
    - Verify all sections are present
    - Ensure citations render correctly
    - Check that figures/tables appear properly
    - Verify table of contents is accurate
 
 3. **Quality Checklist**:
-   - [ ] All DOIs verified with verify_citations.py
+   - [ ] All DOIs verified with built-in `verify_citations` (and optionally `scripts/verify_citations.py`)
    - [ ] Citations formatted consistently
    - [ ] PRISMA flow diagram included (for systematic reviews)
    - [ ] Search methodology fully documented
@@ -274,20 +272,16 @@ Literature reviews follow a structured, multi-phase workflow:
    - [ ] Quality assessment completed
    - [ ] Limitations acknowledged
    - [ ] References complete and accurate
-   - [ ] docx (PaperBuilder) generates without errors
+   - [ ] Output document (`.docx` / PDF) generates without errors
 
 ## Database-Specific Search Guidance
 
 ### PubMed / PubMed Central
 
-Access via `gget` skill:
-```bash
-# Search PubMed
-gget search pubmed "CRISPR gene editing" -l 100
-
-# Search with filters
-# Use PubMed Advanced Search Builder to construct complex queries
-# Then execute via gget or direct Entrez API
+Access via built-in `academic_search` (or NCBI Entrez E-utilities REST API in `run_python`):
+```python
+# Use built-in academic_search for PubMed/PMC discovery, then extract metadata:
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ["--pmid", "<PMID>", "--output", "refs.bib"])
 ```
 
 **Search tips**:
@@ -299,10 +293,7 @@ gget search pubmed "CRISPR gene editing" -l 100
 
 ### bioRxiv / medRxiv
 
-Access via `gget` skill:
-```bash
-gget search biorxiv "CRISPR sickle cell" -l 50
-```
+Access via built-in `academic_search`, `browser`, or the bioRxiv/medRxiv public REST API (`https://api.biorxiv.org/`).
 
 **Important considerations**:
 - Preprints are not peer-reviewed
@@ -312,7 +303,7 @@ gget search biorxiv "CRISPR sickle cell" -l 50
 
 ### arXiv
 
-Access via direct API or WebFetch:
+Access via built-in `academic_search`, direct arXiv API, or `browser`:
 ```python
 # Example search categories:
 # q-bio.QM (Quantitative Methods)
@@ -327,7 +318,7 @@ search_query = "cat:q-bio.QM AND ti:\"single cell sequencing\""
 
 ### Semantic Scholar
 
-Access via direct API (requires API key, or use free tier):
+Access via built-in `academic_search` or direct API (requires API key, or use free tier):
 - 200M+ papers across all fields
 - Excellent for cross-disciplinary searches
 - Provides citation graphs and paper recommendations
@@ -335,13 +326,13 @@ Access via direct API (requires API key, or use free tier):
 
 ### Specialized Biomedical Databases
 
-Use appropriate skills:
-- **ChEMBL**: `bioservices` skill for chemical bioactivity
-- **UniProt**: `gget` or `bioservices` skill for protein information
-- **KEGG**: `bioservices` skill for pathways and genes
-- **COSMIC**: `gget` skill for cancer mutations
-- **AlphaFold**: `gget alphafold` for protein structures
-- **PDB**: `gget` or direct API for experimental structures
+Query directly via official REST APIs in `run_python` or inspect via `browser`:
+- **ChEMBL**: ChEMBL REST API for chemical bioactivity
+- **UniProt**: UniProt REST API for protein information
+- **KEGG**: KEGG REST API for pathways and genes
+- **COSMIC**: COSMIC portal/downloads for cancer mutations
+- **AlphaFold**: AlphaFold DB API for protein structures
+- **PDB**: RCSB PDB REST API for experimental structures
 
 ### Scopus (Elsevier)
 
@@ -651,10 +642,10 @@ cat crispr_sickle_cell_review_citation_report.json
 # Fix any failed citations and re-verify
 run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["crispr_sickle_cell_review.md"])
 
-# 7. Generate professional docx (PaperBuilder)
+# 7. Build final .docx via PaperBuilder (default) or optionally export PDF via pandoc/xelatex:
 run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["crispr_sickle_cell_review.md", "--citation-style", "nature", "--output", "crispr_sickle_cell_review.pdf"])
 
-# 8. Review final docx (PaperBuilder) and markdown outputs
+# 8. Review final document and markdown outputs
 ```
 
 ### Example: Steel Seismic Performance Literature Review
@@ -781,37 +772,21 @@ pip install torch_geometric  # Graph neural networks for structural analysis
 
 ## Integration with Other Skills
 
-This skill works seamlessly with other scientific skills:
+This skill works seamlessly with other installed skills and built-in tools:
 
-### Database Access Skills
-- **gget**: PubMed, bioRxiv, COSMIC, AlphaFold, Ensembl, UniProt
-- **bioservices**: ChEMBL, KEGG, Reactome, UniProt, PubChem
-- **datacommons-client**: Demographics, economics, health statistics
+### Search & Citation Skills
+- **`academic_search` & `verify_citations`** (built-in tools): Primary scholarly search (PubMed, Semantic Scholar, OpenAlex, Crossref, arXiv) and DOI verification
+- **`citation-management`**: Metadata extraction, BibTeX formatting, and validation
+- **`prisma-synthesis`**: PRISMA 2020 screening, risk-of-bias appraisal, and meta-analysis workflows
 
-### Analysis Skills
-- **pydeseq2**: RNA-seq differential expression (for methods sections)
-- **scanpy**: Single-cell analysis (for methods sections)
-- **anndata**: Single-cell data (for methods sections)
-- **biopython**: Sequence analysis (for background sections)
+### Analysis & Visualization Skills
+- **`statistical-analysis`**: Quantitative synthesis, effect sizes, and heterogeneity tests
+- **`figure-generation`**: Publication-quality matplotlib/seaborn charts and forest plots
+- **`scientific-schematics`**: PRISMA flow diagrams and conceptual frameworks
 
-### Visualization Skills
-- **matplotlib**: Generate figures and plots for review
-- **seaborn**: Statistical visualizations
-
-### Writing Skills
-- **brand-guidelines**: Apply institutional branding to docx (PaperBuilder)
-- **internal-comms**: Adapt review for different audiences
-- **venue-templates**: Access venue-specific writing style guides when preparing reviews for publication
-
-### Venue-Specific Writing Styles
-
-When preparing a literature review for a specific journal, consult the **venue-templates** skill for writing style guidance:
-- `venue_writing_styles.md`: Master style comparison across venues
-- `nature_science_style.md`: Nature/Science flowing abstract style, story-driven structure
-- `cell_press_style.md`: Cell Press graphical abstracts, Highlights format
-- `medical_journal_styles.md`: NEJM/Lancet/JAMA structured abstracts, PRISMA compliance
-
-These guides help adapt your review's tone, abstract format, and structure to match the target venue's expectations.
+### Writing & Review Skills
+- **`scientific-writing`**: Flowing prose synthesis, IMRAD/review structure, and `.docx` (`PaperBuilder`) output
+- **`peer-review`**: Pre-submission quality appraisal and reporting-guideline verification
 
 ## Resources
 
@@ -823,7 +798,7 @@ These guides help adapt your review's tone, abstract format, and structure to ma
 
 **Scripts:**
 - `scripts/verify_citations.py`: Verify DOIs and generate formatted citations
-- `scripts/generate_pdf.py`: Convert markdown to professional docx (PaperBuilder)
+- `scripts/generate_pdf.py`: Optional helper to convert Markdown to PDF (requires `pandoc` + `xelatex`)
 
 **References:**
 - `references/citation_styles.md`: Detailed citation formatting guide (APA, Nature, Vancouver, Chicago, IEEE)
@@ -856,19 +831,18 @@ These guides help adapt your review's tone, abstract format, and structure to ma
 pip install requests  # For citation verification
 ```
 
-### Required System Tools
+### Optional System Tools (Only for PDF Export via `generate_pdf.py`)
 ```bash
-# For docx (PaperBuilder) generation
-brew install pandoc  # macOS
-apt-get install pandoc  # Linux
-
-# For LaTeX (docx (PaperBuilder) generation)
-brew install --cask mactex  # macOS
+# For optional PDF export via pandoc + xelatex (not needed for default .docx PaperBuilder)
+brew install pandoc          # macOS
+apt-get install pandoc       # Linux
+brew install --cask mactex   # macOS
 apt-get install texlive-xetex  # Linux
 ```
 
-Check dependencies:
-```bash
+Check optional PDF dependencies:
+```python
+# Verify pandoc and xelatex availability
 run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["--check-deps"])
 ```
 
@@ -877,9 +851,9 @@ run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["-
 This literature-review skill provides:
 
 1. **Systematic methodology** following academic best practices
-2. **Multi-database integration** via existing scientific skills
+2. **Multi-database search** via built-in `academic_search` and domain APIs
 3. **Citation verification** ensuring accuracy and credibility
-4. **Professional output** in markdown and docx (PaperBuilder) formats
+4. **Professional output** in Markdown, `.docx` (`PaperBuilder`), and optional PDF formats
 5. **Comprehensive guidance** covering the entire review process
 6. **Quality assurance** with verification and validation tools
 7. **Reproducibility** through detailed documentation requirements

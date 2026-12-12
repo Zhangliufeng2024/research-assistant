@@ -1,7 +1,7 @@
 ---
 name: research-grants
 description: "Write competitive research proposals for NSF, NIH, DOE, and DARPA. Agency-specific formatting, review criteria, budget preparation, broader impacts, significance statements, innovation narratives, and compliance with submission requirements."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
 # Research Grant Writing
@@ -11,6 +11,10 @@ allowed-tools: [Read, Write, Edit, Bash]
 Research grant writing is the process of developing competitive funding proposals for federal agencies and foundations. Master agency-specific requirements, review criteria, narrative structure, budget preparation, and compliance for NSF (National Science Foundation), NIH (National Institutes of Health), DOE (Department of Energy), and DARPA (Defense Advanced Research Projects Agency) submissions.
 
 **Critical Principle: Grants are persuasive documents that must simultaneously demonstrate scientific rigor, innovation, feasibility, and broader impact.** Each agency has distinct priorities, review criteria, formatting requirements, and strategic goals that must be addressed.
+
+> **Skill Scope & Cross-Reference with `nsfc-grants`**:
+> - Use **`research-grants`** (this skill) for international/US federal funding proposals (NSF, NIH, DOE, DARPA, DOT), agency budget calculations (`scripts/budget_calculator.py`), and English overview guidelines (`references/nsfc_guidelines.md`, `references/provincial_grants.md`).
+> - Use **`nsfc-grants`** (`.claude/skills/nsfc-grants/SKILL.md`) as the primary guide when drafting Chinese-language **国家自然科学基金（NSFC 面上项目 4 年 / 青年基金 3 年 / 重点项目 4–5 年）** proposals (立项依据、科学问题属性、关键科学问题、技术路线、创新点与预期成果).
 
 ## When to Use This Skill
 
@@ -858,11 +862,10 @@ This skill works effectively with:
 - **Scientific Writing**: For clear, compelling prose
 - **Literature Review**: For comprehensive background sections
 - **Peer Review**: For self-assessment before submission
-- **Venue Templates**: For publication-related writing style guidance
-
-**Publication Context:** When grant work leads to publications, consult the **venue-templates** skill for venue-specific writing styles (`nature_science_style.md`, `ml_conference_style.md`, etc.) and reviewer expectations to tailor manuscripts for target journals or conferences.
+- **NSFC Grants**: Use `nsfc-grants` when writing Chinese-language NSFC (国家自然科学基金) proposals
+- **Scientific Writing**: For journal/conference manuscript preparation following target venue guidelines
 - **Research Lookup**: For finding relevant citations and prior work
-- **Data Visualization**: For creating effective figures
+- **Figure Generation**: For creating publication-quality data figures
 
 ## Resources
 

@@ -1,1 +1,0 @@
-License terms for document-skills/docx: see ../LICENSE.txt in the parent directory.

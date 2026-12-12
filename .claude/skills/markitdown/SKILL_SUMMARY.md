@@ -102,21 +102,21 @@ Located in `assets/`:
 
 ```
 .claude/skills/markitdown/
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?SKILL.md                    # Main skill documentation
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?README.md                   # Skill overview
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?QUICK_REFERENCE.md          # Quick reference guide
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?INSTALLATION_GUIDE.md       # Installation instructions
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?SKILL_SUMMARY.md           # This file
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?LICENSE.txt                 # MIT License
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?references/
-闂?  闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?api_reference.md       # Complete API docs
-闂?  闂佸疇顫夐弻锟犲绩閵忋倕鐓橀柍?file_formats.md        # Format-specific guides
-闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?scripts/
-闂?  闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?batch_convert.py       # Batch conversion utility
-闂?  闂佸疇顫夋竟鏇㈠绩閵忋倕鐓橀柍?convert_with_ai.py     # AI-enhanced conversion
-闂?  闂佸疇顫夐弻锟犲绩閵忋倕鐓橀柍?convert_literature.py  # Literature conversion
-闂佸疇顫夐弻锟犲绩閵忋倕鐓橀柍?assets/
-    闂佸疇顫夐弻锟犲绩閵忋倕鐓橀柍?example_usage.md       # Practical examples
+├── SKILL.md                    # Main skill documentation
+├── README.md                   # Skill overview
+├── QUICK_REFERENCE.md          # Quick reference guide
+├── INSTALLATION_GUIDE.md       # Installation instructions
+├── SKILL_SUMMARY.md            # This file
+├── LICENSE.txt                 # MIT License
+├── references/
+│   ├── api_reference.md        # Complete API docs
+│   └── file_formats.md         # Format-specific guides
+├── scripts/
+│   ├── batch_convert.py        # Batch conversion utility
+│   ├── convert_with_ai.py      # AI-enhanced conversion
+│   └── convert_literature.py   # Literature conversion
+└── assets/
+    └── example_usage.md        # Practical examples
 ```
 
 ## Capabilities
@@ -182,11 +182,9 @@ run_script(f"{WS}/.claude/skills/markitdown/scripts/batch_convert.py", ['input_d
 ```
 
 ### AI-Enhanced Convert
-```bash
-export LLM_API_KEY="sk-or-v1-..."
-run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['paper.pdf', 'output.md'])
-  --model anthropic/claude-sonnet-4.5 \
-  --prompt-type scientific
+```python
+# Convert with AI image descriptions
+run_script(f"{WS}/.claude/skills/markitdown/scripts/convert_with_ai.py", ['paper.pdf', 'output.md', '--model', 'gpt-4o', '--prompt-type', 'scientific'])
 ```
 
 ### Literature Convert
@@ -287,21 +285,20 @@ result = md.convert("presentation.pptx")
 
 ## Success Criteria
 
-闂?Comprehensive skill documentation created  
-闂?Complete API reference provided  
-闂?Format-specific guides included  
-闂?Utility scripts implemented  
-闂?Practical examples documented  
-闂?Installation guide created  
-闂?Quick reference guide added  
-✅ Integration with Research Assistant complete  
-闂?SKILLS.md updated  
-闂?Scripts made executable  
-闂?MIT License included  
+- [x] Comprehensive skill documentation created
+- [x] Complete API reference provided
+- [x] Format-specific guides included
+- [x] Utility scripts implemented
+- [x] Practical examples documented
+- [x] Installation guide created
+- [x] Quick reference guide added
+- [x] Integration with Research Assistant complete
+- [x] Scripts made executable
+- [x] MIT License included
 
 ## Skill Status
 
-**Status**: 闂?Complete and Ready to Use
+**Status**: Complete and Ready to Use
 
 The MarkItDown skill is fully integrated into the Research Assistant and ready for use. All documentation, scripts, and examples are in place.
 

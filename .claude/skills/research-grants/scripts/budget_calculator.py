@@ -13,6 +13,7 @@ Usage:
 import argparse
 import json
 import sys
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -20,8 +21,6 @@ if sys.platform == "win32":
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-
-from typing import Dict, List, Optional
 
 
 # Default rates (these should be customized per institution)
@@ -76,7 +75,8 @@ AGENCY_RULES = {
         "currency": "RMB",
         "typical_general_program": 800000,
         "typical_young_scientists": 300000,
-        "duration_years": 3
+        "duration_years": 4,
+        "young_scientists_duration_years": 3,
     },
     "DOT": {
         "max_duration_years": 3,
@@ -91,10 +91,10 @@ def calculate_personnel_cost(
     annual_salary: float,
     effort_months: float,
     years: int,
-    fringe_rate: Optional[float] = None,
-    salary_cap: Optional[float] = None,
+    fringe_rate: float | None = None,
+    salary_cap: float | None = None,
     inflation_rate: float = 0.03
-) -> Dict:
+) -> dict:
     """Calculate personnel cost over multiple years with inflation."""
 
     if fringe_rate is None:
@@ -139,13 +139,13 @@ def calculate_fa(direct_costs: float, fa_rate: float = 0.55, exclusions: float =
 def calculate_budget(
     agency: str,
     years: int,
-    personnel: List[Dict],
+    personnel: list[dict],
     equipment: float = 0,
     travel: float = 0,
     supplies: float = 0,
     other: float = 0,
     tuition: float = 0
-) -> Dict:
+) -> dict:
     """Calculate complete budget for a grant proposal."""
 
     rules = AGENCY_RULES.get(agency.upper(), {})
@@ -212,12 +212,13 @@ def calculate_budget(
 
     # Check modular budget limit for NIH
     modular_budget = False
+    modular_direct: float | None = None
     if agency.upper() == "NIH" and total_direct <= rules.get("modular_threshold", 250000):
         modular_budget = True
         # Round to nearest $25K
         modular_direct = round(total_direct / 25000) * 25000
 
-    return {
+    result = {
         "agency": agency.upper(),
         "years": years,
         "personnel": personnel_details,
@@ -237,9 +238,12 @@ def calculate_budget(
         "modular_budget": modular_budget,
         "rules_applied": rules
     }
+    if modular_direct is not None:
+        result["modular_direct"] = modular_direct
+    return result
 
 
-def print_budget(budget: Dict):
+def print_budget(budget: dict):
     """Print budget summary in a readable format."""
     print(f"\n{'='*60}")
     print(f"Budget Summary: {budget['agency']}")
@@ -271,7 +275,7 @@ def print_budget(budget: Dict):
     print(f"  TOTAL COST:          ${budget['summary']['total_cost']:,.2f}")
 
     if budget.get("modular_budget"):
-        print(f"\n  NOTE: NIH modular budget applies")
+        print("\n  NOTE: NIH modular budget applies")
         print(f"  Modular direct costs: ${budget.get('modular_direct', budget['summary']['total_direct']):,.2f}")
 
     print(f"\n{'='*60}\n")

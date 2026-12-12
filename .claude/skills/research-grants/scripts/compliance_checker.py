@@ -13,6 +13,7 @@ Usage:
 import argparse
 import re
 import sys
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -22,7 +23,6 @@ if sys.platform == "win32":
         pass
 
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 # Agency-specific requirements
 AGENCY_REQUIREMENTS = {
@@ -125,7 +125,7 @@ def count_pages_tex(content: str) -> int:
     return max(clear_pages, int(estimated_pages))
 
 
-def check_required_sections(content: str, required_sections: List[str]) -> Tuple[List[str], List[str]]:
+def check_required_sections(content: str, required_sections: list[str]) -> tuple[list[str], list[str]]:
     """Check for required sections in the document."""
     found = []
     missing = []
@@ -150,7 +150,7 @@ def check_required_sections(content: str, required_sections: List[str]) -> Tuple
     return found, missing
 
 
-def check_font_size(content: str) -> Tuple[bool, str]:
+def check_font_size(content: str) -> tuple[bool, str]:
     """Check if font size meets minimum requirements."""
     font_matches = re.findall(r'\\fontsize\{(\d+)', content)
     documentclass_match = re.search(r'\\documentclass\[.*?(\d+)pt', content)
@@ -168,7 +168,7 @@ def check_font_size(content: str) -> Tuple[bool, str]:
     return min_size >= 11, f"Minimum font size found: {min_size}pt"
 
 
-def check_citations(content: str) -> Tuple[int, str]:
+def check_citations(content: str) -> tuple[int, str]:
     """Count and describe citation style used."""
     # Count different citation patterns
     natbib = len(re.findall(r'\\cite[pt]?\{', content))
@@ -187,7 +187,7 @@ def check_citations(content: str) -> Tuple[int, str]:
     return total, style
 
 
-def check_compliance(file_path: str, agency: str) -> Dict:
+def check_compliance(file_path: str, agency: str) -> dict:
     """Run all compliance checks on a proposal file."""
     path = Path(file_path)
 
@@ -266,7 +266,7 @@ def check_compliance(file_path: str, agency: str) -> Dict:
     return results
 
 
-def print_results(results: Dict):
+def print_results(results: dict):
     """Print compliance check results in a readable format."""
     if "error" in results:
         print(f"ERROR: {results['error']}")

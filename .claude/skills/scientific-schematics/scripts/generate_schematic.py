@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Scientific schematic generation using Nano Banana Pro.
+Scientific schematic generation with AI and smart iterative refinement.
 
 Generate any scientific diagram by describing it in natural language.
-Nano Banana Pro handles everything automatically with smart iterative refinement.
+Uses IMAGE_MODEL (default: gpt-image-1) for generation and IMAGE_REVIEW_MODEL
+(default: gpt-4o-mini) for quality review.
 
 Smart iteration: Only regenerates if quality is below threshold for your document type.
-Quality review: Uses Gemini 3 Pro for professional scientific evaluation.
 
 Usage:
     # Generate for journal paper (highest quality threshold)
@@ -21,8 +21,9 @@ Usage:
 
 import argparse
 import os
-import subprocess
 import sys
+from pathlib import Path
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -30,8 +31,6 @@ if sys.platform == "win32":
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-
-from pathlib import Path
 
 
 def _load_env_file():
@@ -51,10 +50,10 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 How it works:
-  Simply describe your diagram in natural language
-  Nano Banana Pro generates it automatically with:
+  Simply describe your diagram in natural language.
+  The AI pipeline generates it automatically with:
   - Smart iteration (only regenerates if quality is below threshold)
-  - Quality review by Gemini 3 Pro
+  - Quality review by IMAGE_REVIEW_MODEL (default: gpt-4o-mini)
   - Document-type aware quality thresholds
   - Publication-ready output
 
@@ -86,7 +85,10 @@ Examples:
   python generate_schematic.py "Circuit diagram" -o circuit.png -v
 
 Environment Variables:
-  IMAGE_API_KEY    Required for AI generation
+  IMAGE_API_KEY       Required for AI generation
+  IMAGE_BASE_URL      Optional OpenAI-compatible base URL
+  IMAGE_MODEL         Image generation model (default: gpt-image-1)
+  IMAGE_REVIEW_MODEL  Quality review model (default: gpt-4o-mini)
         """
     )
 
@@ -100,8 +102,7 @@ Environment Variables:
                        help="Document type for quality threshold (default: default)")
     parser.add_argument("--iterations", type=int, default=2,
                        help="Maximum refinement iterations (default: 2, max: 2)")
-    parser.add_argument("--api-key",
-                       help="API key (or use LLM_API_KEY env var)")
+    parser.add_argument("--api-key", help="API key (or use IMAGE_API_KEY env var)")
     parser.add_argument("-v", "--verbose", action="store_true",
                        help="Verbose output")
 

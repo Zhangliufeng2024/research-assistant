@@ -1,0 +1,372 @@
+{
+  "_metadata": {
+    "version": "1.0.0",
+    "description": "Default emission factors and IPCC AR6 GWP100 values for lca-carbon calculator. Override via --factors-file <path>.",
+    "gwp_standard": "IPCC AR6 (100-year)"
+  },
+  "materials": {
+    "concrete_c30": {
+      "factor": 0.1321,
+      "unit": "kg CO2/kg",
+      "density": 2400,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "concrete_c40": {
+      "factor": 0.1562,
+      "unit": "kg CO2/kg",
+      "density": 2450,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "concrete_c50": {
+      "factor": 0.1803,
+      "unit": "kg CO2/kg",
+      "density": 2500,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "cement_portland": {
+      "factor": 0.6176,
+      "unit": "kg CO2/kg",
+      "density": 1500,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±10%"
+    },
+    "steel_bof": {
+      "factor": 1.854,
+      "unit": "kg CO2/kg",
+      "density": 7850,
+      "source": "worldsteel",
+      "year": 2022,
+      "uncertainty": "±12%"
+    },
+    "steel_eaf": {
+      "factor": 0.721,
+      "unit": "kg CO2/kg",
+      "density": 7850,
+      "source": "worldsteel",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "steel_rebar": {
+      "factor": 1.42,
+      "unit": "kg CO2/kg",
+      "density": 7850,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "aluminum_primary": {
+      "factor": 10.58,
+      "unit": "kg CO2/kg",
+      "density": 2700,
+      "source": "IAI",
+      "year": 2022,
+      "uncertainty": "±20%"
+    },
+    "aluminum_recycled": {
+      "factor": 0.512,
+      "unit": "kg CO2/kg",
+      "density": 2700,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±20%"
+    },
+    "copper": {
+      "factor": 3.21,
+      "unit": "kg CO2/kg",
+      "density": 8960,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±20%"
+    },
+    "glass": {
+      "factor": 0.85,
+      "unit": "kg CO2/kg",
+      "density": 2500,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "pvc": {
+      "factor": 1.92,
+      "unit": "kg CO2/kg",
+      "density": 1400,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "hdpe": {
+      "factor": 1.78,
+      "unit": "kg CO2/kg",
+      "density": 950,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "timber_softwood": {
+      "factor": -1.64,
+      "unit": "kg CO2/kg",
+      "density": 500,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±25%"
+    },
+    "timber_hardwood": {
+      "factor": -1.83,
+      "unit": "kg CO2/kg",
+      "density": 700,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±25%"
+    },
+    "brick": {
+      "factor": 0.24,
+      "unit": "kg CO2/kg",
+      "density": 1900,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±15%"
+    },
+    "aggregate": {
+      "factor": 0.0078,
+      "unit": "kg CO2/kg",
+      "density": 1600,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±20%"
+    },
+    "insulation_mineral_wool": {
+      "factor": 1.35,
+      "unit": "kg CO2/kg",
+      "density": 100,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±20%"
+    },
+    "insulation_eps": {
+      "factor": 2.89,
+      "unit": "kg CO2/kg",
+      "density": 25,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±20%"
+    },
+    "frp_carbon": {
+      "factor": 22.1,
+      "unit": "kg CO2/kg",
+      "density": 1600,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±25%"
+    },
+    "frp_glass": {
+      "factor": 5.2,
+      "unit": "kg CO2/kg",
+      "density": 2000,
+      "source": "ecoinvent 3.9",
+      "year": 2022,
+      "uncertainty": "±20%"
+    }
+  },
+  "energy": {
+    "electricity_china": {
+      "factor": 0.581,
+      "unit": "kg CO2/kWh",
+      "source": "China MEE",
+      "year": 2022,
+      "uncertainty": "±10%"
+    },
+    "electricity_us": {
+      "factor": 0.4171,
+      "unit": "kg CO2/kWh",
+      "source": "EPA eGRID",
+      "year": 2022,
+      "uncertainty": "±8%"
+    },
+    "electricity_eu": {
+      "factor": 0.276,
+      "unit": "kg CO2/kWh",
+      "source": "EEA",
+      "year": 2022,
+      "uncertainty": "±8%"
+    },
+    "electricity_india": {
+      "factor": 0.708,
+      "unit": "kg CO2/kWh",
+      "source": "CEA",
+      "year": 2022,
+      "uncertainty": "±12%"
+    },
+    "electricity_global": {
+      "factor": 0.475,
+      "unit": "kg CO2/kWh",
+      "source": "IEA",
+      "year": 2022,
+      "uncertainty": "±12%"
+    },
+    "natural_gas": {
+      "factor": 2.0181,
+      "unit": "kg CO2/m3",
+      "source": "IPCC 2006/2019",
+      "year": 2019,
+      "uncertainty": "±5%"
+    },
+    "diesel": {
+      "factor": 2.6775,
+      "unit": "kg CO2/L",
+      "source": "IPCC 2006/2019",
+      "year": 2019,
+      "uncertainty": "±5%"
+    },
+    "gasoline": {
+      "factor": 2.3035,
+      "unit": "kg CO2/L",
+      "source": "IPCC 2006/2019",
+      "year": 2019,
+      "uncertainty": "±5%"
+    },
+    "lpg": {
+      "factor": 1.5143,
+      "unit": "kg CO2/L",
+      "source": "IPCC 2006/2019",
+      "year": 2019,
+      "uncertainty": "±5%"
+    },
+    "coal_bituminous": {
+      "factor": 2.421,
+      "unit": "kg CO2/kg",
+      "source": "IPCC 2006/2019",
+      "year": 2019,
+      "uncertainty": "±8%"
+    },
+    "heating_oil": {
+      "factor": 2.5244,
+      "unit": "kg CO2/L",
+      "source": "IPCC 2006/2019",
+      "year": 2019,
+      "uncertainty": "±5%"
+    }
+  },
+  "transport": {
+    "truck_heavy": {
+      "factor": 0.1008,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±15%"
+    },
+    "truck_medium": {
+      "factor": 0.1765,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±15%"
+    },
+    "truck_light": {
+      "factor": 0.2765,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±15%"
+    },
+    "rail_freight": {
+      "factor": 0.0247,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±15%"
+    },
+    "ship_bulk": {
+      "factor": 0.0156,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±20%"
+    },
+    "ship_container": {
+      "factor": 0.0283,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±20%"
+    },
+    "air_freight": {
+      "factor": 1.102,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±20%"
+    },
+    "pipeline": {
+      "factor": 0.0155,
+      "unit": "kg CO2/t*km",
+      "source": "IPCC / GLEC",
+      "year": 2019,
+      "uncertainty": "±20%"
+    }
+  },
+  "gwp": {
+    "CO2": {
+      "factor": 1.0,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "0%"
+    },
+    "CH4": {
+      "factor": 29.8,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "±37%"
+    },
+    "CH4_fossil": {
+      "factor": 29.8,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "±37%"
+    },
+    "CH4_biogenic": {
+      "factor": 27.0,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "±41%"
+    },
+    "N2O": {
+      "factor": 273.0,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "±48%"
+    },
+    "SF6": {
+      "factor": 25200.0,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "±26%"
+    },
+    "HFC-134a": {
+      "factor": 1530.0,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "±26%"
+    },
+    "PFC-14": {
+      "factor": 7390.0,
+      "unit": "kg CO2eq/kg",
+      "source": "IPCC AR6",
+      "year": 2021,
+      "uncertainty": "±26%"
+    }
+  }
+}

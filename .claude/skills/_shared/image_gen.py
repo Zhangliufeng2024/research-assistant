@@ -1,11 +1,8 @@
-"""Shared AI image generation helpers for generate-image, scientific-schematics, and scientific-slides."""
+"""Shared AI image generation helpers for generate-image and scientific-schematics."""
 
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-import importlib.util
 import ipaddress
 import json
 import os
@@ -18,8 +15,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any
 
 DEFAULT_IMAGE_REQUEST_INTERVAL = 4.0
 MAX_IMAGE_SIZE_MB = 20
@@ -29,7 +29,7 @@ DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_IMAGE_MODEL = "gpt-image-1"
 _last_image_request_time: float = 0.0
 
-ASPECT_RATIO_SIZES: Dict[str, Tuple[int, int]] = {
+ASPECT_RATIO_SIZES: dict[str, tuple[int, int]] = {
     "1:1": (1024, 1024),
     "16:9": (1600, 896),
     "9:16": (896, 1600),
@@ -83,10 +83,10 @@ class SimpleHTTPResponse:
     def __init__(
         self,
         status_code: int,
-        headers: Optional[Dict[str, str]] = None,
+        headers: dict[str, str] | None = None,
         content: bytes = b"",
-        text: Optional[str] = None,
-        json_loader: Optional[Callable[[], Any]] = None,
+        text: str | None = None,
+        json_loader: Callable[[], Any] | None = None,
     ) -> None:
         self.status_code = int(status_code)
         self.headers = dict(headers or {})
@@ -129,20 +129,9 @@ def throttle_image(default_interval: float = DEFAULT_IMAGE_REQUEST_INTERVAL) -> 
     _last_image_request_time = time.monotonic()
 
 
-def load_style_directives(caller_file: Optional[str] = None) -> str:
-    """Load unified style directives from sci_figure_style.py, with Okabe-Ito fallback."""
-    try:
-        anchor = Path(caller_file).resolve().parent if caller_file else Path(__file__).resolve().parent
-        for parent in [anchor, *anchor.parents]:
-            style_file = parent / "scripts" / "sci_figure_style.py"
-            if style_file.is_file():
-                spec = importlib.util.spec_from_file_location("sci_figure_style", style_file)
-                if spec and spec.loader:
-                    sfx = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(sfx)
-                    return sfx.get_ai_style_directives()
-    except Exception:
-        pass
+def load_style_directives(caller_file: str | None = None) -> str:
+    """Return unified Okabe-Ito visual style directives for AI-generated figures."""
+    _ = caller_file
     return DEFAULT_STYLE_DIRECTIVES
 
 
@@ -172,7 +161,7 @@ def load_image_as_base64(image_path: str, max_size_mb: int = MAX_IMAGE_SIZE_MB) 
     return f"data:{mime_type};base64,{base64_data}"
 
 
-def extract_image_from_chat_response(response: Dict[str, Any]) -> Optional[bytes]:
+def extract_image_from_chat_response(response: dict[str, Any]) -> bytes | None:
     """Extract base64-encoded image bytes from an OpenAI-compatible chat/completions response."""
     try:
         choices = response.get("choices", [])
@@ -265,8 +254,8 @@ def is_images_api_model(model: str) -> bool:
 def resolve_endpoint_style(
     model: str,
     api_key: str,
-    endpoint: Optional[str] = None,
-) -> Tuple[str, str]:
+    endpoint: str | None = None,
+) -> tuple[str, str]:
     """Resolve image endpoint style ('nvidia', 'images', or 'chat') and explain why."""
     explicit = (endpoint or "").strip().lower()
     source = "--endpoint"
@@ -291,7 +280,7 @@ def resolve_endpoint_style(
     return "chat", f"defaulting '{model}' to /chat/completions"
 
 
-def parse_retry_after(header_value: Optional[str], default_wait: float) -> float:
+def parse_retry_after(header_value: str | None, default_wait: float) -> float:
     """Parse Retry-After header (seconds or HTTP-date), falling back safely."""
     if not header_value:
         return default_wait
@@ -316,7 +305,7 @@ def parse_retry_after(header_value: Optional[str], default_wait: float) -> float
 def format_api_error(
     status_code: int,
     text: str,
-    data: Optional[Dict[str, Any]] = None,
+    data: dict[str, Any] | None = None,
 ) -> str:
     """Format an HTTP/API error, preferring structured JSON error fields over raw truncation."""
     parsed = data
@@ -362,8 +351,8 @@ def has_requests() -> bool:
 def http_request(
     method: str,
     url: str,
-    headers: Optional[Dict[str, str]] = None,
-    json_body: Optional[Dict[str, Any]] = None,
+    headers: dict[str, str] | None = None,
+    json_body: dict[str, Any] | None = None,
     timeout: int = DEFAULT_REQUEST_TIMEOUT,
 ) -> SimpleHTTPResponse:
     """Send an HTTP request using requests when available, or stdlib urllib.request."""
@@ -417,7 +406,7 @@ def http_request(
         body = exc.read() if hasattr(exc, "read") else b""
         resp_headers = {k: v for k, v in exc.headers.items()} if exc.headers else {}
         return SimpleHTTPResponse(status_code=exc.code, headers=resp_headers, content=body)
-    except (TimeoutError, socket.timeout) as exc:
+    except TimeoutError as exc:
         raise HttpTimeoutError(f"Request timed out after {timeout}s") from exc
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
@@ -426,7 +415,7 @@ def http_request(
         raise HttpRequestError(str(reason)) from exc
 
 
-def _parse_jpeg_dimensions(data: bytes) -> Tuple[Optional[int], Optional[int]]:
+def _parse_jpeg_dimensions(data: bytes) -> tuple[int | None, int | None]:
     idx = 2
     n = len(data)
     while idx + 4 <= n:
@@ -453,7 +442,7 @@ def _parse_jpeg_dimensions(data: bytes) -> Tuple[Optional[int], Optional[int]]:
     return None, None
 
 
-def _parse_webp_dimensions(data: bytes) -> Tuple[Optional[int], Optional[int]]:
+def _parse_webp_dimensions(data: bytes) -> tuple[int | None, int | None]:
     if len(data) < 30:
         return None, None
     chunk = data[12:16]
@@ -472,14 +461,14 @@ def _parse_webp_dimensions(data: bytes) -> Tuple[Optional[int], Optional[int]]:
     return None, None
 
 
-def validate_and_inspect_image(data: bytes) -> Dict[str, Any]:
+def validate_and_inspect_image(data: bytes) -> dict[str, Any]:
     """Validate image magic bytes and inspect dimensions without external deps."""
     if not data:
         raise RuntimeError("[ERROR] Empty image payload received.")
 
-    fmt: Optional[str] = None
-    width: Optional[int] = None
-    height: Optional[int] = None
+    fmt: str | None = None
+    width: int | None = None
+    height: int | None = None
 
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         fmt = "PNG"
@@ -513,10 +502,10 @@ def download_image_url(
     url: str,
     timeout: int = 60,
     max_retries: int = 2,
-    log_fn: Optional[Callable[[str], None]] = None,
+    log_fn: Callable[[str], None] | None = None,
 ) -> bytes:
     """Download an image URL with retries and magic-byte validation."""
-    last_error: Optional[Exception] = None
+    last_error: Exception | None = None
     attempts = max(1, max_retries + 1)
 
     for attempt in range(attempts):
@@ -566,7 +555,7 @@ def request_images_api(
     size: str = "1024x1024",
     timeout: int = DEFAULT_REQUEST_TIMEOUT,
     max_retries: int = DEFAULT_MAX_RETRIES,
-    log_fn: Optional[Callable[[str], None]] = None,
+    log_fn: Callable[[str], None] | None = None,
 ) -> bytes:
     """Call /images/generations with retry, Retry-After handling, and b64/URL decoding."""
     log = log_fn or _default_log
@@ -574,7 +563,7 @@ def request_images_api(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model,
         "prompt": prompt,
         "size": size,
@@ -584,7 +573,7 @@ def request_images_api(
     }
 
     url = f"{base_url.rstrip('/')}/images/generations"
-    last_exception: Optional[Exception] = None
+    last_exception: Exception | None = None
     attempts = max(1, max_retries)
 
     for attempt in range(attempts):
@@ -658,13 +647,13 @@ def request_chat_completions(
     base_url: str,
     api_key: str,
     model: str,
-    messages: list[Dict[str, Any]],
-    modalities: Optional[list[str]] = None,
+    messages: list[dict[str, Any]],
+    modalities: list[str] | None = None,
     timeout: int = DEFAULT_REQUEST_TIMEOUT,
     max_retries: int = DEFAULT_MAX_RETRIES,
-    extra_headers: Optional[Dict[str, str]] = None,
-    log_fn: Optional[Callable[[str], None]] = None,
-) -> Dict[str, Any]:
+    extra_headers: dict[str, str] | None = None,
+    log_fn: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     """Call /chat/completions with retry, Retry-After handling, and modalities 400 fallback."""
     log = log_fn or _default_log
     headers = {
@@ -674,7 +663,7 @@ def request_chat_completions(
     if extra_headers:
         headers.update(extra_headers)
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
     }
@@ -682,7 +671,7 @@ def request_chat_completions(
         payload["modalities"] = modalities
 
     url = f"{base_url.rstrip('/')}/chat/completions"
-    last_exception: Optional[Exception] = None
+    last_exception: Exception | None = None
     attempts = max(1, max_retries)
     retried_without_modalities = False
 

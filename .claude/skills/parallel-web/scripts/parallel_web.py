@@ -20,6 +20,7 @@ Environment variable required:
 
 import os
 import sys
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -28,11 +29,11 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-import json
 import argparse
+import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # Load .env from workspace, script ancestors, or global ResearchAssistant config
 _SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
@@ -81,7 +82,7 @@ class ParallelChat:
     def __init__(self):
         self.api_key = _get_api_key()
 
-    def _tavily_fallback(self, user_message: str, timestamp: str) -> Optional[Dict[str, Any]]:
+    def _tavily_fallback(self, user_message: str, timestamp: str) -> dict[str, Any] | None:
         import requests
 
         tavily_key = os.getenv("TAVILY_API_KEY", "").strip()
@@ -102,11 +103,11 @@ class ParallelChat:
             )
             resp.raise_for_status()
             payload = resp.json()
-            parts: List[str] = []
+            parts: list[str] = []
             answer = (payload.get("answer") or "").strip()
             if answer:
                 parts.append(answer)
-            sources: List[Dict[str, str]] = []
+            sources: list[dict[str, str]] = []
             for idx, item in enumerate(payload.get("results") or [], 1):
                 url = str(item.get("url") or "")
                 title = str(item.get("title") or "Untitled")
@@ -132,9 +133,9 @@ class ParallelChat:
     def query(
         self,
         user_message: str,
-        system_message: Optional[str] = None,
+        system_message: str | None = None,
         model: str = "base",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Send a query to the Parallel Chat API.
 
         Args:
@@ -206,7 +207,7 @@ class ParallelChat:
                 "timestamp": timestamp,
             }
 
-    def _extract_basis(self, response) -> List[Dict[str, str]]:
+    def _extract_basis(self, response) -> list[dict[str, str]]:
         """Extract citation sources from the Chat API research basis."""
         sources = []
         basis = response.get("basis") if isinstance(response, dict) else getattr(response, "basis", None)
@@ -259,7 +260,7 @@ class ParallelSearch:
         self,
         objective: str,
         model: str = "base",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Execute a web search via the Chat API.
 
         Args:
@@ -308,11 +309,11 @@ class ParallelExtract:
 
     def extract(
         self,
-        urls: List[str],
-        objective: Optional[str] = None,
+        urls: list[str],
+        objective: str | None = None,
         excerpts: bool = True,
         full_content: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Extract content from one or more URLs.
 
         Args:
@@ -424,8 +425,8 @@ class ParallelDeepResearch:
         self,
         query: str,
         model: str = "core",
-        system_prompt: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        system_prompt: str | None = None,
+    ) -> dict[str, Any]:
         """Run deep research via the Chat API.
 
         Args:
@@ -469,7 +470,7 @@ class ParallelDeepResearch:
 # CLI Interface
 # ---------------------------------------------------------------------------
 
-def _print_search_results(result: Dict[str, Any], output_file=None):
+def _print_search_results(result: dict[str, Any], output_file=None):
     """Print search results (synthesized summary + sources)."""
     def write(text):
         if output_file:
@@ -499,7 +500,7 @@ def _print_search_results(result: Dict[str, Any], output_file=None):
                 write(f"      {url}")
 
 
-def _print_extract_results(result: Dict[str, Any], output_file=None):
+def _print_extract_results(result: dict[str, Any], output_file=None):
     """Pretty-print extract results."""
     def write(text):
         if output_file:
@@ -530,7 +531,7 @@ def _print_extract_results(result: Dict[str, Any], output_file=None):
         write(f"\nErrors: {result['errors']}")
 
 
-def _print_research_results(result: Dict[str, Any], output_file=None):
+def _print_research_results(result: dict[str, Any], output_file=None):
     """Print deep research results (report + sources)."""
     def write(text):
         if output_file:

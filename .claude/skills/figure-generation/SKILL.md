@@ -6,7 +6,7 @@ description: >
   IEEE/Nature/ASCE compliant styling. Use this skill for ANY figure built from
   actual data values. Do NOT use it for conceptual diagrams, flowcharts, or
   AI-generated images — those belong to scientific-schematics or generate-image.
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
 # Figure Generation Skill
@@ -18,7 +18,7 @@ Okabe-Ito colorblind-safe palette and IEEE/Nature/ASCE compliant defaults.
 
 **Before generating ANY figure**, read `references/unified_visual_style.md`. This is the SINGLE SOURCE OF TRUTH for all figure styles -- matplotlib AND AI-generated figures must follow it.
 
-- **Matplotlib:** `style.apply()` loads these settings as rcParams
+- **Matplotlib:** `scripts/plot_data.py` applies these settings automatically via `SCIENTIFIC_STYLE` and `_apply_fallback_style()`
 - **AI figures:** Include the "AI-Generated Diagrams" section from the unified style guide in every prompt
 - **Goal:** Every figure in the same paper looks visually consistent regardless of generation method
 
@@ -34,23 +34,12 @@ Okabe-Ito colorblind-safe palette and IEEE/Nature/ASCE compliant defaults.
 
 ## Quick Start
 
-### Style Module
+### Built-in CLI & Style Configuration
 
-Import and apply the centralized style at the top of any matplotlib script:
+Use `scripts/plot_data.py` directly (applies Okabe-Ito palette and unified rcParams automatically):
 
 ```python
-import sys, os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# If running from project root:
-# sys.path.insert(0, "/path/to/project")
-import scripts.sci_figure_style as style
-style.apply()
-```
-
-Or use the CLI script directly:
-
-```bash
-run_python
+# Generate a bar chart from CSV
 run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['data.csv', '--type', 'bar', '--x', 'category', '--y', 'value', '-o', 'figures/bar_chart.pdf'])
 ```
 
@@ -98,15 +87,24 @@ The built-in style defaults in `scripts/plot_data.py` (and `_shared/image_gen.py
 | **Figure sizes** | single (3.5x2.625"), double (7.16x4.296"), square (3.5x3.5"), slide (10x5.625") |
 | **DPI** | pub=300, line=600, screen=150 |
 
-### In Python Scripts
+### In Custom Python Scripts
 
 ```python
-import scripts.sci_figure_style as style
+import matplotlib.pyplot as plt
 
-style.apply()                              # set all rcParams
-fig, ax = style.create_figure("single")    # create sized figure
+plt.rcParams.update({
+    "font.family": "sans-serif",
+    "font.sans-serif": ["Arial", "DejaVu Sans", "Helvetica"],
+    "font.size": 10,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "legend.frameon": False,
+    "pdf.fonttype": 42,
+    "axes.prop_cycle": plt.cycler(color=["#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#000000"]),
+})
+fig, ax = plt.subplots(figsize=(3.5, 2.8))
 # ... plot your data ...
-style.save_figure(fig, "output.pdf", dpi="pub")  # save with correct DPI
+fig.savefig("output.pdf", dpi=300, bbox_inches="tight")
 ```
 
 ### Size Presets
@@ -139,4 +137,3 @@ style.save_figure(fig, "output.pdf", dpi="pub")  # save with correct DPI
 - Need a **PRISMA or CONSORT diagram**? Use `scientific-schematics`.
 - Need a **graphical abstract**? Use `scientific-schematics`.
 - Need a **photorealistic illustration**? Use `generate-image`.
-- Need a **slide deck**? Use `scientific-slides`.

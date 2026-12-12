@@ -14,6 +14,7 @@ Usage:
 import argparse
 import json
 import sys
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -23,8 +24,6 @@ if sys.platform == "win32":
         pass
 
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
-
 
 # Standard deadline databases (these should be updated regularly)
 DEADLINES = {
@@ -139,7 +138,7 @@ DEADLINES = {
 }
 
 
-def get_preparation_timeline(deadline_date: datetime) -> List[Dict]:
+def get_preparation_timeline(deadline_date: datetime) -> list[dict]:
     """Generate a working-backwards preparation timeline."""
 
     timeline = [
@@ -198,7 +197,7 @@ def get_preparation_timeline(deadline_date: datetime) -> List[Dict]:
     return timeline
 
 
-def check_upcoming_deadlines(agency: Optional[str] = None) -> List[Dict]:
+def check_upcoming_deadlines(agency: str | None = None) -> list[dict]:
     """Check for upcoming deadlines in the next 12 months."""
     upcoming = []
     today = datetime.now()
@@ -238,10 +237,10 @@ def check_upcoming_deadlines(agency: Optional[str] = None) -> List[Dict]:
     return upcoming
 
 
-def print_timeline(timeline: List[Dict], deadline_date: datetime):
+def print_timeline(timeline: list[dict], deadline_date: datetime):
     """Print preparation timeline."""
     print(f"\n{'='*60}")
-    print(f"Proposal Preparation Timeline")
+    print("Proposal Preparation Timeline")
     print(f"Deadline: {deadline_date.strftime('%Y-%m-%d')}")
     print(f"{'='*60}\n")
 
@@ -253,10 +252,10 @@ def print_timeline(timeline: List[Dict], deadline_date: datetime):
         print()
 
 
-def print_upcoming(upcoming: List[Dict]):
+def print_upcoming(upcoming: list[dict]):
     """Print upcoming deadlines."""
     print(f"\n{'='*60}")
-    print(f"Upcoming Deadlines (next 12 months)")
+    print("Upcoming Deadlines (next 12 months)")
     print(f"{'='*60}\n")
 
     if not upcoming:
@@ -332,7 +331,7 @@ def main():
             else:
                 print_timeline(timeline, deadline_date)
         except ValueError:
-            print(f"Error: Invalid date format. Use YYYY-MM-DD.")
+            print("Error: Invalid date format. Use YYYY-MM-DD.")
             sys.exit(1)
     else:
         parser.print_help()

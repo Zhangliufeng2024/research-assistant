@@ -1,7 +1,7 @@
 ---
 name: generate-image
 description: Generate or edit images using AI models (gpt imagine, FLUX, Gemini). Use for general-purpose image generation including photos, illustrations, artwork, visual assets, concept art, and any image that isn't a technical diagram or schematic. For flowcharts, circuits, pathways, and technical diagrams, use the scientific-schematics skill instead.
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
 # Generate Image
@@ -67,7 +67,7 @@ Endpoint routing rules (`--endpoint` or `IMAGE_API_STYLE`):
 
 Commonly used models:
 - `gpt-image-1` / `dall-e-3` — OpenAI Images API (`/images/generations`)
-- `workbuddy/hunyuan-image-alpha` / `qwen-image` / `flux` — Drawer models via `/images/generations`
+- `qwen-image` / `flux` / `hunyuan-image` — Image generation models via `/images/generations`
 - `google/gemini-3-pro-image-preview` — Multimodal `/chat/completions` (supports generation + `--input` editing)
 - `black-forest-labs/flux.1-dev` (with `nvapi-...` key) — NVIDIA NIM
 
@@ -213,5 +213,4 @@ The image should only contain the requested visual content. Always include this 
 
 - **scientific-schematics**: Use for technical diagrams, flowcharts, circuits, pathways
 - **generate-image**: Use for photos, illustrations, artwork, visual concepts
-- **scientific-slides**: Combine with generate-image for visually rich presentations
-- **latex-posters**: Use generate-image for poster visuals and hero images
+- **figure-generation**: Use for data-driven publication plots with matplotlib/seaborn

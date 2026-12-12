@@ -1,7 +1,7 @@
 ---
 name: hypothesis-generation
 description: "Generate testable hypotheses. Formulate from observations, design experiments, explore competing explanations, develop predictions, propose mechanisms, for scientific inquiry across domains."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # Scientific Hypothesis Generation
@@ -46,7 +46,7 @@ Search existing scientific literature to ground hypotheses in current evidence. 
 - Look for similar phenomena, related mechanisms, or analogous systems
 
 **For all scientific domains:**
-- Use WebSearch to find recent papers, preprints, and reviews
+- Use `academic_search` (and `browser` when reading full pages or preprints) to find recent papers, preprints, and reviews
 - Search for established theories, mechanisms, or frameworks
 - Identify gaps in current understanding
 
@@ -413,7 +413,7 @@ Ensure all generated hypotheses meet these standards:
 
 ### Related Skills
 
-When preparing hypothesis-driven research for publication, consult the **venue-templates** skill for writing style guidance:
-- `venue_writing_styles.md` - Master guide comparing styles across venues
-- Venue-specific guides for Nature/Science, engineering journals, and ML/CS conferences
-- `reviewer_expectations.md` - What reviewers look for when evaluating research hypotheses
+When preparing hypothesis-driven research for publication, consult:
+- **`scientific-writing`**: For IMRAD structure, venue-specific writing conventions, and `PaperBuilder` `.docx` generation
+- **`peer-review`**: For evaluating experimental rigor, falsifiability, and reviewer expectations
+- **`statistical-analysis`**: For power analysis and experimental design validation

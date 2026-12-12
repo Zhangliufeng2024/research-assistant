@@ -18,11 +18,11 @@ This MarkItDown skill has been configured to use **LLM API** instead of direct O
 
 | Model | Provider | Use Case | Vision Support |
 |-------|----------|----------|----------------|
-| `anthropic/claude-sonnet-4.5` | Anthropic | **Recommended** - Best overall for scientific analysis | 闁?|
-| `anthropic/claude-opus-4.5` | Anthropic | Excellent technical analysis | 闁?|
-| `openai/gpt-4o` | OpenAI | Strong vision understanding | 闁?|
-| `openai/gpt-4-vision` | OpenAI | GPT-4 with vision | 闁?|
-| `google/gemini-pro-vision` | Google | Cost-effective option | 闁?|
+| `anthropic/claude-sonnet-4.5` | Anthropic | **Recommended** - Best overall for scientific analysis | Yes |
+| `anthropic/claude-opus-4.5` | Anthropic | Excellent technical analysis | Yes |
+| `openai/gpt-4o` | OpenAI | Strong vision understanding | Yes |
+| `openai/gpt-4-vision` | OpenAI | GPT-4 with vision | Yes |
+| `google/gemini-pro-vision` | Google | Cost-effective option | Yes |
 
 See https://openrouter.ai/models for the complete list.
 
@@ -304,9 +304,9 @@ LLM API has rate limits. If you hit them:
 
 This skill was updated from direct OpenAI API to LLM API. Key changes:
 
-1. **Environment Variable**: `OPENAI_API_KEY` 闁?`LLM_API_KEY`
-2. **Client Initialization**: Added `base_url="https://openrouter.ai/api/v1"`
-3. **Model Names**: `gpt-4o` 闁?`openai/gpt-4o` (with provider prefix)
+1. **Environment Variable**: `OPENAI_API_KEY` -> `LLM_API_KEY`
+2. **Client Initialization**: Uses `LLM_BASE_URL` (default `https://api.openai.com/v1`)
+3. **Model Names**: `gpt-4o` -> `LLM_MODEL` (or provider-prefixed model name)
 4. **Script Updates**: All scripts now use LLM API by default
 
 ## Resources

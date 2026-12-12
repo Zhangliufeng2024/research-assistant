@@ -44,7 +44,7 @@ def find_duplicate_groups() -> dict[str, list[Path]]:
     """返回 sha256 → 文件列表，只保留 ≥2 的组。"""
     by_hash: dict[str, list[Path]] = defaultdict(list)
     for path in sorted(SKILLS.rglob("*")):
-        if not path.is_file():
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
             continue
         by_hash[_sha(path)].append(path)
     return {h: paths for h, paths in by_hash.items() if len(paths) > 1}
@@ -226,7 +226,7 @@ def find_mangled_run_scripts() -> list[dict[str, Any]]:
                 pos = idx + len("run_script(")
                 continue
             try:
-                ast.parse(call_src)
+                tree = ast.parse(call_src)
             except SyntaxError as exc:
                 # Ignore ellipsis placeholder `[...]` in quick-reference tables
                 if "[...]" not in call_src:
@@ -236,6 +236,20 @@ def find_mangled_run_scripts() -> list[dict[str, Any]]:
                         "kind": f"syntax_error:{exc.msg}",
                         "snippet": call_src[:100].replace("\n", " "),
                     })
+            else:
+                # Flag shell redirection/comment tokens mistakenly passed as argv literals
+                bad_tokens = {">>", ">", "|", "#"}
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and len(node.args) >= 2 and isinstance(node.args[1], ast.List):
+                        for elt in node.args[1].elts:
+                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value in bad_tokens:
+                                mangled.append({
+                                    "file": rel_md,
+                                    "line": lineno,
+                                    "kind": f"shell_token_in_argv:{elt.value}",
+                                    "snippet": call_src[:100].replace("\n", " "),
+                                })
+                                break
             pos = idx + len(call_src)
 
     return mangled
@@ -256,7 +270,11 @@ def main() -> int:
         return 0
 
     groups = find_duplicate_groups()
-    all_files = [p for p in SKILLS.rglob("*") if p.is_file()]
+    all_files = [
+        p
+        for p in SKILLS.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+    ]
     total_size = sum(p.stat().st_size for p in all_files)
     dup_files = sum(len(g) - 1 for g in groups.values())
     dup_bytes = sum(

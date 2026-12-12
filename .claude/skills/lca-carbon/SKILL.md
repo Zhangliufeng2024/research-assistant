@@ -1,7 +1,7 @@
 ---
 name: lca-carbon
 description: Life Cycle Assessment (LCA) and carbon accounting following ISO 14040/14044, GHG Protocol, and environmental impact assessment standards. Supports LCA reports, carbon footprint calculations, environmental product declarations (EPD), and sustainability assessments for engineering and environmental research.
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
 # Life Cycle Assessment & Carbon Accounting
@@ -138,6 +138,15 @@ Where:
 ```
 
 ### Common Emission Factors
+
+Default emission factors (including `source`, `year`, `unit`, and `uncertainty` metadata, plus IPCC AR6 `gwp` factors) are stored in `assets/emission_factors.json` and loaded automatically by `scripts/carbon_calculator.py`. You can override them with a project-specific or region-specific JSON file via `--factors-file <path>`:
+
+```python
+# List factors or run calculations (use --factors-file to override defaults)
+run_script(f"{WS}/.claude/skills/lca-carbon/scripts/carbon_calculator.py", ["--list"])
+run_script(f"{WS}/.claude/skills/lca-carbon/scripts/carbon_calculator.py", ["--material", "concrete_c30", "--quantity", "100", "--unit", "m3"])
+run_script(f"{WS}/.claude/skills/lca-carbon/scripts/carbon_calculator.py", ["--factors-file", "custom_factors.json", "--energy", "electricity", "--quantity", "5000", "--region", "china"])
+```
 
 | Source | Factor | Unit | Source |
 |--------|--------|------|--------|

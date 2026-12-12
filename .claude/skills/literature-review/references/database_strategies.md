@@ -7,14 +7,14 @@ This document provides comprehensive guidance for searching multiple literature 
 ### Biomedical & Life Sciences
 
 #### PubMed / PubMed Central
-- **Access**: Use `gget` skill or WebFetch tool
+- **Access**: Use built-in `academic_search`, NCBI Entrez API, or `browser`
 - **Coverage**: 35M+ citations in biomedical literature
 - **Best for**: Clinical studies, biomedical research, genetics, molecular biology
 - **Search tips**: Use MeSH terms, Boolean operators (AND, OR, NOT), field tags [Title], [Author]
 - **Example**: `"CRISPR"[Title] AND "gene editing"[Title/Abstract] AND 2020:2024[Publication Date]`
 
 #### bioRxiv / medRxiv
-- **Access**: Use `gget` skill or direct API
+- **Access**: Use built-in `academic_search`, `browser`, or bioRxiv/medRxiv REST API
 - **Coverage**: Preprints in biology and medicine
 - **Best for**: Latest unpublished research, cutting-edge findings
 - **Note**: Not peer-reviewed; verify findings with caution
@@ -248,35 +248,35 @@ When conducting cross-language literature reviews:
 ### Specialized Databases
 
 #### ChEMBL / PubChem
-- **Access**: Use `gget` skill or `bioservices` skill
+- **Access**: Use official REST APIs (ChEMBL/PubChem) via `run_python` or `browser`
 - **Coverage**: Chemical compounds, bioactivity data, drug molecules
 - **Best for**: Drug discovery, chemical biology, medicinal chemistry
 - **ChEMBL**: 2M+ compounds, bioactivity data
 - **PubChem**: 110M+ compounds, assay data
 
 #### UniProt
-- **Access**: Use `gget` skill or `bioservices` skill
+- **Access**: Use UniProt REST API via `run_python` or `browser`
 - **Coverage**: Protein sequence and functional information
 - **Best for**: Protein research, sequence analysis, functional annotations
 - **Search by**: Protein name, gene name, organism, function
 
 #### KEGG (Kyoto Encyclopedia of Genes and Genomes)
-- **Access**: Use `bioservices` skill
+- **Access**: Use KEGG REST API via `run_python` or `browser`
 - **Coverage**: Pathways, diseases, drugs, genes
 - **Best for**: Pathway analysis, systems biology, metabolic research
 
 #### COSMIC (Catalogue of Somatic Mutations in Cancer)
-- **Access**: Use `gget` skill or direct download
+- **Access**: Direct portal download or `browser`
 - **Coverage**: Cancer genomics, somatic mutations
 - **Best for**: Cancer research, mutation analysis
 
 #### AlphaFold Database
-- **Access**: Use `gget` skill with `alphafold` command
+- **Access**: AlphaFold DB API via `run_python` or `browser`
 - **Coverage**: 200M+ protein structure predictions
 - **Best for**: Structural biology, protein modeling
 
 #### PDB (Protein Data Bank)
-- **Access**: Use `gget` or direct API
+- **Access**: RCSB PDB REST API via `run_python` or `browser`
 - **Coverage**: Experimental 3D structures of proteins, nucleic acids
 - **Best for**: Structural biology, drug design, molecular modeling
 
@@ -721,28 +721,19 @@ Many databases suggest related articles:
 ## Example Multi-Database Search Workflow
 
 ```python
-# Example workflow using available skills
+# Example workflow using built-in tools and local scripts
 
-# 1. Search PubMed via gget
-search_term = "CRISPR AND sickle cell disease"
-# Use gget search pubmed search_term
+# 1-4. Search PubMed, bioRxiv, arXiv, OpenAlex, Semantic Scholar, and Crossref
+#      via built-in `academic_search("CRISPR AND sickle cell disease")`
+#      and save search summaries to `sources/` and BibTeX to `references/references.bib`.
 
-# 2. Search bioRxiv
-# Use gget search biorxiv search_term
+# 5. Format and deduplicate BibTeX entries
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ["references/references.bib", "--deduplicate", "--output", "references/references.bib"])
 
-# 3. Search arXiv for computational papers
-# Search arXiv with: cat:q-bio AND "CRISPR" AND "sickle cell"
-
-# 4. Search Semantic Scholar via API
-# Use semantic scholar API with search query
-
-# 5. Aggregate and deduplicate results
-run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["combined_results.json", "--deduplicate", "--format", "markdown", "--output", "review_papers.md"])
-
-# 6. Verify all citations
+# 6. Verify all citations (primary: built-in `verify_citations`; optional local DOI check)
 run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["review_papers.md"])
 
-# 7. Generate final docx (PaperBuilder)
+# 7. Generate final .docx via PaperBuilder (default) or optional PDF via pandoc/xelatex
 run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["review_papers.md", "--citation-style", "nature"])
 ```
 

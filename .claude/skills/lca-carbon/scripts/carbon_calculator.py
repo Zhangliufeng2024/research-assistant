@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""
-Carbon Footprint Calculator
-Calculate carbon emissions for materials, energy, and transport.
+"""Carbon Footprint Calculator.
+
+Calculate carbon emissions for materials, energy, and transport using
+externalized emission factors (default: ``assets/emission_factors.json``).
 
 Usage:
-    python carbon_calculator.py --material concrete --quantity 100 --unit m3
+    python carbon_calculator.py --material concrete_c30 --quantity 100 --unit m3
     python carbon_calculator.py --energy electricity --quantity 5000 --region china
-    python carbon_calculator.py --transport truck --quantity 100 --distance 500
+    python carbon_calculator.py --transport truck_heavy --mass 100 --distance 500
     python carbon_calculator.py --input project_data.json --output results.json
+    python carbon_calculator.py --factors-file custom_factors.json --list
 """
+
+from __future__ import annotations
 
 import argparse
 import json
 import sys
+from pathlib import Path
+from typing import Any
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -21,81 +28,52 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+DEFAULT_FACTORS_PATH = Path(__file__).resolve().parent.parent / "assets" / "emission_factors.json"
+REQUIRED_SECTIONS = ("materials", "energy", "transport")
 
-# Emission factors database
-EMISSION_FACTORS = {
-    "materials": {
-        "concrete_c30": {"factor": 0.1321, "unit": "kg CO2/kg", "density": 2400, "source": "ecoinvent"},
-        "concrete_c40": {"factor": 0.1562, "unit": "kg CO2/kg", "density": 2450, "source": "ecoinvent"},
-        "concrete_c50": {"factor": 0.1803, "unit": "kg CO2/kg", "density": 2500, "source": "ecoinvent"},
-        "cement_portland": {"factor": 0.6176, "unit": "kg CO2/kg", "density": 1500, "source": "ecoinvent"},
-        "steel_bof": {"factor": 1.8540, "unit": "kg CO2/kg", "density": 7850, "source": "worldsteel"},
-        "steel_eaf": {"factor": 0.7210, "unit": "kg CO2/kg", "density": 7850, "source": "worldsteel"},
-        "steel_rebar": {"factor": 1.4200, "unit": "kg CO2/kg", "density": 7850, "source": "ecoinvent"},
-        "aluminum_primary": {"factor": 10.580, "unit": "kg CO2/kg", "density": 2700, "source": "IAI"},
-        "aluminum_recycled": {"factor": 0.5120, "unit": "kg CO2/kg", "density": 2700, "source": "ecoinvent"},
-        "copper": {"factor": 3.2100, "unit": "kg CO2/kg", "density": 8960, "source": "ecoinvent"},
-        "glass": {"factor": 0.8500, "unit": "kg CO2/kg", "density": 2500, "source": "ecoinvent"},
-        "pvc": {"factor": 1.9200, "unit": "kg CO2/kg", "density": 1400, "source": "ecoinvent"},
-        "hdpe": {"factor": 1.7800, "unit": "kg CO2/kg", "density": 950, "source": "ecoinvent"},
-        "timber_softwood": {"factor": -1.6400, "unit": "kg CO2/kg", "density": 500, "source": "ecoinvent"},
-        "timber_hardwood": {"factor": -1.8300, "unit": "kg CO2/kg", "density": 700, "source": "ecoinvent"},
-        "brick": {"factor": 0.2400, "unit": "kg CO2/kg", "density": 1900, "source": "ecoinvent"},
-        "aggregate": {"factor": 0.0078, "unit": "kg CO2/kg", "density": 1600, "source": "ecoinvent"},
-        "insulation_mineral_wool": {"factor": 1.3500, "unit": "kg CO2/kg", "density": 100, "source": "ecoinvent"},
-        "insulation_eps": {"factor": 2.8900, "unit": "kg CO2/kg", "density": 25, "source": "ecoinvent"},
-        "frp_carbon": {"factor": 22.100, "unit": "kg CO2/kg", "density": 1600, "source": "ecoinvent"},
-        "frp_glass": {"factor": 5.2000, "unit": "kg CO2/kg", "density": 2000, "source": "ecoinvent"},
-    },
-    "energy": {
-        "electricity_china": {"factor": 0.5810, "unit": "kg CO2/kWh", "source": "China MEE 2022"},
-        "electricity_us": {"factor": 0.4171, "unit": "kg CO2/kWh", "source": "EPA eGRID 2022"},
-        "electricity_eu": {"factor": 0.2760, "unit": "kg CO2/kWh", "source": "EEA 2022"},
-        "electricity_india": {"factor": 0.7080, "unit": "kg CO2/kWh", "source": "CEA 2022"},
-        "electricity_global": {"factor": 0.4750, "unit": "kg CO2/kWh", "source": "IEA 2022"},
-        "natural_gas": {"factor": 2.0181, "unit": "kg CO2/m3", "source": "IPCC"},
-        "diesel": {"factor": 2.6775, "unit": "kg CO2/L", "source": "IPCC"},
-        "gasoline": {"factor": 2.3035, "unit": "kg CO2/L", "source": "IPCC"},
-        "lpg": {"factor": 1.5143, "unit": "kg CO2/L", "source": "IPCC"},
-        "coal_bituminous": {"factor": 2.4210, "unit": "kg CO2/kg", "source": "IPCC"},
-        "heating_oil": {"factor": 2.5244, "unit": "kg CO2/L", "source": "IPCC"},
-    },
-    "transport": {
-        "truck_heavy": {"factor": 0.1008, "unit": "kg CO2/t*km", "source": "IPCC"},
-        "truck_medium": {"factor": 0.1765, "unit": "kg CO2/t*km", "source": "IPCC"},
-        "truck_light": {"factor": 0.2765, "unit": "kg CO2/t*km", "source": "IPCC"},
-        "rail_freight": {"factor": 0.0247, "unit": "kg CO2/t*km", "source": "IPCC"},
-        "ship_bulk": {"factor": 0.0156, "unit": "kg CO2/t*km", "source": "IPCC"},
-        "ship_container": {"factor": 0.0283, "unit": "kg CO2/t*km", "source": "IPCC"},
-        "air_freight": {"factor": 1.1020, "unit": "kg CO2/t*km", "source": "IPCC"},
-        "pipeline": {"factor": 0.0155, "unit": "kg CO2/t*km", "source": "IPCC"},
-    }
+
+def load_emission_factors(factors_file: str | Path | None = None) -> dict[str, Any]:
+    """Load emission factor database from JSON (defaults to assets/emission_factors.json)."""
+    path = Path(factors_file) if factors_file is not None else DEFAULT_FACTORS_PATH
+    if not path.is_file():
+        raise FileNotFoundError(f"Emission factors file not found: {path}")
+    with path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"Emission factors file must contain a JSON object: {path}")
+    for section in REQUIRED_SECTIONS:
+        if section not in data or not isinstance(data[section], dict):
+            raise ValueError(f"Emission factors file missing required '{section}' mapping: {path}")
+    return data
+
+
+_DEFAULT_DB = load_emission_factors()
+EMISSION_FACTORS: dict[str, dict[str, dict[str, Any]]] = {
+    section: _DEFAULT_DB[section] for section in REQUIRED_SECTIONS
 }
-
-# GWP values (IPCC AR6)
-GWP = {
-    "CO2": 1.0,
-    "CH4": 29.8,      # 100-year GWP
-    "CH4_fossil": 29.8,
-    "CH4_biogenic": 27.0,
-    "N2O": 273.0,
-    "SF6": 25200.0,
-    "HFC-134a": 1530.0,
-    "PFC-14": 7390.0,
+GWP: dict[str, float] = {
+    gas: (float(entry["factor"]) if isinstance(entry, dict) else float(entry))
+    for gas, entry in _DEFAULT_DB.get("gwp", {}).items()
 }
 
 
-def calculate_material_emissions(material, quantity_kg):
+def calculate_material_emissions(
+    material: str,
+    quantity_kg: float,
+    factors: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Calculate emissions from material consumption."""
+    db = factors if factors is not None else EMISSION_FACTORS
+    materials = db.get("materials", {})
     mat_key = material.lower().replace(" ", "_").replace("-", "_")
-    if mat_key not in EMISSION_FACTORS["materials"]:
-        available = ", ".join(EMISSION_FACTORS["materials"].keys())
+    if mat_key not in materials:
+        available = ", ".join(materials.keys())
         return {"error": f"Unknown material '{material}'. Available: {available}"}
 
-    factor_data = EMISSION_FACTORS["materials"][mat_key]
+    factor_data = materials[mat_key]
     emissions_kg = quantity_kg * factor_data["factor"]
 
-    return {
+    result: dict[str, Any] = {
         "material": material,
         "quantity_kg": quantity_kg,
         "emission_factor": factor_data["factor"],
@@ -104,28 +82,41 @@ def calculate_material_emissions(material, quantity_kg):
         "emissions_kg_CO2eq": round(emissions_kg, 2),
         "emissions_t_CO2eq": round(emissions_kg / 1000, 4),
     }
+    if "year" in factor_data:
+        result["year"] = factor_data["year"]
+    if "uncertainty" in factor_data:
+        result["uncertainty"] = factor_data["uncertainty"]
+    return result
 
 
-def calculate_energy_emissions(energy_type, quantity, region="china"):
+def calculate_energy_emissions(
+    energy_type: str,
+    quantity: float,
+    region: str = "china",
+    factors: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Calculate emissions from energy consumption."""
-    # Try direct energy type first
+    db = factors if factors is not None else EMISSION_FACTORS
+    energy_map = db.get("energy", {})
     key = energy_type.lower().replace(" ", "_")
-    if key in EMISSION_FACTORS["energy"]:
-        factor_data = EMISSION_FACTORS["energy"][key]
-    # Try electricity with region
+    if key in energy_map:
+        factor_data = energy_map[key]
     elif key == "electricity":
         region_key = f"electricity_{region.lower()}"
-        if region_key in EMISSION_FACTORS["energy"]:
-            factor_data = EMISSION_FACTORS["energy"][region_key]
+        if region_key in energy_map:
+            factor_data = energy_map[region_key]
+        elif "electricity_global" in energy_map:
+            factor_data = energy_map["electricity_global"]
         else:
-            factor_data = EMISSION_FACTORS["energy"]["electricity_global"]
+            available = ", ".join(energy_map.keys())
+            return {"error": f"Unknown electricity region '{region}'. Available: {available}"}
     else:
-        available = ", ".join(EMISSION_FACTORS["energy"].keys())
+        available = ", ".join(energy_map.keys())
         return {"error": f"Unknown energy type '{energy_type}'. Available: {available}"}
 
     emissions_kg = quantity * factor_data["factor"]
 
-    return {
+    result: dict[str, Any] = {
         "energy_type": energy_type,
         "quantity": quantity,
         "region": region,
@@ -135,20 +126,32 @@ def calculate_energy_emissions(energy_type, quantity, region="china"):
         "emissions_kg_CO2eq": round(emissions_kg, 2),
         "emissions_t_CO2eq": round(emissions_kg / 1000, 4),
     }
+    if "year" in factor_data:
+        result["year"] = factor_data["year"]
+    if "uncertainty" in factor_data:
+        result["uncertainty"] = factor_data["uncertainty"]
+    return result
 
 
-def calculate_transport_emissions(transport_mode, mass_tonnes, distance_km):
+def calculate_transport_emissions(
+    transport_mode: str,
+    mass_tonnes: float,
+    distance_km: float,
+    factors: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Calculate emissions from transportation."""
+    db = factors if factors is not None else EMISSION_FACTORS
+    transport_map = db.get("transport", {})
     mode_key = transport_mode.lower().replace(" ", "_").replace("-", "_")
-    if mode_key not in EMISSION_FACTORS["transport"]:
-        available = ", ".join(EMISSION_FACTORS["transport"].keys())
+    if mode_key not in transport_map:
+        available = ", ".join(transport_map.keys())
         return {"error": f"Unknown transport mode '{transport_mode}'. Available: {available}"}
 
-    factor_data = EMISSION_FACTORS["transport"][mode_key]
+    factor_data = transport_map[mode_key]
     tonne_km = mass_tonnes * distance_km
     emissions_kg = tonne_km * factor_data["factor"]
 
-    return {
+    result: dict[str, Any] = {
         "transport_mode": transport_mode,
         "mass_tonnes": mass_tonnes,
         "distance_km": distance_km,
@@ -159,39 +162,44 @@ def calculate_transport_emissions(transport_mode, mass_tonnes, distance_km):
         "emissions_kg_CO2eq": round(emissions_kg, 2),
         "emissions_t_CO2eq": round(emissions_kg / 1000, 4),
     }
+    if "year" in factor_data:
+        result["year"] = factor_data["year"]
+    if "uncertainty" in factor_data:
+        result["uncertainty"] = factor_data["uncertainty"]
+    return result
 
 
-def calculate_project_emissions(project_data):
+def calculate_project_emissions(
+    project_data: dict[str, Any],
+    factors: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Calculate total project emissions from JSON input."""
-    results = {
+    results: dict[str, Any] = {
         "project_name": project_data.get("name", "Unnamed Project"),
         "categories": [],
-        "total_emissions_kg_CO2eq": 0,
-        "total_emissions_t_CO2eq": 0,
+        "total_emissions_kg_CO2eq": 0.0,
+        "total_emissions_t_CO2eq": 0.0,
     }
 
-    # Process materials
     for mat in project_data.get("materials", []):
-        result = calculate_material_emissions(mat["name"], mat["quantity_kg"])
+        result = calculate_material_emissions(mat["name"], mat["quantity_kg"], factors=factors)
         if "error" not in result:
             result["category"] = "materials"
             results["categories"].append(result)
             results["total_emissions_kg_CO2eq"] += result["emissions_kg_CO2eq"]
 
-    # Process energy
     for en in project_data.get("energy", []):
         result = calculate_energy_emissions(
-            en["type"], en["quantity"], en.get("region", "china")
+            en["type"], en["quantity"], en.get("region", "china"), factors=factors
         )
         if "error" not in result:
             result["category"] = "energy"
             results["categories"].append(result)
             results["total_emissions_kg_CO2eq"] += result["emissions_kg_CO2eq"]
 
-    # Process transport
     for tr in project_data.get("transport", []):
         result = calculate_transport_emissions(
-            tr["mode"], tr["mass_tonnes"], tr["distance_km"]
+            tr["mode"], tr["mass_tonnes"], tr["distance_km"], factors=factors
         )
         if "error" not in result:
             result["category"] = "transport"
@@ -204,9 +212,15 @@ def calculate_project_emissions(project_data):
     return results
 
 
-def calculate_lcoe(capex, opex_annual, fuel_cost_annual, annual_production, lifetime, discount_rate=0.06):
-    """
-    Calculate Levelized Cost of Energy (LCOE).
+def calculate_lcoe(
+    capex: float,
+    opex_annual: float | list[float],
+    fuel_cost_annual: float | list[float],
+    annual_production: float | list[float],
+    lifetime: int,
+    discount_rate: float = 0.06,
+) -> float:
+    """Calculate Levelized Cost of Energy (LCOE).
 
     Parameters:
     - capex: Capital expenditure (total, year 0)
@@ -219,8 +233,8 @@ def calculate_lcoe(capex, opex_annual, fuel_cost_annual, annual_production, life
     Returns:
     - LCOE in currency/kWh
     """
-    total_cost = 0
-    total_energy = 0
+    total_cost = 0.0
+    total_energy = 0.0
 
     for t in range(lifetime + 1):
         discount_factor = (1 + discount_rate) ** t
@@ -228,35 +242,37 @@ def calculate_lcoe(capex, opex_annual, fuel_cost_annual, annual_production, life
         if t == 0:
             total_cost += capex / discount_factor
         else:
-            opex = opex_annual[t-1] if isinstance(opex_annual, list) else opex_annual
-            fuel = fuel_cost_annual[t-1] if isinstance(fuel_cost_annual, list) else fuel_cost_annual
+            opex = opex_annual[t - 1] if isinstance(opex_annual, list) else opex_annual
+            fuel = fuel_cost_annual[t - 1] if isinstance(fuel_cost_annual, list) else fuel_cost_annual
             total_cost += (opex + fuel) / discount_factor
 
-            prod = annual_production[t-1] if isinstance(annual_production, list) else annual_production
+            prod = annual_production[t - 1] if isinstance(annual_production, list) else annual_production
             total_energy += prod / discount_factor
 
-    return total_cost / total_energy if total_energy > 0 else float('inf')
+    return total_cost / total_energy if total_energy > 0 else float("inf")
 
 
-def calculate_building_carbon_intensity(eui_kwh, grid_intensity_gco2_kwh, floor_area_m2):
-    """
-    Calculate building operational carbon intensity.
-
-    Parameters:
-    - eui_kwh: Energy Use Intensity in kWh/m²/yr
-    - grid_intensity_gco2_kwh: Grid carbon intensity in gCO₂/kWh
-    - floor_area_m2: Building floor area in m²
-
-    Returns:
-    - Carbon intensity in kgCO₂e/m²/yr
-    """
+def calculate_building_carbon_intensity(
+    eui_kwh: float,
+    grid_intensity_gco2_kwh: float,
+    floor_area_m2: float,
+) -> float:
+    """Calculate building operational carbon intensity (kgCO2e/m2/yr)."""
+    _ = floor_area_m2
     return eui_kwh * grid_intensity_gco2_kwh / 1000
 
 
-def calculate_energy_balance(solar_gains, internal_gains, heating_input, cooling_input,
-                              transmission_losses, infiltration_losses, ventilation_losses, dhw):
-    """
-    Calculate building energy balance.
+def calculate_energy_balance(
+    solar_gains: float,
+    internal_gains: float,
+    heating_input: float,
+    cooling_input: float,
+    transmission_losses: float,
+    infiltration_losses: float,
+    ventilation_losses: float,
+    dhw: float,
+) -> dict[str, Any]:
+    """Calculate building energy balance.
 
     Returns dict with all components and net storage.
     """
@@ -270,30 +286,37 @@ def calculate_energy_balance(solar_gains, internal_gains, heating_input, cooling
             "internal_gains": internal_gains,
             "heating_input": heating_input,
             "cooling_input": cooling_input,
-            "total": total_input
+            "total": total_input,
         },
         "outputs": {
             "transmission_losses": transmission_losses,
             "infiltration_losses": infiltration_losses,
             "ventilation_losses": ventilation_losses,
             "dhw": dhw,
-            "total": total_output
+            "total": total_output,
         },
         "net_storage": storage,
-        "balance_check": abs(storage) < total_input * 0.01  # 1% tolerance
+        "balance_check": abs(storage) < total_input * 0.01,  # 1% tolerance
     }
 
 
-def list_emission_factors():
+def list_emission_factors(factors: dict[str, Any] | None = None) -> None:
     """List all available emission factors."""
+    db = factors if factors is not None else EMISSION_FACTORS
     print("\n=== AVAILABLE EMISSION FACTORS ===\n")
-    for category, factors in EMISSION_FACTORS.items():
+    for category in REQUIRED_SECTIONS:
+        cat_factors = db.get(category, {})
         print(f"\n{category.upper()}:")
-        for name, data in factors.items():
-            print(f"  {name}: {data['factor']} {data['unit']} ({data['source']})")
+        for name, data in cat_factors.items():
+            meta = f"{data['source']}"
+            if "year" in data:
+                meta += f", {data['year']}"
+            if "uncertainty" in data:
+                meta += f", {data['uncertainty']}"
+            print(f"  {name}: {data['factor']} {data['unit']} ({meta})")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="Carbon Footprint Calculator",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -301,10 +324,10 @@ def main():
 Examples:
   %(prog)s --material concrete_c30 --quantity 100 --unit m3
   %(prog)s --energy electricity --quantity 5000 --region china
-  %(prog)s --transport truck_heavy --quantity 100 --distance 500
+  %(prog)s --transport truck_heavy --mass 100 --distance 500
   %(prog)s --input project_data.json --output results.json
-  %(prog)s --list
-        """
+  %(prog)s --factors-file custom_factors.json --list
+        """,
     )
 
     parser.add_argument("--material", type=str, help="Material type")
@@ -317,20 +340,32 @@ Examples:
     parser.add_argument("--region", type=str, default="china", help="Region for electricity emission factor")
     parser.add_argument("--input", type=str, help="JSON input file with project data")
     parser.add_argument("--output", type=str, help="JSON output file for results")
+    parser.add_argument(
+        "--factors-file",
+        type=str,
+        default=None,
+        help="Path to custom emission factors JSON file (defaults to assets/emission_factors.json)",
+    )
     parser.add_argument("--list", action="store_true", help="List all emission factors")
 
     args = parser.parse_args()
 
+    try:
+        factors = load_emission_factors(args.factors_file) if args.factors_file else EMISSION_FACTORS
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"Error loading emission factors: {exc}", file=sys.stderr)
+        sys.exit(1)
+
     if args.list:
-        list_emission_factors()
+        list_emission_factors(factors=factors)
         return
 
     if args.input:
-        with open(args.input, "r") as f:
+        with open(args.input, encoding="utf-8") as f:
             project_data = json.load(f)
-        results = calculate_project_emissions(project_data)
+        results = calculate_project_emissions(project_data, factors=factors)
         if args.output:
-            with open(args.output, "w") as f:
+            with open(args.output, "w", encoding="utf-8") as f:
                 json.dump(results, f, indent=2)
             print(f"Results saved to {args.output}")
         else:
@@ -338,28 +373,34 @@ Examples:
         return
 
     if args.material:
+        if args.quantity is None:
+            print("Error: --quantity required for material calculation", file=sys.stderr)
+            sys.exit(1)
         quantity = args.quantity
         if args.unit == "m3":
             mat_key = args.material.lower().replace(" ", "_").replace("-", "_")
-            if mat_key in EMISSION_FACTORS["materials"]:
-                density = EMISSION_FACTORS["materials"][mat_key].get("density", 2400)
+            if mat_key in factors["materials"]:
+                density = factors["materials"][mat_key].get("density", 2400)
                 quantity = args.quantity * density
                 print(f"Converted {args.quantity} m3 x {density} kg/m3 = {quantity} kg")
         elif args.unit == "t":
             quantity = args.quantity * 1000
 
-        result = calculate_material_emissions(args.material, quantity)
+        result = calculate_material_emissions(args.material, quantity, factors=factors)
         print(json.dumps(result, indent=2))
 
     elif args.energy:
-        result = calculate_energy_emissions(args.energy, args.quantity, args.region)
+        if args.quantity is None:
+            print("Error: --quantity required for energy calculation", file=sys.stderr)
+            sys.exit(1)
+        result = calculate_energy_emissions(args.energy, args.quantity, args.region, factors=factors)
         print(json.dumps(result, indent=2))
 
     elif args.transport:
-        if not args.mass or not args.distance:
-            print("Error: --mass (tonnes) and --distance (km) required for transport calculation")
+        if args.mass is None or args.distance is None:
+            print("Error: --mass (tonnes) and --distance (km) required for transport calculation", file=sys.stderr)
             sys.exit(1)
-        result = calculate_transport_emissions(args.transport, args.mass, args.distance)
+        result = calculate_transport_emissions(args.transport, args.mass, args.distance, factors=factors)
         print(json.dumps(result, indent=2))
 
     else:

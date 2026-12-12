@@ -1,7 +1,7 @@
 ---
 name: peer-review
 description: "Systematic peer review toolkit. Evaluate methodology, statistics, design, reproducibility, ethics, figure integrity, reporting standards, for manuscript and grant review across disciplines."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # Scientific Critical Evaluation and Peer Review
@@ -21,7 +21,7 @@ This skill should be used when:
 - Checking compliance with reporting guidelines (CONSORT, STROBE, PRISMA)
 - Providing constructive feedback on scientific writing
 
-**Related Resource:** The **venue-templates** skill provides `reviewer_expectations.md` with detailed guidance on what reviewers look for at different venues (Nature/Science, Cell Press, medical journals, ML conferences). Use this to calibrate your review standards to the target venue.
+**Related Resource:** Combine with `scientific-writing` (for domain/venue conventions and reporting guidelines) and `statistical-analysis` (for statistical assumption checks) to calibrate your review standards to the target venue.
 
 ---
 
@@ -768,11 +768,7 @@ When reviewing scientific presentations (PowerPoint, Beamer, slide decks):
 **NEVER attempt to read presentation PDFs directly** - this causes buffer overflow errors and doesn't show visual formatting issues.
 
 **Required Process:**
-1. Convert PDF to images using Python:
-   ```bash
-   run_script(f"{WS}/.claude/skills/scientific-slides/scripts/pdf_to_images.py", ["presentation.pdf", "review/slide", "--dpi", "150"])
-   # Creates: review/slide-001.jpg, review/slide-002.jpg, etc.
-   ```
+1. Render PDF pages to PNG/JPEG images in `run_python` (e.g., using `fitz`/PyMuPDF or `pdf2image`) at 150 DPI into `review/slide-001.png`, `review/slide-002.png`, etc.
 2. Read and inspect EACH slide image file sequentially
 3. Document issues with specific slide numbers
 4. Provide feedback on visual formatting and content
