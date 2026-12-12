@@ -10,6 +10,7 @@ from research_assistant.kernel.budget import BudgetGuard, BudgetLimits
 from research_assistant.kernel.events import EventKind, HookBus, HookVerdict
 from research_assistant.llm.base import LLMClient, LLMResponse
 from research_assistant.llm.errors import HeartbeatTimeoutError, NetworkError
+from research_assistant.models import TokenUsage
 from research_assistant.tools.registry import ToolRegistry
 
 
@@ -332,33 +333,33 @@ class PartialThenSuccessfulClient(LLMClient):
 
 
 @pytest.mark.asyncio
-async def test_stream_retry_passes_through_and_marks_interrupted_attempt(
+async def test_stream_retry_passes_through_without_injecting_marker(
         tmp_path, monkeypatch):
-    """R12.x 流式直通：失败尝试的正文实时可见，重试前补一条中断标注。
-
-    （旧行为：整次调用被缓冲到成功后一次性回放，UI 全程看不到正文。）
-    """
+    """流式重试不再向 on_chunk 注入中断提示文本，而是通过 session_log/日志通知。"""
     monkeypatch.setenv("RA_MAX_RETRIES", "1")
     monkeypatch.setenv("RA_RETRY_BASE_DELAY", "0")
     client = PartialThenSuccessfulClient()
     emitted: list[str] = []
+    log_records: list[tuple[str, dict]] = []
+
+    class _MemLog:
+        def log(self, kind: str, data: dict) -> None:
+            log_records.append((kind, data))
 
     result = await run_agent(
         prompt="p", system_prompt="s", llm_client=client,
         tools=ToolRegistry(work_dir=str(tmp_path)),
-        config=RunConfig(auto_continue=False),
+        config=RunConfig(auto_continue=False, session_log=_MemLog()),
         on_text=emitted.append,
     )
 
     assert client.calls == 2
-    # 失败尝试的 chunk 实时透传；重试开始前插入诚实的中断标注。
-    assert emitted == [
-        "discarded partial ",
-        "\n\n[生成中断，正在自动重试…]\n\n",
-        "final text",
-    ]
-    # collected_text 只含最终响应内容（流式 chunk 不重复计入）。
+    assert emitted == ["discarded partial ", "final text"]
+    assert not any("生成中断" in c for c in emitted)
     assert result.text_output == "final text"
+    retry_logs = [d for k, d in log_records if k == "llm_retry"]
+    assert len(retry_logs) == 1
+    assert retry_logs[0]["published"] is True
 
 
 class FailBeforeFirstChunkClient(LLMClient):
@@ -858,3 +859,163 @@ async def test_read_only_batch_respects_cancel_event(tmp_path):
         config=RunConfig(cancel_event=cancel, auto_continue=False),
     )
     assert result.stop_reason == "cancelled"
+
+
+def test_budget_guard_concurrent_multi_model_reservations_do_not_race():
+    """Concurrent reservations for different models keep per-reservation pricing."""
+    from research_assistant.kernel.budget import price_for
+
+    guard = BudgetGuard(BudgetLimits(max_cost_usd=100.0), model="claude-sonnet-4-6")
+    res_haiku = guard.reserve(
+        max_output_tokens=1000, estimated_input_tokens=500, model="claude-haiku-4-5",
+    )
+    res_opus = guard.reserve(
+        max_output_tokens=1000, estimated_input_tokens=500, model="claude-opus-4-6",
+    )
+
+    assert res_haiku.model == "claude-haiku-4-5"
+    assert res_opus.model == "claude-opus-4-6"
+    assert guard.model == "claude-sonnet-4-6"
+
+    guard.commit(
+        res_haiku,
+        LLMResponse(content="h", usage=TokenUsage(input_tokens=1_000_000, output_tokens=0)),
+        model="claude-haiku-4-5",
+    )
+    guard.commit(
+        res_opus,
+        LLMResponse(content="o", usage=TokenUsage(input_tokens=1_000_000, output_tokens=0)),
+        model="claude-opus-4-6",
+    )
+    expected = price_for("claude-haiku-4-5")["input"] + price_for("claude-opus-4-6")["input"]
+    assert guard.state.cost_usd == pytest.approx(expected)
+
+
+def test_conservative_token_estimate_avoids_cjk_byte_inflation():
+    from research_assistant.agent import _conservative_request_token_estimate
+
+    cjk_text = "科研助手预算估算测试" * 100  # 1000 CJK chars = 3000 UTF-8 bytes
+    est = _conservative_request_token_estimate(
+        [{"role": "user", "content": cjk_text}],
+        system="系统提示",
+        tools=[{"name": "read_file", "description": "Read a file"}],
+    )
+    # Previously ~3000+ bytes; now ~1000/1.5 * 1.15 ≈ 770 tokens.
+    assert est < 1200
+
+
+@pytest.mark.asyncio
+async def test_budget_soft_landing_injects_once_at_85_percent(tmp_path):
+    """When token/cost reaches 85% of limit, next turn gets a one-time wrap-up notice."""
+    seen_messages: list[list[dict]] = []
+
+    guard = BudgetGuard(BudgetLimits(max_total_tokens=100_000), model="claude-sonnet-4-6")
+
+    class _MinTools:
+        def get_schemas(self):
+            return []
+
+        async def execute(self, name, arguments):
+            return ""
+
+    class _TrackingClient2(LLMClient):
+        model = "claude-sonnet-4-6"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def chat(self, messages, **kwargs) -> LLMResponse:
+            self.calls += 1
+            seen_messages.append([dict(m) for m in messages])
+            if self.calls == 1:
+                return LLMResponse(
+                    content="working",
+                    stop_reason="end_turn",
+                    usage=TokenUsage(input_tokens=85_000, output_tokens=1_000),
+                )
+            if self.calls == 2:
+                return LLMResponse(
+                    content="wrapping up",
+                    stop_reason="end_turn",
+                    usage=TokenUsage(input_tokens=100, output_tokens=100),
+                )
+            return LLMResponse(
+                content="[TASK_COMPLETE] done",
+                stop_reason="end_turn",
+                usage=TokenUsage(input_tokens=50, output_tokens=50),
+            )
+
+        async def close(self) -> None:
+            return None
+
+    res = await run_agent(
+        prompt="go",
+        system_prompt="s",
+        llm_client=_TrackingClient2(),
+        tools=_MinTools(),
+        config=RunConfig(budget=guard, auto_continue=True, compaction=False, max_tokens=50),
+    )
+    assert res.success
+    turn2_notices = [
+        m for m in seen_messages[1]
+        if "Budget usage has reached" in str(m.get("content", ""))
+    ]
+    assert len(turn2_notices) == 1
+    turn3_notices = [
+        m for m in seen_messages[2]
+        if "Budget usage has reached" in str(m.get("content", ""))
+    ]
+    assert len(turn3_notices) == 1  # injected once, not duplicated
+
+
+@pytest.mark.asyncio
+async def test_output_schema_empty_output_fails_validation(tmp_path):
+    client = ScriptedClient([LLMResponse(content="   ", stop_reason="end_turn")])
+    res = await run_agent(
+        prompt="go",
+        system_prompt="s",
+        llm_client=client,
+        tools=ToolRegistry(work_dir=str(tmp_path)),
+        config=RunConfig(
+            auto_continue=False,
+            output_schema={"type": "object", "required": ["ok"]},
+        ),
+    )
+    assert not res.success
+    assert res.error == "Empty output; expected JSON matching schema"
+
+
+@pytest.mark.asyncio
+async def test_watchdog_wall_timeout_uses_monotonic(monkeypatch):
+    from research_assistant.agent import _ActivityWatchdog
+    from research_assistant.llm.errors import HeartbeatTimeoutError
+
+    # Freeze time.time() at 0.0 to prove wall_timeout relies on time.monotonic()
+    monkeypatch.setattr("research_assistant.agent.time.time", lambda: 0.0)
+
+    wd = _ActivityWatchdog(timeout=0.02, first_byte_timeout=0.02, wall_timeout=0.05)
+
+    async def _slow():
+        for _ in range(20):
+            wd.beat()
+            await asyncio.sleep(0.015)
+        return LLMResponse(content="late")
+
+    with pytest.raises(HeartbeatTimeoutError) as exc_info:
+        await wd.call(_slow)
+    assert "总时长" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_repeat_guard_search_limit_uses_per_run_wording():
+    from research_assistant.kernel.events import AgentEvent, EventKind
+    from research_assistant.kernel.guards import RepeatToolCallGuard
+
+    guard = RepeatToolCallGuard(limit=5, max_search_calls=1)
+    ev1 = AgentEvent(EventKind.PRE_TOOL_USE, tool_name="academic_search", payload={"arguments": {"q": "a"}})
+    ev2 = AgentEvent(EventKind.PRE_TOOL_USE, tool_name="academic_search", payload={"arguments": {"q": "b"}})
+    assert await guard(ev1) is None
+    verdict = await guard(ev2)
+    assert verdict is not None
+    assert not verdict.allowed
+    assert "Per-run" in verdict.reason

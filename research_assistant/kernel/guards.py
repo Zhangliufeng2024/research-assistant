@@ -88,7 +88,7 @@ class RepeatToolCallGuard:
         self._search_calls = 0
 
     def reset(self) -> None:
-        """清空连续重复计数（新回合开始时由内核调用）。"""
+        """清空状态计数，供外部宿主跨 run 复用本 guard 实例时手动重置。"""
         self._last_key = None
         self._count = 0
         self._recent.clear()
@@ -173,7 +173,7 @@ class RepeatToolCallGuard:
                 return HookVerdict(
                     allowed=False,
                     reason=(
-                        f"Per-turn literature/web search limit reached ({self.max_search_calls} "
+                        f"Per-run literature/web search limit reached ({self.max_search_calls} "
                         "searches completed). You already have sufficient saved sources — "
                         "stop searching now, analyze the saved files if needed, write your "
                         "structured report/plan, and present your final response."

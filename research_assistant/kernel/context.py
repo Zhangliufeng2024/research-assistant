@@ -364,18 +364,21 @@ async def maybe_compact(
     )
     if had_previous_summary:
         # Replace in place: the old span occupied [1:cut); index 1 is now the
-        # refreshed summary, so drop [2:cut). Counted as +1/-1 for the length
-        # ledger (the summary content itself changed too).
+        # refreshed summary, so drop [2:cut) (length net change: -(cut - 2)).
         messages[1] = summary_msg
         del messages[2:cut]
+        appended = 0
+        deleted = cut - 2
     else:
         # Fresh insert shifts everything up one: the span moved to [2:cut+1).
         messages.insert(1, summary_msg)
         del messages[2:cut + 1]
+        appended = 1
+        deleted = cut - 1
 
     info = {
-        "appended": 1,
-        "deleted": cut - 1,
+        "appended": appended,
+        "deleted": deleted,
         "summary_chars": len(summary),
     }
     return messages, True, info

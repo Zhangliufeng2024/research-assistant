@@ -418,3 +418,25 @@ class TestWindowFor:
     def test_version_entries_take_precedence_over_family(self):
         """回归锁：window_for 是第一匹配即返回，版本级条目必须排在前面。"""
         assert window_for("claude-opus-5") != window_for("claude-opus-4-6")
+
+
+@pytest.mark.asyncio
+async def test_maybe_compact_previous_summary_ledger_counts():
+    client = _SummarizerClient()
+    msgs = _long_history(40)
+    before_len = len(msgs)
+    _, compacted1, info1 = await maybe_compact(
+        msgs, llm_client=client, model="m", last_input_tokens=190_000,
+    )
+    assert compacted1 and info1 is not None
+    assert len(msgs) == before_len + info1["appended"] - info1["deleted"]
+
+    # Second compaction with had_previous_summary=True
+    msgs.extend(_long_history(20)[1:])
+    before_len2 = len(msgs)
+    _, compacted2, info2 = await maybe_compact(
+        msgs, llm_client=client, model="m", last_input_tokens=190_000,
+    )
+    assert compacted2 and info2 is not None
+    assert info2["appended"] == 0
+    assert len(msgs) == before_len2 + info2["appended"] - info2["deleted"]

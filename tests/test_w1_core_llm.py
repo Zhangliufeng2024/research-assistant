@@ -236,21 +236,12 @@ async def test_retry_primary_before_fallback_failover(tmp_path: Path, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "exc_factory",
-    [
-        lambda: AuthError("bad key", status_code=401),
-        lambda: ContextLimitError("too long"),
-    ],
-)
-async def test_no_fallback_on_auth_or_context_limit_error(
-    tmp_path: Path, exc_factory,
-) -> None:
+async def test_no_fallback_on_context_limit_error(tmp_path: Path) -> None:
     class _ErrPrimary(LLMClient):
         model = "p"
 
         async def chat(self, messages, **kwargs) -> LLMResponse:
-            raise exc_factory()
+            raise ContextLimitError("too long")
 
         async def close(self) -> None:
             return None
@@ -271,13 +262,13 @@ async def test_no_fallback_on_auth_or_context_limit_error(
     backup = _Backup()
     chain = FallbackLLMClient([_ErrPrimary(), backup])
 
-    # Direct FallbackLLMClient.chat must not fail over
-    with pytest.raises((AuthError, ContextLimitError)):
+    # Direct FallbackLLMClient.chat must not fail over on ContextLimitError
+    with pytest.raises(ContextLimitError):
         await chain.chat([{"role": "user", "content": "hi"}])
     assert backup.calls == 0
 
-    # run_agent / _llm_call_with_retry must not fail over either
-    with pytest.raises((AuthError, ContextLimitError)):
+    # run_agent / _llm_call_with_retry must not fail over on ContextLimitError either
+    with pytest.raises(ContextLimitError):
         await run_agent(
             prompt="hi",
             system_prompt="sys",
@@ -286,6 +277,53 @@ async def test_no_fallback_on_auth_or_context_limit_error(
             config=RunConfig(auto_continue=False, compaction=False),
         )
     assert backup.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: AuthError("bad key", status_code=401),
+        lambda: RuntimeError("Error code: 404 - model not found"),
+    ],
+)
+async def test_fallback_on_auth_or_model_config_error_before_publish(
+    tmp_path: Path, exc_factory,
+) -> None:
+    class _ErrPrimary(LLMClient):
+        model = "bad-primary"
+
+        async def chat(self, messages, **kwargs) -> LLMResponse:
+            raise exc_factory()
+
+        async def close(self) -> None:
+            return None
+
+    class _Backup(LLMClient):
+        model = "claude-sonnet-4-6"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def chat(self, messages, **kwargs) -> LLMResponse:
+            self.calls += 1
+            return LLMResponse(content="from-backup", stop_reason="end_turn")
+
+        async def close(self) -> None:
+            return None
+
+    backup = _Backup()
+    chain = FallbackLLMClient([_ErrPrimary(), backup])
+
+    res = await run_agent(
+        prompt="hi",
+        system_prompt="sys",
+        llm_client=chain,
+        tools=ToolRegistry(work_dir=str(tmp_path)),
+        config=RunConfig(auto_continue=False, compaction=False),
+    )
+    assert res.text_output == "from-backup"
+    assert backup.calls == 1
 
 
 # ---------------------------------------------------------------------------
