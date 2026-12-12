@@ -8,8 +8,14 @@ import pytest
 
 from research_assistant.config import (
     app_config_env_path,
+    build_llm_client,
+    build_project_env_snapshot,
     ensure_global_config,
+    get_fast_model,
+    get_writing_model,
+    is_dynamic_workflow_enabled,
     load_project_env,
+    resolve_model,
 )
 
 
@@ -145,3 +151,67 @@ class TestMigrationClearsWorkspaceResidue:
 
         assert not (tmp_path / ".env.ra-migration.bak").exists()
         assert "OTHER_KEY=stay" in (tmp_path / ".env").read_text(encoding="utf-8")
+
+
+class TestIsolatedEnvSnapshotAndDynamicWorkflow:
+    def test_is_dynamic_workflow_enabled_reads_env_mapping(self, monkeypatch):
+        monkeypatch.delenv("RA_ENABLE_DYNAMIC_WORKFLOW", raising=False)
+        assert is_dynamic_workflow_enabled() is False
+        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "1"}) is True
+        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "true"}) is True
+        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "YES"}) is True
+        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "false"}) is False
+
+    def test_build_project_env_snapshot_does_not_mutate_os_environ(
+        self, tmp_path, isolated_appdata, monkeypatch,
+    ):
+        global_env = app_config_env_path()
+        global_env.parent.mkdir(parents=True, exist_ok=True)
+        global_env.write_text(
+            "LLM_API_KEY=sk-global\nLLM_MODEL=global-model\nRA_NOTE=global\n",
+            encoding="utf-8",
+        )
+        ws1 = tmp_path / "ws1"
+        ws2 = tmp_path / "ws2"
+        ws1.mkdir()
+        ws2.mkdir()
+        (ws1 / ".env").write_text("RA_NOTE=ws1-note\nRA_FAST_MODEL=fast-1\n", encoding="utf-8")
+        (ws2 / ".env").write_text("RA_NOTE=ws2-note\nRA_WRITING_MODEL=strong-2\n", encoding="utf-8")
+
+        for k in ("LLM_API_KEY", "LLM_MODEL", "RA_NOTE", "RA_FAST_MODEL", "RA_WRITING_MODEL"):
+            monkeypatch.delenv(k, raising=False)
+
+        snap1 = build_project_env_snapshot(ws1)
+        snap2 = build_project_env_snapshot(ws2)
+
+        assert snap1["LLM_API_KEY"] == "sk-global"
+        assert snap1["RA_NOTE"] == "ws1-note"
+        assert snap2["RA_NOTE"] == "ws2-note"
+        assert resolve_model(env=snap1) == "global-model"
+        assert get_fast_model(env=snap1) == "fast-1"
+        assert get_writing_model(env=snap2) == "strong-2"
+        # Process-global os.environ remains untouched
+        assert "LLM_API_KEY" not in os.environ
+        assert "RA_NOTE" not in os.environ
+
+    def test_build_llm_client_uses_env_snapshot(self, monkeypatch):
+        captured: dict[str, object] = {}
+
+        def _fake_create(**kw):
+            captured.update(kw)
+            return object()
+
+        monkeypatch.setattr("research_assistant.config.create_llm_client", _fake_create)
+        env = {
+            "LLM_API_KEY": "sk-snap",
+            "LLM_BASE_URL": "https://example.invalid/v1",
+            "LLM_MODEL": "snap-model",
+            "LLM_PROVIDER": "openai",
+        }
+        build_llm_client(env=env)
+        assert captured == {
+            "api_key": "sk-snap",
+            "base_url": "https://example.invalid/v1",
+            "model": "snap-model",
+            "provider": "openai",
+        }
