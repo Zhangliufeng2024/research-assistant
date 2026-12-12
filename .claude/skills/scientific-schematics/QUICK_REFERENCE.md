@@ -1,54 +1,53 @@
 # Scientific Schematics - Quick Reference
 
-**How it works:** Describe your diagram 鈫?Nano Banana Pro generates it automatically
+**How it works:** Describe your diagram -> `IMAGE_MODEL` (default `gpt-image-1`) generates it and `IMAGE_REVIEW_MODEL` (default `gpt-4o-mini`) reviews it automatically.
 
 ## Setup (One-Time)
 
 ```bash
-# Get API key from https://openrouter.ai/keys
-export LLM_API_KEY='sk-or-v1-your_key_here'
-
-# Add to shell profile for persistence
-echo 'export LLM_API_KEY="sk-or-v1-your_key"' >> ~/.bashrc  # or ~/.zshrc
+export IMAGE_API_KEY='your_api_key_here'
+# Optional overrides:
+export IMAGE_BASE_URL='https://api.openai.com/v1'
+export IMAGE_MODEL='gpt-image-1'
+export IMAGE_REVIEW_MODEL='gpt-4o-mini'
 ```
 
 ## Basic Usage
 
-```bash
-# Describe your diagram, Nano Banana Pro creates it
-run_python
+```python
+# Describe your diagram; the AI pipeline generates and reviews it
 run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['your diagram description', '-o', 'output.png'])
 
-# That's it! Automatic:
-# - Iterative refinement (3 rounds)
-# - Quality review and improvement
+# Automatic:
+# - Smart iterative refinement (up to 2 rounds)
+# - Quality review against document-type threshold
 # - Publication-ready output
 ```
 
 ## Common Examples
 
 ### CONSORT Flowchart
-```bash
-run_python
+```python
+# CONSORT participant flow diagram
 run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['CONSORT flow: screened n=500, excluded n=150, randomized n=350', '-o', 'consort.png'])
 ```
 
 ### Neural Network
-```bash
-run_python
+```python
+# Transformer architecture diagram
 run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Transformer architecture with encoder and decoder stacks', '-o', 'transformer.png'])
 ```
 
 ### Biological Pathway
-```bash
-run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['MAPK pathway: EGFR 鈫?RAS 鈫?RAF 鈫?MEK 鈫?ERK', '-o', 'mapk.png'])
+```python
+# MAPK signaling cascade
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['MAPK pathway: EGFR -> RAS -> RAF -> MEK -> ERK', '-o', 'mapk.png'])
 ```
 
 ### Circuit Diagram
-```bash
-run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Op-amp circuit with 1k惟 resistor and 10碌F capacitor', '-o', 'circuit.png'])
+```python
+# Op-amp circuit schematic
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Op-amp circuit with 1kΩ resistor and 10µF capacitor', '-o', 'circuit.png'])
 ```
 
 ## Command Options
@@ -56,18 +55,19 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 | Option | Description | Example |
 |--------|-------------|---------|
 | `-o, --output` | Output file path | `-o figures/diagram.png` |
-| `--iterations N` | Number of refinements (1-2) | `--iterations 2` |
+| `--doc-type TYPE` | Quality threshold preset | `--doc-type journal` |
+| `--iterations N` | Max refinement iterations (1-2) | `--iterations 2` |
 | `-v, --verbose` | Show detailed output | `-v` |
-| `--api-key KEY` | Provide API key | `--api-key sk-or-v1-...` |
+| `--api-key KEY` | Provide `IMAGE_API_KEY` | `--api-key your_key` |
 
 ## Prompt Tips
 
-### 鉁?Good Prompts (Specific)
+### Good Prompts (Specific)
 - "CONSORT flowchart with screening (n=500), exclusion (n=150), randomization (n=350)"
 - "Transformer architecture: encoder on left with 6 layers, decoder on right, cross-attention connections"
-- "MAPK signaling: receptor 鈫?RAS 鈫?RAF 鈫?MEK 鈫?ERK 鈫?nucleus, label each phosphorylation"
+- "MAPK signaling: receptor -> RAS -> RAF -> MEK -> ERK -> nucleus, label each phosphorylation"
 
-### 鉁?Avoid (Too Vague)
+### Avoid (Too Vague)
 - "Make a flowchart"
 - "Neural network"
 - "Pathway diagram"
@@ -76,35 +76,9 @@ run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schemati
 
 For input `diagram.png`, you get:
 - `diagram_v1.png` - First iteration
-- `diagram_v2.png` - Second iteration  
-- `diagram_v3.png` - Final iteration
-- `diagram.png` - Copy of final
+- `diagram_v2.png` - Second iteration (if needed)
+- `diagram.png` - Copy of final image
 - `diagram_review_log.json` - Quality scores and critiques
-
-## Review Log
-
-```json
-{
-  "iterations": [
-    {
-      "iteration": 1,
-      "score": 7.0,
-      "critique": "Good start. Font too small..."
-    },
-    {
-      "iteration": 2,
-      "score": 8.5,
-      "critique": "Much improved. Minor spacing issues..."
-    },
-    {
-      "iteration": 3,
-      "score": 9.5,
-      "critique": "Excellent. Publication ready."
-    }
-  ],
-  "final_score": 9.5
-}
-```
 
 ## Python API
 
@@ -112,7 +86,7 @@ For input `diagram.png`, you get:
 from scripts.generate_schematic_ai import ScientificSchematicGenerator
 
 # Initialize
-gen = ScientificSchematicGenerator(api_key="your_key")
+gen = ScientificSchematicGenerator(api_key="your_image_api_key")
 
 # Generate
 results = gen.generate_iterative(
@@ -129,81 +103,48 @@ print(f"Score: {results['final_score']}/10")
 
 ### API Key Not Found
 ```bash
-# Check if set
-echo $LLM_API_KEY
-
-# Set it
-export LLM_API_KEY='your_key'
-```
-
-### Import Error
-```bash
-# Install requests
-pip install requests
+echo $IMAGE_API_KEY
+export IMAGE_API_KEY='your_key'
 ```
 
 ### Low Quality Score
 - Make prompt more specific
 - Include layout details (left-to-right, top-to-bottom)
 - Specify label requirements
-- Increase iterations: `--iterations 2`
+- Use `--iterations 2`
 
 ## Testing
 
-```bash
-# Verify installation
-run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/test_ai_generation.py", [])
-
-# Should show: "6/6 tests passed"
+```python
+# Verify installation (should show "6/6 tests passed")
+run_script(f"{WS}/.claude/skills/scientific-schematics/test_ai_generation.py", [])
 ```
 
-## Cost
+## Key Benefits
 
-Typical cost per diagram (max 2 iterations):
-- Simple (1 iteration): $0.05-0.15
-- Complex (2 iterations): $0.10-0.30
-
-## How Nano Banana Pro Works
-
-**Simply describe your diagram in natural language:**
-- 鉁?No coding required
-- 鉁?No templates needed
-- 鉁?No manual drawing
-- 鉁?Automatic quality review
-- 鉁?Publication-ready output
-- 鉁?Works for any diagram type
-- 鉁?No figure numbers included (added separately in document/LaTeX)
-
-**Just describe what you want, and it's generated automatically.**
+- No coding required
+- No templates needed
+- No manual drawing
+- Automatic quality review (`IMAGE_REVIEW_MODEL`)
+- Publication-ready output
+- Works for any diagram type
+- No figure numbers included (added separately in document/LaTeX)
 
 ## Getting Help
 
-```bash
+```python
 # Show help
-run_python
 run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['--help'])
 
 # Verbose mode for debugging
-run_python
 run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['diagram', '-o', 'out.png', '-v'])
 ```
 
 ## Quick Start Checklist
 
-- [ ] Set `LLM_API_KEY` environment variable
-- [ ] Run `run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/test_ai_generation.py", [])` (should pass 6/6)
-- [ ] Try: `run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ...) "test diagram" -o test.png`
-- [ ] Review output files (test_v1.png, v2, v3, review_log.json)
-- [ ] Read SKILL.md for detailed documentation
-- [ ] Check README.md for examples
-
-## Resources
-
-- Full documentation: `SKILL.md`
-- Detailed guide: `README.md`
-- Implementation details: `IMPLEMENTATION_SUMMARY.md`
-- Example script: `example_usage.sh`
-- Get API key: https://openrouter.ai/keys
+- [ ] Set `IMAGE_API_KEY` environment variable
+- [ ] Run `run_script(f"{WS}/.claude/skills/scientific-schematics/test_ai_generation.py", [])` (should pass 6/6)
+- [ ] Try: `run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["test diagram", "-o", "test.png"])`
+- [ ] Review output files (`test_v1.png`, `test_v2.png`, `test_review_log.json`)
+- [ ] Read `SKILL.md` for detailed documentation
+- [ ] Check `README.md` for examples

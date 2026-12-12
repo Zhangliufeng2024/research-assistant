@@ -14,9 +14,11 @@ Author: ScholarEval Framework
 License: MIT
 """
 
-import json
 import argparse
+import json
 import sys
+from pathlib import Path
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -24,9 +26,6 @@ if sys.platform == "win32":
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-
-from typing import Dict, List, Optional
-from pathlib import Path
 
 
 # Default dimension weights (total = 100%)
@@ -41,21 +40,21 @@ DEFAULT_WEIGHTS = {
     "citations": 0.05
 }
 
-# Quality level definitions
+# Quality level definitions (contiguous intervals covering [0.0, 5.0])
 QUALITY_LEVELS = {
     (4.5, 5.0): ("Exceptional", "Ready for top-tier publication"),
-    (4.0, 4.4): ("Strong", "Publication-ready with minor revisions"),
-    (3.5, 3.9): ("Good", "Major revisions required, promising work"),
-    (3.0, 3.4): ("Acceptable", "Significant revisions needed"),
-    (2.0, 2.9): ("Weak", "Fundamental issues, major rework required"),
-    (0.0, 1.9): ("Poor", "Not suitable without complete revision")
+    (4.0, 4.5): ("Strong", "Publication-ready with minor revisions"),
+    (3.5, 4.0): ("Good", "Major revisions required, promising work"),
+    (3.0, 3.5): ("Acceptable", "Significant revisions needed"),
+    (2.0, 3.0): ("Weak", "Fundamental issues, major rework required"),
+    (0.0, 2.0): ("Poor", "Not suitable without complete revision"),
 }
 
 
-def load_scores(filepath: Path) -> Dict[str, float]:
+def load_scores(filepath: Path) -> dict[str, float]:
     """Load dimension scores from JSON file."""
     try:
-        with open(filepath, 'r') as f:
+        with open(filepath, encoding="utf-8") as f:
             scores = json.load(f)
 
         # Validate scores
@@ -75,13 +74,13 @@ def load_scores(filepath: Path) -> Dict[str, float]:
         sys.exit(1)
 
 
-def load_weights(filepath: Optional[Path] = None) -> Dict[str, float]:
+def load_weights(filepath: Path | None = None) -> dict[str, float]:
     """Load dimension weights from JSON file or return defaults."""
     if filepath is None:
         return DEFAULT_WEIGHTS
 
     try:
-        with open(filepath, 'r') as f:
+        with open(filepath, encoding="utf-8") as f:
             weights = json.load(f)
 
         # Validate weights sum to 1.0
@@ -101,7 +100,7 @@ def load_weights(filepath: Optional[Path] = None) -> Dict[str, float]:
         sys.exit(1)
 
 
-def calculate_weighted_average(scores: Dict[str, float], weights: Dict[str, float]) -> float:
+def calculate_weighted_average(scores: dict[str, float], weights: dict[str, float]) -> float:
     """Calculate weighted average score."""
     total_score = 0.0
     total_weight = 0.0
@@ -114,21 +113,23 @@ def calculate_weighted_average(scores: Dict[str, float], weights: Dict[str, floa
         total_score += score * weight
         total_weight += weight
 
-    # Normalize if not all dimensions were scored
+    # Normalize over the scored dimensions' weights
     if total_weight > 0:
-        return total_score / total_weight * (sum(weights.values()) / total_weight)
+        return total_score / total_weight
     return 0.0
 
 
 def get_quality_level(score: float) -> tuple:
     """Get quality level description for a given score."""
+    if not 0.0 <= score <= 5.0:
+        return "Unknown", "Score out of expected range"
     for (low, high), (level, description) in QUALITY_LEVELS.items():
-        if low <= score <= high:
+        if (low <= score < high) or (high == 5.0 and score == 5.0):
             return level, description
     return "Unknown", "Score out of expected range"
 
 
-def generate_bar_chart(scores: Dict[str, float], max_width: int = 50) -> str:
+def generate_bar_chart(scores: dict[str, float], max_width: int = 50) -> str:
     """Generate ASCII bar chart of dimension scores."""
     lines = []
     max_name_len = max(len(name) for name in scores.keys())
@@ -142,7 +143,7 @@ def generate_bar_chart(scores: Dict[str, float], max_width: int = 50) -> str:
     return '\n'.join(lines)
 
 
-def identify_strengths_weaknesses(scores: Dict[str, float]) -> tuple:
+def identify_strengths_weaknesses(scores: dict[str, float]) -> tuple:
     """Identify top strengths and areas for improvement."""
     sorted_scores = sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
@@ -152,8 +153,8 @@ def identify_strengths_weaknesses(scores: Dict[str, float]) -> tuple:
     return strengths, weaknesses
 
 
-def generate_report(scores: Dict[str, float], weights: Dict[str, float],
-                   output_file: Optional[Path] = None) -> str:
+def generate_report(scores: dict[str, float], weights: dict[str, float],
+                   output_file: Path | None = None) -> str:
     """Generate comprehensive evaluation report."""
     overall_score = calculate_weighted_average(scores, weights)
     quality_level, quality_desc = get_quality_level(overall_score)
@@ -241,10 +242,10 @@ def generate_report(scores: Dict[str, float], weights: Dict[str, float],
     # Write to file if specified
     if output_file:
         try:
-            with open(output_file, 'w') as f:
+            with open(output_file, "w", encoding="utf-8") as f:
                 f.write(report)
             print(f"\nReport saved to: {output_file}")
-        except IOError as e:
+        except OSError as e:
             print(f"Error writing to {output_file}: {e}")
 
     return report

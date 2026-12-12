@@ -9,6 +9,11 @@ detailed descriptions of images in documents (PowerPoint, PDFs with images, etc.
 import argparse
 import os
 import sys
+from pathlib import Path
+
+from markitdown import MarkItDown
+from openai import OpenAI
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -17,9 +22,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from pathlib import Path
-from markitdown import MarkItDown
-from openai import OpenAI
+DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
 
 
 # Predefined prompts for different use cases
@@ -33,7 +36,7 @@ Analyze this scientific image or diagram. Provide:
 5. Scientific context and significance
 Be precise, technical, and detailed.
     """.strip(),
-    
+
     'presentation': """
 Describe this presentation slide image. Include:
 1. Main visual elements and their arrangement
@@ -42,7 +45,7 @@ Describe this presentation slide image. Include:
 4. Visual hierarchy and emphasis
 Keep the description clear and informative.
     """.strip(),
-    
+
     'general': """
 Describe this image in detail. Include:
 1. Main subjects and objects
@@ -52,7 +55,7 @@ Describe this image in detail. Include:
 5. Overall context and purpose
 Be comprehensive and accurate.
     """.strip(),
-    
+
     'data_viz': """
 Analyze this data visualization. Provide:
 1. Type of chart/graph (bar, line, scatter, pie, etc.)
@@ -62,7 +65,7 @@ Analyze this data visualization. Provide:
 5. Statistical insights
 Focus on quantitative accuracy.
     """.strip(),
-    
+
     'medical': """
 Describe this medical image. Include:
 1. Type of medical imaging (X-ray, MRI, CT, microscopy, etc.)
@@ -79,51 +82,56 @@ def convert_with_ai(
     input_file: Path,
     output_file: Path,
     api_key: str,
-    model: str = "anthropic/claude-sonnet-4.5",
+    model: str = "gpt-4o",
     prompt_type: str = "general",
-    custom_prompt: str = None
+    custom_prompt: str | None = None,
+    base_url: str | None = None,
 ) -> bool:
     """
     Convert a file to Markdown with AI image descriptions.
-    
+
     Args:
         input_file: Path to input file
         output_file: Path to output Markdown file
         api_key: API key
-        model: Model name (default: anthropic/claude-sonnet-4.5)
+        model: Model name (default: gpt-4o or LLM_MODEL)
         prompt_type: Type of prompt to use
         custom_prompt: Custom prompt (overrides prompt_type)
-        
+        base_url: OpenAI-compatible base URL (defaults to LLM_BASE_URL env var)
+
     Returns:
         True if successful, False otherwise
     """
     try:
+        resolved_base_url = (
+            base_url or os.environ.get("LLM_BASE_URL") or DEFAULT_LLM_BASE_URL
+        ).strip()
         # Initialize LLM API client (OpenAI-compatible)
         client = OpenAI(
             api_key=api_key,
-            base_url="https://openrouter.ai/api/v1"
+            base_url=resolved_base_url,
         )
-        
+
         # Select prompt
         if custom_prompt:
             prompt = custom_prompt
         else:
             prompt = PROMPTS.get(prompt_type, PROMPTS['general'])
-        
+
         print(f"Using model: {model}")
         print(f"Prompt type: {prompt_type if not custom_prompt else 'custom'}")
         print(f"Converting: {input_file}")
-        
+
         # Create MarkItDown with AI support
         md = MarkItDown(
             llm_client=client,
             llm_model=model,
             llm_prompt=prompt
         )
-        
+
         # Convert file
         result = md.convert(str(input_file))
-        
+
         # Create output with metadata
         content = f"# {result.title or input_file.stem}\n\n"
         content += f"**Source**: {input_file.name}\n"
@@ -132,16 +140,16 @@ def convert_with_ai(
         content += f"**Prompt Type**: {prompt_type if not custom_prompt else 'custom'}\n\n"
         content += "---\n\n"
         content += result.text_content
-        
+
         # Write output
         output_file.parent.mkdir(parents=True, exist_ok=True)
         output_file.write_text(content, encoding='utf-8')
-        
-        print(f"闁?Successfully converted to: {output_file}")
+
+        print(f"✓ Successfully converted to: {output_file}")
         return True
-        
+
     except Exception as e:
-        print(f"闁?Error: {str(e)}", file=sys.stderr)
+        print(f"✗ Error: {str(e)}", file=sys.stderr)
         return False
 
 
@@ -149,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Convert documents to Markdown with AI-enhanced image descriptions",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=f"""
+        epilog="""
 Available prompt types:
   scientific    - For scientific diagrams, graphs, and charts
   presentation  - For presentation slides
@@ -160,29 +168,25 @@ Available prompt types:
 Examples:
   # Convert a scientific paper
   python convert_with_ai.py paper.pdf output.md --prompt-type scientific
-  
+
   # Convert a presentation with custom model
-  python convert_with_ai.py slides.pptx slides.md --model anthropic/claude-sonnet-4.5 --prompt-type presentation
-  
-  # Use custom prompt with advanced vision model
-  python convert_with_ai.py diagram.png diagram.md --model anthropic/claude-sonnet-4.5 --custom-prompt "Describe this technical diagram"
-  
-  # Set API key via environment variable
-  export LLM_API_KEY="sk-or-v1-..."
+  python convert_with_ai.py slides.pptx slides.md --model gpt-4o --prompt-type presentation
+
+  # Use custom prompt with vision model
+  python convert_with_ai.py diagram.png diagram.md --model gpt-4o --custom-prompt "Describe this technical diagram"
+
+  # Set API key and base URL via environment variables
+  export LLM_API_KEY="your-api-key"
+  export LLM_BASE_URL="https://api.openai.com/v1"
   python convert_with_ai.py image.jpg image.md
 
 Environment Variables:
   LLM_API_KEY    API key (required if not passed via --api-key)
-
-Popular Models (use with --model):
-  anthropic/claude-sonnet-4.5 - Recommended for scientific vision
-  anthropic/claude-opus-4.5   - Advanced vision model
-  openai/gpt-4o              - GPT-4 Omni (vision support)
-  openai/gpt-4-vision        - GPT-4 Vision
-  google/gemini-pro-vision   - Gemini Pro Vision
+  LLM_BASE_URL   OpenAI-compatible base URL (default: https://api.openai.com/v1)
+  LLM_MODEL      Default vision model (default: gpt-4o)
         """
     )
-    
+
     parser.add_argument('input', type=Path, help='Input file')
     parser.add_argument('output', type=Path, help='Output Markdown file')
     parser.add_argument(
@@ -190,9 +194,14 @@ Popular Models (use with --model):
         help='API key (or set LLM_API_KEY env var)'
     )
     parser.add_argument(
+        '--base-url',
+        default=None,
+        help='OpenAI-compatible API base URL (or set LLM_BASE_URL env var)'
+    )
+    parser.add_argument(
         '--model', '-m',
-        default='anthropic/claude-sonnet-4.5',
-        help='Model to use via LLM API (default: anthropic/claude-sonnet-4.5)'
+        default=os.environ.get('LLM_MODEL', 'gpt-4o'),
+        help='Model to use via LLM API (default: LLM_MODEL or gpt-4o)'
     )
     parser.add_argument(
         '--prompt-type', '-t',
@@ -209,9 +218,9 @@ Popular Models (use with --model):
         action='store_true',
         help='List available prompt types and exit'
     )
-    
+
     args = parser.parse_args()
-    
+
     # List prompts and exit
     if args.list_prompts:
         print("Available prompt types:\n")
@@ -220,19 +229,18 @@ Popular Models (use with --model):
             print(prompt)
             print("\n" + "="*60 + "\n")
         sys.exit(0)
-    
+
     # Get API key
     api_key = args.api_key or os.environ.get('LLM_API_KEY')
     if not api_key:
-        print("Error: API key required. Set LLM_API_KEY environment variable or use --api-key")
-        print("Get your API key at: https://openrouter.ai/keys")
+        print("Error: API key required. Set LLM_API_KEY environment variable or use --api-key", file=sys.stderr)
         sys.exit(1)
-    
+
     # Validate input file
     if not args.input.exists():
-        print(f"Error: Input file '{args.input}' does not exist")
+        print(f"Error: Input file '{args.input}' does not exist", file=sys.stderr)
         sys.exit(1)
-    
+
     # Convert file
     success = convert_with_ai(
         input_file=args.input,
@@ -240,9 +248,10 @@ Popular Models (use with --model):
         api_key=api_key,
         model=args.model,
         prompt_type=args.prompt_type,
-        custom_prompt=args.custom_prompt
+        custom_prompt=args.custom_prompt,
+        base_url=args.base_url,
     )
-    
+
     sys.exit(0 if success else 1)
 
 

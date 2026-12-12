@@ -1,7 +1,7 @@
 ---
 name: rebuttal-response
 description: "Author rigorous point-by-point peer-review rebuttal letters, reviewer comment triage matrices, track-changes anchor mappings, and editor cover letters for major/minor revisions."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # Peer-Review Rebuttal and Revision Response

@@ -14,7 +14,7 @@
 - Strong support for young scientists
 - Increasing international cooperation
 - Chinese-language proposals required for most programs
-- Three-year grant cycles typical
+- Four-year cycles for General Program (面上项目), three-year cycles for Young Scientists Fund (青年科学基金项目)
 
 ## NSFC Funding Programs
 
@@ -22,7 +22,7 @@
 
 **Amount**: 600,000 - 800,000 RMB (~$85-115K USD)
 
-**Duration**: 3 years
+**Duration**: 4 years
 
 **Eligibility**: Researchers at Chinese institutions
 
@@ -345,7 +345,7 @@ Reviewers in engineering panels emphasize:
 | Aspect | NSFC | NSF |
 |--------|------|-----|
 | Language | Chinese | English |
-| Duration | Typically 3 years | 3-5 years |
+| Duration | 4 years (General) / 3 years (Youth) | 3-5 years |
 | Budget | 600K-800K RMB | Up to $500K |
 | Review | Expert peer review | Panel review |
 | Broader Impacts | Not emphasized | Equal weight |

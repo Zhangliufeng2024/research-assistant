@@ -1,7 +1,7 @@
 ---
 name: nsfc-grants
 description: "National Natural Science Foundation of China (NSFC 国家自然科学基金) grant proposal writing guide for General (面上), Youth (青年), and Key (重点) programs: 立项依据, 研究内容, 关键科学问题, 技术路线, 创新点, and 预期成果."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
 # NSFC 国家自然科学基金申请书撰写规范
@@ -13,11 +13,15 @@ allowed-tools: [Read, Write, Edit, Bash]
 ## When to Use This Skill
 
 Use this skill when:
-- 撰写或打磨国家自然科学基金**面上项目、青年科学基金项目、重点项目**申请书正文
+- 撰写或打磨国家自然科学基金**面上项目（4 年）、青年科学基金项目（3 年）、重点项目（4–5 年）**申请书正文
 - 凝练**科学问题属性**、**关键科学问题（1–2个）**与**核心科学假说**
 - 梳理**立项依据**逻辑链、国内外研究现状评述与参考文献规范
 - 设计**研究内容、研究目标、拟解决的关键科学问题**之间的对应关系
 - 规划**技术路线图（文字+流程图结构）**、可行性分析、年度计划与特色创新点
+
+> **与 `research-grants` 的分工说明**：
+> - **`nsfc-grants`（本技能）**：专注中文国家自然科学基金（NSFC）正文结构、科学问题属性凝练、关键科学问题写法与国内评审规范。
+> - **`research-grants`**（`.claude/skills/research-grants/SKILL.md`）：用于 NSF、NIH、DOE、DARPA、DOT 等国际/美国科研基金申请，并提供跨机构经费测算脚本（`.claude/skills/research-grants/scripts/budget_calculator.py`）以及英文 NSFC / 省市基金参考（`.claude/skills/research-grants/references/nsfc_guidelines.md`、`.claude/skills/research-grants/references/provincial_grants.md`）。
 
 ---
 

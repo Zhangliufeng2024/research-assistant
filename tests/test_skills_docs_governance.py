@@ -82,7 +82,7 @@ def test_skills_audit_strict_passes() -> None:
 
 
 def test_off_mission_and_consolidated_skills_removed() -> None:
-    """Pruned/merged skills and duplicate stubs must stay removed; consolidated targets must exist."""
+    """Pruned/merged skills and duplicate stubs must stay removed; retained targets must exist."""
     skills = REPO_ROOT / ".claude" / "skills"
     for removed in [
         "market-research-reports",
@@ -91,12 +91,84 @@ def test_off_mission_and_consolidated_skills_removed() -> None:
         "infographics",
         "scientific-critical-thinking",
         "scholar-evaluation",
+        "venue-templates",
+        "latex-posters",
+        "scientific-slides",
+        "pptx-posters",
+        "document-skills",
+        "_shared/posters",
         "literature-review/scripts/search_databases.py",
         "research-lookup/scripts/research_lookup.py",
     ]:
         assert not (skills / removed).exists(), f"Should be removed: {removed}"
+    assert (skills / "lca-carbon" / "SKILL.md").is_file()
+    assert (skills / "lca-carbon" / "assets" / "emission_factors.json").is_file()
+    assert (skills / "generate-image" / "SKILL.md").is_file()
     assert (skills / "peer-review" / "scripts" / "calculate_scores.py").is_file()
     assert (skills / "_shared" / "image_gen.py").is_file()
+
+
+def test_no_anthropic_proprietary_license_files_in_repo() -> None:
+    """Repository must contain zero Anthropic PBC / proprietary non-distributable license files."""
+    offenders: list[str] = []
+    for path in sorted(REPO_ROOT.rglob("*")):
+        if not path.is_file() or ".git" in path.parts or ".venv" in path.parts or "node_modules" in path.parts:
+            continue
+        if path.resolve() == Path(__file__).resolve():
+            continue
+        if path.suffix.lower() not in (".txt", ".md", ".py", ".json", ".yml", ".yaml", ""):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if "Anthropic, PBC" in text:
+            offenders.append(path.relative_to(REPO_ROOT).as_posix())
+        elif "LICENSE" in path.name.upper() and "Proprietary" in text:
+            offenders.append(path.relative_to(REPO_ROOT).as_posix())
+    assert offenders == [], f"Found proprietary/non-distributable license files: {offenders}"
+
+
+def test_nsfc_general_program_duration_and_cross_reference() -> None:
+    """NSFC General Program duration must be 4 years and grants skills must cross-reference."""
+    guidelines = (
+        REPO_ROOT / ".claude" / "skills" / "research-grants" / "references" / "nsfc_guidelines.md"
+    ).read_text(encoding="utf-8")
+    assert "### 1. General Program (面上项目)" in guidelines
+    general_section = guidelines.split("### 1. General Program (面上项目)", 1)[1].split("### 2.", 1)[0]
+    assert "**Duration**: 4 years" in general_section
+
+    calc_src = (
+        REPO_ROOT / ".claude" / "skills" / "research-grants" / "scripts" / "budget_calculator.py"
+    ).read_text(encoding="utf-8")
+    assert '"duration_years": 4' in calc_src
+
+    rg_skill = (REPO_ROOT / ".claude" / "skills" / "research-grants" / "SKILL.md").read_text(encoding="utf-8")
+    nsfc_skill = (REPO_ROOT / ".claude" / "skills" / "nsfc-grants" / "SKILL.md").read_text(encoding="utf-8")
+    assert "nsfc-grants" in rg_skill
+    assert "research-grants" in nsfc_skill
+
+
+def test_retained_skills_hygiene_no_mojibake_or_stale_refs() -> None:
+    """Retained skills and WRITER.md must be free of mojibake, dead tools, and pruned skill refs."""
+    moji_re = re.compile(r"[鉁鈿闁閹绾鐠闂閳埀弨銏煘顒鍩橀柍鈫閴]|[\ufffd]")
+    stale_re = re.compile(
+        r"\b(?:WebSearch|WebFetch)\b|workbuddy/hunyuan-image-alpha|PaperBuilder\)s|"
+        r"venue-templates|scientific-slides|latex-posters|pptx-posters|document-skills|"
+        r"sci_figure_style|datacommons-client",
+        re.IGNORECASE,
+    )
+    targets = [REPO_ROOT / ".claude" / "WRITER.md"] + sorted((REPO_ROOT / ".claude" / "skills").rglob("*"))
+    hits: list[str] = []
+    for path in targets:
+        if not path.is_file() or path.suffix not in (".md", ".py"):
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        if "research-lookup/" in rel or rel.endswith("_shared/skill_runtime.py"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if moji_re.search(text):
+            hits.append(f"mojibake:{rel}")
+        if stale_re.search(text):
+            hits.append(f"stale_ref:{rel}")
+    assert hits == [], f"Hygiene issues in skills/WRITER.md: {hits}"
 
 
 def test_writer_md_epistemic_tags_and_venue_formatting() -> None:
@@ -115,8 +187,13 @@ def test_sync_manifest_has_no_settings_local_or_stale_entries() -> None:
 
 
 def test_lca_carbon_ch4_biogenic_factor() -> None:
-    """IPCC AR6 CH4_biogenic GWP100 must be 27.0 (not 29.8)."""
+    """IPCC AR6 CH4_biogenic GWP100 must be 27.0 (not 29.8) in externalized emission_factors.json."""
+    factors_path = REPO_ROOT / ".claude" / "skills" / "lca-carbon" / "assets" / "emission_factors.json"
+    data = json.loads(factors_path.read_text(encoding="utf-8"))
+    assert data["gwp"]["CH4_biogenic"]["factor"] == 27.0
+
     calc = (REPO_ROOT / ".claude" / "skills" / "lca-carbon" / "scripts" / "carbon_calculator.py").read_text(
         encoding="utf-8"
     )
-    assert '"CH4_biogenic": 27.0' in calc
+    assert "emission_factors.json" in calc
+    assert "--factors-file" in calc

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-AI-powered scientific schematic generation using Nano Banana Pro.
+AI-powered scientific schematic generation with smart iterative refinement.
 
 This script uses a smart iterative refinement approach:
-1. Generate initial image with Nano Banana Pro
-2. AI quality review using Gemini 3 Pro for scientific critique
+1. Generate initial image with IMAGE_MODEL (default: gpt-image-1)
+2. AI quality review using IMAGE_REVIEW_MODEL (default: gpt-4o-mini) for scientific critique
 3. Only regenerate if quality is below threshold for document type
-4. Repeat until quality meets standards (max iterations)
+4. Repeat until quality meets standards (max 2 iterations)
 
 Requirements:
-    - LLM_API_KEY environment variable
-    - requests library
+    - IMAGE_API_KEY environment variable
+    - requests library (falls back to urllib in minimal environments)
 
 Usage:
     python generate_schematic_ai.py "Create a flowchart showing CONSORT participant flow" -o flowchart.png
@@ -24,26 +24,43 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Tuple
-
+from typing import Any
 
 # Try to load .env file from multiple potential locations
 _SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
-from skill_runtime import load_skill_env  # noqa: E402
 from image_gen import (  # noqa: E402
     configure_utf8_stdio,
+)
+from image_gen import (  # noqa: E402
     extract_image_from_chat_response as _shared_extract_image,
+)
+from image_gen import (  # noqa: E402
     is_images_api_model as _shared_is_images_api_model,
+)
+from image_gen import (  # noqa: E402
     is_loopback_url as _shared_is_loopback_url,
+)
+from image_gen import (  # noqa: E402
     load_image_as_base64 as _shared_load_image_b64,
+)
+from image_gen import (  # noqa: E402
     load_style_directives as _shared_load_style_directives,
+)
+from image_gen import (  # noqa: E402
     normalize_openai_base as _shared_normalize_openai_base,
+)
+from image_gen import (  # noqa: E402
     request_chat_completions as _shared_request_chat_completions,
+)
+from image_gen import (  # noqa: E402
     request_images_api as _shared_request_images_api,
+)
+from image_gen import (  # noqa: E402
     resolve_endpoint_style as _shared_resolve_endpoint_style,
 )
+from skill_runtime import load_skill_env  # noqa: E402
 
 configure_utf8_stdio()
 
@@ -55,12 +72,13 @@ def _load_env_file():
 
 class ScientificSchematicGenerator:
     """Generate scientific schematics using AI with smart iterative refinement.
-    
-    Uses Gemini 3 Pro for quality review to determine if regeneration is needed.
-    Multiple passes only occur if the generated schematic doesn't meet the
-    quality threshold for the target document type.
+
+    Uses IMAGE_MODEL (default: gpt-image-1) for diagram generation and
+    IMAGE_REVIEW_MODEL (default: gpt-4o-mini) for quality review to determine
+    if regeneration is needed. Multiple passes only occur if the generated
+    schematic doesn't meet the quality threshold for the target document type.
     """
-    
+
     # Quality thresholds by document type (score out of 10)
     # Higher thresholds for more formal publications
     QUALITY_THRESHOLDS = {
@@ -74,11 +92,11 @@ class ScientificSchematicGenerator:
         "preprint": 7.5,     # arXiv, etc. - good quality
         "default": 7.5,      # Default threshold
     }
-    
+
     # Load unified style directives from _shared/image_gen
     @staticmethod
     def _load_style_directives() -> str:
-        """Load style directives from sci_figure_style, with fallback."""
+        """Load unified visual style directives via _shared/image_gen."""
         return _shared_load_style_directives(__file__)
 
     SCIENTIFIC_DIAGRAM_GUIDELINES = """
@@ -127,13 +145,13 @@ IMPORTANT - NO FIGURE NUMBERS:
 
     # Unified style directives (loaded once at class definition time)
     _UNIFIED_STYLE = _load_style_directives()
-    
-    def __init__(self, api_key: Optional[str] = None, verbose: bool = False):
+
+    def __init__(self, api_key: str | None = None, verbose: bool = False):
         """
         Initialize the generator.
-        
+
         Args:
-            api_key: API key (or use LLM_API_KEY env var)
+            api_key: API key (or use IMAGE_API_KEY env var)
             verbose: Print detailed progress information
         """
         # Priority: 1) explicit api_key param, 2) model_config, 3) environment variable, 4) .env file
@@ -163,15 +181,15 @@ IMPORTANT - NO FIGURE NUMBERS:
         self.base_url = _shared_normalize_openai_base(raw_base)
         self.image_model = os.getenv("IMAGE_MODEL", "gpt-image-1")
         self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "gpt-4o-mini")
-        
+
     def _log(self, message: str):
         """Log message if verbose mode is enabled."""
         if self.verbose:
             print(f"[{time.strftime('%H:%M:%S')}] {message}")
-    
-    def _make_request(self, model: str, messages: List[Dict[str, Any]],
-                     modalities: Optional[List[str]] = None,
-                     max_retries: int = 3) -> Dict[str, Any]:
+
+    def _make_request(self, model: str, messages: list[dict[str, Any]],
+                     modalities: list[str] | None = None,
+                     max_retries: int = 3) -> dict[str, Any]:
         """Make a request to LLM API via _shared/image_gen."""
         return _shared_request_chat_completions(
             base_url=self.base_url,
@@ -201,7 +219,7 @@ IMPORTANT - NO FIGURE NUMBERS:
             log_fn=self._log if self.verbose else None,
         )
 
-    def _extract_image_from_response(self, response: Dict[str, Any]) -> Optional[bytes]:
+    def _extract_image_from_response(self, response: dict[str, Any]) -> bytes | None:
         """Extract base64-encoded image from API response via _shared/image_gen."""
         img_bytes = _shared_extract_image(response)
         if img_bytes is None:
@@ -211,13 +229,13 @@ IMPORTANT - NO FIGURE NUMBERS:
     def _image_to_base64(self, image_path: str) -> str:
         """Convert image file to base64 data URL via _shared/image_gen."""
         return _shared_load_image_b64(image_path)
-    
+
     @staticmethod
     def _is_images_api_model(model: str) -> bool:
         """Detect models that use /images/generations (OpenAI / Magpie drawer API)."""
         return _shared_is_images_api_model(model)
 
-    def generate_image(self, prompt: str) -> Optional[bytes]:
+    def generate_image(self, prompt: str) -> bytes | None:
         """
         Generate an image. Routes to /images/generations for images-API models
         (or IMAGE_API_STYLE=images), or to /chat/completions otherwise.
@@ -283,33 +301,33 @@ IMPORTANT - NO FIGURE NUMBERS:
             if self.verbose:
                 traceback.print_exc()
             return None
-    
-    def review_image(self, image_path: str, original_prompt: str, 
+
+    def review_image(self, image_path: str, original_prompt: str,
                     iteration: int, doc_type: str = "default",
-                    max_iterations: int = 2) -> Tuple[str, float, bool]:
+                    max_iterations: int = 2) -> tuple[str, float, bool]:
         """
         Review generated image using Gemini 3 Pro for quality analysis.
-        
+
         Uses Gemini 3 Pro's superior vision and reasoning capabilities to
         evaluate the schematic quality and determine if regeneration is needed.
-        
+
         Args:
             image_path: Path to the generated image
             original_prompt: Original user prompt
             iteration: Current iteration number
             doc_type: Document type (journal, poster, presentation, etc.)
             max_iterations: Maximum iterations allowed
-            
+
         Returns:
             Tuple of (critique text, quality score 0-10, needs_improvement bool)
         """
         # Use Gemini 3 Pro for review - excellent vision and analysis
         image_data_url = self._image_to_base64(image_path)
-        
+
         # Get quality threshold for this document type
-        threshold = self.QUALITY_THRESHOLDS.get(doc_type.lower(), 
+        threshold = self.QUALITY_THRESHOLDS.get(doc_type.lower(),
                                                  self.QUALITY_THRESHOLDS["default"])
-        
+
         review_prompt = f"""You are an expert reviewer evaluating a scientific diagram for publication quality.
 
 ORIGINAL REQUEST: {original_prompt}
@@ -377,27 +395,27 @@ If score < {threshold}, mark as NEEDS_IMPROVEMENT with specific suggestions."""
                 ]
             }
         ]
-        
+
         try:
             # Use Gemini 3 Pro for high-quality review
             response = self._make_request(
                 model=self.review_model,
                 messages=messages
             )
-            
+
             # Extract text response
             choices = response.get("choices", [])
             if not choices:
                 return "Image generated successfully", 8.0, False
-            
+
             message = choices[0].get("message", {})
             content = message.get("content", "")
-            
+
             # Check reasoning field (Nano Banana Pro puts analysis here)
             reasoning = message.get("reasoning", "")
             if reasoning and not content:
                 content = reasoning
-            
+
             if isinstance(content, list):
                 # Extract text from content blocks
                 text_parts = []
@@ -405,7 +423,7 @@ If score < {threshold}, mark as NEEDS_IMPROVEMENT with specific suggestions."""
                     if isinstance(block, dict) and block.get("type") == "text":
                         text_parts.append(block.get("text", ""))
                 content = "\n".join(text_parts)
-            
+
             # Try to extract score
             score = 6.0  # Default score if extraction fails (conservative)
             import re
@@ -422,25 +440,25 @@ If score < {threshold}, mark as NEEDS_IMPROVEMENT with specific suggestions."""
 
             # Clamp score to 0-10
             score = max(0.0, min(10.0, score))
-            
+
             # Determine if improvement is needed based on verdict or score
             needs_improvement = False
             if "NEEDS_IMPROVEMENT" in content.upper():
                 needs_improvement = True
             elif score < threshold:
                 needs_improvement = True
-            
-            self._log(f"鉁?Review complete (Score: {score}/10, Threshold: {threshold}/10)")
+
+            self._log(f"✓ Review complete (Score: {score}/10, Threshold: {threshold}/10)")
             self._log(f"  Verdict: {'Needs improvement' if needs_improvement else 'Acceptable'}")
-            
-            return (content if content else "Image generated successfully", 
-                    score, 
+
+            return (content if content else "Image generated successfully",
+                    score,
                     needs_improvement)
         except Exception as e:
             print(f"[WARN] Image review failed: {e}, assuming needs improvement", file=sys.stderr)
             # Review failure means we cannot verify quality - assume needs improvement
             return (f"Review failed: {e}", 5.0, True)
-    
+
     def _extract_issues(self, critique: str) -> str:
         """Extract only the ISSUES section from critique."""
         import re
@@ -454,12 +472,12 @@ If score < {threshold}, mark as NEEDS_IMPROVEMENT with specific suggestions."""
                       iteration: int) -> str:
         """
         Improve the generation prompt based on critique.
-        
+
         Args:
             original_prompt: Original user prompt
             critique: Review critique from previous iteration
             iteration: Current iteration number
-            
+
         Returns:
             Improved prompt for next generation
         """
@@ -474,39 +492,39 @@ ITERATION {iteration}: Based on previous feedback, address these specific improv
 {issues}
 
 Generate an improved version that addresses all the critique points while maintaining scientific accuracy and professional quality."""
-        
+
         return improved_prompt
-    
+
     def generate_iterative(self, user_prompt: str, output_path: str,
-                          iterations: int = 2, 
-                          doc_type: str = "default") -> Dict[str, Any]:
+                          iterations: int = 2,
+                          doc_type: str = "default") -> dict[str, Any]:
         """
         Generate scientific schematic with smart iterative refinement.
-        
+
         Only regenerates if the quality score is below the threshold for the
         specified document type. This saves API calls and time when the first
         generation is already good enough.
-        
+
         Args:
             user_prompt: User's description of desired diagram
             output_path: Path to save final image
             iterations: Maximum refinement iterations (default: 2, max: 2)
             doc_type: Document type for quality threshold (journal, poster, etc.)
-            
+
         Returns:
             Dictionary with generation results and metadata
         """
         output_path = Path(output_path)
         output_dir = output_path.parent
         output_dir.mkdir(parents=True, exist_ok=True)
-        
+
         base_name = output_path.stem
         extension = output_path.suffix or ".png"
-        
+
         # Get quality threshold for this document type
-        threshold = self.QUALITY_THRESHOLDS.get(doc_type.lower(), 
+        threshold = self.QUALITY_THRESHOLDS.get(doc_type.lower(),
                                                  self.QUALITY_THRESHOLDS["default"])
-        
+
         results = {
             "user_prompt": user_prompt,
             "doc_type": doc_type,
@@ -518,7 +536,7 @@ Generate an improved version that addresses all the critique points while mainta
             "early_stop": False,
             "early_stop_reason": None
         }
-        
+
         current_prompt = f"""{self.SCIENTIFIC_DIAGRAM_GUIDELINES}
 
 {self._UNIFIED_STYLE}
@@ -526,9 +544,9 @@ Generate an improved version that addresses all the critique points while mainta
 USER REQUEST: {user_prompt}
 
 Generate a publication-quality scientific diagram that meets all the guidelines above."""
-        
+
         print(f"\n{'='*60}")
-        print(f"Generating Scientific Schematic")
+        print("Generating Scientific Schematic")
         print(f"{'='*60}")
         print(f"Description: {user_prompt}")
         print(f"Document Type: {doc_type}")
@@ -536,38 +554,38 @@ Generate a publication-quality scientific diagram that meets all the guidelines 
         print(f"Max Iterations: {iterations}")
         print(f"Output: {output_path}")
         print(f"{'='*60}\n")
-        
+
         for i in range(1, iterations + 1):
             print(f"\n[Iteration {i}/{iterations}]")
             print("-" * 40)
-            
+
             # Generate image
-            print(f"Generating image...")
+            print("Generating image...")
             image_data = self.generate_image(current_prompt)
-            
+
             if not image_data:
-                error_msg = getattr(self, '_last_error', 'Image generation failed - no image data returned')
-                print(f"鉁?Generation failed: {error_msg}")
+                error_msg = getattr(self, "_last_error", "Image generation failed - no image data returned")
+                print(f"✗ Generation failed: {error_msg}")
                 results["iterations"].append({
                     "iteration": i,
                     "success": False,
-                    "error": error_msg
+                    "error": error_msg,
                 })
                 continue
-            
+
             # Save iteration image
             iter_path = output_dir / f"{base_name}_v{i}{extension}"
             with open(iter_path, "wb") as f:
                 f.write(image_data)
-            print(f"鉁?Saved: {iter_path}")
-            
-            # Review image using Gemini 3 Pro
-            print(f"Reviewing image with Gemini 3 Pro...")
+            print(f"✓ Saved: {iter_path}")
+
+            # Review image using configured review model
+            print(f"Reviewing image with {self.review_model}...")
             critique, score, needs_improvement = self.review_image(
                 str(iter_path), user_prompt, i, doc_type, iterations
             )
-            print(f"鉁?Score: {score}/10 (threshold: {threshold}/10)")
-            
+            print(f"✓ Score: {score}/10 (threshold: {threshold}/10)")
+
             # Save iteration results
             iteration_result = {
                 "iteration": i,
@@ -576,34 +594,34 @@ Generate a publication-quality scientific diagram that meets all the guidelines 
                 "critique": critique,
                 "score": score,
                 "needs_improvement": needs_improvement,
-                "success": True
+                "success": True,
             }
             results["iterations"].append(iteration_result)
-            
+
             # Check if quality is acceptable - STOP EARLY if so
             if not needs_improvement:
-                print(f"\n鉁?Quality meets {doc_type} threshold ({score} >= {threshold})")
-                print(f"  No further iterations needed!")
+                print(f"\n✓ Quality meets {doc_type} threshold ({score} >= {threshold})")
+                print("  No further iterations needed!")
                 results["final_image"] = str(iter_path)
                 results["final_score"] = score
                 results["success"] = True
                 results["early_stop"] = True
                 results["early_stop_reason"] = f"Quality score {score} meets threshold {threshold} for {doc_type}"
                 break
-            
+
             # If this is the last iteration, we're done regardless
             if i == iterations:
-                print(f"\n鈿?Maximum iterations reached")
+                print("\n⚠ Maximum iterations reached")
                 results["final_image"] = str(iter_path)
                 results["final_score"] = score
                 results["success"] = True
                 break
-            
+
             # Quality below threshold - improve prompt for next iteration
-            print(f"\n鈿?Quality below threshold ({score} < {threshold})")
-            print(f"Improving prompt based on feedback...")
+            print(f"\n⚠ Quality below threshold ({score} < {threshold})")
+            print("Improving prompt based on feedback...")
             current_prompt = self.improve_prompt(user_prompt, critique, i + 1)
-        
+
         # If the loop ended without success, report the failure clearly
         if not results["success"]:
             failed_iters = [r for r in results["iterations"] if not r.get("success")]
@@ -615,22 +633,25 @@ Generate a publication-quality scientific diagram that meets all the guidelines 
             final_iter_path = Path(results["final_image"])
             if final_iter_path != output_path:
                 import shutil
+
                 shutil.copy(final_iter_path, output_path)
-                print(f"\n鉁?Final image: {output_path}")
-        
+                print(f"\n✓ Final image: {output_path}")
+
         # Save review log
         log_path = output_dir / f"{base_name}_review_log.json"
-        with open(log_path, "w") as f:
+        with open(log_path, "w", encoding="utf-8") as f:
             json.dump(results, f, indent=2)
-        print(f"鉁?Review log: {log_path}")
-        
+        print(f"✓ Review log: {log_path}")
+
         print(f"\n{'='*60}")
-        print(f"Generation Complete!")
+        print("Generation Complete!")
         print(f"Final Score: {results['final_score']}/10")
         if results["early_stop"]:
-            print(f"Iterations Used: {len([r for r in results['iterations'] if r.get('success')])}/{iterations} (early stop)")
+            print(
+                f"Iterations Used: {len([r for r in results['iterations'] if r.get('success')])}/{iterations} (early stop)"
+            )
         print(f"{'='*60}\n")
-        
+
         return results
 
 
@@ -643,13 +664,13 @@ def main():
 Examples:
   # Generate a flowchart for a journal paper
   python generate_schematic_ai.py "CONSORT participant flow diagram" -o flowchart.png --doc-type journal
-  
+
   # Generate neural network architecture for presentation (lower threshold)
   python generate_schematic_ai.py "Transformer encoder-decoder architecture" -o transformer.png --doc-type presentation
-  
+
   # Generate with custom max iterations for poster
   python generate_schematic_ai.py "Biological signaling pathway" -o pathway.png --iterations 2 --doc-type poster
-  
+
   # Verbose output
   python generate_schematic_ai.py "Circuit diagram" -o circuit.png -v
 
@@ -674,22 +695,22 @@ Environment:
   IMAGE_REVIEW_MODEL    Quality review model (default: gpt-4o-mini)
         """
     )
-    
+
     parser.add_argument("prompt", help="Description of the diagram to generate")
-    parser.add_argument("-o", "--output", required=True, 
+    parser.add_argument("-o", "--output", required=True,
                        help="Output image path (e.g., diagram.png)")
     parser.add_argument("--iterations", type=int, default=2,
                        help="Maximum refinement iterations (default: 2, max: 2)")
     parser.add_argument("--doc-type", default="default",
-                       choices=["journal", "conference", "poster", "presentation", 
+                       choices=["journal", "conference", "poster", "presentation",
                                "report", "grant", "thesis", "preprint", "default"],
                        help="Document type for quality threshold (default: default)")
-    parser.add_argument("--api-key", help="API key (or set LLM_API_KEY)")
+    parser.add_argument("--api-key", help="API key (or set IMAGE_API_KEY)")
     parser.add_argument("-v", "--verbose", action="store_true",
                        help="Verbose output")
-    
+
     args = parser.parse_args()
-    
+
     # Check for API key
     api_key = args.api_key or os.getenv("IMAGE_API_KEY")
     if not api_key:
@@ -698,12 +719,12 @@ Environment:
         print("  export IMAGE_API_KEY='your_api_key'")
         print("\nOr provide via --api-key flag")
         sys.exit(1)
-    
+
     # Validate iterations - enforce max of 2
     if args.iterations < 1 or args.iterations > 2:
         print("Error: Iterations must be between 1 and 2")
         sys.exit(1)
-    
+
     try:
         generator = ScientificSchematicGenerator(api_key=api_key, verbose=args.verbose)
         results = generator.generate_iterative(
@@ -712,17 +733,19 @@ Environment:
             iterations=args.iterations,
             doc_type=args.doc_type
         )
-        
+
         if results["success"]:
-            print(f"\n鉁?Success! Image saved to: {args.output}")
+            print(f"\n✓ Success! Image saved to: {args.output}")
             if results.get("early_stop"):
-                print(f"  (Completed in {len([r for r in results['iterations'] if r.get('success')])} iteration(s) - quality threshold met)")
+                print(
+                    f"  (Completed in {len([r for r in results['iterations'] if r.get('success')])} iteration(s) - quality threshold met)"
+                )
             sys.exit(0)
         else:
-            print(f"\n鉁?Generation failed. Check review log for details.")
+            print("\n✗ Generation failed. Check review log for details.")
             sys.exit(1)
     except Exception as e:
-        print(f"\n鉁?Error: {str(e)}")
+        print(f"\n✗ Error: {str(e)}")
         sys.exit(1)
 
 

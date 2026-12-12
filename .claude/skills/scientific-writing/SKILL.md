@@ -1,7 +1,7 @@
 ---
 name: scientific-writing
-description: "Core skill for the deep research and writing tool. Write scientific manuscripts in full paragraphs (never bullet points). Use two-stage process: (1) create section outlines with key points using research-lookup, (2) convert to flowing prose. IMRAD structure, citations (APA/AMA/Vancouver), figures/tables, reporting guidelines (CONSORT/STROBE/PRISMA). Supports engineering domains: structural analysis, FEM, LCA, energy systems, AI-for-engineering - applies ASCE, Eurocode, ISO 14040, ASHRAE 90.1 standards as appropriate. For research papers and journal submissions across all disciplines."
-allowed-tools: [Read, Write, Edit, Bash]
+description: "Core skill for the deep research and writing tool. Write scientific manuscripts in flowing prose by default, allowing venue-standard bullet points and structured abstracts where appropriate (e.g., ML contribution bullets, Cell Press Highlights, medical structured abstracts). Use two-stage process: (1) create section outlines with key points using academic_search/research-lookup, (2) convert to flowing prose. IMRAD structure, citations (APA/AMA/Vancouver), figures/tables, reporting guidelines (CONSORT/STROBE/PRISMA). Supports engineering domains: structural analysis, FEM, LCA, energy systems, AI-for-engineering - applies ASCE, Eurocode, ISO 14040, ASHRAE 90.1 standards as appropriate."
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # Scientific Writing
@@ -12,7 +12,7 @@ allowed-tools: [Read, Write, Edit, Bash]
 
 Scientific writing is a process for communicating research with precision and clarity. Write manuscripts using IMRAD structure, citations (APA/AMA/Vancouver), figures/tables, and reporting guidelines (CONSORT/STROBE/PRISMA). Apply this skill for research papers and journal submissions.
 
-**Critical Principle: Always write in full paragraphs with flowing prose. Never submit bullet points in the final manuscript.** Use a two-stage process: first create section outlines with key points using research-lookup, then convert those outlines into complete paragraphs.
+**Critical Principle: Write in full paragraphs with flowing prose by default, allowing bullet points and structured abstracts where standard for the target venue (e.g., ML contribution bullets, Cell Press Highlights, medical structured abstracts, or concise Methods inclusion/exclusion criteria).** Use a two-stage process: first create section outlines with key points using `academic_search`, then convert those outlines into complete paragraphs.
 
 ## When to Use This Skill
 
@@ -95,7 +95,7 @@ For detailed guidance on IMRAD structure, refer to `references/imrad_structure.m
 
 ### 2. Section-Specific Writing Guidance
 
-**Abstract Composition**: Craft concise, standalone summaries (150-300 words) written as **flowing paragraphs**—never with labeled sections like "Background:", "Methods:", "Results:", "Conclusions:". The abstract should read as cohesive prose covering: (1) context and problem, (2) what was done, (3) key findings with specific numbers, and (4) significance and implications. Only use structured abstracts with labels if the journal explicitly requires them in their author guidelines.
+**Abstract Composition**: Craft concise, standalone summaries (150-300 words) written as **flowing paragraphs** by default, covering: (1) context and problem, (2) what was done, (3) key findings with specific numbers, and (4) significance and implications. Use structured abstracts with labeled sections (`Background:`, `Methods:`, `Results:`, `Conclusions:`) when standard or required for the target venue (e.g., medical journals such as NEJM, Lancet, JAMA).
 
 **Introduction Development**: Build compelling introductions that:
 - Establish the research problem's importance
@@ -151,7 +151,7 @@ After completing each section, scan `references.bib` for any entries missing `vo
 3. Update the BibTeX entry with found metadata
 4. Log: `[HH:MM:SS] METADATA ENRICHED: [CitationKey] - added [fields] ✅`
 
-This check must happen BEFORE final docx (PaperBuilder) compilation. See the citation-management skill (Phase 2.5) for detailed instructions.
+This check must happen BEFORE final `.docx` (`PaperBuilder`) compilation. See the citation-management skill (Phase 2.5) for detailed instructions.
 
 ### 4. Figures and Tables
 
@@ -241,9 +241,9 @@ Apply fundamental scientific writing principles. For detailed guidance, refer to
 
 ### 7. Writing Process: From Outline to Full Paragraphs
 
-**CRITICAL: Always write in full paragraphs, never submit bullet points in scientific papers.**
+**CRITICAL: Write narrative sections in full paragraphs with flowing prose by default; reserve bullet points and structured abstracts for venue-standard sections.**
 
-Scientific papers must be written in complete, flowing prose. Use this two-stage approach for effective writing:
+Scientific papers should be written primarily in complete, flowing prose rather than raw outline fragments. Use this two-stage approach for effective writing:
 
 **Stage 1: Create Section Outlines with Key Points**
 
@@ -313,25 +313,24 @@ interpretability of the results.
 
 **Common Mistakes to Avoid:**
 
-- ❌ **Never** leave bullet points in the final manuscript
-- ❌ **Never** submit lists where paragraphs should be
-- ❌ **Don't** use numbered or bulleted lists in Results or Discussion sections (except for specific cases like study hypotheses or inclusion criteria)
+- ❌ **Never** leave unfinished outline bullet fragments in narrative prose sections
+- ❌ **Never** submit bullet lists where analytical paragraphs belong (especially in Results and Discussion)
 - ❌ **Don't** write sentence fragments or incomplete thoughts
-- ✅ **Do** use occasional lists only in Methods (e.g., inclusion/exclusion criteria, materials lists)
-- ✅ **Do** ensure every section flows as connected prose
+- ✅ **Do** allow venue-standard bullet points where expected (e.g., ML conference contribution bullets in the Introduction, Cell Press Highlights, Methods inclusion/exclusion criteria, or Supplementary Materials)
+- ✅ **Do** ensure narrative sections flow as connected prose
 - ✅ **Do** read paragraphs aloud to check for natural flow
 
-**When Lists ARE Acceptable (Limited Cases):**
+**When Lists and Structured Formats ARE Acceptable:**
 
-Lists may appear in scientific papers only in specific contexts:
-- **Methods**: Inclusion/exclusion criteria, materials and reagents, participant characteristics
+- **Venue-Standard Highlights / Contributions**: ML conference contribution bullets (e.g., NeurIPS/ICML/ICLR/ACL), Cell Press Highlights
+- **Structured Abstracts**: Medical/clinical journals (e.g., NEJM, Lancet, JAMA) where labeled sections are standard
+- **Methods**: Inclusion/exclusion criteria, materials and reagents, experimental parameters
 - **Supplementary Materials**: Extended protocols, equipment lists, detailed parameters
-- **Never in**: Abstract, Introduction, Results, Discussion, Conclusions
+- **Avoid raw bullet lists in**: Results narrative, Discussion synthesis, and Conclusions (write connected prose)
 
 **Abstract Format Rule:**
-- ❌ **NEVER** use labeled sections (Background:, Methods:, Results:, Conclusions:)
-- ✅ **ALWAYS** write as flowing paragraph(s) with natural transitions
-- Exception: Only use structured format if journal explicitly requires it in author guidelines
+- ✅ Write as **flowing paragraph(s)** with natural transitions by default
+- ✅ Use **structured labeled abstracts** (`Background:`, `Methods:`, `Results:`, `Conclusions:`) where standard or explicitly requested by the target venue (e.g., medical journals)
 
 **Integration with Research Lookup:**
 
@@ -581,10 +580,10 @@ Adapt language, terminology, and conventions to match the specific scientific di
 4. Draft Results (describing figures/tables objectively)
 5. Compose Discussion (interpreting findings)
 6. Write Introduction (setting up the research question)
-7. Craft Abstract (synthesizing the complete story as **flowing paragraph(s)**, not labeled sections)
+7. Craft Abstract (flowing paragraph(s) by default, or structured abstract if standard for the target venue)
 8. Create Title (concise and descriptive)
 
-**Remember**: Bullet points are for planning only—the final manuscript must be in complete paragraphs.
+**Remember**: Convert planning outlines into connected prose; keep bullet points only where standard for the target venue (e.g., ML contribution bullets, Highlights, or Methods criteria).
 
 **Stage 3: Revision**
 1. Check logical flow and "red thread" throughout
@@ -608,27 +607,19 @@ This skill works effectively with:
 - **Data analysis skills**: For generating results to report
 - **Statistical analysis**: For determining appropriate statistical presentations
 - **Literature review skills**: For contextualizing research
-- **Figure creation tools**: For developing publication-quality visualizations
-- **Venue-templates skill**: For venue-specific writing styles and formatting
+- **Figure creation tools**: Use `figure-generation` (matplotlib/seaborn) for data charts and `scientific-schematics` for conceptual diagrams
+- **Peer review**: Use `peer-review` for pre-submission self-assessment
 
 ### Venue-Specific Writing Styles
 
-**Before writing for a specific venue, consult the venue-templates skill for writing style guides:**
+Adapt tone, abstract format, and section conventions to the target venue:
+- **Nature/Science**: Accessible, story-driven, broad significance, flowing abstract
+- **Cell Press**: Mechanistic depth, graphical abstracts (when requested), Highlights bullets
+- **Medical journals (NEJM, Lancet, JAMA)**: Structured abstracts, CONSORT/STROBE/PRISMA evidence language
+- **ML conferences (NeurIPS, ICML, ICLR)**: Specific contribution bullets in Introduction, ablation studies, reproducibility checklist
+- **CS conferences (CHI, ACL, IEEE/ACM)**: Field-specific formatting and evaluation conventions
 
-Different venues have dramatically different writing expectations:
-- **Nature/Science**: Accessible, story-driven, broad significance
-- **Cell Press**: Mechanistic depth, graphical abstracts, Highlights
-- **Medical journals (NEJM, Lancet)**: Structured abstracts, evidence language
-- **ML conferences (NeurIPS, ICML)**: Contribution bullets, ablation studies
-- **CS conferences (CHI, ACL)**: Field-specific conventions
-
-The venue-templates skill provides:
-- `venue_writing_styles.md`: Master style comparison
-- Venue-specific guides: `nature_science_style.md`, `cell_press_style.md`, `medical_journal_styles.md`, `ml_conference_style.md`, `cs_conference_style.md`
-- `reviewer_expectations.md`: What reviewers look for at each venue
-- Writing examples in `.claude/skills/venue-templates/assets/examples/`
-
-**Workflow**: First use this skill for general scientific writing principles (IMRAD, clarity, citations), then consult venue-templates for venue-specific style adaptation.
+**Workflow**: Apply the general scientific writing principles in this skill (IMRAD, clarity, citations, `PaperBuilder`), then tailor style and structure to the target venue's author guidelines and use `peer-review` to check expectations.
 
 ## References
 
@@ -640,8 +631,6 @@ This skill includes comprehensive reference files covering specific aspects of s
 - `references/figures_tables.md`: Best practices for creating effective data visualizations
 - `references/reporting_guidelines.md`: Study-specific reporting standards and checklists
 - `references/writing_principles.md`: Core principles of effective scientific communication
-
-**For venue-specific writing styles** (tone, voice, abstract format, reviewer expectations), see the **venue-templates** skill which provides comprehensive style guides for Nature/Science, Cell Press, medical journals, ML conferences, and CS conferences.
 
 Load these references as needed when working on specific aspects of scientific writing.
 

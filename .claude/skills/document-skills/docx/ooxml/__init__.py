@@ -1,1 +1,0 @@
-"""DOCX OOXML support package."""

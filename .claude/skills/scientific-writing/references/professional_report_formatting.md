@@ -20,8 +20,8 @@ This reference guide covers professional formatting for scientific reports, tech
 
 ### Do NOT Use This Style For:
 
-- **Journal manuscripts** → Use `venue-templates` skill for journal-specific formatting
-- **Conference papers** → Use `venue-templates` skill for conference requirements
+- **Journal manuscripts** → Follow target journal author guidelines and `scientific-writing` (`PaperBuilder`)
+- **Conference papers** → Follow target conference author guidelines and `scientific-writing`
 - **Academic theses/dissertations** → Use institutional templates
 - **Peer-reviewed submissions** → Follow journal author guidelines
 
@@ -652,7 +652,7 @@ Before finalizing your report, verify:
 
 ### Related Skills
 
-- `venue-templates` - For journal manuscripts and conference papers
+- `figure-generation` - For publication-quality matplotlib/seaborn data figures
 - `scientific-schematics` - For generating diagrams and figures
 - `generate-image` - For creating illustrations and graphics
 

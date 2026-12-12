@@ -24,7 +24,7 @@ Comprehensive literature search is essential for grounding hypotheses in existin
 
 ### When to Use PubMed
 
-Use WebFetch with PubMed URLs for:
+Use `academic_search` (or `browser` with PubMed URLs) for:
 - Biomedical and life sciences research
 - Clinical studies and medical literature
 - Molecular, cellular, and physiological mechanisms
@@ -123,7 +123,7 @@ https://pubmed.ncbi.nlm.nih.gov/?term=[intervention]+AND+[condition]+AND+(effica
 
 ### When to Use Web Search
 
-Use WebSearch for:
+Use `academic_search` (and `browser` for grey literature or institutional pages) for:
 - Non-biomedical sciences (physics, chemistry, materials, earth sciences)
 - Interdisciplinary topics
 - Recent preprints and unpublished work

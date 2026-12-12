@@ -236,9 +236,9 @@ Image and schematic scripts are decoupled from the writing LLM and configured vi
 | Document Type | Dedicated Skill | Notes |
 |--------------|-----------------|-------|
 | Hypothesis generation | `hypothesis-generation` | Structured testable hypotheses |
-| Scientific posters | `latex-posters` | Conference poster layouts |
-| Presentations / slides | `scientific-slides` | Slide decks with speaker notes |
-| Research grants | `research-grants` | Agency-specific aim & budget structure |
-| Market research reports | `market-research-reports` | Data-heavy market & competitive synthesis |
-| Literature reviews | `literature-review` | Search strategy & PRISMA workflow |
-| Infographics | `infographics` | Standalone PNG image (do NOT use LaTeX) |
+| Research grants (NSF/NIH/DOE/DARPA) | `research-grants` | Agency-specific aim & budget structure |
+| NSFC proposals (国家自然科学基金) | `nsfc-grants` | Chinese NSFC proposal structure & conventions |
+| Literature reviews | `literature-review` | Search strategy & thematic synthesis |
+| Systematic reviews / meta-analysis | `prisma-synthesis` | PRISMA 2020 screening & evidence synthesis |
+| Peer review & rebuttal | `peer-review` / `rebuttal-response` | Rigorous review & point-by-point responses |
+| LCA & carbon footprint | `lca-carbon` | ISO 14040/14044, GHG Protocol, carbon calculator |

@@ -1,7 +1,7 @@
 ---
 name: markitdown
 description: "Convert files and office documents to Markdown. Supports PDF, DOCX, PPTX, XLSX, images (with OCR), audio (with transcription), HTML, CSV, JSON, XML, ZIP, YouTube URLs, EPubs and more."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 license: MIT
 source: https://github.com/microsoft/markitdown
 ---
@@ -259,9 +259,9 @@ for file in files:
         output = Path(file).stem + ".md"
         with open(output, "w") as f:
             f.write(result.text_content)
-        print(f"闁?Converted {file}")
+        print(f"✓ Converted {file}")
     except Exception as e:
-        print(f"闁?Error converting {file}: {e}")
+        print(f"✗ Error converting {file}: {e}")
 ```
 
 ### 6. Extract YouTube Video Transcription

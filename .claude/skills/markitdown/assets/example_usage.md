@@ -208,9 +208,9 @@ for file in files_to_convert:
         with open(output, "w") as f:
             f.write(result.text_content)
         
-        print(f"鉁?{file} -> {output}")
+        print(f"✓ {file} -> {output}")
     except Exception as e:
-        print(f"鉁?Error converting {file}: {e}")
+        print(f"✗ Error converting {file}: {e}")
 ```
 
 ### Parallel Processing

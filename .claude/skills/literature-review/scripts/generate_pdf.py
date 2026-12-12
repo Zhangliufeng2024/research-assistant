@@ -6,6 +6,7 @@ Converts markdown files to professionally formatted PDFs with proper styling.
 
 import subprocess
 import sys
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -16,6 +17,7 @@ if sys.platform == "win32":
 
 import os
 from pathlib import Path
+
 
 def generate_pdf(
     markdown_file: str,
@@ -96,11 +98,11 @@ def generate_pdf(
     try:
         print(f"Generating PDF: {output_pdf}")
         print(f"Command: {' '.join(cmd)}")
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        subprocess.run(cmd, capture_output=True, text=True, check=True)
         print(f"[OK] PDF generated successfully: {output_pdf}")
         return True
     except subprocess.CalledProcessError as e:
-        print(f"Error generating PDF:")
+        print("Error generating PDF:")
         print(f"STDOUT: {e.stdout}")
         print(f"STDERR: {e.stderr}")
         return False

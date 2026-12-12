@@ -176,11 +176,11 @@ Plugins are Python packages that register converters with MarkItDown.
 **Plugin Structure**:
 ```
 my-markitdown-plugin/
-闁宠澹曢弨銏ゅ煘閳?setup.py
-闁宠澹曢弨銏ゅ煘閳?my_plugin/
-闁?  闁宠澹曢弨銏ゅ煘閳?__init__.py
-闁?  闁宠鏌￠弨銏ゅ煘閳?converter.py
-闁宠鏌￠弨銏ゅ煘閳?README.md
+├── setup.py
+├── my_plugin/
+│   ├── __init__.py
+│   └── converter.py
+└── README.md
 ```
 
 **setup.py**:

@@ -18,9 +18,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import sys
+from pathlib import Path
+
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
@@ -29,51 +29,14 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from pathlib import Path
-from typing import Optional
-
-# ---------------------------------------------------------------------------
-# Style import with fallback
-# ---------------------------------------------------------------------------
-_STYLE_AVAILABLE = False
-
-def _try_import_style():
-    """Try to import sci_figure_style from project scripts/ dir."""
-    global _STYLE_AVAILABLE
-    here = Path(__file__).resolve()
-    candidates = [
-        here.parent.parent.parent.parent.parent / "scripts",  # project root/scripts
-        here.parent.parent.parent / "scripts",                # alternate layout
-        here.parent.parent / "scripts",                       # skill-level scripts
-    ]
-
-    import importlib.util
-    for p in candidates:
-        mod = p / "sci_figure_style.py"
-        if mod.exists():
-            try:
-                spec = importlib.util.spec_from_file_location("sci_figure_style", mod)
-                if spec and spec.loader:
-                    sfx = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(sfx)
-                    _STYLE_AVAILABLE = True
-                    return sfx
-            except Exception as e:
-                print(f"[WARN] Failed to load sci_figure_style from {mod}: {e}", file=sys.stderr)
-                continue
-
-    return None
-
-style = _try_import_style()
-
 # ---------------------------------------------------------------------------
 # Matplotlib setup
 # ---------------------------------------------------------------------------
-import matplotlib
+import matplotlib  # noqa: E402
+
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.ticker as ticker
-import numpy as np
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
 
 try:
     import pandas as pd
@@ -206,7 +169,7 @@ def load_data(path: str) -> pd.DataFrame:
         sys.exit(1)
 
 
-def _get_col(df: pd.DataFrame, name: Optional[str], label: str) -> Optional[str]:
+def _get_col(df: pd.DataFrame, name: str | None, label: str) -> str | None:
     """Validate that a column exists in the DataFrame."""
     if name is None:
         return None
@@ -389,13 +352,13 @@ def plot_box(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
         patch.set_alpha(0.6)
 
     # Overlay jittered points
-    for i, (name, grp) in enumerate(df.groupby(x_col)):
+    for i, (_name, grp) in enumerate(df.groupby(x_col)):
         y_vals = grp[y_col].dropna().values
         jitter = np.random.normal(0, 0.04, size=len(y_vals))
         ax.scatter(np.full_like(y_vals, i + 1, dtype=float) + jitter, y_vals,
                    s=8, alpha=0.4, color=_OKABE_ITO[i % len(_OKABE_ITO)], zorder=3, linewidth=0)
 
-    if labels and any(len(str(l)) > 8 for l in labels):
+    if labels and any(len(str(lbl)) > 8 for lbl in labels):
         ax.set_xticklabels(labels, rotation=45, ha="right")
 
 
@@ -425,8 +388,8 @@ def plot_violin(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> Non
     vp["cmedians"].set_linestyle("--")
 
     ax.set_xticks(range(1, len(labels) + 1))
-    ax.set_xticklabels(labels, rotation=45 if any(len(str(l)) > 8 for l in labels) else 0,
-                        ha="right" if any(len(str(l)) > 8 for l in labels) else "center")
+    ax.set_xticklabels(labels, rotation=45 if any(len(str(lbl)) > 8 for lbl in labels) else 0,
+                        ha="right" if any(len(str(lbl)) > 8 for lbl in labels) else "center")
 
 
 def plot_histogram(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
@@ -640,7 +603,6 @@ def plot_survival(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> N
             return np.array([0, times.max()]), np.array([1.0, 1.0]), np.array([1.0, 1.0]), np.array([1.0, 1.0])
 
         surv = 1.0
-        n_at_risk = len(times)
         var_sum = 0.0
         step_times = [0.0]
         step_surv = [1.0]
@@ -705,7 +667,6 @@ def plot_waterfall(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> 
     colors = SCIENTIFIC_STYLE["palette"]
     pos_color = colors[2]   # green for positive
     neg_color = colors[5]   # red for negative
-    tot_color = colors[4]   # blue for totals
 
     # Cumulative running total
     cumulative = np.zeros(n + 1)
@@ -857,10 +818,8 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
-    # Always apply the unified style first, then let external style override if available
+    # Apply unified Okabe-Ito publication style
     _apply_fallback_style()
-    if _STYLE_AVAILABLE and style is not None:
-        style.apply()
 
     # Load data
     df = load_data(args.input)
@@ -869,8 +828,6 @@ def main():
     figsize = _SIZE_MAP.get(args.size, (3.5, 2.8))
     if args.type == "radar":
         fig, ax = plt.subplots(figsize=figsize, subplot_kw={"projection": "polar"})
-    elif _STYLE_AVAILABLE and style is not None:
-        fig, ax = style.create_figure(args.size)
     else:
         fig, ax = plt.subplots(figsize=figsize)
 
@@ -891,15 +848,12 @@ def main():
         ax.set_ylabel(args.y)
 
     # Save
-    if _STYLE_AVAILABLE and style is not None:
-        out = style.save_figure(fig, args.output, dpi=args.dpi)
-    else:
-        out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        dpi_val = _DPI_MAP.get(args.dpi, 300)
-        fig.savefig(out, dpi=dpi_val, bbox_inches="tight", facecolor="white", edgecolor="none")
-        plt.close(fig)
-        out = out.resolve()
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    dpi_val = _DPI_MAP.get(args.dpi, 300)
+    fig.savefig(out, dpi=dpi_val, bbox_inches="tight", facecolor="white", edgecolor="none")
+    plt.close(fig)
+    out = out.resolve()
 
     print(f"Saved: {out}")
 

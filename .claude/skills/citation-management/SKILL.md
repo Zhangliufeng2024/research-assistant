@@ -1,7 +1,7 @@
 ---
 name: citation-management
 description: Comprehensive citation management for academic research. Search Google Scholar and PubMed for papers, extract accurate metadata, validate citations, and generate properly formatted BibTeX entries. This skill should be used when you need to find papers, verify citation information, convert DOIs to BibTeX, or ensure reference accuracy in scientific writing.
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # Citation Management
@@ -13,14 +13,14 @@ allowed-tools: [Read, Write, Edit, Bash]
 | ARGUMENTS pattern | Action |
 |---|---|
 | `doi_to_bibtex <DOI>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['<DOI>'])` |
-| `search_google_scholar <query>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['<query>'])` |
+| `search_google_scholar <query>` | Prefer built-in `academic_search`; optional fallback (requires third-party `scholarly`): `run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['<query>'])` |
 | `search_pubmed <query>` | Use built-in `academic_search` tool (PubMed / Semantic Scholar / OpenAlex) |
 | `extract_metadata --doi <DOI>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '<DOI>'])` |
 | `extract_metadata --pmid <PMID>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--pmid', '<PMID>'])` |
 | `extract_metadata --arxiv <ID>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--arxiv', '<ID>'])` |
 | `validate <file.bib>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['<file.bib>'])` |
 | `format <file.bib>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['<file.bib>'])` |
-| `search <query>` | Run: `run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['<query>'])` |
+| `search <query>` | Use built-in `academic_search` tool (OpenAlex / Semantic Scholar / PubMed / Crossref / arXiv) |
 
 **IMPORTANT**: Always use the full path `.claude/skills/citation-management/scripts/` when running scripts. The `scripts/` relative path will NOT work.
 
@@ -56,12 +56,12 @@ Citation management follows a systematic process:
 
 **Goal**: Find relevant papers using academic search engines.
 
-#### Google Scholar Search
+#### Google Scholar Search (Optional)
 
-Google Scholar provides the most comprehensive coverage across disciplines.
+> **Note**: Prefer the built-in `academic_search` tool (no extra dependencies, queries OpenAlex/Semantic Scholar/PubMed/Crossref/arXiv). `search_google_scholar.py` requires the optional third-party `scholarly` package (not installed by default) and is subject to Google Scholar rate limiting / CAPTCHAs.
 
-**Basic Search**:
-```bash
+**Optional CLI (only if `scholarly` is installed)**:
+```python
 # Search for papers on a topic
 run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['CRISPR gene editing', '--limit', '50', '--output', 'results.json'])
 
@@ -439,9 +439,9 @@ Complete workflow for creating a bibliography:
 # 2. Extract DOIs from search results and convert to BibTeX
 run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ["--input", "crispr_papers.json", "--output", "crispr_refs.bib"])
 
-# 3. Add specific papers by DOI
-run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/nature12345', '>>', 'crispr_refs.bib'])
-run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1126/science.abcd1234', '>>', 'crispr_refs.bib'])
+# 3. Add specific papers by DOI (write to a file with --output, then merge)
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/nature12345', '10.1126/science.abcd1234', '--output', 'extra_refs.bib'])
+# Append extra_refs.bib to crispr_refs.bib in Python or via shell before formatting
 
 # 4. Format and clean the BibTeX file
 run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['crispr_refs.bib', '--deduplicate', '--sort', 'year', '--descending', '--output', 'references.bib'])
@@ -663,9 +663,9 @@ run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search
 
 ## Tools and Scripts
 
-### search_google_scholar.py
+### search_google_scholar.py (Optional — requires `scholarly`)
 
-Search Google Scholar and export results.
+Optional helper to search Google Scholar and export results. **Not installed by default**; for normal workflows use the built-in `academic_search` tool instead.
 
 **Features**:
 - Automated searching with rate limiting
@@ -718,8 +718,8 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py
 # Batch processing (file with one identifier per line)
 run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--input', 'paper_ids.txt', '--output', 'references.bib'])
 
-# Different output formats
-run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '10.1038/nature12345', '--format', 'json', '#', 'or', 'bibtex,', 'yaml'])
+# Different output formats (json, bibtex, or yaml)
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '10.1038/nature12345', '--format', 'json'])  # or 'bibtex', 'yaml'
 ```
 
 ### validate_citations.py
@@ -929,18 +929,17 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", 
 ### Example 1: Building a Bibliography for a Paper
 
 ```bash
-# Step 1: Find key papers on your topic
-run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['transformer neural networks', '--year-start', '2017', '--limit', '50', '--output', 'transformers_gs.json'])
-# Also run built-in academic_search('deep learning medical imaging') for PubMed/OpenAlex coverage
+# Step 1: Find key papers on your topic using built-in `academic_search`
+# e.g. academic_search('transformer neural networks') and academic_search('deep learning medical imaging')
+# Save/export DOIs or search results to `transformers_results.json` and `medical_dl_results.json`
 
 # Step 2: Extract metadata from search results
-run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--input', 'transformers_gs.json', '--output', 'transformers.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--input', 'transformers_results.json', '--output', 'transformers.bib'])
 
-run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--input', 'medical_dl_pm.json', '--output', 'medical.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--input', 'medical_dl_results.json', '--output', 'medical.bib'])
 
 # Step 3: Add specific papers you already know
-run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/s41586-021-03819-2', '>>', 'specific.bib'])
-run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1126/science.aam9317', '>>', 'specific.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/s41586-021-03819-2', '10.1126/science.aam9317', '--output', 'specific.bib'])
 
 # Step 4: Combine all BibTeX files
 cat transformers.bib medical.bib specific.bib > combined.bib
@@ -1109,10 +1108,9 @@ pip install requests  # HTTP requests for APIs
 pip install bibtexparser  # BibTeX parsing and formatting
 pip install biopython  # PubMed E-utilities access
 
-# Optional (for Google Scholar)
-pip install scholarly  # Google Scholar API wrapper
-# or
-pip install selenium  # For more robust Scholar scraping
+# Optional (only needed if using the optional search_google_scholar.py script; not installed by default)
+# Prefer built-in academic_search instead of scraping Google Scholar.
+# pip install scholarly
 ```
 
 ### Optional Tools

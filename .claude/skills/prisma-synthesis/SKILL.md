@@ -1,7 +1,7 @@
 ---
 name: prisma-synthesis
 description: "PRISMA 2020 systematic review and meta-analysis workflow: PICO/PECO search strategy, PRISMA flow accounting, RoB 2 / Newcastle-Ottawa Scale / GRADE certainty assessment, and forest/funnel/I-squared heterogeneity templates."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # PRISMA 2020 Systematic Review and Meta-Analysis
