@@ -6,7 +6,7 @@ AI-powered research and writing assistant that combines deep research with publi
 
 ## Features
 
-- **Automated paper generation (Word `.docx`-first)** — full IMRaD manuscript output via `PaperBuilder` (`research_assistant/docgen/`), with native OMML math equations, CSL citation styling (IEEE / APA 7 / GB/T 7714 / Nature / Springer), Word comment anchor extraction (`read_document`), native OOXML Track Changes (`w:ins` / `w:del`) export (`docx_diff`), and `fix_bibtex`
+- **Automated paper generation (Word `.docx`-first)** — full IMRaD manuscript output via `PaperBuilder` (`research_assistant/docgen/`), with native OMML math equations, CSL citation styling (IEEE / APA 7 / GB/T 7714 / Nature / Springer), Word comment anchor extraction (`read_document`), document-layer native OOXML Track Changes (`w:ins` / `w:del`) export module (`docx_diff`, not yet wired into Web review UI), and `fix_bibtex`
 - **Code sandbox & persistent Python kernel** — `run_python` tool and `PersistentPythonKernel` (`py_kernel.py`) with multimodal chart inspection, empirical `ANALYSIS` pipeline stage, and OS-level execution isolation
 - **Dual LLM provider & fallback support** — Anthropic Messages API, any OpenAI-compatible endpoint, or `magpie` hybrid routing, plus ordered failover via `RA_MODEL_FALLBACK` and custom model pricing (`RA_CUSTOM_MODEL_PRICES`)
 - **Custom agentic loop** — no SDK dependencies; lightweight `httpx`-based implementation with tool use, auto-continuation, retry, and heartbeat timeout
@@ -17,7 +17,7 @@ AI-powered research and writing assistant that combines deep research with publi
 - **科研工作平台运行时** — SQLite WAL durable tasks、断线事件回放、DAG 节点指标、持久化 Rebuttal 审稿返修矩阵、进程重启后的精确续跑与项目隔离
 - **通用 Agent 工作流与动态工作流开关** — `AgentRole` / `WorkflowRegistry` 支持论文流水线与声明式多 Agent 工作流；实验性动态 Python 工作流（`run_workflow` / `RA_ENABLE_DYNAMIC_WORKFLOW`）**默认关闭**，可在设置页或环境变量中按需开启
 - **项目资料库、Zotero / OA 与工程规范库** — 支持 PDF/DOCX/Markdown/TXT/BibTeX 导入、本地 Zotero 只读同步（`zotero.py`）、DOI/arXiv/PMID 一键抓取开放获取（OA）PDF、以及工程标准规范条款检索（`lookup_standard_clause`）；支持 keyword / semantic / hybrid 检索与页码/条款哈希锚点溯源
-- **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可在产物审阅视图对比（含 Word 原生修订 Track Changes 导出）并恢复；通用工作流节点保存检查点
+- **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可在产物审阅视图对比并恢复（`research_assistant/docgen/docx_diff.py` 为文档层原生 OOXML Track Changes 导出模块，尚未直接接入 Web 审阅页 UI）；通用工作流节点保存检查点
 - **Web console（Claude 式现代界面，浅/深双主题）** — React 18 + TypeScript + Vite +
   Tailwind v4 构建的前端（源码 `frontend/`，产物直出 `research_assistant/web/static/`）：
   三工作面导航（对话 `/`、任务 `/runs`、资料 `/library`）、stage timeline、live activity & LLM output stream、real-time budget gauges（支持自定义模型单价）、mid-run steer injection、tool approval cards、Rebuttal 返修矩阵与 Zotero/OA/规范库管理、run history with one-click resume、events.jsonl audit timeline、research bundle zip export；GFM 表格 + KaTeX 公式 + 代码高亮；归约器等纯函数层由 vitest 覆盖
@@ -27,7 +27,7 @@ AI-powered research and writing assistant that combines deep research with publi
   集成工作目录与已配置模型切换、空白新会话居中首屏）+ 产出文件预览；
   `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop`
   即可在原生窗口中开工（pywebview，零 node）
-- **17 specialized skills** — covering scientific writing, peer review, rebuttal response, literature & PRISMA synthesis, statistical analysis, NSFC/research grants, LCA/carbon accounting, and figure/schematic generation
+- **15 specialized skills** — covering scientific writing, peer review, rebuttal response, literature & PRISMA synthesis, statistical analysis, NSFC/research grants, LCA/carbon accounting, and figure/schematic generation
 - **Built-in tools** — 19 core registry tools covering file & Word/PDF ops (`read_file`, `read_document` with Word comment anchors, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `snowball_citations`, `verify_citations`, `fix_bibtex`), and research ledger tools, plus workspace-scoped source/standard (`search_project_sources`, `lookup_standard_clause`), memory (`save_memory`, `recall_memory`, `forget_memory`), and opt-in dynamic workflow (`run_workflow`) tools
 - **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
 - **Layered memory** — confirmed workspace memory plus cross-workspace user memory, end-of-turn candidates, and optional real embedding retrieval
@@ -120,9 +120,9 @@ pip install -e .
 
 浏览器工具使用 Playwright。Windows 桌面端默认优先复用系统 Microsoft Edge；
 其它源码环境首次安装后运行 `playwright install chromium`。可用
-`RA_BROWSER_HEADLESS=0` 显示受控浏览器窗口；默认禁止 localhost/内网地址，
-只有显式设置 `RA_BROWSER_ALLOW_PRIVATE=1` 才放开。企业网络需要连 DNS 解析结果
-也按私网地址拦截时，可额外设置 `RA_BROWSER_STRICT_DNS=1`。
+`RA_BROWSER_HEADLESS=0` 显示受控浏览器窗口；默认禁止 localhost/内网地址且开启严格 DNS 解析拦截
+（`RA_BROWSER_STRICT_DNS` 默认开启，设为 `0`/`false`/`no` 可关闭），只有显式设置
+`RA_BROWSER_ALLOW_PRIVATE=1` 才放开内网访问。
 
 ### Configuration
 
@@ -147,7 +147,7 @@ cp .env.example .env
 | `IMAGE_API_KEY` | Image generation API key (`nvapi-*` for NVIDIA NIM, else OpenAI-compatible) | Optional |
 | `IMAGE_BASE_URL` | Image generation endpoint (OpenAI-compatible endpoint, or NVIDIA NIM when using `nvapi-*`) | Optional |
 | `IMAGE_MODEL` | Image generation model (configured per chosen image provider) | Optional |
-| `IMAGE_REVIEW_MODEL` | Visual quality review model (defaults to configured `IMAGE_MODEL` / `LLM_MODEL` if unset) | Optional |
+| `RA_VISION_MODEL` | Visual quality review model for `FigureGate` / schematic review (supports legacy alias `IMAGE_REVIEW_MODEL`; unset disables `FigureGate` vision inspection) | Optional |
 
 **Search & research:**
 
@@ -234,7 +234,7 @@ research_assistant/
 │   ├── builder.py       # PaperBuilder (.docx generation)
 │   ├── bibtex.py        # BibTeX parser & reference utilities
 │   ├── csl.py           # Pure-Python CSL formatter (IEEE / APA 7 / GB/T 7714 / Nature / Springer)
-│   ├── docx_diff.py     # Paragraph/table diff & native OOXML Track Changes (w:ins / w:del) export
+│   ├── docx_diff.py     # Document-layer paragraph/table diff & native OOXML Track Changes (w:ins / w:del) export (not yet wired into Web review UI)
 │   ├── omml.py          # LaTeX math → native Word OMML converter
 │   ├── omml_split.py    # Inline/display math segmentation helpers
 │   └── templates.py     # Document typography & Word layout presets
@@ -307,9 +307,7 @@ Review。任务会自动生成 Thread/Turn/Agent Item、ResearchRun 与 provenan
 - `POST /api/tasks/{task_id}/steps/{step_id}/skip|takeover`：人工控制工作流节点。
 - `GET /api/tasks/{task_id}/agents`：任务 Agent roster、角色、状态和耗时；
 - `GET /api/approvals` / `POST /api/approvals/{id}/resolve`：持久化审批收件箱；
-- `GET /api/project/search?q=...`：跨线程、任务、资料、主张和产物搜索。
-- `GET /api/project/activity?after=...`：项目统一活动流；
-- `GET /api/agent-runs?task_id=...`：持久化 AgentRun 的角色、预算、输出和状态；
+- `GET /api/search?q=...`：跨会话、任务和产物的统一检索；
 - `GET /api/notifications`：通知中心；`python scripts/perf_research_os.py`：合成性能验收。
 
 当前科研操作系统 beta 主流程已通过真实浏览器 E2E；发布前持续验收项目包括合成性能基准、
@@ -336,13 +334,13 @@ writing_outputs/YYYYMMDD_HHMMSS_<description>/
 
 ## Skills
 
-17 curated research skills (discovered progressively via `<available_skills>`):
+15 curated research skills (discovered progressively via `<available_skills>`):
 
 | Category | Skills |
 |----------|--------|
 | **Writing & Review** | `scientific-writing`, `peer-review`, `rebuttal-response`, `hypothesis-generation` |
-| **Literature & Citations** | `literature-review`, `prisma-synthesis`, `citation-management`, `research-lookup` |
-| **Data, Visuals & Conversion** | `statistical-analysis`, `figure-generation`, `scientific-schematics`, `generate-image`, `markitdown` |
+| **Literature & Citations** | `literature-review`, `prisma-synthesis`, `citation-management` |
+| **Data & Visuals** | `statistical-analysis`, `figure-generation`, `scientific-schematics`, `generate-image` |
 | **Grants, Domain & Web** | `nsfc-grants`, `research-grants`, `lca-carbon`, `parallel-web` |
 
 ## Multi-Agent Mode

@@ -62,6 +62,11 @@ const PRIMARY_INTENTS: IntentGroup[] = [
         label: "论文流水线",
         desc: "规划 → 并行调研与制图 → 组装 → 引用门禁定稿",
       },
+      {
+        id: "quick_zh_paper",
+        label: "工程/职称论文一键快写",
+        desc: "资料与规范快搜 → 直出 A4/GB-T 7714 Word 稿 → 轻量核查",
+      },
     ],
   },
   {
@@ -122,6 +127,9 @@ function buildLocalFallbackBrief(
   if (/返修|审稿|rebuttal|response letter|reviewer|revision/.test(combined)) {
     workflow_id = "rebuttal";
     reason = "适合逐条回应审稿意见、核对补充实验并生成回复信";
+  } else if (/职称论文|工程论文|施工方案|工程概况|快写/.test(combined)) {
+    workflow_id = "quick_zh_paper";
+    reason = "适合快速检索工程规范与资料并一次性成稿中文 Word 论文";
   } else if (/论文|投稿|imrad|manuscript|paper|综述|期刊/.test(combined)) {
     workflow_id = "paper";
     reason = "适合需要文献核验与门禁的完整成稿流程";

@@ -449,6 +449,8 @@ async def ws_generate(websocket: WebSocket):
                             idea_spec=idea_spec,
                         )
                     else:
+                        if workflow is None:
+                            raise ValueError(f"未知工作流: {workflow_id}")
                         generation = run_registered_workflow(
                             workflow=workflow,
                             query=query,

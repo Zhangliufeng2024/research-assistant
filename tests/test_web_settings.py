@@ -753,7 +753,15 @@ class TestSiteModelsAndEnabledModels:
         assert calls[0][0] == "https://api.anthropic.com/v1/models"
         assert calls[0][1]["x-api-key"] == "sk-ant-1234567890"
 
-    def test_list_provider_models_security_checks(self, tmp_path):
+    def test_list_provider_models_security_checks(self, tmp_path, monkeypatch):
+        import socket
+
+        import research_assistant.web.settings as settings_mod
+
+        def _fake_getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(port or 443)))]
+
+        monkeypatch.setattr(settings_mod.socket, "getaddrinfo", _fake_getaddrinfo)
         c = _app(tmp_path)
         assert (
             c.post("/api/settings/models", json={"llm_base_url": "https://api.openai.com/v1"}).status_code

@@ -82,7 +82,18 @@ async def test_agent_compaction_counts_cached_input_tokens(
 
 
 @pytest.mark.asyncio
-async def test_agent_syncs_budget_model_after_fallback_failover(tmp_path: Path) -> None:
+async def test_agent_syncs_budget_model_after_fallback_failover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import research_assistant.agent_supervision as agent_supervision_mod
+
+    sleep_delays: list[float] = []
+
+    async def _fast_sleep(delay: float) -> None:
+        sleep_delays.append(delay)
+
+    monkeypatch.setattr(agent_supervision_mod.asyncio, "sleep", _fast_sleep)
+
     class _FailingPrimary(LLMClient):
         model = "claude-haiku-4-5"
 
@@ -125,6 +136,7 @@ async def test_agent_syncs_budget_model_after_fallback_failover(tmp_path: Path) 
     # Pricing must reflect backup model, not primary ($1.00).
     assert guard.state.cost_usd > 1.0
     assert guard.state.cost_usd == pytest.approx(guard.prices["input"])
+    assert len(sleep_delays) == 3
 
 
 # ---------------------------------------------------------------------------

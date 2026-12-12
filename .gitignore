@@ -35,9 +35,10 @@ debug*.log
 Thumbs.db
 desktop.ini
 
-# pytest
+# pytest / typecheck / lint caches
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 
 # Agent session memory (personal working notes, never distributed)
 .workbuddy/

@@ -70,7 +70,7 @@ export interface DurableTask {
   id: string;
   query: string;
   mode: string;
-  /** 工作流 id（paper / research_sprint / data_analysis / single / dynamic）。
+  /** 工作流 id（paper / quick_zh_paper / research_sprint / data_analysis / rebuttal / single / dynamic）。
    *  后端 /api/tasks 直接返回 tasks 表整行，该字段一直存在，此前后端有、前端类型漏声明。 */
   workflow_id?: string;
   status: string;

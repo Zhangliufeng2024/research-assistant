@@ -461,6 +461,7 @@ export type IdeaWorkflowId =
   | "research_sprint"
   | "data_analysis"
   | "paper"
+  | "quick_zh_paper"
   | "rebuttal"
   | "dynamic";
 

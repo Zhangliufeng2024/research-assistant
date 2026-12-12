@@ -55,6 +55,21 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["research_assistant"]
+exclude = [
+    "**/__pycache__",
+    "**/*.pyc",
+    "**/*.pyo",
+    "**/.claude/plans",
+    "**/.claude/memory",
+    "**/.claude/settings.local.json",
+    "**/.claude/.sync_manifest.json",
+    "**/.claude/skills.zip",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+".claude/WRITER.md" = "research_assistant/.claude/WRITER.md"
+".claude/settings.json" = "research_assistant/.claude/settings.json"
+".claude/skills" = "research_assistant/.claude/skills"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

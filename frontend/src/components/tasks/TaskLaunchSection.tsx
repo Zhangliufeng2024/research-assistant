@@ -88,7 +88,11 @@ export function TaskLaunchSection({
   const [filePathInput, setFilePathInput] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const showAttachments =
-    multiAgent && (workflowId === "data_analysis" || workflowId === "rebuttal" || workflowId === "dynamic");
+    multiAgent &&
+    (workflowId === "data_analysis" ||
+      workflowId === "rebuttal" ||
+      workflowId === "quick_zh_paper" ||
+      workflowId === "dynamic");
 
   function submitFilePath() {
     const trimmed = filePathInput.trim();
@@ -195,7 +199,9 @@ export function TaskLaunchSection({
                 <span className="text-[11px] font-medium text-ink-2">
                   {workflowId === "rebuttal"
                     ? "原稿与审稿意见文件（可选）"
-                    : "数据文件（可选）"}
+                    : workflowId === "quick_zh_paper"
+                      ? "工程资料与检测数据（可选）"
+                      : "数据文件（可选）"}
                 </span>
                 {onUploadDataFiles && (
                   <>
@@ -236,7 +242,9 @@ export function TaskLaunchSection({
                     placeholder={
                       workflowId === "rebuttal"
                         ? "工作区路径，如 manuscript.pdf、reviews.md"
-                        : "工作区路径，如 data/results.csv"
+                        : workflowId === "quick_zh_paper"
+                          ? "工作区路径，如 施工方案.pdf、检测数据.xlsx"
+                          : "工作区路径，如 data/results.csv"
                     }
                     aria-label="附件文件路径"
                     disabled={running}

@@ -285,6 +285,8 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
                     idea_spec=idea_spec,
                 )
             else:
+                if workflow is None:
+                    raise ValueError(f"未知工作流: {workflow_id}")
                 generation = run_registered_workflow(
                     workflow=workflow, query=query, model=model, work_dir=cwd,
                     output_dir=output_dir, provider=provider,

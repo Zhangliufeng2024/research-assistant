@@ -51,6 +51,11 @@ const FALLBACK_WORKFLOW_STEPS: Record<
     { id: "revise_manuscript", title: "修订稿件内容", role: "scientific_writer" },
     { id: "draft_response", title: "撰写返修回复", role: "rebuttal_writer" },
   ],
+  quick_zh_paper: [
+    { id: "gather_material", title: "资料与规范快搜", role: "literature_researcher" },
+    { id: "draft_docx", title: "一键生成 Word 稿", role: "scientific_writer" },
+    { id: "light_verify", title: "轻量质量核查", role: "reviewer" },
+  ],
 };
 
 function normalizeStepStatus(raw: unknown): WorkflowStepStatus {

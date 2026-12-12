@@ -215,7 +215,7 @@ provenance 边；任务完成时保存产物目录和最近一次 usage/budget �
 - `/runs`（`/tasks`、`/threads/*` 兼容重定向）：后台任务、DAG 监控与可复现分析运行（`/analysis`）；
 - `/library`（`/overview`、`/sources`、`/research` 兼容重定向）：统一项目资料库、研究台账、证据矩阵与产物审阅（`/artifacts`，整合原变更 diff 对比；`/changes`、`/papers`、`/notifications` 保留兼容重定向）；
 - `/api/project/home`：项目摘要、活跃任务、线程、质量风险、待审阅产物和决策；
-- `/api/project/search`：跨线程、任务、研究对象、决策和产物的项目级搜索；
+- `/api/search`：跨会话、任务和产物的统一检索；
 - `/api/research/evidence-matrix`：主张—证据矩阵；
 - `/api/research/quality/items`：可持久化质量风险项；
 - `/api/artifacts/reviews`：产物审阅状态和评论。
@@ -543,13 +543,11 @@ pipeline `_run_stage_agent`（覆盖全部阶段与 resume 重放）、chat `_ch
 - `GET /api/tasks/{task_id}/agents` 返回工作流节点对应的 Agent/role、状态、耗时、错误和
   最近 Agent Items，供任务详情面板轮询；任务、线程和 Agent Items 始终以 project_id 隔离。
 - `agent_runs` 持久化每个 task/agent 节点的 role、model、status、budget、inputs、outputs、
-  起止时间和错误；`GET /api/agent-runs?task_id=...` 提供 project-scoped 查询，研究包导入导出
+  起止时间和错误；通过 `GET /api/tasks/{task_id}/agents` 提供 project-scoped 查询，研究包导入导出
   会保留这些记录。
-- `GET /api/project/search?q=...` 统一检索线程、任务、资料、研究对象、主张、决策和产物；
+- `GET /api/search?q=...` 统一检索会话、任务与产物（`scope=all|sessions|tasks|artifacts`）；
   前端通过 Ctrl/Cmd+K 打开命令式搜索入口，结果只导航到真实对象页面。
-- `GET /api/project/activity?after=...` 返回任务事件、Agent Item、通知、质量项和产物审阅
-  合并后的项目活动流；新客户端可使用响应中的 `next_cursor`（`时间戳|ID`）继续读取，
-  同一时间戳的事件不会漏项，`after` 保留用于旧客户端兼容；`Project Home` 展示最近窗口。
+- `GET /api/project/home` 返回项目摘要、活跃任务、研究质量风险、通知与资源消耗，供工作台首页展示。
 
 ### 12.5 外部核验连接复用
 
