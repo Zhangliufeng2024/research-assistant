@@ -42,12 +42,41 @@ type RebuttalComment = {
 
 const REBUTTAL_STORAGE_KEY = "ra.rebuttalComments";
 
-function loadRebuttalComments(): RebuttalComment[] {
+type RawRebuttalRow = {
+  id: string;
+  reviewer?: string;
+  severity?: string;
+  status?: string;
+  comment?: string;
+  linked_claim_id?: string;
+  linkedClaimId?: string;
+  change_summary?: string;
+  changeSummary?: string;
+  response?: string;
+};
+
+function normalizeRebuttalRow(row: RawRebuttalRow): RebuttalComment {
+  return {
+    id: String(row.id),
+    reviewer: String(row.reviewer || "R1"),
+    severity: row.severity === "Minor" ? "Minor" : "Major",
+    status:
+      row.status === "addressed" || row.status === "verified" ? row.status : "open",
+    comment: String(row.comment || ""),
+    linkedClaimId: String(row.linked_claim_id ?? row.linkedClaimId ?? ""),
+    changeSummary: String(row.change_summary ?? row.changeSummary ?? ""),
+    response: String(row.response || ""),
+  };
+}
+
+function loadLegacyRebuttalComments(): RebuttalComment[] {
   try {
     const raw = localStorage.getItem(REBUTTAL_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as RebuttalComment[]) : [];
+    return Array.isArray(parsed)
+      ? (parsed as RawRebuttalRow[]).filter((r) => r && typeof r.comment === "string" && r.comment.trim()).map(normalizeRebuttalRow)
+      : [];
   } catch {
     return [];
   }
@@ -136,7 +165,7 @@ export function ResearchView() {
 
   // 标签页与审稿返修矩阵（Rebuttal）
   const [activeTab, setActiveTab] = useState<"graph" | "rebuttal">("graph");
-  const [rebuttals, setRebuttals] = useState<RebuttalComment[]>(() => loadRebuttalComments());
+  const [rebuttals, setRebuttals] = useState<RebuttalComment[]>([]);
   const [rebReviewer, setRebReviewer] = useState("R1");
   const [rebSeverity, setRebSeverity] = useState<"Major" | "Minor">("Major");
   const [rebComment, setRebComment] = useState("");
@@ -144,16 +173,8 @@ export function ResearchView() {
   const [rebChange, setRebChange] = useState("");
   const [rebResponse, setRebResponse] = useState("");
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(REBUTTAL_STORAGE_KEY, JSON.stringify(rebuttals));
-    } catch {
-      /* ignore quota */
-    }
-  }, [rebuttals]);
-
   const refresh = useCallback(async () => {
-    const [o, i, c, d, m, ev, srcs] = await Promise.all([
+    const [o, i, c, d, m, ev, srcs, reb] = await Promise.all([
       api.get<Overview>("/api/research/overview"),
       api.get<Item[]>("/api/research/items"),
       api.get<Claim[]>("/api/research/claims"),
@@ -161,7 +182,39 @@ export function ResearchView() {
       api.get<Matrix>("/api/research/evidence-matrix"),
       api.get<ResearchEvidence[]>("/api/research/evidence"),
       api.get<SourceRef[]>("/api/sources").catch(() => [] as SourceRef[]),
+      api.get<RawRebuttalRow[]>("/api/research/rebuttal").catch(() => [] as RawRebuttalRow[]),
     ]);
+    let nextRebuttals = Array.isArray(reb) ? reb.map(normalizeRebuttalRow) : [];
+    const legacy = loadLegacyRebuttalComments();
+    if (legacy.length > 0) {
+      const migrated: RebuttalComment[] = [];
+      for (const item of legacy) {
+        try {
+          const created = await api.post<RawRebuttalRow>("/api/research/rebuttal", {
+            reviewer: item.reviewer,
+            severity: item.severity,
+            status: item.status,
+            comment: item.comment,
+            linked_claim_id: item.linkedClaimId,
+            change_summary: item.changeSummary,
+            response: item.response,
+          });
+          if (created && created.id) {
+            migrated.push(normalizeRebuttalRow(created));
+          }
+        } catch {
+          /* ignore single item migration error */
+        }
+      }
+      if (migrated.length > 0) {
+        nextRebuttals = [...migrated, ...nextRebuttals];
+      }
+      try {
+        localStorage.removeItem(REBUTTAL_STORAGE_KEY);
+      } catch {
+        /* ignore */
+      }
+    }
     setOverview(o);
     setItems(i);
     setClaims(c);
@@ -169,6 +222,7 @@ export function ResearchView() {
     setMatrix(m);
     setEvidenceList(Array.isArray(ev) ? ev : []);
     setSources(Array.isArray(srcs) ? srcs : []);
+    setRebuttals(nextRebuttals);
   }, []);
 
   useEffect(() => {
@@ -459,24 +513,76 @@ export function ResearchView() {
     }
   }
 
-  function addRebuttalComment() {
+  async function addRebuttalComment() {
     if (!rebComment.trim()) return;
-    const next: RebuttalComment = {
-      id: `reb-${Date.now()}`,
-      reviewer: rebReviewer.trim() || "R1",
-      severity: rebSeverity,
-      status: "open",
-      comment: rebComment.trim(),
-      linkedClaimId: rebClaimId,
-      changeSummary: rebChange.trim(),
-      response: rebResponse.trim(),
-    };
-    setRebuttals((prev) => [next, ...prev]);
-    setRebComment("");
-    setRebClaimId("");
-    setRebChange("");
-    setRebResponse("");
-    toast.success("已添加审稿意见条目");
+    setBusy("rebuttal:create");
+    try {
+      const created = await api.post<RawRebuttalRow>("/api/research/rebuttal", {
+        reviewer: rebReviewer.trim() || "R1",
+        severity: rebSeverity,
+        status: "open",
+        comment: rebComment.trim(),
+        linked_claim_id: rebClaimId,
+        change_summary: rebChange.trim(),
+        response: rebResponse.trim(),
+      });
+      setRebuttals((prev) => [normalizeRebuttalRow(created), ...prev]);
+      setRebComment("");
+      setRebClaimId("");
+      setRebChange("");
+      setRebResponse("");
+      toast.success("已添加审稿意见条目");
+    } catch (e) {
+      toast.error(`添加失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function updateRebuttalItem(id: string, patch: Partial<RebuttalComment>) {
+    try {
+      const updated = await api.put<RawRebuttalRow>(`/api/research/rebuttal/${encodeURIComponent(id)}`, {
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.response !== undefined ? { response: patch.response } : {}),
+        ...(patch.changeSummary !== undefined ? { change_summary: patch.changeSummary } : {}),
+        ...(patch.linkedClaimId !== undefined ? { linked_claim_id: patch.linkedClaimId } : {}),
+      });
+      const normalized = normalizeRebuttalRow(updated);
+      setRebuttals((prev) => prev.map((r) => (r.id === id ? normalized : r)));
+    } catch (e) {
+      toast.error(`更新失败：${errText(e)}`);
+    }
+  }
+
+  async function removeRebuttalItem(id: string) {
+    setBusy(`rebuttal:delete:${id}`);
+    try {
+      await api.del(`/api/research/rebuttal/${encodeURIComponent(id)}`);
+      setRebuttals((prev) => prev.filter((r) => r.id !== id));
+    } catch (e) {
+      toast.error(`删除失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function triggerRebuttalWorkflow() {
+    if (rebuttals.length === 0) return;
+    setBusy("rebuttal:workflow");
+    try {
+      const md = buildRebuttalMarkdown();
+      await api.post("/api/scheduler/jobs", {
+        workflow_id: "rebuttal",
+        payload: {
+          query: `请根据以下审稿返修矩阵执行 rebuttal 工作流，完善修改并撰写点对点回复：\n\n${md}`,
+        },
+      });
+      toast.success("已提交 Rebuttal 返修工作流到任务队列");
+    } catch (e) {
+      toast.error(`触发工作流失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
   }
 
   function buildRebuttalMarkdown(): string {
@@ -578,14 +684,24 @@ export function ResearchView() {
               <h2 className="text-sm font-semibold">审稿返修矩阵（Point-by-Point Rebuttal）</h2>
               <p className="mt-0.5 text-[11px] text-ink-3">逐条跟踪审稿人意见、严重程度、关联主张、修改位置与回复正文。</p>
             </div>
-            <button
-              type="button"
-              disabled={rebuttals.length === 0}
-              onClick={() => void exportRebuttalMarkdown()}
-              className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50"
-            >
-              导出点对点回复信 (.md)
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={rebuttals.length === 0 || busy !== null}
+                onClick={() => void triggerRebuttalWorkflow()}
+                className="rounded-lg border border-accent/50 bg-accent-tint px-3 py-1.5 text-xs font-medium text-accent-hover dark:text-accent disabled:opacity-50"
+              >
+                一键触发 Rebuttal 工作流
+              </button>
+              <button
+                type="button"
+                disabled={rebuttals.length === 0}
+                onClick={() => void exportRebuttalMarkdown()}
+                className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50"
+              >
+                导出点对点回复信 (.md)
+              </button>
+            </div>
           </div>
           <div className="mt-3 grid gap-2 sm:grid-cols-4">
             <select aria-label="审稿人" value={rebReviewer} onChange={(e) => setRebReviewer(e.target.value)} className="rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs">
@@ -605,7 +721,7 @@ export function ResearchView() {
             <textarea rows={2} value={rebComment} onChange={(e) => setRebComment(e.target.value)} placeholder="审稿人意见原文…" className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-3 py-2 text-xs outline-none focus:border-accent" />
             <textarea rows={2} value={rebResponse} onChange={(e) => setRebResponse(e.target.value)} placeholder="作者回复草稿…" className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-3 py-2 text-xs outline-none focus:border-accent" />
             <input value={rebChange} onChange={(e) => setRebChange(e.target.value)} placeholder="文稿修改说明（如 Section 4.2, Table 2）" className="sm:col-span-3 rounded-lg border border-edge bg-canvas px-3 py-1.5 text-xs outline-none focus:border-accent" />
-            <button type="button" disabled={!rebComment.trim()} onClick={addRebuttalComment} className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50">添加返修条目</button>
+            <button type="button" disabled={!rebComment.trim() || busy !== null} onClick={() => void addRebuttalComment()} className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50">添加返修条目</button>
           </div>
         </div>
 
@@ -630,6 +746,7 @@ export function ResearchView() {
                         onChange={(e) => {
                           const nextStatus = e.target.value as RebuttalComment["status"];
                           setRebuttals((prev) => prev.map((r) => (r.id === item.id ? { ...r, status: nextStatus } : r)));
+                          void updateRebuttalItem(item.id, { status: nextStatus });
                         }}
                         className="rounded-lg border border-edge bg-canvas px-2 py-1 text-[11px]"
                       >
@@ -639,8 +756,9 @@ export function ResearchView() {
                       </select>
                       <button
                         type="button"
-                        onClick={() => setRebuttals((prev) => prev.filter((r) => r.id !== item.id))}
-                        className="rounded-lg px-2 py-1 text-[11px] text-ink-3 hover:text-danger"
+                        disabled={busy !== null}
+                        onClick={() => void removeRebuttalItem(item.id)}
+                        className="rounded-lg px-2 py-1 text-[11px] text-ink-3 hover:text-danger disabled:opacity-50"
                       >
                         删除
                       </button>
@@ -654,6 +772,9 @@ export function ResearchView() {
                     onChange={(e) => {
                       const val = e.target.value;
                       setRebuttals((prev) => prev.map((r) => (r.id === item.id ? { ...r, response: val } : r)));
+                    }}
+                    onBlur={(e) => {
+                      void updateRebuttalItem(item.id, { response: e.target.value });
                     }}
                     placeholder="填写作者回复…"
                     className="mt-2 w-full rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs outline-none focus:border-accent"

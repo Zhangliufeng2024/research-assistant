@@ -151,6 +151,17 @@ export function SourcesView() {
   const [rawImportText, setRawImportText] = useState("");
   const [importingIdentifier, setImportingIdentifier] = useState(false);
   const [exporting, setExporting] = useState<"" | "bib" | "ris">("");
+  const [uploadSourceType, setUploadSourceType] = useState<"paper" | "standard">("paper");
+
+  const [oaOpen, setOaOpen] = useState(false);
+  const [oaIdentifier, setOaIdentifier] = useState("");
+  const [importingOa, setImportingOa] = useState(false);
+
+  const [zoteroOpen, setZoteroOpen] = useState(false);
+  const [zoteroDataDir, setZoteroDataDir] = useState("");
+  const [zoteroCollection, setZoteroCollection] = useState("");
+  const [zoteroCollections, setZoteroCollections] = useState<string[]>([]);
+  const [zoteroBusy, setZoteroBusy] = useState(false);
 
   const [readerTarget, setReaderTarget] = useState<{
     sourceId: string;
@@ -161,6 +172,11 @@ export function SourcesView() {
   const load = useCallback(() => {
     api.get<Source[]>("/api/sources").then(setSources).catch((e: Error) => setNotice(e.message));
   }, []);
+
+  const notifySourcesUpdated = useCallback(() => {
+    load();
+    window.dispatchEvent(new CustomEvent("ra:sources-updated"));
+  }, [load]);
 
   useEffect(() => {
     document.title = "研究助手 · 资料库";
@@ -175,6 +191,7 @@ export function SourcesView() {
       const fileList = Array.from(files);
       const body = new FormData();
       fileList.forEach((file) => body.append("files", file));
+      body.append("source_type", uploadSourceType);
       const result = await api.upload<{
         detail?: string;
         path?: string;
@@ -183,7 +200,7 @@ export function SourcesView() {
         sources?: Source[];
       }>("/api/sources/upload", body);
       setNotice(`已导入 ${result.sources?.length ?? fileList.length} 份资料，可立即被研究任务检索。`);
-      load();
+      notifySourcesUpdated();
 
       const tabularFiles = fileList.filter((file) => TABULAR_EXT_RE.test(file.name));
       if (tabularFiles.length > 0) {
@@ -356,13 +373,83 @@ export function SourcesView() {
       setHits((items) => items.filter((item) => item.anchor?.source_id !== pendingRemove.id));
       toast.success(`已移除「${pendingRemove.name}」`);
       setPendingRemove(null);
-      load();
+      notifySourcesUpdated();
     } catch (e) {
       const msg = `移除失败：${(e as Error).message}`;
       setNotice(msg);
       toast.error(msg);
     } finally {
       setRemoving(false);
+    }
+  }
+
+  async function importOaFullText() {
+    const idVal = oaIdentifier.trim();
+    if (!idVal || importingOa) return;
+    setImportingOa(true);
+    setNotice("");
+    try {
+      const res = await api.post<{
+        title?: string;
+        source_name?: string;
+        bib_key?: string;
+        detail?: string;
+      }>("/api/sources/import-oa", { identifier: idVal });
+      const label = res?.title || res?.source_name || idVal;
+      const msg = res?.bib_key
+        ? `已入库 OA 全文「${label}」（bib_key: ${res.bib_key}）`
+        : `已入库 OA 全文「${label}」`;
+      toast.success(msg);
+      setNotice(msg);
+      setOaIdentifier("");
+      notifySourcesUpdated();
+    } catch (e) {
+      const errMsg = `OA 全文入库失败：${(e as Error).message}`;
+      toast.error(errMsg);
+      setNotice(errMsg);
+    } finally {
+      setImportingOa(false);
+    }
+  }
+
+  async function runZoteroSync(action: "list" | "import") {
+    if (zoteroBusy) return;
+    setZoteroBusy(true);
+    setNotice("");
+    try {
+      const payload: Record<string, unknown> = { action };
+      if (zoteroDataDir.trim()) payload.data_dir = zoteroDataDir.trim();
+      if (action === "import" && zoteroCollection.trim()) {
+        payload.collection_name = zoteroCollection.trim();
+      }
+      const res = await api.post<{
+        collections?: Array<string | { name?: string }>;
+        imported?: unknown[] | number;
+        imported_count?: number;
+      }>("/api/sources/import-zotero", payload);
+      if (action === "list") {
+        const cols = (res?.collections ?? [])
+          .map((c) => (typeof c === "string" ? c : String(c?.name ?? "")))
+          .filter(Boolean);
+        setZoteroCollections(cols);
+        const msg = cols.length ? `发现 ${cols.length} 个 Zotero Collection` : "未发现 Zotero Collection";
+        toast.success(msg);
+        setNotice(msg);
+      } else {
+        const count =
+          res?.imported_count ??
+          (Array.isArray(res?.imported) ? res.imported.length : Number(res?.imported ?? 0));
+        const msg = `已从 Zotero 同步导入 ${Number.isFinite(count) ? count : 0} 条文献`;
+        toast.success(msg);
+        setNotice(msg);
+        notifySourcesUpdated();
+      }
+    } catch (e) {
+      const errMsg = `Zotero 同步失败：${(e as Error).message}`;
+      toast.error(errMsg);
+      setNotice(errMsg);
+    } finally {
+      setZoteroBusy(false);
     }
   }
 
@@ -379,12 +466,127 @@ export function SourcesView() {
             <h2 className="text-[14px] font-semibold">导入资料</h2>
             <p className="mt-1 text-[13px] text-ink-3">支持 PDF、DOCX、Markdown、TXT、BibTeX 及表格数据（CSV、TSV、Excel、Parquet）；单个文件最大 50 MB。</p>
           </div>
-          <input ref={input} type="file" multiple accept=".pdf,.docx,.md,.txt,.bib,.csv,.tsv,.xlsx,.xls,.parquet" className="hidden" onChange={(event) => void upload(event.target.files)} />
-          <button type="button" onClick={() => input.current?.click()} disabled={busy} className="rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50">
-            {busy ? "处理中…" : "选择文件"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="文献类型"
+              value={uploadSourceType}
+              onChange={(e) => setUploadSourceType(e.target.value === "standard" ? "standard" : "paper")}
+              className="rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] outline-none focus:border-accent/60"
+            >
+              <option value="paper">常规文献</option>
+              <option value="standard">工程规范标准</option>
+            </select>
+            <input ref={input} type="file" multiple accept=".pdf,.docx,.md,.txt,.bib,.csv,.tsv,.xlsx,.xls,.parquet" className="hidden" onChange={(event) => void upload(event.target.files)} />
+            <button type="button" onClick={() => input.current?.click()} disabled={busy} className="rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50">
+              {busy ? "处理中…" : "选择文件"}
+            </button>
+          </div>
         </div>
         {notice && <p className="mt-3 text-[13px] text-ink-2">{notice}</p>}
+
+        <div className="mt-4 border-t border-edge/60 pt-3">
+          <button
+            type="button"
+            aria-expanded={oaOpen}
+            onClick={() => setOaOpen((prev) => !prev)}
+            className="flex items-center gap-2 text-[13px] font-medium text-accent transition-colors hover:text-accent-hover"
+          >
+            <span>OA 全文一键入库</span>
+            <span className="text-[11px] text-ink-3">{oaOpen ? "收起" : "展开"}</span>
+          </button>
+          {oaOpen && (
+            <form
+              className="mt-3 flex flex-wrap items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void importOaFullText();
+              }}
+            >
+              <input
+                className={`${inputCls} min-w-[240px] flex-1`}
+                aria-label="OA 文献标识（DOI / arXiv ID / URL）"
+                value={oaIdentifier}
+                onChange={(e) => setOaIdentifier(e.target.value)}
+                placeholder="输入 DOI、arXiv ID 或开放获取 PDF/网页 URL"
+              />
+              <button
+                type="submit"
+                disabled={importingOa || !oaIdentifier.trim()}
+                className="rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {importingOa ? "入库中…" : "一键入库 OA 全文"}
+              </button>
+            </form>
+          )}
+        </div>
+
+        <div className="mt-4 border-t border-edge/60 pt-3">
+          <button
+            type="button"
+            aria-expanded={zoteroOpen}
+            onClick={() => setZoteroOpen((prev) => !prev)}
+            className="flex items-center gap-2 text-[13px] font-medium text-accent transition-colors hover:text-accent-hover"
+          >
+            <span>Zotero 同步</span>
+            <span className="text-[11px] text-ink-3">{zoteroOpen ? "收起" : "展开"}</span>
+          </button>
+          {zoteroOpen && (
+            <div className="mt-3 space-y-2.5">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  className={inputCls}
+                  aria-label="Zotero 数据目录"
+                  value={zoteroDataDir}
+                  onChange={(e) => setZoteroDataDir(e.target.value)}
+                  placeholder="Zotero 数据目录（留空自动探测）"
+                />
+                <input
+                  className={inputCls}
+                  aria-label="Zotero Collection 名称"
+                  value={zoteroCollection}
+                  onChange={(e) => setZoteroCollection(e.target.value)}
+                  placeholder="Collection 名称（可选，留空同步全部）"
+                />
+              </div>
+              {zoteroCollections.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {zoteroCollections.map((col) => (
+                    <button
+                      key={col}
+                      type="button"
+                      onClick={() => setZoteroCollection(col)}
+                      className={`rounded-lg px-2.5 py-1 text-[12px] transition-colors ${
+                        zoteroCollection === col
+                          ? "bg-accent-tint font-medium text-accent-hover dark:text-accent"
+                          : "border border-edge bg-canvas text-ink-2 hover:text-ink"
+                      }`}
+                    >
+                      {col}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={zoteroBusy}
+                  onClick={() => void runZoteroSync("list")}
+                  className="rounded-xl border border-edge bg-canvas px-3.5 py-1.5 text-[13px] font-medium text-ink transition-colors hover:border-accent/50 disabled:opacity-50"
+                >
+                  {zoteroBusy ? "读取中…" : "列出 Collections"}
+                </button>
+                <button
+                  type="button"
+                  disabled={zoteroBusy}
+                  onClick={() => void runZoteroSync("import")}
+                  className="rounded-xl bg-accent-solid px-4 py-1.5 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {zoteroBusy ? "同步中…" : "同步导入 Zotero"}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="mt-4 border-t border-edge/60 pt-3">
           <button

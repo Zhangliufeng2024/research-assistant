@@ -338,7 +338,7 @@ class ResearchMixin(StoreMixinBase):
         """
         tables = (
             "projects", "threads", "turns", "agent_items", "agent_runs", "tasks", "task_steps",
-            "research_items", "claims", "evidence", "evidence_links", "decisions",
+            "research_items", "claims", "evidence", "evidence_links", "decisions", "rebuttal_comments",
             "research_runs", "analysis_runs", "provenance_edges", "quality_items",
             "artifact_reviews", "job_queue", "workflow_definitions", "workflow_triggers",
             "notifications", "agent_approvals",
@@ -393,7 +393,7 @@ class ResearchMixin(StoreMixinBase):
             return {}
         order = (
             "tasks", "threads", "task_steps", "turns", "agent_items", "agent_runs", "research_items",
-            "claims", "evidence", "evidence_links", "decisions", "research_runs",
+            "claims", "evidence", "evidence_links", "decisions", "rebuttal_comments", "research_runs",
             "analysis_runs", "artifact_reviews", "job_queue", "workflow_definitions",
             "workflow_triggers", "provenance_edges", "quality_items", "notifications", "agent_approvals",
         )
@@ -405,6 +405,7 @@ class ResearchMixin(StoreMixinBase):
             "parent_thread_id": "threads",
             "turn_id": "turns",
             "claim_id": "claims",
+            "linked_claim_id": "claims",
             "evidence_id": "evidence",
             "run_id": "research_runs",
             "research_run_id": "research_runs",
@@ -434,6 +435,8 @@ class ResearchMixin(StoreMixinBase):
             "evidence": "evidence",
             "decision": "decisions",
             "decisions": "decisions",
+            "rebuttal_comment": "rebuttal_comments",
+            "rebuttal_comments": "rebuttal_comments",
             "research_run": "research_runs",
             "research_runs": "research_runs",
             "analysis_run": "analysis_runs",
@@ -1113,6 +1116,133 @@ class ResearchMixin(StoreMixinBase):
             cursor = conn.execute(
                 "DELETE FROM decisions WHERE id = ? AND project_id = ?",
                 (decision_id, project_id),
+            )
+            return cursor.rowcount > 0
+
+    def create_rebuttal_comment(
+        self,
+        *,
+        project_id: str,
+        comment: str,
+        reviewer: str = "R1",
+        severity: str = "Major",
+        status: str = "open",
+        linked_claim_id: str = "",
+        change_summary: str = "",
+        response: str = "",
+        metadata: dict[str, Any] | None = None,
+        comment_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a point-by-point rebuttal comment persisted in SQLite."""
+        cleaned_comment = str(comment or "").strip()
+        if not cleaned_comment:
+            raise ValueError("comment 不能为空")
+        if severity not in {"Major", "Minor"}:
+            raise ValueError("severity 必须是 Major 或 Minor")
+        if status not in {"open", "addressed", "verified"}:
+            raise ValueError("status 必须是 open、addressed 或 verified")
+        now, comment_id = time.time(), comment_id or uuid.uuid4().hex
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO rebuttal_comments("
+                "id, project_id, reviewer, severity, status, comment, linked_claim_id, "
+                "change_summary, response, metadata_json, created_at, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    comment_id,
+                    project_id,
+                    str(reviewer or "R1").strip() or "R1",
+                    severity,
+                    status,
+                    cleaned_comment,
+                    str(linked_claim_id or "").strip(),
+                    str(change_summary or ""),
+                    str(response or ""),
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM rebuttal_comments WHERE id = ?",
+                (comment_id,),
+            ).fetchone()
+        return self._decode_research_row(row) or {}
+
+    def list_rebuttal_comments(self, project_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        """List rebuttal comments for a project ordered by most recently updated."""
+        limit = max(1, min(int(limit), 1000))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM rebuttal_comments WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?",
+                (project_id, limit),
+            ).fetchall()
+        return [self._decode_research_row(row) or {} for row in rows]
+
+    def update_rebuttal_comment(
+        self,
+        comment_id: str,
+        *,
+        project_id: str,
+        reviewer: str | None = None,
+        severity: str | None = None,
+        status: str | None = None,
+        comment: str | None = None,
+        linked_claim_id: str | None = None,
+        change_summary: str | None = None,
+        response: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Update fields on an existing rebuttal comment."""
+        if comment is not None and not str(comment).strip():
+            raise ValueError("comment 不能为空")
+        if severity is not None and severity not in {"Major", "Minor"}:
+            raise ValueError("severity 必须是 Major 或 Minor")
+        if status is not None and status not in {"open", "addressed", "verified"}:
+            raise ValueError("status 必须是 open、addressed 或 verified")
+        fields = ["updated_at = ?"]
+        values: list[Any] = [time.time()]
+        if reviewer is not None:
+            fields.append("reviewer = ?")
+            values.append(str(reviewer).strip() or "R1")
+        if comment is not None:
+            fields.append("comment = ?")
+            values.append(str(comment).strip())
+        if linked_claim_id is not None:
+            fields.append("linked_claim_id = ?")
+            values.append(str(linked_claim_id).strip())
+        for field, value in (
+            ("severity", severity),
+            ("status", status),
+            ("change_summary", change_summary),
+            ("response", response),
+        ):
+            if value is not None:
+                fields.append(f"{field} = ?")
+                values.append(value)
+        if metadata is not None:
+            fields.append("metadata_json = ?")
+            values.append(json.dumps(metadata, ensure_ascii=False))
+        values.extend([comment_id, project_id])
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE rebuttal_comments SET {', '.join(fields)} WHERE id = ? AND project_id = ?",
+                values,
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM rebuttal_comments WHERE id = ? AND project_id = ?",
+                (comment_id, project_id),
+            ).fetchone()
+        return self._decode_research_row(row)
+
+    def delete_rebuttal_comment(self, comment_id: str, *, project_id: str) -> bool:
+        """Delete a rebuttal comment by id within a project."""
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM rebuttal_comments WHERE id = ? AND project_id = ?",
+                (comment_id, project_id),
             )
             return cursor.rowcount > 0
 

@@ -35,6 +35,17 @@ Scientific schematics and diagrams transform complex concepts into clear visual 
 
 All diagrams MUST follow the **Unified Visual Style Guide** at `figure-generation/references/unified_visual_style.md`. Before generating any diagram, read that file and include its "AI-Generated Diagrams" directives in your prompt to ensure visual consistency with all other figures in the project.
 
+## Deterministic Editable Vector Schematics & Source Preservation (PREFERRED)
+
+When a diagram requires exact technical labels, mathematical symbols, crisp alignment, or post-hoc editing in Illustrator/Inkscape (e.g., system architectures, pipelines, state machines, CONSORT/PRISMA flowcharts):
+
+1. **Prefer deterministic code-to-SVG generation over raster AI images**:
+   - **Matplotlib (`FancyBboxPatch`, `FancyArrowPatch`)**: Save as `.svg` (`plt.rcParams["svg.fonttype"] = "none"`) and `.pdf` (`pdf.fonttype = 42`), plus `.png` for vision QA.
+   - **Graphviz (`graphviz` / `dot -Tsvg`)**: Ideal for DAGs, module dependency graphs, and hierarchical architectures.
+   - **Mermaid (`mmdc -i diagram.mmd -o figures/diagram.svg`)**: Ideal for sequence diagrams, flowcharts, and state diagrams.
+2. **Always preserve the `.py` (or `.dot` / `.mmd`) source script**: Store the generating script alongside the output (e.g., `figures/src/<diagram_name>.py`) so every label, color, and layout coordinate is version-controlled, deterministic, and re-runnable without AI drift.
+3. **Reserve AI image generation (`generate_schematic.py`)** for organic/biological illustrations or conceptual artwork that cannot be cleanly expressed as structured vector geometry.
+
 **Simply describe what you want, and the AI pipeline creates it.** All diagrams are stored in the `figures/` subfolder and referenced in papers or technical reports.
 
 ## Quick Start: Generate Any Diagram

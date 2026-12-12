@@ -157,7 +157,6 @@ export function Composer({
   const [mentionSources, setMentionSources] = useState<MentionSourceItem[]>([]);
   const [mentionClaims, setMentionClaims] = useState<MentionClaimItem[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
-  const mentionLoadedRef = useRef(false);
 
   // ---- 每会话草稿恢复（300ms 防抖写盘 + 切会话前刷盘） ----
   const prevDraftKeyRef = useRef<string | null | undefined>(draftKey);
@@ -273,18 +272,30 @@ export function Composer({
   const mentionActive = mentionTrigger !== null && !menuActive;
 
   useEffect(() => {
-    if (!mentionActive || mentionLoadedRef.current) return;
-    mentionLoadedRef.current = true;
-    setMentionLoading(true);
-    Promise.all([
-      api.get<MentionSourceItem[]>("/api/sources").catch(() => [] as MentionSourceItem[]),
-      api.get<MentionClaimItem[]>("/api/research/claims").catch(() => [] as MentionClaimItem[]),
-    ])
-      .then(([srcs, clms]) => {
-        setMentionSources(Array.isArray(srcs) ? srcs : []);
-        setMentionClaims(Array.isArray(clms) ? clms : []);
-      })
-      .finally(() => setMentionLoading(false));
+    if (!mentionActive) return;
+    let cancelled = false;
+    const fetchMentions = () => {
+      setMentionLoading(true);
+      Promise.all([
+        api.get<MentionSourceItem[]>("/api/sources").catch(() => [] as MentionSourceItem[]),
+        api.get<MentionClaimItem[]>("/api/research/claims").catch(() => [] as MentionClaimItem[]),
+      ])
+        .then(([srcs, clms]) => {
+          if (cancelled) return;
+          setMentionSources(Array.isArray(srcs) ? srcs : []);
+          setMentionClaims(Array.isArray(clms) ? clms : []);
+        })
+        .finally(() => {
+          if (!cancelled) setMentionLoading(false);
+        });
+    };
+    fetchMentions();
+    const onSourcesUpdated = () => fetchMentions();
+    window.addEventListener("ra:sources-updated", onSourcesUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("ra:sources-updated", onSourcesUpdated);
+    };
   }, [mentionActive]);
 
   const mentionCandidates = useMemo<MentionCandidate[]>(() => {

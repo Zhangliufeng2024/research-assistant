@@ -40,6 +40,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import shutil
 import time
 import traceback
@@ -1174,6 +1175,11 @@ async def _build_chat_tools(
     session_id: str,
 ) -> ToolRegistry:
     """Assemble the chat session ToolRegistry via the shared tool factory."""
+    vision_disabled = os.getenv("RA_VISION_DISABLED", "0").strip() == "1"
+    vision_tool_flag = os.getenv("RA_VISION_TOOL_RESULTS", "1").strip().lower()
+    enable_vision_tool_results = (not vision_disabled) and (
+        vision_tool_flag not in {"0", "false", "no", "off"}
+    )
     try:
         from ..tools.factory import build_tool_registry
 
@@ -1188,6 +1194,7 @@ async def _build_chat_tools(
             enable_mcp=False,
             enable_research_os=True,
             enable_memory_tools=True,
+            enable_vision_tool_results=enable_vision_tool_results,
         )
         if hasattr(tools, "_artifact_session"):
             tools._artifact_session = session_id
@@ -1200,6 +1207,7 @@ async def _build_chat_tools(
             artifact_session=session_id,
             analysis_project_id=project_id,
             analysis_task_id=None,
+            enable_vision_tool_results=enable_vision_tool_results,
         )
         for _ext in build_memory_extensions(cwd, store=memory_store):
             tools.register_extension(_ext)
@@ -1246,6 +1254,162 @@ def _prepare_ws_session_sync(
         store.state.outputs_dir = outputs_rel
         store.save()
     return run_dir, store, outputs_abs
+
+
+_SOURCE_MENTION_RE = re.compile(r"@\[source:([^\]]+)\]")
+_CLAIM_MENTION_RE = re.compile(r"@\[claim:([^\]]+)\]")
+
+
+def _resolve_mention_context(
+    text: str,
+    *,
+    cwd: Path,
+    source_store: Any,
+    platform_store: Any,
+    project_id: str | None,
+) -> str:
+    """Resolve @[source:...] and @[claim:...] mentions into grounded context."""
+    source_refs = list(dict.fromkeys(m.group(1).strip() for m in _SOURCE_MENTION_RE.finditer(text) if m.group(1).strip()))
+    claim_refs = list(dict.fromkeys(m.group(1).strip() for m in _CLAIM_MENTION_RE.finditer(text) if m.group(1).strip()))
+    if not source_refs and not claim_refs:
+        return ""
+
+    clean_query = _CLAIM_MENTION_RE.sub("", _SOURCE_MENTION_RE.sub("", text)).strip()
+    bib_entries: list[Any] = []
+    bib_path = cwd / "references" / "project_library.bib"
+    if bib_path.is_file():
+        try:
+            from ..docgen import parse_bibtex
+
+            bib_entries = parse_bibtex(str(bib_path))
+        except Exception:  # noqa: BLE001
+            bib_entries = []
+
+    blocks: list[str] = []
+    if source_refs and source_store is not None:
+        all_sources = source_store.list_sources(limit=500)
+        for ref in source_refs[:8]:
+            src = source_store.get_source(ref)
+            if src is None:
+                ref_low = ref.lower()
+                src = next((s for s in all_sources if str(s.get("name") or "") == ref), None)
+                if src is None:
+                    src = next(
+                        (s for s in all_sources if ref_low in str(s.get("name") or "").lower()),
+                        None,
+                    )
+            if src is None:
+                continue
+            src_id = str(src["id"])
+            src_name = str(src.get("name") or ref)
+
+            def _search_for_source(q: str, target_source_id: str = src_id) -> list[dict[str, Any]]:
+                if not q.strip():
+                    return []
+                raw_hits = source_store.search(q, limit=20)
+                return [
+                    h
+                    for h in raw_hits
+                    if str((h.get("anchor") or {}).get("source_id") or "") == target_source_id
+                ][:3]
+
+            hits = _search_for_source(clean_query or src_name)
+            if not hits and clean_query:
+                hits = _search_for_source(src_name)
+            if not hits:
+                hits = _search_for_source("the a of in")
+            if not hits and hasattr(source_store, "get_source_page"):
+                try:
+                    page_data = source_store.get_source_page(src_id, 1, workspace_root=cwd)
+                    if isinstance(page_data, dict) and page_data.get("text"):
+                        hits = [
+                            {
+                                "anchor": {"source_id": src_id, "page": page_data.get("page")},
+                                "snippet": str(page_data.get("text") or ""),
+                            }
+                        ]
+                except Exception:  # noqa: BLE001
+                    pass
+
+            title = src_name
+            doi = ""
+            bib_key = ""
+            ref_stem = Path(src_name).stem.lower()
+            for entry in bib_entries:
+                e_key = str(getattr(entry, "key", "") or "")
+                e_title = str(getattr(entry, "title", "") or "")
+                if (
+                    e_key.lower() == ref_stem
+                    or ref_stem in e_title.lower()
+                    or (e_title and e_title.lower() in src_name.lower())
+                ):
+                    title = e_title or title
+                    doi = str(getattr(entry, "doi", "") or "")
+                    bib_key = e_key
+                    break
+
+            for hit in hits:
+                hit_text = str(hit.get("snippet") or hit.get("text") or "")
+                if not doi:
+                    doi_m = re.search(r"(?:DOI|doi)\s*[:：]\s*(10\.\S+)", hit_text)
+                    if doi_m:
+                        doi = doi_m.group(1).strip("`.,; ")
+                if not bib_key:
+                    key_m = re.search(r"BibTeX\s*Key\s*[:：]\s*`?([A-Za-z0-9_:-]+)`?", hit_text)
+                    if key_m:
+                        bib_key = key_m.group(1).strip()
+
+            lines = [f"### @[source:{ref}]", f"- 标题/名称: {title}"]
+            if bib_key:
+                lines.append(f"- BibTeX Key: `{bib_key}`")
+            if doi:
+                lines.append(f"- DOI: {doi}")
+            if hits:
+                lines.append("- 相关原文片段:")
+                for hit in hits:
+                    anchor = hit.get("anchor") or {}
+                    page = anchor.get("page") if isinstance(anchor, dict) else hit.get("page")
+                    page_label = f"p.{page}" if page is not None else "p.?"
+                    excerpt = " ".join(str(hit.get("snippet") or hit.get("text") or "").split())[:400]
+                    lines.append(f"  - [{page_label}] {excerpt}")
+            blocks.append("\n".join(lines))
+
+    if claim_refs and platform_store is not None and project_id:
+        claims = platform_store.list_claims(project_id, limit=500)
+        for ref in claim_refs[:8]:
+            ref_clean = ref.rstrip("…").strip()
+            ref_low = ref_clean.lower()
+            claim = next((c for c in claims if str(c.get("id") or "") == ref), None)
+            if claim is None:
+                claim = next(
+                    (
+                        c
+                        for c in claims
+                        if str(c.get("text") or "").lower().startswith(ref_low)
+                        or ref_low in str(c.get("text") or "").lower()
+                    ),
+                    None,
+                )
+            if claim is None:
+                continue
+            cid = str(claim.get("id") or "")
+            lines = [
+                f"### @[claim:{ref}]",
+                f"- 主张 ID: `{cid}` | 状态: {claim.get('status')}",
+                f"- 主张内容: {claim.get('text')}",
+            ]
+            evidences = platform_store.list_evidence(project_id, claim_id=cid, limit=5)
+            if evidences:
+                lines.append("- 关联证据:")
+                for ev in evidences:
+                    anchor = str(ev.get("source_anchor") or "").strip() or "未标注锚点"
+                    excerpt = " ".join(str(ev.get("excerpt") or "").split())[:300]
+                    lines.append(f"  - [{anchor}] {excerpt}")
+            blocks.append("\n".join(lines))
+
+    if not blocks:
+        return ""
+    return "\n\n## 本轮 @引用 自动注入上下文\n" + "\n\n".join(blocks)
 
 
 @dataclass
@@ -1429,6 +1593,18 @@ class _ChatSessionConn:
                 for kind, value in pending_ctx
             )
             system_now += f"\n\n## 本回合 slash 命令追加上下文\n{lines}"
+        app_state = getattr(getattr(self.websocket, "app", None), "state", None)
+        source_store = getattr(app_state, "source_store", None) if app_state is not None else None
+        mention_ctx = await asyncio.to_thread(
+            _resolve_mention_context,
+            text,
+            cwd=self.cwd,
+            source_store=source_store,
+            platform_store=self.platform_store,
+            project_id=self.project_id,
+        )
+        if mention_ctx:
+            system_now += mention_ctx
         uploads_root = _outputs_root(self.cwd) / self.sid / "uploads"
         history_prefix = [
             _content_for_llm(m, fence_root=uploads_root) for m in messages[:-1]
