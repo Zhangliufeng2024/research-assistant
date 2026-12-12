@@ -42,31 +42,15 @@ _TOOL_DECISION_TREE_CORE_ITEMS: tuple[str, ...] = (
     "Clarify vs. execute: ask concise, targeted questions ONLY when objective, scope, or data is genuinely ambiguous; otherwise state a brief 2-3 step plan and execute end-to-end.",
 )
 
-_TOOL_DECISION_TREE_DYNAMIC_WORKFLOW_ITEM: str = (
-    "Fan-out with run_workflow: invoke run_workflow (parallel/pipeline/phase) when >= 3 independent research, analysis, or review slices or staged pipelines are needed; do NOT over-orchestrate simple 1-step tasks."
-)
-
 _TOOL_DECISION_TREE_TAIL_ITEMS: tuple[str, ...] = (
     "Security & failure circuit-breaker: NEVER attempt to read `.env` files. Diagnose root causes on errors and switch to documented fallbacks without hiding failures; if the same tool fails twice consecutively with a similar error, switch strategy immediately or report the blocker to the user instead of retrying in a loop.",
     "Pre-delivery <verification>: verify output files exist and are non-empty, table/prose numbers match script outputs, charts have no overlapping labels, and citations pass verify_citations.",
 )
 
 
-def render_tool_decision_tree_block(
-    dynamic_workflow_enabled: bool | None = None,
-) -> str:
-    """Render ``<tool_decision_tree>``; include ``run_workflow`` guidance only when enabled."""
-    if dynamic_workflow_enabled is None:
-        from .config import is_dynamic_workflow_enabled
-
-        enabled = is_dynamic_workflow_enabled()
-    else:
-        enabled = bool(dynamic_workflow_enabled)
-
-    items = list(_TOOL_DECISION_TREE_CORE_ITEMS)
-    if enabled:
-        items.append(_TOOL_DECISION_TREE_DYNAMIC_WORKFLOW_ITEM)
-    items.extend(_TOOL_DECISION_TREE_TAIL_ITEMS)
+def render_tool_decision_tree_block() -> str:
+    """Render ``<tool_decision_tree>`` with core tool routing and verification rules."""
+    items = [*_TOOL_DECISION_TREE_CORE_ITEMS, *_TOOL_DECISION_TREE_TAIL_ITEMS]
 
     lines = ["<tool_decision_tree>", "Tool Routing & Execution Discipline:"]
     for idx, item in enumerate(items, start=1):
@@ -75,8 +59,7 @@ def render_tool_decision_tree_block(
     return "\n".join(lines)
 
 
-#: Default-safe static block (omits ``run_workflow`` so default-off callers never prompt for it).
-TOOL_DECISION_TREE_BLOCK: str = render_tool_decision_tree_block(dynamic_workflow_enabled=False)
+TOOL_DECISION_TREE_BLOCK: str = render_tool_decision_tree_block()
 
 
 def _detect_runtime_os(platform: str | None = None) -> str:

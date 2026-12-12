@@ -159,7 +159,6 @@ export function TasksView() {
     selectedBudget,
     isSelectedRunning,
     isPaperWorkflow,
-    dynamicWorkflowView,
     stages,
     rfSubTargets,
     nonPaperSteps,
@@ -511,7 +510,6 @@ export function TasksView() {
           <TaskFilesPanel
             effectiveRunName={effectiveRunName}
             effectiveTaskId={effectiveTaskId}
-            dynamicWorkflowView={dynamicWorkflowView}
             paperDetail={paperDetail}
             paperLoading={paperLoading}
             primaryFiles={primaryFiles}

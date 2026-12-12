@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { DynamicWorkflowPanel } from "@/components/tasks/DynamicWorkflowPanel";
 import { diffLines, diffStats, type DiffRow } from "@/lib/diff";
 import type { ToolCard as ToolCardData } from "@/lib/types";
 import { selectDebug, usePrefsStore } from "@/stores/prefsStore";
@@ -11,7 +10,6 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: "读取文件",
   bash: "终端命令",
   run_python: "运行 Python",
-  run_workflow: "动态工作流",
 };
 
 /** 方案 2b：从工具卡参数中提取「旧文 → 新文」的 diff 输入。
@@ -184,8 +182,6 @@ export function ToolCardView({
         {!summary && <span className="flex-1" />}
         <StatusBadge status={card.status} />
       </button>
-
-      {card.workflow && <DynamicWorkflowPanel workflow={card.workflow} compact />}
 
       {open && (
         <div className="space-y-2 border-t border-edge px-3.5 py-3">

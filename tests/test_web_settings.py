@@ -1101,34 +1101,4 @@ class TestP1LatencyAndCustomModelPrices:
         assert gpath.read_text(encoding="utf-8") == before
 
 
-class TestDynamicWorkflowToggle:
-    def test_default_disabled_and_put_roundtrip(self, tmp_path):
-        import os
-
-        c = _app(tmp_path)
-        initial = c.get("/api/settings").json()
-        assert initial["enable_dynamic_workflow"] is False
-
-        r_on = c.put("/api/settings", json=_payload(enable_dynamic_workflow=True))
-        assert r_on.status_code == 200, r_on.text
-        assert r_on.json()["ok"] is True
-        assert os.environ.get("RA_ENABLE_DYNAMIC_WORKFLOW") == "true"
-        assert "RA_ENABLE_DYNAMIC_WORKFLOW=true" in app_config_env_path().read_text(encoding="utf-8")
-        assert c.get("/api/settings").json()["enable_dynamic_workflow"] is True
-
-        # Absent in later update -> preserved
-        c.put("/api/settings", json=_payload(llm_model="deepseek-chat"))
-        assert c.get("/api/settings").json()["enable_dynamic_workflow"] is True
-
-        # Explicit False -> disabled
-        r_off = c.put("/api/settings", json=_payload(enable_dynamic_workflow=False))
-        assert r_off.status_code == 200, r_off.text
-        assert os.environ.get("RA_ENABLE_DYNAMIC_WORKFLOW") == "false"
-        assert c.get("/api/settings").json()["enable_dynamic_workflow"] is False
-
-    def test_invalid_boolean_rejected_400(self, tmp_path):
-        r = _app(tmp_path).put("/api/settings", json=_payload(enable_dynamic_workflow="maybe"))
-        assert r.status_code == 400
-
-
 

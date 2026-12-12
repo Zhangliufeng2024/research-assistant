@@ -1,5 +1,4 @@
 import { Markdown } from "@/components/Markdown";
-import { DynamicWorkflowPanel } from "@/components/tasks/DynamicWorkflowPanel";
 import { FigureCard } from "@/components/tasks/TaskDrawers";
 import { TaskQualityAuditPanel } from "@/components/tasks/TaskQualityAuditPanel";
 import type {
@@ -8,7 +7,6 @@ import type {
   WorkflowStepStatus,
 } from "@/components/tasks/useTaskWorkspace";
 import { api } from "@/lib/api";
-import type { reduceDynamicWorkflow } from "@/lib/dynamicWorkflow";
 import type { PaperDetail, PipelineStageKey, RunEventRecord, StageSubTarget } from "@/lib/types";
 import { toast } from "@/stores/toastStore";
 
@@ -109,7 +107,6 @@ export function WorkflowStepsStepper({ steps }: { steps: WorkflowStepNode[] }) {
 export function TaskFilesPanel({
   effectiveRunName,
   effectiveTaskId,
-  dynamicWorkflowView,
   paperDetail,
   paperLoading,
   primaryFiles,
@@ -125,7 +122,6 @@ export function TaskFilesPanel({
 }: {
   effectiveRunName: string | null;
   effectiveTaskId: string | null;
-  dynamicWorkflowView: ReturnType<typeof reduceDynamicWorkflow> | null;
   paperDetail: PaperDetail | null;
   paperLoading: boolean;
   primaryFiles: PrimaryFileItem[];
@@ -149,8 +145,6 @@ export function TaskFilesPanel({
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      {dynamicWorkflowView && <DynamicWorkflowPanel workflow={dynamicWorkflowView} />}
-
       {/* 1. 核心交付文件 + 摘要预览 */}
       <section className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3">

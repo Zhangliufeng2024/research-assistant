@@ -131,7 +131,7 @@ tar czf dist-deploy/research-assistant-docker-3.10.2.tar.gz \
 - **可选组件说明（LibreOffice 与 Playwright 均不预装）**：
   - **LibreOffice（可选，用于 `.docx` → PDF 转换）**：精简离线镜像未安装 LibreOffice，核心 Word (`.docx`) 生成、OMML 公式与 Track Changes 导出均不受影响；如服务器需要自动转 PDF，可在离线构建阶段自行扩展 `Dockerfile.offline` 安装 `libreoffice-writer`（及中文字体，镜像体积将增加约 400–600 MB）。
   - **Playwright / Chromium（可选，用于 `browser` 网页自动化工具）**：镜像注册了 `browser` 工具但未预装 Playwright 与浏览器内核，调用时会返回明确的提示（"浏览器自动化未安装"），不影响对话、学术检索、数据分析与论文写作功能；如需启用，需在构建机额外打包 `playwright` wheel 与浏览器二进制。
-- **动态工作流默认关闭**：容器默认遵循 `RA_ENABLE_DYNAMIC_WORKFLOW=false`，如需启用可在设置页或 `.env` 中显式设为 `true`。
+- **统一声明式工作流**：主线统一使用论文流水线与声明式工作流（含 `quick_zh_paper`）；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支。
 
 ## 五、构建侧故障排查
 

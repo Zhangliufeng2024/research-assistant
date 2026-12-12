@@ -397,10 +397,9 @@ class TestP1RealHttpContracts:
         )
         assert r_rerun_ok.status_code == 200, r_rerun_ok.text
 
-    def test_dynamic_workflow_toggle_contracts(
+    def test_workflows_and_idea_contracts_exclude_dynamic(
         self,
         authed_client,
-        monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
         from research_assistant.web.chat_protocol import (
@@ -412,104 +411,32 @@ class TestP1RealHttpContracts:
         )
 
         client, headers, root = authed_client
-        monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        monkeypatch.delenv("RA_ENABLE_DYNAMIC_WORKFLOW", raising=False)
 
-        # 1. Default disabled: /api/workflows excludes dynamic
-        wf_off = client.get("/api/workflows", headers=headers)
-        assert wf_off.status_code == 200
-        assert "dynamic" not in [w["id"] for w in wf_off.json()]
+        # /api/workflows excludes dynamic and exposes declarative workflows
+        wf_resp = client.get("/api/workflows", headers=headers)
+        assert wf_resp.status_code == 200
+        wf_ids = {w["id"] for w in wf_resp.json()}
+        assert "dynamic" not in wf_ids
+        assert {"paper", "quick_zh_paper", "research_sprint", "data_analysis", "rebuttal"} <= wf_ids
 
-        # chat_protocol excludes dynamic
+        # chat_protocol excludes dynamic and run_workflow
         assert "dynamic" not in allowed_idea_workflows()
         assert "dynamic" not in idea_brief_system_prompt()
         assert "run_workflow" not in _chat_system_instructions(root)
-        parsed_off = parse_brief_json(json.dumps({
+        parsed = parse_brief_json(json.dumps({
             "title": "t", "goal": "g", "workflow_id": "dynamic", "reason": "r",
         }))
-        assert parsed_off is not None and parsed_off["workflow_id"] == "single"
-        parsed_sup_off = parse_plan_supplement_json(json.dumps({
+        assert parsed is not None and parsed["workflow_id"] == "single"
+        parsed_sup = parse_plan_supplement_json(json.dumps({
             "title": "t", "workflow_id": "dynamic", "reason": "r", "extra_constraints": "",
         }))
-        assert parsed_sup_off is not None and parsed_sup_off["workflow_id"] == "single"
+        assert parsed_sup is not None and parsed_sup["workflow_id"] == "single"
 
-        # ws /ws/generate rejects workflow_id="dynamic" with clear message
+        # ws /ws/generate rejects unknown workflow_id="dynamic" with clear error
         token = headers["X-RA-Token"]
         with client.websocket_connect(f"/ws/generate?token={token}") as ws:
             ws.send_json({"action": "start", "query": "起草论文", "workflow_id": "dynamic"})
             err = ws.receive_json()
             assert err["type"] == "error"
-            assert "动态工作流未启用，请在设置中开启后再使用" in err["message"]
-
-        # 2. Enable via PUT /api/settings
-        save_resp = client.put(
-            "/api/settings",
-            headers=headers,
-            json={"llm_api_key": "sk-contract-test-1234", "enable_dynamic_workflow": True},
-        )
-        assert save_resp.status_code == 200, save_resp.text
-        assert client.get("/api/settings", headers=headers).json()["enable_dynamic_workflow"] is True
-
-        wf_on = client.get("/api/workflows", headers=headers)
-        assert wf_on.status_code == 200
-        assert "dynamic" in [w["id"] for w in wf_on.json()]
-
-        assert "dynamic" in allowed_idea_workflows()
-        assert "dynamic" in idea_brief_system_prompt()
-        assert "run_workflow" in _chat_system_instructions(root)
-        parsed_on = parse_brief_json(json.dumps({
-            "title": "t", "goal": "g", "workflow_id": "dynamic", "reason": "r",
-        }))
-        assert parsed_on is not None and parsed_on["workflow_id"] == "dynamic"
-
-    def test_chat_ws_run_workflow_tool_injection_follows_toggle(
-        self,
-        authed_client,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        import research_assistant.web.chat as chat_mod
-
-        client, headers, _ = authed_client
-        captured_has_tool: list[bool] = []
-        orig_build = chat_mod._build_chat_tools
-
-        async def _spy_build_chat_tools(*args, **kwargs):
-            tools = await orig_build(*args, **kwargs)
-            return tools
-
-        monkeypatch.setattr(chat_mod, "_build_chat_tools", _spy_build_chat_tools)
-        orig_chat_instructions = chat_mod._chat_system_instructions
-
-        def _spy_instructions(*args, **kwargs):
-            # By the time _chat_system_instructions runs, conn.tools registration is complete
-            return orig_chat_instructions(*args, **kwargs)
-
-        monkeypatch.setattr(chat_mod, "_chat_system_instructions", _spy_instructions)
-
-        # Spy on register_extension on ToolRegistry
-        from research_assistant.tools.registry import ToolRegistry
-        orig_reg = ToolRegistry.register_extension
-
-        def _spy_reg(self, ext):
-            if getattr(ext, "name", "") == "run_workflow":
-                captured_has_tool.append(True)
-            return orig_reg(self, ext)
-
-        monkeypatch.setattr(ToolRegistry, "register_extension", _spy_reg)
-
-        # Disabled -> run_workflow NOT registered
-        token = headers["X-RA-Token"]
-        monkeypatch.delenv("RA_ENABLE_DYNAMIC_WORKFLOW", raising=False)
-        with client.websocket_connect(f"/ws/chat?token={token}") as ws:
-            frame = ws.receive_json()
-            assert frame["type"] == "connected"
-        assert captured_has_tool == []
-
-        # Enabled -> run_workflow IS registered
-        monkeypatch.setenv("RA_ENABLE_DYNAMIC_WORKFLOW", "true")
-        with client.websocket_connect(f"/ws/chat?token={token}") as ws:
-            frame = ws.receive_json()
-            assert frame["type"] == "connected"
-        assert captured_has_tool == [True]
+            assert "unknown workflow: dynamic" in err["message"]
 

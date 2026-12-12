@@ -15,18 +15,13 @@ from research_assistant.workflows import (
 )
 
 
-def test_default_registry_exposes_paper_and_generic_workflows(monkeypatch):
-    monkeypatch.delenv("RA_ENABLE_DYNAMIC_WORKFLOW", raising=False)
+def test_default_registry_exposes_paper_and_generic_workflows():
     registry = get_workflow_registry()
     workflows = {item["id"]: item for item in registry.list_workflows()}
-    assert {"paper", "research_sprint", "data_analysis"} <= workflows.keys()
+    assert {"paper", "quick_zh_paper", "research_sprint", "data_analysis", "rebuttal"} <= workflows.keys()
     assert "dynamic" not in workflows
     assert workflows["paper"]["specialized_executor"] == "paper_pipeline"
     assert workflows["research_sprint"]["steps"][1]["depends_on"] == ["scope"]
-
-    monkeypatch.setenv("RA_ENABLE_DYNAMIC_WORKFLOW", "true")
-    enabled_workflows = {item["id"]: item for item in get_workflow_registry().list_workflows()}
-    assert "dynamic" in enabled_workflows
 
 
 def test_role_model_routing_is_optional(monkeypatch):

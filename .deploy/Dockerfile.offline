@@ -57,8 +57,7 @@ USER appuser
 WORKDIR /app/workspace
 
 ENV RA_EXTRA_ORIGINS="" \
-    RA_PERMISSION_MODE=deny_dangerous \
-    RA_ENABLE_DYNAMIC_WORKFLOW=false
+    RA_PERMISSION_MODE=deny_dangerous
 
 EXPOSE 8000
 

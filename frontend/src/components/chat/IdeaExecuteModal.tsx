@@ -8,11 +8,10 @@ import type {
   IdeaBrief,
   IdeaHandoffMode,
   IdeaWorkflowId,
-  SettingsData,
 } from "@/lib/types";
 
 type IntentGroup = {
-  intentId: "quick" | "deep" | "paper" | "rebuttal" | "dynamic";
+  intentId: "quick" | "deep" | "paper" | "rebuttal";
   title: string;
   subtitle: string;
   options: Array<{
@@ -82,19 +81,6 @@ const PRIMARY_INTENTS: IntentGroup[] = [
     ],
   },
 ];
-
-const DYNAMIC_INTENT: IntentGroup = {
-  intentId: "dynamic",
-  title: "动态编排（实验性）",
-  subtitle: "多阶段灵活协同，适合快速起草中文工程职称论文等任务",
-  options: [
-    {
-      id: "dynamic",
-      label: "动态编排",
-      desc: "由协调 Agent 在运行时自主编写多 Agent 并发/流水线编排脚本",
-    },
-  ],
-};
 
 
 interface DraftMsg {
@@ -190,10 +176,7 @@ export function IdeaExecuteModal({
   const [includeContext, setIncludeContext] = useState(true);
   const [extracting, setExtracting] = useState(false);
   const [launching, setLaunching] = useState(false);
-  const [dynamicEnabled, setDynamicEnabled] = useState(false);
-  const dynamicEnabledRef = useRef(false);
   const userEditedRef = useRef(false);
-  const briefWorkflowRef = useRef<IdeaWorkflowId | null>(null);
 
   useEscapeStack(open, () => {
     if (!launching) onClose();
@@ -202,32 +185,8 @@ export function IdeaExecuteModal({
   useEffect(() => {
     if (!open) {
       setRequestedMode("auto");
-      briefWorkflowRef.current = null;
-      dynamicEnabledRef.current = false;
       return;
     }
-    let cancelled = false;
-    api
-      .get<SettingsData>("/api/settings")
-      .then((res) => {
-        if (cancelled) return;
-        const enabled = Boolean(res?.enable_dynamic_workflow);
-        dynamicEnabledRef.current = enabled;
-        setDynamicEnabled(enabled);
-        if (enabled && briefWorkflowRef.current === "dynamic") {
-          setRecommendedId("dynamic");
-          if (!userEditedRef.current) setWorkflowId("dynamic");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          dynamicEnabledRef.current = false;
-          setDynamicEnabled(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
   }, [open]);
 
   useEffect(() => {
@@ -267,17 +226,14 @@ export function IdeaExecuteModal({
       )
       .then((res) => {
         if (cancelled) return;
-        if (res.workflow_id) {
-          briefWorkflowRef.current = res.workflow_id;
-        }
         if (!userEditedRef.current) {
           if (res.title) setTitle(res.title);
           if (res.goal) setGoal(res.goal);
-          if (res.workflow_id && (res.workflow_id !== "dynamic" || dynamicEnabledRef.current)) {
+          if (res.workflow_id) {
             setWorkflowId(res.workflow_id);
           }
         }
-        if (res.workflow_id && (res.workflow_id !== "dynamic" || dynamicEnabledRef.current)) {
+        if (res.workflow_id) {
           setRecommendedId(res.workflow_id);
         }
         if (res.reason) setReason(res.reason);
@@ -440,7 +396,7 @@ export function IdeaExecuteModal({
               )}
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2" data-testid="primary-intent-groups">
-              {(dynamicEnabled ? [...PRIMARY_INTENTS, DYNAMIC_INTENT] : PRIMARY_INTENTS).map((group) => {
+              {PRIMARY_INTENTS.map((group) => {
                 if (group.options.length === 1) {
                   const opt = group.options[0]!;
                   const selected = workflowId === opt.id;

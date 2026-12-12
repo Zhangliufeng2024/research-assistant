@@ -29,7 +29,7 @@
 |---|---|---|
 | **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、`@` 引用资料上下文、Word 批注读取、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
 | **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与 Track Changes 修订导出 → 定稿 | `CitationGate` 零造假/撤稿拦截、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
-| **多 Agent 科研协作** | 7 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅、协调）+ 声明式 DAG 工作流；动态 Python 工作流（`RA_ENABLE_DYNAMIC_WORKFLOW`）**默认关闭**，可在设置中按需开启 | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
+| **多 Agent 科研协作** | 6 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅）+ 声明式 DAG 工作流（含 `quick_zh_paper` 工程/职称论文一键快写；动态工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支） | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
 | **渐进式技能生态** | 内置 17 个核心科研技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、审稿回复、系统综述/PRISMA、统计分析、基金申请（NSFC/通用）、LCA 碳核算与数据/示意图生成 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
 | **科研 OS、Zotero/OA 与规范库** | 研究线程、假设、主张、证据矩阵、持久化 Rebuttal 返修矩阵；本地 PDF/DOCX/MD/BibTeX 导入、Zotero 只读同步、DOI/arXiv/PMID 一键抓取 OA PDF、工程规范条款查询（`lookup_standard_clause`）；版本 Diff 与 Track Changes 审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、自定义模型单价核算、研究包安全导出（自动剔除 `.env`） |
 
@@ -85,7 +85,7 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 | 标签页 | 负责内容 | 首次必配项 |
 |---|---|---|
 | **模型与分级** | 主力对话/写作模型、快/写模型分级、上下文窗口、学术检索 Key、图像生成模型 | 选预设 → 填 `LLM_API_KEY` → 点「测试连接」→ 点底部「保存」 |
-| **预算与安全** | 单次成本/Token/轮次/时长上限、自定义模型单价（`RA_CUSTOM_MODEL_PRICES`）、动态工作流开关（`RA_ENABLE_DYNAMIC_WORKFLOW`，默认关闭）、请求间隔、首字节超时、危险操作审批与权限模式 | 保持默认即可；建议长任务设置 `RA_MAX_COST_USD` 防止超支，按需开启实验性动态工作流 |
+| **预算与安全** | 单次成本/Token/轮次/时长上限、自定义模型单价（`RA_CUSTOM_MODEL_PRICES`）、请求间隔、首字节超时、危险操作审批与权限模式 | 保持默认即可；建议长任务设置 `RA_MAX_COST_USD` 防止超支 |
 | **项目指令** | 为当前工作区注入长期生效的背景设定、学科规范、目标期刊格式或语言偏好 | 按需填写（相当于工作区级系统补充提示词） |
 | **运行状态** | 查看当前工作区路径、生效模型、依赖与服务运行健康状态 | 排障核对时使用 |
 
@@ -170,7 +170,6 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 | 单次调用墙钟上限 | `RA_LLM_ATTEMPT_WALL_TIMEOUT` | 正数（秒） | 单次请求最长等待时间 |
 | 自动重试与心跳超时 | `RA_MAX_RETRIES` / `RA_RETRY_BASE_DELAY` / `RA_HEARTBEAT_TIMEOUT` | 正数 | 默认 `3` 次重试、基数 `5` 秒、心跳 `300` 秒 |
 | 自定义模型单价 | `RA_CUSTOM_MODEL_PRICES` | JSON 映射 `{"model": {"input": x, "output": y}}`（美元/百万 Token） | 可选；用于为自建网关或自定义模型配置准确计费单价 |
-| 动态工作流开关 | `RA_ENABLE_DYNAMIC_WORKFLOW` | `false` / `true` | **默认 `false`（关闭）**；在设置页或 `.env` 显式开启后才向 Agent 暴露 `run_workflow` 动态 Python 编排工具 |
 | 工具权限模式 | `RA_PERMISSION_MODE` | `deny_dangerous` / `off` | 默认 `deny_dangerous`（危险操作需确认或拦截） |
 | 命令行交互审批 | `RA_APPROVAL_MODE` | `off` / `interactive` | Web 桌面端默认通过页面审批卡交互；CLI 可设为 `interactive` |
 
@@ -222,7 +221,6 @@ OPENALEX_EMAIL=you@example.com
 RA_MAX_COST_USD=10
 LLM_REQUEST_INTERVAL=2
 RA_PERMISSION_MODE=deny_dangerous
-RA_ENABLE_DYNAMIC_WORKFLOW=false
 # RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}
 # RA_EXTRA_ORIGINS=192.168.1.50
 ```
@@ -278,7 +276,7 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 | `/rerun` | `/rerun figures 请把图 2 改为分组箱线图并放大字体` | 重跑论文流水线的指定阶段并附带修改意见 |
 | `/help` | `/help` | 在对话区显示所有可用 Slash 命令与语法 |
 
-### 5.3 内置 7 个深度科研角色（`/role` 与工作流可用）
+### 5.3 内置 6 个深度科研角色（`/role` 与工作流可用）
 
 | 角色 ID | 角色名称 | 核心专长与内置协议约束 |
 |---|---|---|
@@ -288,7 +286,6 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 | `scientific_writer` | 科研写作 Agent | 遵循 IMRaD 与目标期刊风格、定量结论逐一溯源、未提供作者时保持 `authors=None`（绝不写占位姓名）、`PaperBuilder` + `DocGate` 自检 |
 | `rebuttal_writer` | 审稿回复写作 Agent | 构建「审稿人编号 / Major vs Minor / 原文引用 / 核心关切 / 修改方案 / 精确修改位置」逐条回应矩阵 |
 | `reviewer` | 质量审阅 Agent | 采用对抗式同行评审视角，从创新性、统计与方法有效性、论据匹配度、引用完整性与图表数值一致性五维给出 Major/Minor 修订意见 |
-| `coordinator` | 研究协调 Agent | 评估任务复杂度，协调多阶段调研、分组分析或审校聚合，汇总并交叉核验最终结论 |
 
 ### 5.4 17 项渐进式技能（`<available_skills>`）
 
@@ -306,8 +303,7 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 
 切换到左侧 **「任务」**（`/runs`），输入研究目标并选择工作流模板即可启动后台持久化任务（关闭或切换页面不中断）：
 - **Word 论文科研流水线**：规划 → 并发分节检索 → 实证分析（`ANALYSIS`）与并发数据/示意图生成（支持多模态视觉自检）→ `PaperBuilder` 组装 Word `.docx`（原生 OMML 公式 + CSL 参考文献）→ `CitationGate` + `ClaimGroundingGate` + `DocGate`（含数据-文本数值一致性检查）质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`（支持导出原生 Track Changes 修订版）。
-- **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（如研究问题冲刺、可复现数据分析），节点状态与检查点持久化于 `.ra/workflow/`。
-- **动态 Python 工作流（默认关闭）**：`run_workflow` 动态编排工具默认禁用（`RA_ENABLE_DYNAMIC_WORKFLOW=false`），如需在对话中启用复杂动态编排，请在「设置 → 预算与安全」中手动开启。
+- **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（含 `quick_zh_paper` 工程/职称论文一键快写、研究问题冲刺、可复现数据分析、审稿意见返修），节点状态与检查点持久化于 `.ra/workflow/`。（注：早期实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支，主线统一使用声明式工作流。）
 - **科研认识论红线（`<research_rigor>`）**：系统强制区分 `[已验证实证]`、`[文献转述]`、`[模型推断]`、`[待验证假设]` 四类信息来源，禁止无依据外推或编造数据/DOI。
 
 ---

@@ -6,7 +6,7 @@ Research Assistant v3 is an AI-driven scientific research and manuscript-writing
 
 - **Default deliverable format**: Single-column Word (`.docx`) via `PaperBuilder` (`research_assistant/docgen/`) in `run_python`, with native OMML math equations, Word comment anchor inspection (`read_document`), and OOXML Track Changes (`w:ins` / `w:del`) diff export. (Legacy LaTeX paper output and journal template selectors were retired in Phase 0.)
 - **Primary literature & verification**: Built-in `academic_search`, `snowball_citations`, `verify_citations`, and `fix_bibtex` tools (with Zotero local read-only sync, OA PDF ingest, engineering standards clause lookup `lookup_standard_clause`, `parallel-web` for web synthesis, and `citation-management` for BibTeX formatting).
-- **Dynamic workflows**: `run_workflow` (`RA_ENABLE_DYNAMIC_WORKFLOW`) is **disabled by default** for predictability and safety; users can opt in via Settings or environment variable.
+- **Declarative workflows**: Mainline uses `AgentRole` / `WorkflowRegistry` declarative workflows (`paper`, `quick_zh_paper`, `research_sprint`, `data_analysis`, `rebuttal`) for predictability and safety; experimental dynamic Python workflows (`dynamic_runner.py` / `run_workflow`) are archived on branch `archive/dynamic-workflow-v3.10.2`.
 
 ## Repository Layout
 

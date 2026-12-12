@@ -373,7 +373,6 @@ def _add_chapters_1_to_4(doc: Document) -> None:
             ["LLM_REQUEST_INTERVAL", ">= 0（秒）", "默认 2 秒；遇到并发限流频繁的网关可调大至 3–5 秒"],
             ["RA_LLM_FIRST_BYTE_TIMEOUT", ">= 5（秒）", "流式首字节静默超时阈值，超时快速失败并触发重试"],
             ["RA_CUSTOM_MODEL_PRICES", "JSON 模型单价映射", "可选；为自建网关或自定义模型配置 input/output 美元/百万 Token 单价"],
-            ["RA_ENABLE_DYNAMIC_WORKFLOW", "false / true", "默认 false（关闭）；在设置页或 .env 开启后才启用 run_workflow 动态编排工具"],
             ["RA_PERMISSION_MODE", "deny_dangerous / off", "默认 deny_dangerous，对高风险工具操作启用安全拦截或审批门"],
             ["RA_APPROVAL_MODE", "off / interactive", "Web 端默认使用页面审批卡；CLI 模式下可设为 interactive"],
         ],
@@ -430,7 +429,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         ["命令", "语法示例", "说明"],
         [
             ["/plan", "/plan 调研图神经网络分子预测近三年进展", "启用计划确认门：先输出计划等待确认，批准后再执行"],
-            ["/role", "/role reviewer", "为下一回合注入 7 个内置科研角色之一的专业协议"],
+            ["/role", "/role reviewer", "为下一回合注入 6 个内置科研角色之一的专业协议"],
             ["/skill", "/skill scientific-writing", "显式加载指定 SKILL.md 作为前置专业规范"],
             ["/budget", "/budget cost=5 turns=15", "实时覆盖当前会话预算上限（支持 cost/tokens/turns/wall_seconds）"],
             ["/model", "/model deepseek-reasoner", "临时切换下一回合使用的写作/推理模型"],
@@ -439,7 +438,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         ],
     )
 
-    _h2(doc, "5.3 内置 7 个深度科研角色与 17 项渐进式技能")
+    _h2(doc, "5.3 内置 6 个深度科研角色与 17 项渐进式技能")
     _table(
         doc,
         ["角色 ID", "角色名称", "专职协议核心约束"],
@@ -450,7 +449,6 @@ def _add_chapters_5_to_10(doc: Document) -> None:
             ["scientific_writer", "科研写作 Agent", "以 Word (.docx) 与 IMRaD 结构为核心、定量结论溯源、未提供作者保持 authors=None、DocGate 自检"],
             ["rebuttal_writer", "审稿回复写作 Agent", "构建持久化逐条回应矩阵（审稿人/严重度/关切/修改方案/精确修改位置）"],
             ["reviewer", "质量审阅 Agent", "对抗式评审：从创新性、统计有效性、论据匹配、引用真实性与图表数值一致性五维出具意见"],
-            ["coordinator", "研究协调 Agent", "评估任务复杂度，协调声明式工作流节点（或在用户显式开启 RA_ENABLE_DYNAMIC_WORKFLOW 后编排动态子代理）并交叉核验结果"],
         ],
     )
     _p(
@@ -612,7 +610,6 @@ OPENALEX_EMAIL=you@example.com
 RA_MAX_COST_USD=10
 LLM_REQUEST_INTERVAL=2
 RA_PERMISSION_MODE=deny_dangerous
-RA_ENABLE_DYNAMIC_WORKFLOW=false
 # RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}""",
     )
 

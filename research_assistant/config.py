@@ -127,13 +127,6 @@ def load_project_env(work_dir: Path) -> None:
             os.environ[key] = value
 
 
-def is_dynamic_workflow_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Return whether dynamic workflow routing is enabled (``RA_ENABLE_DYNAMIC_WORKFLOW``, default False)."""
-    source = os.environ if env is None else env
-    raw = (source.get("RA_ENABLE_DYNAMIC_WORKFLOW") or "").strip().lower()
-    return raw in ("1", "true", "yes", "on")
-
-
 def build_project_env_snapshot(work_dir: Path) -> dict[str, str]:
     """Build an isolated env dict for *work_dir* without mutating ``os.environ``.
 

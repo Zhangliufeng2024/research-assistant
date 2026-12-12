@@ -44,7 +44,6 @@ from .chat_state import (
     _read_history,
     _resolve_session_dir,
 )
-from .settings import is_dynamic_workflow_enabled
 
 router = APIRouter()
 LOG = logging.getLogger("ra.web.chat")
@@ -694,10 +693,6 @@ async def promote_session_to_task(session_id: str, request: Request):
     goal = str(body.get("prompt") or "").strip()[:MAX_USER_LENGTH]
     custom_title = str(body.get("title") or "").strip()[:120]
     workflow_id = str(body.get("workflow_id") or "single").strip() or "single"
-    if workflow_id == "dynamic" and not is_dynamic_workflow_enabled():
-        raise HTTPException(
-            status_code=422, detail="动态工作流未启用，请在设置中开启后再使用"
-        )
     if workflow_id != "single":
         try:
             get_workflow_registry().get_workflow(workflow_id)

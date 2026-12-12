@@ -31,7 +31,6 @@ from ..prompts import (
 )
 from ..tools.file_ops import _reject_windows_hazard
 from .chat_state import _guess_image_mime, _outputs_root
-from .settings import is_dynamic_workflow_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -534,13 +533,6 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
     )
     if outputs_dir is None:
         outputs_dir = work_dir
-    dynamic_workflow_bullet = (
-        "\n- 当任务适合拆分为并行调研、多视角检索或流水线综合时，可调用 `run_workflow` "
-        "工具编写动态 Python 编排脚本（使用 `phase` / `agent` / `parallel` / `pipeline` 原语）"
-        "调度多个专职子 Agent 协同完成。"
-        if is_dynamic_workflow_enabled()
-        else ""
-    )
     sections = [
         base,
         f"""<cowork_mode>
@@ -556,7 +548,7 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
 - 文献/网页检索须及时收敛：通常完成 5–12 次针对性检索覆盖核心子方向与既有综述后，应立即停止补检，基于已保存资料整理对比并输出最终报告或写作计划，严禁对相同或近似关键词反复检索。
 - 能用工具完成的事不要停留在口头描述：读数据、跑分析、画图、写文档，直接做，完成后简要汇报结果与产物路径。
 - 用户每发一条消息，回复一轮即停下等下一条；除非用户明确要求连续产出长文档，不要自行连写。
-- 遇到需要多步的请求（如"帮我整理这批数据并出报告"），先给一句两三步的计划，然后在本轮内直接执行到底。{dynamic_workflow_bullet}
+- 遇到需要多步的请求（如"帮我整理这批数据并出报告"），先给一句两三步的计划，然后在本轮内直接执行到底。
 
 **产物规范（重要）**
 - 所有产物写入上面的专属产物目录；不要写进 writing_outputs/（那是任务模式的领地），也不要散落在工作区根。
@@ -651,40 +643,22 @@ def _content_for_llm(entry: dict, fence_root: Path | None = None) -> dict:
 
 OUTBOX_MAXSIZE = _outbox_maxsize()
 
-_BASE_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "rebuttal")
-ALLOWED_IDEA_WORKFLOWS = (*_BASE_IDEA_WORKFLOWS, "dynamic")
+ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "rebuttal")
 
 
 def allowed_idea_workflows() -> tuple[str, ...]:
-    """Return allowed workflow IDs for Idea handoff based on dynamic workflow toggle."""
-    return ALLOWED_IDEA_WORKFLOWS if is_dynamic_workflow_enabled() else _BASE_IDEA_WORKFLOWS
+    """Return allowed workflow IDs for Idea handoff."""
+    return ALLOWED_IDEA_WORKFLOWS
 
 
 def idea_brief_system_prompt() -> str:
-    """Return IDEA_BRIEF_SYSTEM_PROMPT with or without the dynamic workflow option."""
-    if is_dynamic_workflow_enabled():
-        return IDEA_BRIEF_SYSTEM_PROMPT
-    return (
-        IDEA_BRIEF_SYSTEM_PROMPT
-        .replace(
-            '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic"',
-            '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal"',
-        )
-        .replace(
-            "\n- dynamic：需要运行时动态编排多 Agent 并行或流水线协同的复杂跨阶段科研任务。",
-            "",
-        )
-    )
+    """Return IDEA_BRIEF_SYSTEM_PROMPT."""
+    return IDEA_BRIEF_SYSTEM_PROMPT
 
 
 def idea_plan_supplement_system_prompt() -> str:
-    """Return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT with or without the dynamic workflow option."""
-    if is_dynamic_workflow_enabled():
-        return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT
-    return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT.replace(
-        '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic"',
-        '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal"',
-    )
+    """Return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT."""
+    return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT
 
 IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
 现在准备将其交给自动化执行引擎去落地。请根据完整对话内容提炼一份结构化的可执行交接方案（400-2000字），
@@ -692,7 +666,7 @@ IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用�
 {
   "title": "不超过24字的简洁任务标题",
   "goal": "可直接交给执行引擎的完整结构化 Markdown 方案（包含：## 目标与交付物、## 已确认方法与硬约束、## 已有数据与中间结论、## 验收要点）",
-  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic",
+  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal",
   "reason": "不超过25字的推荐执行引擎理由"
 }
 提炼要求：
@@ -704,8 +678,7 @@ IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用�
 - research_sprint：需要多角度调研、澄清研究问题、汇总文献证据并给行动计划；
 - data_analysis：涉及数据文件统计、建模、显著性检验或图表绘制与解读；
 - paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）；
-- rebuttal：针对审稿意见逐条拆解、修订稿件并撰写返修回复信；
-- dynamic：需要运行时动态编排多 Agent 并行或流水线协同的复杂跨阶段科研任务。"""
+- rebuttal：针对审稿意见逐条拆解、修订稿件并撰写返修回复信。"""
 
 IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户在对话中已经制定了一份明确的执行计划，
 我们将**原样保留该计划正文**。请你结合其余对话上下文，只做两件事：
@@ -714,7 +687,7 @@ IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT = """你是一位科研与工程落地架构�
 严格只输出一个 JSON 对象，不要附加任何解释或 Markdown 围栏：
 {
   "title": "不超过24字的简洁任务标题",
-  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic",
+  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal",
   "reason": "不超过25字的推荐执行引擎理由",
   "extra_constraints": "无补充则为空字符串；如有则用简洁的 Markdown 无序列表列出（每条不超过60字）"
 }"""

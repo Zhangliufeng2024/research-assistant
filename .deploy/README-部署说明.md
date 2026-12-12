@@ -56,7 +56,7 @@ docker stats research-assistant            # 资源占用
 - **首次进入 Web UI**：设置页可图形化改模型配置；「测试连接」可验证 Key。
 - **无 Python 环境要求**：镜像内自带 Python 3.11 + 全部依赖（pip --no-index 离线安装）。
 - **离线镜像可选组件（LibreOffice / Playwright）**：精简离线镜像**默认未预装** LibreOffice（仅用于 `.docx` → PDF 转换，核心 Word `.docx` 生成、OMML 公式与 Track Changes 导出不受影响）与 Playwright/Chromium（仅用于 `browser` 网页自动化工具，调用时会返回明确提示，不影响对话、文献检索、数据分析与写作）。如需启用，需在离线构建阶段自行扩展 `Dockerfile.offline`。
-- **动态工作流默认关闭**：默认 `RA_ENABLE_DYNAMIC_WORKFLOW=false`，如需开启可在 Web 设置页或 `.env` 中启用。
+- **统一声明式工作流**：主线统一使用论文流水线与声明式工作流（含 `quick_zh_paper` 工程/职称论文一键快写）；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支。
 
 ## 故障排查
 

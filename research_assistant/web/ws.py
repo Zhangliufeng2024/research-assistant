@@ -22,7 +22,6 @@ from ..runtime.stage_rerun import parse_rerun_options, validate_task_output_dir
 from ..workflows import get_workflow_registry
 from ..workflows.runner import run_registered_workflow
 from .chat_state import _valid_session_id
-from .settings import is_dynamic_workflow_enabled
 
 router = APIRouter()
 MAX_QUERY_LENGTH = 10_000
@@ -301,8 +300,6 @@ async def ws_generate(websocket: WebSocket):
                 rerun_targets = parsed["rerun_targets"]
                 stage_instructions = parsed["stage_instructions"]
             if multi_agent:
-                if workflow_id == "dynamic" and not is_dynamic_workflow_enabled():
-                    raise ValueError("动态工作流未启用，请在设置中开启后再使用")
                 try:
                     workflow = registry.get_workflow(workflow_id)
                 except KeyError as exc:

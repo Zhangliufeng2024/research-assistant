@@ -48,9 +48,6 @@ from ..config import (
     ensure_global_config,
     resolve_model,
 )
-from ..config import (
-    is_dynamic_workflow_enabled as is_dynamic_workflow_enabled,
-)
 from ..llm.factory import (
     MAGPIE_DEFAULT_API_KEY,
     MAGPIE_DEFAULT_BASE_URL,
@@ -112,11 +109,6 @@ EXTENDED_KEYS: dict[str, dict] = {
     },
     "RA_APPROVAL_MODE": {"type": "choice", "choices": ("off", "interactive")},
     "RA_PERMISSION_MODE": {"type": "choice", "choices": ("deny_dangerous", "off")},
-    "RA_ENABLE_DYNAMIC_WORKFLOW": {
-        "type": "bool",
-        "field": "enable_dynamic_workflow",
-        "default": False,
-    },
     # 学术文献检索与防 429 增强配置（可选，均不硬编码进安装包）
     "OPENALEX_EMAIL": {
         "type": "email",
@@ -252,7 +244,6 @@ class SettingsPayload(BaseModel):
     ra_llm_first_byte_timeout: float | str | None = None
     ra_approval_mode: str | None = None
     ra_permission_mode: str | None = None
-    enable_dynamic_workflow: bool | str | None = None
     # —— 学术文献检索与防 429 增强（可选） ——
     openalex_email: str | None = None
     elsevier_api_key: str | None = None

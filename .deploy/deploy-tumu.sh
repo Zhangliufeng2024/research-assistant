@@ -66,11 +66,10 @@ LLM_MODEL=deepseek-chat
 # SEMANTIC_SCHOLAR_API_KEY=
 # OPENALEX_EMAIL=
 
-# ==== 可选：预算硬闸门与功能开关 ====
+# ==== 可选：预算硬闸门与自定义定价（主线统一使用声明式工作流含 quick_zh_paper；动态工作流已归档至 archive/dynamic-workflow-v3.10.2） ====
 # RA_MAX_COST_USD=10
 # RA_MAX_TOKENS=500000
 # RA_MAX_TURNS=50
-# RA_ENABLE_DYNAMIC_WORKFLOW=false
 # RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}
 ENVEOF
     )

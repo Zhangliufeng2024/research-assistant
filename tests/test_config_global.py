@@ -13,7 +13,6 @@ from research_assistant.config import (
     ensure_global_config,
     get_fast_model,
     get_writing_model,
-    is_dynamic_workflow_enabled,
     load_project_env,
     resolve_model,
 )
@@ -153,15 +152,7 @@ class TestMigrationClearsWorkspaceResidue:
         assert "OTHER_KEY=stay" in (tmp_path / ".env").read_text(encoding="utf-8")
 
 
-class TestIsolatedEnvSnapshotAndDynamicWorkflow:
-    def test_is_dynamic_workflow_enabled_reads_env_mapping(self, monkeypatch):
-        monkeypatch.delenv("RA_ENABLE_DYNAMIC_WORKFLOW", raising=False)
-        assert is_dynamic_workflow_enabled() is False
-        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "1"}) is True
-        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "true"}) is True
-        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "YES"}) is True
-        assert is_dynamic_workflow_enabled({"RA_ENABLE_DYNAMIC_WORKFLOW": "false"}) is False
-
+class TestIsolatedEnvSnapshot:
     def test_build_project_env_snapshot_does_not_mutate_os_environ(
         self, tmp_path, isolated_appdata, monkeypatch,
     ):

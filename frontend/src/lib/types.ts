@@ -12,7 +12,7 @@ export type ConnStatus =
 
 export type WsChannel = "task" | "chat";
 
-/** 已知服务端 WS 帧联合类型（覆盖 chat / generate / dynamicWorkflow 全量帧）。 */
+/** 已知服务端 WS 帧联合类型（覆盖 chat / generate 全量帧）。 */
 export type KnownServerFrame =
   | {
       type: "connected";
@@ -137,12 +137,6 @@ export type KnownServerFrame =
   | { type: "ping"; ts?: number; seq?: number }
   | { type: "heartbeat"; ts?: number; seq?: number }
   | {
-      type: "dynamic_workflow";
-      workflow?: DynamicWorkflowState;
-      event?: Record<string, unknown>;
-      seq?: number;
-    }
-  | {
       type: "workflow_event";
       id?: string;
       event?: ServerFrame;
@@ -214,30 +208,6 @@ export interface AttachmentRef {
   size?: number;
 }
 
-export interface DynamicWorkerState {
-  id: string;
-  role: string;
-  status: "pending" | "running" | "done" | "failed" | "cancelled";
-  elapsed?: number;
-  summary?: string;
-  error?: string;
-}
-
-export interface DynamicPhaseState {
-  name: string;
-  status: "running" | "done" | "failed";
-}
-
-export interface DynamicWorkflowState {
-  title: string;
-  status: "running" | "done" | "failed" | "cancelled";
-  phases: DynamicPhaseState[];
-  workers: DynamicWorkerState[];
-  logs: string[];
-  elapsed?: number;
-  error?: string;
-}
-
 export interface ToolCard {
   id: string;
   tool: string;
@@ -246,7 +216,6 @@ export interface ToolCard {
   preview: string;
   files: FileRef[];
   t: number;
-  workflow?: DynamicWorkflowState;
 }
 
 export type ChatItem =
@@ -399,7 +368,6 @@ export interface TaskState {
   result: ServerFrame | null;
   error: string | null;
   lastStage: string;
-  dynamicWorkflow?: DynamicWorkflowState | null;
 }
 
 /* ---------- 设置 ---------- */
@@ -410,7 +378,6 @@ export interface SettingsData {
   llm_base_url: string;
   llm_api_key: string; // 掩码回显：first4***last4 或 ***
   ra_enabled_models?: string;
-  enable_dynamic_workflow?: boolean;
   cost_cap_enforceable?: boolean;
   [k: string]: unknown;
 }
@@ -462,8 +429,7 @@ export type IdeaWorkflowId =
   | "data_analysis"
   | "paper"
   | "quick_zh_paper"
-  | "rebuttal"
-  | "dynamic";
+  | "rebuttal";
 
 export type IdeaHandoffMode = "plan" | "summary";
 

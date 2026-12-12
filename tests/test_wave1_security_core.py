@@ -6,10 +6,7 @@ Covers:
    plus proxy URL credential stripping in sanitized_exec_env
 3. kernel/events.py: Fail-Closed HookBus.emit on PRE_TOOL_USE exceptions
 4. kernel/tracing.py: secret/key redaction & explicit file handle closure on RUN_END/close/__del__
-5. workflows/dynamic_runner.py: default registered role & Fail-Closed unknown role,
-   removal of time module, AST DoS guards (** / << non-constant RHS, itertools infinite iterators),
-   and _FencedPath.glob/rglob safe_resolve filtering
-6. prompts.py: decoupling run_workflow guidance from default-off RA_ENABLE_DYNAMIC_WORKFLOW
+5. prompts.py: TOOL_DECISION_TREE_BLOCK excludes run_workflow guidance
 """
 
 from __future__ import annotations
@@ -45,8 +42,6 @@ from research_assistant.tools.permissions import (
     is_sensitive_credential_glob,
     is_sensitive_credential_path,
 )
-from research_assistant.workflows import WorkflowContext, execute_dynamic_workflow
-from research_assistant.workflows.dynamic_runner import _ALLOWED_IMPORT_MODULES, _FencedPath
 
 # ---------------------------------------------------------------------------
 # 1. file_ops.py & permissions.py: sensitive credential path guards
@@ -417,139 +412,24 @@ class TestTracingRedactionAndLifecycle:
 
 
 # ---------------------------------------------------------------------------
-# 5. workflows/dynamic_runner.py: 4 high-severity security fixes
+# 5. prompts.py: run_workflow removed from tool decision tree
 # ---------------------------------------------------------------------------
 
 
-class TestDynamicRunnerHardening:
-    @pytest.mark.asyncio
-    async def test_default_role_is_literature_researcher_and_unknown_role_fails_closed(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        import research_assistant.workflows.dynamic_runner as dr_mod
-        from research_assistant.agent import AgentResult
-
-        seen_roles: list[str] = []
-
-        async def _fake_run_typed_agent(ctx: WorkflowContext, **kwargs: Any) -> AgentResult:
-            seen_roles.append(kwargs["agent_role"])
-            return AgentResult(text_output="ok", success=True)
-
-        monkeypatch.setattr(dr_mod, "run_typed_agent", _fake_run_typed_agent)
-        ctx = WorkflowContext(work_dir=tmp_path, output_dir=tmp_path / "out", model="m", enable_mcp=False)
-
-        # Default role must resolve to registered "literature_researcher"
-        res_default = await execute_dynamic_workflow('result = await agent("find papers")', ctx)
-        assert res_default.success, res_default.error
-        assert seen_roles == ["literature_researcher"]
-
-        # Unregistered roles (including legacy "researcher") must fail closed with ValueError
-        for bad_role in ("researcher", "unregistered_admin", "custom_full_access"):
-            res_bad = await execute_dynamic_workflow(
-                f'result = await agent("x", role="{bad_role}")',
-                ctx,
-            )
-            assert not res_bad.success
-            assert "ValueError" in (res_bad.error or "")
-            assert "未注册" in (res_bad.error or "")
-
-    @pytest.mark.asyncio
-    async def test_time_module_removed_and_time_sleep_blocked(self, tmp_path: Path) -> None:
-        assert "time" not in _ALLOWED_IMPORT_MODULES
-        ctx = WorkflowContext(work_dir=tmp_path, output_dir=tmp_path / "out", model="m")
-        for script in ("import time\ntime.sleep(1)", "from time import sleep\nsleep(1)"):
-            res = await execute_dynamic_workflow(script, ctx)
-            assert not res.success
-            assert "安全校验拒绝" in (res.error or "")
-
-    @pytest.mark.asyncio
-    async def test_ast_dos_blocks_non_constant_pow_lshift_and_infinite_itertools(
-        self, tmp_path: Path,
-    ) -> None:
-        ctx = WorkflowContext(work_dir=tmp_path, output_dir=tmp_path / "out", model="m")
-        blocked_scripts = [
-            "n = 1000000\nresult = 2 ** n",
-            "n = 1000000\nresult = 1 << n",
-            "x = 2\nn = 1000000\nx **= n\nresult = x",
-            "x = 1\nn = 1000000\nx <<= n\nresult = x",
-            "result = 2 ** (1000 * 1000)",
-            "result = 2 ** -1000000",
-            "from itertools import count\nresult = count()",
-            "from itertools import cycle\nresult = cycle([1])",
-            "from itertools import repeat\nresult = repeat(1)",
-            "import itertools\nresult = itertools.count()",
-            "import itertools\nresult = itertools.cycle([1])",
-            "import itertools\nresult = itertools.repeat(1)",
-            "import itertools as it\nresult = it.repeat(1)",
-        ]
-        for script in blocked_scripts:
-            res = await execute_dynamic_workflow(script, ctx)
-            assert not res.success, f"Expected DoS block for: {script}"
-
-        # Safe small constant exponents/shifts continue to work
-        res_ok = await execute_dynamic_workflow("x = 3\nresult = (x ** 2, 1 << 4)", ctx)
-        assert res_ok.success, res_ok.error
-        assert res_ok.result == (9, 16)
-
-    @pytest.mark.asyncio
-    async def test_fenced_path_glob_and_rglob_block_parent_traversal(self, tmp_path: Path) -> None:
-        ws = tmp_path / "ws"
-        ws.mkdir()
-        (ws / "inside.txt").write_text("ok", encoding="utf-8")
-        (tmp_path / "outside_secret.txt").write_text("secret", encoding="utf-8")
-
-        fenced = _FencedPath(ws, roots=(ws.resolve(),))
-        assert [p.name for p in fenced.glob("*.txt")] == ["inside.txt"]
-        assert [p.name for p in fenced.rglob("*.txt")] == ["inside.txt"]
-        assert list(fenced.glob("../*")) == []
-        assert list(fenced.rglob("../*")) == []
-
-        with pytest.raises(ValueError, match="安全校验拒绝"):
-            list(fenced.glob("/etc/*"))
-
-        ctx = WorkflowContext(work_dir=ws, output_dir=ws / "out", model="m")
-        res = await execute_dynamic_workflow(
-            "result = ([str(p) for p in work_dir.glob('../*')], [str(p) for p in work_dir.rglob('../*')])",
-            ctx,
-        )
-        assert res.success, res.error
-        assert res.result == ([], [])
-        assert "outside_secret.txt" not in str(res.result)
-
-
-# ---------------------------------------------------------------------------
-# 6. prompts.py: run_workflow gated by is_dynamic_workflow_enabled()
-# ---------------------------------------------------------------------------
-
-
-class TestPromptDynamicWorkflowDecoupling:
-    def test_tool_decision_tree_excludes_run_workflow_when_disabled_and_includes_when_enabled(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+class TestPromptToolDecisionTree:
+    def test_tool_decision_tree_excludes_run_workflow(self, tmp_path: Path) -> None:
         from research_assistant.web import chat_protocol
 
-        monkeypatch.delenv("RA_ENABLE_DYNAMIC_WORKFLOW", raising=False)
         assert "run_workflow" not in TOOL_DECISION_TREE_BLOCK
         assert "run_workflow" not in render_tool_decision_tree_block()
 
-        composed_off = compose_role_system_prompt(
+        composed = compose_role_system_prompt(
             "<role_identity>\nDemo\n</role_identity>",
             work_dir=tmp_path,
             include_tool_tree=True,
             include_execution_contract=False,
         )
-        assert "<tool_decision_tree>" in composed_off
-        assert "run_workflow" not in composed_off
+        assert "<tool_decision_tree>" in composed
+        assert "run_workflow" not in composed
         assert "run_workflow" not in config.build_system_instructions(tmp_path, "demo")
         assert "run_workflow" not in chat_protocol._chat_system_instructions(tmp_path)
-
-        monkeypatch.setenv("RA_ENABLE_DYNAMIC_WORKFLOW", "1")
-        assert "run_workflow" in render_tool_decision_tree_block()
-        composed_on = compose_role_system_prompt(
-            "<role_identity>\nDemo\n</role_identity>",
-            work_dir=tmp_path,
-            include_tool_tree=True,
-            include_execution_contract=False,
-        )
-        assert "run_workflow" in composed_on
-        assert "run_workflow" in chat_protocol._chat_system_instructions(tmp_path)

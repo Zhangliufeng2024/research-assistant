@@ -9,7 +9,6 @@ import {
 } from "@/components/tasks/tasksViewModel";
 import { api } from "@/lib/api";
 import { resolveTaskDockRoot } from "@/lib/artifacts";
-import { reduceDynamicWorkflow } from "@/lib/dynamicWorkflow";
 import { sessionTitle } from "@/lib/format";
 import { derivePipelineStages, isCompleteStatus } from "@/lib/protocolTask";
 import type { PaperDetail, RunEventRecord, TaskState } from "@/lib/types";
@@ -417,22 +416,6 @@ export function useTaskWorkspace(params: {
       : "");
   const isPaperWorkflow = selectedWorkflowId === "paper" || selectedWorkflowId === "";
 
-  const dynamicWorkflowView = useMemo(() => {
-    if (isLiveSelected && task.dynamicWorkflow) return task.dynamicWorkflow;
-    let acc: ReturnType<typeof reduceDynamicWorkflow> | null = null;
-    for (const ev of taskEvents) {
-      if (ev.kind !== "workflow_event") continue;
-      const payload =
-        ev.data && typeof ev.data === "object"
-          ? (ev.data as { event?: unknown }).event
-          : undefined;
-      if (payload && typeof payload === "object") {
-        acc = reduceDynamicWorkflow(acc, payload as never);
-      }
-    }
-    return acc;
-  }, [isLiveSelected, task.dynamicWorkflow, taskEvents]);
-
   const stages = useMemo(
     () =>
       derivePipelineStages({
@@ -483,29 +466,8 @@ export function useTaskWorkspace(params: {
       }
     }
 
-    if (dynamicWorkflowView) {
-      for (const w of dynamicWorkflowView.workers) {
-        if (!statusById.has(w.id)) {
-          statusById.set(w.id, {
-            status: normalizeStepStatus(w.status),
-            elapsed: w.elapsed,
-          });
-        }
-      }
-      for (const p of dynamicWorkflowView.phases) {
-        if (!statusByPhase.has(p.name)) {
-          statusByPhase.set(p.name, normalizeStepStatus(p.status));
-        }
-      }
-    }
-
     if (defs.length === 0) {
-      if (!dynamicWorkflowView?.phases?.length) return [];
-      return dynamicWorkflowView.phases.map((p, idx) => ({
-        id: `phase-${idx}`,
-        title: p.name,
-        status: normalizeStepStatus(p.status),
-      }));
+      return [];
     }
 
     const overallDone = isCompleteStatus(selectedStatus);
@@ -535,7 +497,6 @@ export function useTaskWorkspace(params: {
     workflows,
     runEvents,
     taskEvents,
-    dynamicWorkflowView,
     selectedStatus,
   ]);
 
@@ -616,7 +577,6 @@ export function useTaskWorkspace(params: {
     selectedBudget,
     isSelectedRunning,
     isPaperWorkflow,
-    dynamicWorkflowView,
     stages,
     rfSubTargets,
     nonPaperSteps,

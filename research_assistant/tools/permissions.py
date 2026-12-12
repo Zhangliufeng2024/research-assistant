@@ -173,7 +173,6 @@ _KNOWN_NON_EXEC_TOOLS = frozenset({
 _EXEC_ARG_KEYS = {
     "bash": ("command",),
     "run_python": ("code",),
-    "run_workflow": ("script",),
 }
 
 

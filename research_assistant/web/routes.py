@@ -137,7 +137,6 @@ from .routes_sources import (
     _sync_project_bib,  # noqa: F401
 )
 from .routes_sources import router as _sources_router
-from .settings import is_dynamic_workflow_enabled
 
 router = APIRouter()
 
@@ -360,10 +359,7 @@ async def resolve_project_approval(approval_id: str, request: Request):
 @router.get("/workflows")
 async def list_workflows():
     """List safe, declarative multi-agent workflows available to the UI."""
-    items = get_workflow_registry().list_workflows()
-    if not is_dynamic_workflow_enabled():
-        items = [w for w in items if w.get("id") != "dynamic"]
-    return items
+    return get_workflow_registry().list_workflows()
 
 
 @router.post("/tasks/{task_id}/stop")

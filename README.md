@@ -15,7 +15,7 @@ AI-powered research and writing assistant that combines deep research with publi
 - **Document & claim quality gates** — `CitationGate`, `ClaimGroundingGate` (verifies cited claims against cited abstracts/sources, flagging contradictions and retractions), `DocGate` (section/figure/table completeness plus data-text numeric consistency verification), and `FigureGate`; optional PDF conversion via LibreOffice
 - **Multi-agent mode** — resumable pipeline state machine: PLAN → RESEARCH∥ → ANALYSIS / FIGURES∥ → ASSEMBLE → GATES → REVISION → FINALIZE
 - **科研工作平台运行时** — SQLite WAL durable tasks、断线事件回放、DAG 节点指标、持久化 Rebuttal 审稿返修矩阵、进程重启后的精确续跑与项目隔离
-- **通用 Agent 工作流与动态工作流开关** — `AgentRole` / `WorkflowRegistry` 支持论文流水线与声明式多 Agent 工作流；实验性动态 Python 工作流（`run_workflow` / `RA_ENABLE_DYNAMIC_WORKFLOW`）**默认关闭**，可在设置页或环境变量中按需开启
+- **通用声明式 Agent 工作流** — `AgentRole` / `WorkflowRegistry` 统一提供论文流水线与声明式多 Agent 工作流（含 `quick_zh_paper` 工程/职称论文一键快写、`research_sprint`、`data_analysis`、`rebuttal`；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支）
 - **项目资料库、Zotero / OA 与工程规范库** — 支持 PDF/DOCX/Markdown/TXT/BibTeX 导入、本地 Zotero 只读同步（`zotero.py`）、DOI/arXiv/PMID 一键抓取开放获取（OA）PDF、以及工程标准规范条款检索（`lookup_standard_clause`）；支持 keyword / semantic / hybrid 检索与页码/条款哈希锚点溯源
 - **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可在产物审阅视图对比并恢复（`research_assistant/docgen/docx_diff.py` 为文档层原生 OOXML Track Changes 导出模块，尚未直接接入 Web 审阅页 UI）；通用工作流节点保存检查点
 - **Web console（Claude 式现代界面，浅/深双主题）** — React 18 + TypeScript + Vite +
@@ -28,7 +28,7 @@ AI-powered research and writing assistant that combines deep research with publi
   `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop`
   即可在原生窗口中开工（pywebview，零 node）
 - **15 specialized skills** — covering scientific writing, peer review, rebuttal response, literature & PRISMA synthesis, statistical analysis, NSFC/research grants, LCA/carbon accounting, and figure/schematic generation
-- **Built-in tools** — 19 core registry tools covering file & Word/PDF ops (`read_file`, `read_document` with Word comment anchors, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `snowball_citations`, `verify_citations`, `fix_bibtex`), and research ledger tools, plus workspace-scoped source/standard (`search_project_sources`, `lookup_standard_clause`), memory (`save_memory`, `recall_memory`, `forget_memory`), and opt-in dynamic workflow (`run_workflow`) tools
+- **Built-in tools** — 19 core registry tools covering file & Word/PDF ops (`read_file`, `read_document` with Word comment anchors, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `snowball_citations`, `verify_citations`, `fix_bibtex`), and research ledger tools, plus workspace-scoped source/standard (`search_project_sources`, `lookup_standard_clause`) and memory (`save_memory`, `recall_memory`, `forget_memory`) tools
 - **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
 - **Layered memory** — confirmed workspace memory plus cross-workspace user memory, end-of-turn candidates, and optional real embedding retrieval
 - **Isolated execution providers** — restricted local processes by default, or an ephemeral network-disabled Docker container for `bash` / `run_python`
@@ -50,9 +50,7 @@ Quality policies are enforced by code, not just prompts:
 
 Key environment variables: `RA_MAX_COST_USD`, `RA_MAX_TOKENS`, `RA_MAX_TURNS`,
 `RA_MAX_WALL_SECONDS`, `RA_CUSTOM_MODEL_PRICES` (JSON mapping model names to
-`{"input": ..., "output": ...}` USD/1M token rates), `RA_ENABLE_DYNAMIC_WORKFLOW`
-(`false` by default; enables the `run_workflow` dynamic Python workflow tool when set to
-`true` or toggled in Settings), `RA_MODEL_FALLBACK` (ordered failover list, e.g.
+`{"input": ..., "output": ...}` USD/1M token rates), `RA_MODEL_FALLBACK` (ordered failover list, e.g.
 `openai:gpt-4o,anthropic:claude-sonnet-4-5`), `RA_PIPELINE` (multi-agent implementation switch),
 `RA_PERMISSION_MODE` (`deny_dangerous` default, `off` to disable dangerous-command
 blocking), `RA_REPEAT_TOOL_LIMIT` (deny the Nth identical tool call; default 3,
@@ -245,7 +243,7 @@ research_assistant/
 │   └── figure_gate.py         # Figure existence & multimodal visual inspection
 ├── kernel/              # Agent kernel: hooks, context compaction, budget, model_registry, memory, embeddings, tracing
 ├── pipeline/            # Resumable multi-agent paper pipeline (runner, plan, prompts, artifacts, context_staging)
-├── workflows/           # AgentRole, WorkflowRegistry, declarative DAG runner, AgentSupervisor & opt-in dynamic_runner
+├── workflows/           # AgentRole, WorkflowRegistry, declarative DAG runner & AgentSupervisor (dynamic_runner archived on archive/dynamic-workflow-v3.10.2)
 ├── runtime/             # SQLite WAL PlatformStore, BackgroundTaskHub, DurableScheduler, analysis runs, evidence trace, stage rerun
 ├── web/                 # FastAPI app, WebSocket chat & task hubs, modular REST routes, settings & built static/ UI
 ├── context/             # Project source store, hybrid retrieval, engineering standard clause index & Zotero read-only sync
@@ -268,7 +266,6 @@ research_assistant/
 │   ├── source_tools.py       # search_project_sources & lookup_standard_clause
 │   ├── memory_tools.py       # save_memory, recall_memory, forget_memory
 │   ├── research_os.py        # Research ledger claim/evidence/decision tools
-│   ├── workflow_tool.py      # Opt-in dynamic run_workflow tool (off by default)
 │   └── permissions.py / ssrf.py # Command guards & unified SSRF protection
 ├── agent.py             # Custom agentic loop (tool use cycle, watchdogs, cancellation)
 ├── api.py               # Async generator API

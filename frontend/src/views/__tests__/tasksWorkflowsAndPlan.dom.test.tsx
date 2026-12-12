@@ -30,7 +30,6 @@ function makeTask(overrides: Partial<ReturnType<typeof useTaskStore.getState>["t
     result: null,
     error: null,
     lastStage: "",
-    dynamicWorkflow: null,
     ...overrides,
   };
 }

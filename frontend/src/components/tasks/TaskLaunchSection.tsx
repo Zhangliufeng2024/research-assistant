@@ -91,8 +91,7 @@ export function TaskLaunchSection({
     multiAgent &&
     (workflowId === "data_analysis" ||
       workflowId === "rebuttal" ||
-      workflowId === "quick_zh_paper" ||
-      workflowId === "dynamic");
+      workflowId === "quick_zh_paper");
 
   function submitFilePath() {
     const trimmed = filePathInput.trim();

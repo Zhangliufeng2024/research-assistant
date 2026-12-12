@@ -15,7 +15,6 @@ const WF_LABEL: Record<string, string> = {
   paper: "论文流水线",
   quick_zh_paper: "工程/职称论文",
   rebuttal: "审稿返修",
-  dynamic: "动态编排",
 };
 
 const STATUS_DOT: Record<string, string> = {

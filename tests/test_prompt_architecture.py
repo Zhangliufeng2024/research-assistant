@@ -196,7 +196,7 @@ def test_discover_skills_workspace_override(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. All 7 AgentRoles in get_workflow_registry()
+# 5. All 6 AgentRoles in get_workflow_registry()
 # ---------------------------------------------------------------------------
 
 
@@ -209,7 +209,6 @@ def test_workflow_registry_roles_prompts_and_domain_requirements() -> None:
         "scientific_writer",
         "rebuttal_writer",
         "reviewer",
-        "coordinator",
     }
     assert set(registry.roles.keys()) == expected_roles
 
