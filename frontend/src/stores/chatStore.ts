@@ -23,6 +23,7 @@ import {
   applyUserMessage,
   emptyChat,
   historyToItems,
+  isResyncGapFrame,
   reduceChat,
 } from "@/lib/protocolChat";
 import type {
@@ -77,6 +78,39 @@ let draftSendToken = 0;
 let messageOpInFlight = false;
 let messageOpToken = 0;
 let attachToken = 0;
+let resyncToken = 0;
+
+async function resyncSessionAfterGap(sid: string, token: number): Promise<void> {
+  const myResyncToken = ++resyncToken;
+  try {
+    const hist = await api.get<{ messages?: HistoryMessage[] }>(
+      `/api/chat/sessions/${encodeURIComponent(sid)}`,
+    );
+    if (
+      token !== openToken ||
+      myResyncToken !== resyncToken ||
+      useChatStore.getState().chat.sessionId !== sid
+    ) {
+      return;
+    }
+    const syncedItems = historyToItems(hist?.messages || []);
+    useChatStore.setState((s) => {
+      if (s.chat.sessionId !== sid) return s;
+      // 空闲/终态直接以服务端历史为准；运行中仅在服务端历史不少于本地条数时覆盖，避免抹掉尚未落盘的当轮提问
+      if (s.chat.phase !== "running" || syncedItems.length >= s.chat.items.length) {
+        return {
+          chat: {
+            ...s.chat,
+            items: syncedItems,
+          },
+        };
+      }
+      return s;
+    });
+  } catch {
+    /* 历史重拉失败保留 historyGap 提示，不破坏当前连接 */
+  }
+}
 
 export interface PromoteOptions {
   prompt?: string;
@@ -256,6 +290,26 @@ function connectSocket(
         // 回放/直播帧统一推进 seq 游标（attach 的 after 参数取自这里）
         if (typeof msg.seq === "number" && msg.seq > lastSeq) {
           lastSeq = msg.seq;
+        }
+        // 服务端出站信箱背压丢帧：标记断层提示并触发会话重拉同步
+        if (isResyncGapFrame(msg)) {
+          flushPendingDeltas();
+          const lastDropped =
+            "last_dropped_seq" in msg && typeof msg.last_dropped_seq === "number"
+              ? msg.last_dropped_seq
+              : 0;
+          if (lastDropped > lastSeq) {
+            lastSeq = lastDropped;
+          }
+          useChatStore.setState((s) => ({
+            historyGap: true,
+            chat: reduceChat(s.chat, msg),
+          }));
+          const sid = useChatStore.getState().chat.sessionId;
+          if (sid) {
+            void resyncSessionAfterGap(sid, openToken);
+          }
+          return;
         }
         // P1-13：环形缓冲 CAP 淘汰后回放只从 first_seq 开始。first_seq 比
         // 续传点之后的第一帧（after+1）还大，说明中间一段已静默丢弃——
@@ -847,6 +901,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     messageOpInFlight = false;
     messageOpToken += 1;
     attachToken += 1;
+    resyncToken += 1;
     // R14-S：丢弃未冲刷的增量，绝不串进新会话（服务端历史是权威）
     discardPendingDeltas();
     cancelReconnect();
@@ -871,6 +926,7 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     messageOpInFlight = false;
     messageOpToken += 1;
     attachToken += 1;
+    resyncToken += 1;
     const hist = await api.get<{ messages: HistoryMessage[] }>(
       `/api/chat/sessions/${encodeURIComponent(id)}`,
     );

@@ -138,6 +138,10 @@ function mergeFiles(oldFiles: FileRef[], incoming: unknown): FileRef[] {
   );
 }
 
+export function isResyncGapFrame(msg: ServerFrame): boolean {
+  return msg.type === "resync_gap";
+}
+
 /** 归约单条服务端消息；无可观测变化时返回原引用（订阅方按引用跳过重绘）。 */
 export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
   switch (msg.type) {
@@ -377,6 +381,12 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
         }
       }
       return c;
+    }
+
+    case "resync_gap": {
+      // 服务端出站信箱背压丢帧通知：由 chatStore 标记 historyGap 并触发会话历史重拉同步；
+      // 归约器显式承接该帧型，不中断当前运行相位也不向消息流注入伪气泡。
+      return prev;
     }
 
     // 注：chat 通道不存在 {type:"done"} 帧（server→client 帧型见协议文档

@@ -238,10 +238,10 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
     expect(within(document.querySelector("header")!).queryByRole("button", { name: /一键落地/ })).toBeNull();
     expect(await screen.findByRole("button", { name: /一键落地/ })).toBeTruthy();
 
-    // 点击「···」展开精简后的诊断项；已移除与底部/左侧重复的菜单项
+    // 点击「···」展开精简后的诊断项；已移除与底部/左侧重复的菜单项及冗余分屏对照
     fireEvent.click(screen.getByRole("button", { name: "更多选项" }));
     expect(screen.getByText("过程细节档位")).toBeTruthy();
-    expect(screen.getByText("分屏对照另一会话")).toBeTruthy();
+    expect(screen.queryByText("分屏对照另一会话")).toBeNull();
     expect(screen.queryByText("切换工作目录")).toBeNull();
     expect(screen.queryByText("项目总览大盘")).toBeNull();
     expect(screen.queryByText("研究工作台与证据矩阵")).toBeNull();

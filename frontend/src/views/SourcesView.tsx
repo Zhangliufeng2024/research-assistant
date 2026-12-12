@@ -150,6 +150,7 @@ export function SourcesView() {
   const [rawImportKind, setRawImportKind] = useState<"identifier" | "ris" | "bib">("identifier");
   const [rawImportText, setRawImportText] = useState("");
   const [importingIdentifier, setImportingIdentifier] = useState(false);
+  const [exporting, setExporting] = useState<"" | "bib" | "ris">("");
 
   const [readerTarget, setReaderTarget] = useState<{
     sourceId: string;
@@ -177,6 +178,7 @@ export function SourcesView() {
       const result = await api.upload<{
         detail?: string;
         path?: string;
+        tabular_paths?: Record<string, string>;
         profile?: unknown;
         sources?: Source[];
       }>("/api/sources/upload", body);
@@ -200,9 +202,14 @@ export function SourcesView() {
               const direct = normalizeDatasetProfile(inlineProfile, file.name);
               if (direct) return direct;
             }
+            const targetPath =
+              matched?.path ||
+              result.tabular_paths?.[file.name] ||
+              (tabularFiles.length === 1 ? result.path : undefined) ||
+              file.name;
             const raw = await api
               .post<unknown>("/api/analysis/profile", {
-                path: result.path || matched?.path || file.name,
+                path: targetPath,
                 name: file.name,
                 ...(matched?.id ? { source_id: matched.id } : {}),
               })
@@ -280,11 +287,19 @@ export function SourcesView() {
       if (rawImportKind === "bib") payload.bib_text = rawVal;
       const res = await api.post<{
         ok?: boolean;
-        imported?: number;
+        imported?: unknown[] | number;
+        imported_count?: number;
         bib_keys?: string[];
         pdf_downloaded?: boolean;
       }>("/api/sources/import-identifier", payload);
-      const count = res?.imported ?? res?.bib_keys?.length ?? 1;
+      const rawCount =
+        res?.imported_count ??
+        (Array.isArray(res?.imported)
+          ? res.imported.length
+          : res?.imported !== undefined && Number.isFinite(Number(res.imported))
+            ? Number(res.imported)
+            : (res?.bib_keys?.length ?? 0));
+      const count = Number.isFinite(rawCount) ? rawCount : 0;
       const keysText = res?.bib_keys?.length ? `（${res.bib_keys.join(", ")}）` : "";
       const pdfText = res?.pdf_downloaded ? "，已自动下载 PDF" : "";
       const msg = `已导入 ${count} 条文献${keysText}${pdfText}`;
@@ -316,6 +331,20 @@ export function SourcesView() {
       setNotice(`检索失败：${(e as Error).message}`);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function exportLibrary(fmt: "bib" | "ris") {
+    if (exporting) return;
+    setExporting(fmt);
+    try {
+      await api.download(`/api/sources/library.${fmt}`, `library.${fmt}`);
+    } catch (e) {
+      const msg = `导出 .${fmt} 失败：${e instanceof Error ? e.message : "未知错误"}`;
+      setNotice(msg);
+      toast.error(msg);
+    } finally {
+      setExporting("");
     }
   }
 
@@ -632,20 +661,22 @@ export function SourcesView() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-edge px-5 py-3">
           <h2 className="text-[14px] font-semibold">已导入资料</h2>
           <div className="flex items-center gap-2">
-            <a
-              href="/api/sources/library.bib"
-              download="library.bib"
-              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent"
+            <button
+              type="button"
+              disabled={exporting !== ""}
+              onClick={() => void exportLibrary("bib")}
+              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent disabled:opacity-50"
             >
-              导出 .bib
-            </a>
-            <a
-              href="/api/sources/library.ris"
-              download="library.ris"
-              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent"
+              {exporting === "bib" ? "导出中…" : "导出 .bib"}
+            </button>
+            <button
+              type="button"
+              disabled={exporting !== ""}
+              onClick={() => void exportLibrary("ris")}
+              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent disabled:opacity-50"
             >
-              导出 .ris
-            </a>
+              {exporting === "ris" ? "导出中…" : "导出 .ris"}
+            </button>
             <span className="text-[12px] text-ink-3">{sources.length} 份</span>
           </div>
         </div>

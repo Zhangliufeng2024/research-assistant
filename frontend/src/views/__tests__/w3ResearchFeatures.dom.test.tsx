@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "@/components/chat/Composer";
 import { CitationWorkbench } from "@/components/tasks/CitationWorkbench";
 import { TaskLaunchSection } from "@/components/tasks/TaskLaunchSection";
@@ -13,6 +13,11 @@ import { ResearchView } from "@/views/ResearchView";
 import { SourcesView } from "@/views/SourcesView";
 
 const origFetch = globalThis.fetch;
+const origRevokeObjectURL = URL.revokeObjectURL;
+
+afterAll(() => {
+  URL.revokeObjectURL = origRevokeObjectURL;
+});
 
 function jsonResp(body: unknown, status = 200): Response {
   return {
@@ -45,104 +50,126 @@ afterEach(() => {
 });
 
 describe("W3 Task 1: SourcesView + PdfReaderDrawer", () => {
-  it("supports identifier import, .bib/.ris export links, search page jump, and PdfReaderDrawer actions", async () => {
+  it("supports identifier import, .bib/.ris authed exports, search page jump, and PdfReaderDrawer actions", async () => {
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init?.method || "GET").toUpperCase();
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      calls.push({ url, method, body });
+    const origCreateObjectURL = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-export");
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method || "GET").toUpperCase();
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        calls.push({ url, method, body });
 
-      if (url === "/api/sources") {
-        return jsonResp([{ id: "src-1", name: "paper.pdf", kind: "pdf", chunks: 8 }]);
-      }
-      if (url === "/api/sources/import-identifier" && method === "POST") {
-        return jsonResp({
-          ok: true,
-          imported: 1,
-          bib_keys: ["vaswani2017attention"],
-          pdf_downloaded: true,
-        });
-      }
-      if (url.startsWith("/api/sources/search")) {
-        return jsonResp([
-          {
-            anchor: { source_id: "src-1", file: "paper.pdf", kind: "pdf", page: 4, chunk: 2, hash: "h1" },
-            snippet: "Self-attention layers connect all positions with O(1) operations.",
-          },
-        ]);
-      }
-      if (url === "/api/sources/src-1/pages/4") {
-        return jsonResp({
-          source_id: "src-1",
-          page: 4,
-          total_pages: 12,
-          text: "Page 4 content: Scaled Dot-Product Attention.",
-          file_url: "/api/sources/src-1/file",
-        });
-      }
-      if (url === "/api/sources/src-1/pages/5") {
-        return jsonResp({
-          source_id: "src-1",
-          page: 5,
-          total_pages: 12,
-          text: "Page 5 content: Multi-Head Attention.",
-          file_url: "/api/sources/src-1/file",
-        });
-      }
-      if (url === "/api/research/evidence" && method === "POST") {
-        return jsonResp({ id: "ev-99", source_anchor: "paper.pdf#p5", excerpt: "Page 5 content", kind: "source" });
-      }
-      return jsonResp({});
-    }) as typeof globalThis.fetch;
+        if (url === "/api/sources") {
+          return jsonResp([{ id: "src-1", name: "paper.pdf", kind: "pdf", chunks: 8 }]);
+        }
+        if (url === "/api/sources/library.bib" || url === "/api/sources/library.ris") {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "text/plain" }),
+            blob: async () => new Blob(["@article{vaswani2017}"]),
+          } as unknown as Response;
+        }
+        if (url === "/api/sources/import-identifier" && method === "POST") {
+          return jsonResp({
+            ok: true,
+            imported: [{ id: "src-2", bib_key: "vaswani2017attention", title: "Attention Is All You Need" }],
+            imported_count: 1,
+            bib_keys: ["vaswani2017attention"],
+            pdf_downloaded: true,
+          });
+        }
+        if (url.startsWith("/api/sources/search")) {
+          return jsonResp([
+            {
+              anchor: { source_id: "src-1", file: "paper.pdf", kind: "pdf", page: 4, chunk: 2, hash: "h1" },
+              snippet: "Self-attention layers connect all positions with O(1) operations.",
+            },
+          ]);
+        }
+        if (url === "/api/sources/src-1/pages/4") {
+          return jsonResp({
+            source_id: "src-1",
+            page: 4,
+            total_pages: 12,
+            text: "Page 4 content: Scaled Dot-Product Attention.",
+            file_url: "/api/sources/src-1/file",
+          });
+        }
+        if (url === "/api/sources/src-1/pages/5") {
+          return jsonResp({
+            source_id: "src-1",
+            page: 5,
+            total_pages: 12,
+            text: "Page 5 content: Multi-Head Attention.",
+            file_url: "/api/sources/src-1/file",
+          });
+        }
+        if (url === "/api/research/evidence" && method === "POST") {
+          return jsonResp({ id: "ev-99", source_anchor: "paper.pdf#p5", excerpt: "Page 5 content", kind: "source" });
+        }
+        return jsonResp({});
+      }) as typeof globalThis.fetch;
 
-    renderWithRouter(<SourcesView />);
-    await screen.findByText("paper.pdf");
+      renderWithRouter(<SourcesView />);
+      await screen.findByText("paper.pdf");
 
-    // Export links
-    const bibLink = screen.getByRole("link", { name: "导出 .bib" });
-    const risLink = screen.getByRole("link", { name: "导出 .ris" });
-    expect(bibLink.getAttribute("href")).toBe("/api/sources/library.bib");
-    expect(risLink.getAttribute("href")).toBe("/api/sources/library.ris");
+      // Export buttons (no bare <a href> links)
+      expect(screen.queryByRole("link", { name: "导出 .bib" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "导出 .ris" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "导出 .bib" }));
+      await waitFor(() => expect(calls.some((c) => c.url === "/api/sources/library.bib")).toBe(true));
+      fireEvent.click(screen.getByRole("button", { name: "导出 .ris" }));
+      await waitFor(() => expect(calls.some((c) => c.url === "/api/sources/library.ris")).toBe(true));
+      expect(clickSpy).toHaveBeenCalled();
 
-    // Identifier import panel
-    fireEvent.click(screen.getByRole("button", { name: /一键导入 DOI \/ arXiv/ }));
-    fireEvent.change(screen.getByLabelText("DOI / arXiv ID / PMID"), {
-      target: { value: "1706.03762" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "一键导入文献" }));
-    await waitFor(() => {
-      const hit = calls.find((c) => c.url === "/api/sources/import-identifier");
-      expect(hit?.body).toEqual({ identifier: "1706.03762", fetch_pdf: true });
-    });
+      // Identifier import panel (real array imported + imported_count)
+      fireEvent.click(screen.getByRole("button", { name: /一键导入 DOI \/ arXiv/ }));
+      fireEvent.change(screen.getByLabelText("DOI / arXiv ID / PMID"), {
+        target: { value: "1706.03762" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "一键导入文献" }));
+      await waitFor(() => {
+        const hit = calls.find((c) => c.url === "/api/sources/import-identifier");
+        expect(hit?.body).toEqual({ identifier: "1706.03762", fetch_pdf: true });
+      });
+      await screen.findByText(/已导入 1 条文献/);
+      expect(document.body.textContent).not.toContain("[object Object]");
 
-    // Search + page jump into PdfReaderDrawer
-    fireEvent.change(screen.getByPlaceholderText("输入研究问题、方法或关键词"), {
-      target: { value: "attention" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "检索" }));
-    const jumpBtn = await screen.findByRole("button", { name: "跳转到第 4 页" });
-    fireEvent.click(jumpBtn);
+      // Search + page jump into PdfReaderDrawer
+      fireEvent.change(screen.getByPlaceholderText("输入研究问题、方法或关键词"), {
+        target: { value: "attention" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "检索" }));
+      const jumpBtn = await screen.findByRole("button", { name: "跳转到第 4 页" });
+      fireEvent.click(jumpBtn);
 
-    const dialog = await screen.findByRole("dialog", { name: /文档阅读器：paper\.pdf/ });
-    await within(dialog).findByText(/Page 4 content/);
+      const dialog = await screen.findByRole("dialog", { name: /文档阅读器：paper\.pdf/ });
+      await within(dialog).findByText(/Page 4 content/);
 
-    // Next page
-    fireEvent.click(within(dialog).getByRole("button", { name: "下一页" }));
-    await within(dialog).findByText(/Page 5 content/);
+      // Next page
+      fireEvent.click(within(dialog).getByRole("button", { name: "下一页" }));
+      await within(dialog).findByText(/Page 5 content/);
 
-    // Save as evidence
-    fireEvent.click(within(dialog).getByRole("button", { name: "保存为证据" }));
-    await waitFor(() => {
-      const evCall = calls.find((c) => c.url === "/api/research/evidence" && c.method === "POST");
-      expect(evCall).toBeTruthy();
-      expect((evCall?.body as Record<string, unknown>).source_anchor).toBe("paper.pdf#p5");
-    });
+      // Save as evidence
+      fireEvent.click(within(dialog).getByRole("button", { name: "保存为证据" }));
+      await waitFor(() => {
+        const evCall = calls.find((c) => c.url === "/api/research/evidence" && c.method === "POST");
+        expect(evCall).toBeTruthy();
+        expect((evCall?.body as Record<string, unknown>).source_anchor).toBe("paper.pdf#p5");
+      });
 
-    // Quote to chat
-    useChatStore.setState((s) => ({ chat: { ...s.chat, sessionId: "sess-1" } }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "引用到对话" }));
-    expect(useSessionStore.getState().getDraft("sess-1")).toContain("@[source:paper.pdf#p5]");
+      // Quote to chat
+      useChatStore.setState((s) => ({ chat: { ...s.chat, sessionId: "sess-1" } }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "引用到对话" }));
+      expect(useSessionStore.getState().getDraft("sess-1")).toContain("@[source:paper.pdf#p5]");
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+    }
   });
 });
 
@@ -258,13 +285,17 @@ describe("W3 Task 3: AnalysisRunsView matrix, gallery, preview & start modal", (
     expect(screen.getByText("param:lr")).toBeTruthy();
     expect(screen.getByText("0.92")).toBeTruthy();
     expect(screen.getByText("生成图表画廊 (1)")).toBeTruthy();
+    const img = await screen.findByAltText("figs/loss.png");
+    expect((img as HTMLImageElement).getAttribute("src")).toBe(
+      "/api/workspace/file?path=figs%2Floss.png",
+    );
 
     // Dataset preview
     fireEvent.click(screen.getByRole("button", { name: "data/metrics.csv" }));
     await screen.findByText("共 50 行 · 2 列");
     expect(screen.getByText("0.45")).toBeTruthy();
 
-    // Start new analysis modal
+    // Start new analysis modal -> ConfirmDialog -> POST with confirm: true
     fireEvent.click(screen.getByRole("button", { name: "启动新分析" }));
     const modal = await screen.findByRole("dialog", { name: "启动新分析" });
     fireEvent.change(within(modal).getByLabelText("脚本路径"), {
@@ -274,11 +305,14 @@ describe("W3 Task 3: AnalysisRunsView matrix, gallery, preview & start modal", (
       target: { value: '{"epochs": 10}' },
     });
     fireEvent.click(within(modal).getByRole("button", { name: "确认启动" }));
+    const confirmDialog = await screen.findByRole("alertdialog", { name: "确认执行分析脚本？" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "确认执行" }));
     await waitFor(() => {
       const startCall = calls.find((c) => c.url === "/api/analysis/runs/start");
       expect(startCall?.body).toEqual({
         script_path: "scripts/train.py",
         parameters: { epochs: 10 },
+        confirm: true,
       });
     });
   });

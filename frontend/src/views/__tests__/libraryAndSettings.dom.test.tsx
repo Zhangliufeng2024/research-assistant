@@ -263,6 +263,110 @@ describe("SettingsView（4 标签设置页 + 唯一吸底保存栏）", () => {
       expect(screen.queryByRole("button", { name: "撤销清除" })).toBeNull();
     });
   });
+
+  it("保存项目指令使用 PUT /api/project/instructions，连通性测试缺 latency_ms 时不渲染 undefined ms", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || "GET").toUpperCase();
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+      if (url === "/api/settings/test" && method === "POST") {
+        return jsonResp({ ok: true, reply: "pong" });
+      }
+      if (url === "/api/project/instructions" && method === "PUT") {
+        return jsonResp({ ok: true, instructions: (body as { instructions?: string })?.instructions || "" });
+      }
+      return baseFetch(input, init);
+    }) as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter>
+        <SettingsView />
+      </MemoryRouter>,
+    );
+
+    await screen.findByDisplayValue("gpt-4o-mini");
+
+    // 连通性测试：服务端不返回 latency_ms 时绝不出现 "undefined ms"
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("连接成功");
+      expect(document.body.textContent).toContain("pong");
+    });
+    expect(document.body.textContent).not.toContain("undefined ms");
+
+    // 项目指令保存：必须使用 PUT /api/project/instructions
+    fireEvent.click(screen.getByRole("tab", { name: "项目指令" }));
+    const box = await screen.findByDisplayValue("保持严谨学术风");
+    fireEvent.change(box, { target: { value: "请严格附带可复现实验细节" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存项目指令" }));
+
+    await waitFor(() => {
+      const putCall = calls.find((c) => c.url === "/api/project/instructions" && c.method === "PUT");
+      expect(putCall).toBeTruthy();
+      expect(putCall?.body).toEqual({ instructions: "请严格附带可复现实验细节" });
+    });
+    expect(calls.some((c) => c.url === "/api/project/instructions" && c.method === "POST")).toBe(false);
+  });
+
+  it("支持回显与增删改自定义模型单价并随配置保存 custom_model_prices", async () => {
+    const savedBodies: Array<Record<string, unknown>> = [];
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || "GET").toUpperCase();
+      if (url === "/api/settings" && method === "GET") {
+        return jsonResp({
+          configured: true,
+          llm_provider: "openai",
+          llm_model: "gpt-4o",
+          llm_base_url: "https://api.openai.com/v1",
+          llm_api_key: "sk-1***9",
+          custom_model_prices: {
+            "my-local-70b": { input: 0.5, output: 1.5 },
+          },
+        });
+      }
+      if (url === "/api/settings" && (method === "POST" || method === "PUT")) {
+        savedBodies.push(JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+        return jsonResp({ ok: true, env_file: ".env", llm_api_key_masked: "sk-1***9" });
+      }
+      return baseFetch(input, init);
+    }) as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter>
+        <SettingsView />
+      </MemoryRouter>,
+    );
+
+    await screen.findByDisplayValue("gpt-4o");
+    fireEvent.click(screen.getByRole("tab", { name: "预算与安全" }));
+
+    expect(await screen.findByDisplayValue("my-local-70b")).toBeTruthy();
+    expect(screen.getByDisplayValue("0.5")).toBeTruthy();
+    expect(screen.getByDisplayValue("1.5")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "+ 添加模型单价" }));
+    fireEvent.change(screen.getByLabelText("自定义单价模型名称 2"), {
+      target: { value: "deepseek-r1-custom" },
+    });
+    fireEvent.change(screen.getByLabelText("自定义输入单价 2"), {
+      target: { value: "0.55" },
+    });
+    fireEvent.change(screen.getByLabelText("自定义输出单价 2"), {
+      target: { value: "2.19" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0]?.custom_model_prices).toEqual({
+      "my-local-70b": { input: 0.5, output: 1.5 },
+      "deepseek-r1-custom": { input: 0.55, output: 2.19 },
+    });
+  });
 });
 
 describe("NavRail 3 工作面导航与 NotificationsPopover", () => {

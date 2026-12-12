@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api, createResearchEvidence } from "@/lib/api";
 import { useChatStore } from "@/stores/chatStore";
@@ -46,6 +47,7 @@ export function PdfReaderDrawer({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [savingEvidence, setSavingEvidence] = useState(false);
+  const [downloadingFile, setDownloadingFile] = useState(false);
 
   useEscapeStack(open, onClose);
 
@@ -83,10 +85,26 @@ export function PdfReaderDrawer({
     void loadPage(sourceId, page);
   }, [open, sourceId, page, loadPage]);
 
-  if (!open || !sourceId) return null;
+  const rawFileUrl = sourceId
+    ? fileUrl || `/api/sources/${encodeURIComponent(sourceId)}/file`
+    : null;
+  const pdfBlob = useAuthedBlobUrl(open && viewMode === "pdf" ? rawFileUrl : null);
+
+  if (!open || !sourceId || !rawFileUrl) return null;
 
   const displayName = sourceName?.trim() || sourceId;
-  const rawFileUrl = fileUrl || `/api/sources/${encodeURIComponent(sourceId)}/file`;
+
+  async function openOriginalFile() {
+    if (!rawFileUrl || downloadingFile) return;
+    setDownloadingFile(true);
+    try {
+      await api.download(rawFileUrl, displayName);
+    } catch (e) {
+      toast.error(`下载原文件失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setDownloadingFile(false);
+    }
+  }
 
   function goToPage(nextPage: number) {
     const clamped = Math.max(1, Math.min(totalPages, nextPage));
@@ -179,14 +197,14 @@ export function PdfReaderDrawer({
             >
               {viewMode === "text" ? "PDF 原文视图" : "文本页视图"}
             </button>
-            <a
-              href={rawFileUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[12px] text-ink-2 hover:border-accent/50 hover:text-accent"
+            <button
+              type="button"
+              disabled={downloadingFile}
+              onClick={() => void openOriginalFile()}
+              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[12px] text-ink-2 hover:border-accent/50 hover:text-accent disabled:opacity-50"
             >
-              打开原文件
-            </a>
+              {downloadingFile ? "下载中…" : "打开原文件"}
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -265,11 +283,19 @@ export function PdfReaderDrawer({
             </div>
           )}
           {viewMode === "pdf" ? (
-            <iframe
-              title={`${displayName} PDF 预览`}
-              src={`${rawFileUrl}#page=${page}`}
-              className="h-full min-h-[480px] w-full rounded-xl border border-edge bg-canvas"
-            />
+            pdfBlob.loading ? (
+              <div className="py-12 text-center text-[13px] text-ink-3">正在加载 PDF 原文…</div>
+            ) : pdfBlob.error || !pdfBlob.resolvedUrl ? (
+              <div className="rounded-xl border border-danger/30 bg-danger/5 px-3.5 py-3 text-[12px] text-danger">
+                PDF 原文加载失败：{pdfBlob.error || "无法读取文件"}
+              </div>
+            ) : (
+              <iframe
+                title={`${displayName} PDF 预览`}
+                src={`${pdfBlob.resolvedUrl}#page=${page}`}
+                className="h-full min-h-[480px] w-full rounded-xl border border-edge bg-canvas"
+              />
+            )
           ) : loading ? (
             <div className="py-12 text-center text-[13px] text-ink-3">正在加载第 {page} 页…</div>
           ) : text ? (
