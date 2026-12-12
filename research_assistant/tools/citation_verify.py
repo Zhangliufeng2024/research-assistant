@@ -33,6 +33,7 @@ import urllib.parse
 import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -186,6 +187,8 @@ class CitationResult:
     source: str = ""                 # which API resolved it
     note: str = ""
     retracted: bool = False
+    published_version_doi: str | None = None
+    preprint_upgrade_note: str = ""
 
 
 @dataclass
@@ -206,6 +209,39 @@ class VerificationReport:
     @property
     def pass_rate(self) -> float:
         return (self.verified + self.uncertain) / self.total if self.total else 0.0
+
+    @property
+    def retracted_keys(self) -> list[str]:
+        return [r.key for r in self.results if getattr(r, "retracted", False)]
+
+    @property
+    def preprint_upgrades(self) -> list[dict[str, str]]:
+        upgrades: list[dict[str, str]] = []
+        for r in self.results:
+            pub_doi = getattr(r, "published_version_doi", None)
+            if pub_doi:
+                upgrades.append({
+                    "key": r.key,
+                    "preprint_doi": r.doi or "",
+                    "published_version_doi": pub_doi,
+                    "note": getattr(r, "preprint_upgrade_note", "") or "",
+                })
+        return upgrades
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "bib_path": self.bib_path,
+            "total": self.total,
+            "verified": self.verified,
+            "uncertain": self.uncertain,
+            "unverified": self.unverified,
+            "retracted": self.retracted,
+            "verification_rate": round(self.verification_rate, 4),
+            "pass_rate": round(self.pass_rate, 4),
+            "retracted_keys": self.retracted_keys,
+            "preprint_upgrades": self.preprint_upgrades,
+            "results": [asdict(r) for r in self.results],
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -499,6 +535,102 @@ def _is_crossref_retracted(msg: dict) -> bool:
     return False
 
 
+_PREPRINT_DOI_PREFIXES = (
+    "10.48550/arxiv.",
+    "10.1101/",
+    "10.21203/",
+    "10.31234/",
+    "10.26434/",
+)
+_PREPRINT_VENUE_RE = re.compile(
+    r"\b(?:arxiv|biorxiv|medrxiv|chemrxiv|psyarxiv|preprint|ssrn|research\s*square)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_preprint_doi(doi: str) -> bool:
+    norm = normalize_doi(doi).lower()
+    return bool(norm) and any(norm.startswith(prefix) for prefix in _PREPRINT_DOI_PREFIXES)
+
+
+def _is_preprint_ref(doi: str, venue: str = "", url: str = "") -> bool:
+    if _is_preprint_doi(doi):
+        return True
+    if venue and _PREPRINT_VENUE_RE.search(venue):
+        return True
+    if url and "arxiv.org/" in url.lower():
+        return True
+    return False
+
+
+def _extract_crossref_published_doi(msg: dict) -> str | None:
+    relation = msg.get("relation")
+    if not isinstance(relation, dict):
+        return None
+    for rel_item in relation.get("is-preprint-of") or []:
+        if not isinstance(rel_item, dict):
+            continue
+        if str(rel_item.get("id-type") or "").lower() == "doi":
+            cand = normalize_doi(str(rel_item.get("id") or ""))
+            if cand and not _is_preprint_doi(cand):
+                return cand
+    return None
+
+
+async def _check_preprint_upgrade_openalex(
+    title: str,
+    preprint_doi: str,
+    email: str,
+    client: httpx.AsyncClient,
+) -> tuple[str | None, str]:
+    """Check OpenAlex for a published journal/conference version of a preprint."""
+    if not title:
+        return None, ""
+    params: dict[str, str] = {
+        "search": title,
+        "per_page": "5",
+        "select": "title,doi,type,publication_year,primary_location",
+    }
+    if email:
+        params["mailto"] = email
+    try:
+        resp = await _get_with_429_retry(
+            client,
+            "https://api.openalex.org/works",
+            provider="openalex",
+            params=params,
+            timeout=_HTTP_TIMEOUT,
+        )
+        if resp is None or resp.status_code != 200:
+            return None, ""
+        payload = resp.json()
+    except (httpx.TimeoutException, httpx.RequestError, ValueError):
+        return None, ""
+
+    items = payload.get("results", []) if isinstance(payload, dict) else []
+    norm_preprint = normalize_doi(preprint_doi).lower()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        cand_title = str(item.get("title") or "")
+        if _jaccard(title, cand_title) < 0.80:
+            continue
+        cand_doi = normalize_doi(str(item.get("doi") or ""))
+        if not cand_doi or cand_doi.lower() == norm_preprint or _is_preprint_doi(cand_doi):
+            continue
+        work_type = str(item.get("type") or "").lower()
+        loc = item.get("primary_location") or {}
+        src = loc.get("source") if isinstance(loc, dict) else {}
+        src_type = str((src or {}).get("type") or "").lower() if isinstance(src, dict) else ""
+        venue = str((src or {}).get("display_name") or "").strip() if isinstance(src, dict) else ""
+        if work_type in ("article", "proceedings-article", "book-chapter") or src_type in ("journal", "conference"):
+            year = item.get("publication_year") or ""
+            meta = ", ".join(p for p in (venue, str(year) if year else "") if p)
+            note = f"Published version available: {cand_doi}" + (f" ({meta})" if meta else "")
+            return cand_doi, note
+    return None, ""
+
+
 async def _crossref_doi(
     doi: str,
     expected_title: str,
@@ -536,6 +668,12 @@ async def _crossref_doi(
             found_title = (msg.get("title") or [""])[0]
             found_year = _extract_crossref_year(msg)
             retracted = _is_crossref_retracted(msg)
+            published_version_doi = _extract_crossref_published_doi(msg)
+            preprint_upgrade_note = (
+                f"Published version available: {published_version_doi}"
+                if published_version_doi
+                else ""
+            )
             retracted_suffix = "; RETRACTED" if retracted else ""
             year_conflict, author_conflict, discrepancy_suffix = _metadata_discrepancies(
                 expected_authors, msg.get("author") or [], expected_year, found_year,
@@ -587,6 +725,8 @@ async def _crossref_doi(
                     source="crossref_doi",
                     note=f"DOI resolved on Crossref (title similarity {sim:.2f}){discrepancy_suffix}{retracted_suffix}",
                     retracted=retracted,
+                    published_version_doi=published_version_doi,
+                    preprint_upgrade_note=preprint_upgrade_note,
                 )
 
             # Empty expected_title: DOI resolved, but without a title to compare
@@ -1007,6 +1147,25 @@ async def _verify_one(
         elsevier_api_key or os.getenv("ELSEVIER_API_KEY", "")
     ).strip()
 
+    async def _attach_preprint_upgrade(res: CitationResult) -> CitationResult:
+        venue_str = str(getattr(ref, "journal", "") or getattr(ref, "booktitle", "") or "")
+        url_str = str(getattr(ref, "url", "") or "")
+        if (
+            res.status in ("verified", "uncertain")
+            and not res.published_version_doi
+            and _is_preprint_ref(base.doi or res.matched_doi or "", venue_str, url_str)
+        ):
+            pub_doi, upgrade_note = await _check_preprint_upgrade_openalex(
+                res.title or res.matched_title or "",
+                base.doi or res.matched_doi or "",
+                openalex_email,
+                client,
+            )
+            if pub_doi:
+                res.published_version_doi = pub_doi
+                res.preprint_upgrade_note = upgrade_note
+        return res
+
     # A 404 on the DOI must not short-circuit the title tiers: the paper may
     # be real while the DOI field is malformed or stale (see _merge_doi_404).
     doi_404: CitationResult | None = None
@@ -1021,7 +1180,7 @@ async def _verify_one(
         if result:
             result.key, result.year, result.authors = base.key, base.year, base.authors
             if not _is_doi_404(result):
-                return result
+                return await _attach_preprint_upgrade(result)
             doi_404 = result
 
     if base.title:
@@ -1080,7 +1239,7 @@ async def _verify_one(
             result = await run_tier()
             if result and result.confidence >= _UNCERTAIN_THRESHOLD:
                 result.key, result.year, result.authors = base.key, base.year, base.authors
-                return _merge_doi_404(result, doi_404)
+                return await _attach_preprint_upgrade(_merge_doi_404(result, doi_404))
 
     if doi_404 is not None:
         return doi_404
@@ -1160,15 +1319,24 @@ def _format_report(report: VerificationReport) -> str:
         f"| Uncertain (partial match) | **{report.uncertain}** |",
         f"| Unverified (not found) | **{report.unverified}** |",
         f"| Retracted | **{report.retracted}** |",
+        f"| Preprint upgrades available | **{len(report.preprint_upgrades)}** |",
         f"| Verification rate | **{report.verification_rate:.0%}** |",
         f"| Pass rate (verified + uncertain) | **{report.pass_rate:.0%}** |",
         "",
     ]
     if report.retracted > 0:
+        keys_str = ", ".join(f"`{k}`" for k in report.retracted_keys)
         lines += [
             "> [!CAUTION]",
-            f"> **{report.retracted} citation(s) have been RETRACTED.**",
+            f"> **{report.retracted} citation(s) have been RETRACTED** ({keys_str}).",
             "> Retracted papers must be removed or replaced before submission.",
+            "",
+        ]
+    if report.preprint_upgrades:
+        lines += [
+            "> [!TIP]",
+            f"> **{len(report.preprint_upgrades)} preprint citation(s) have published versions available.**",
+            "> Consider updating them to the peer-reviewed DOI.",
             "",
         ]
     if report.unverified > 0:
@@ -1205,6 +1373,10 @@ def _format_report(report: VerificationReport) -> str:
             lines.append(f"- **Matched as**: {r.matched_title}")
         if r.matched_doi and not r.doi:
             lines.append(f"- **Found DOI**: `{r.matched_doi}`")
+        if getattr(r, "published_version_doi", None):
+            lines.append(f"- **Published version DOI**: `{r.published_version_doi}`")
+        if getattr(r, "preprint_upgrade_note", ""):
+            lines.append(f"- **Preprint upgrade**: {r.preprint_upgrade_note}")
         lines.append(f"- **Confidence**: {r.confidence:.0%}")
         lines.append(f"- **Source**: {r.source or 'none'}")
         lines.append(f"- **Note**: {r.note}")

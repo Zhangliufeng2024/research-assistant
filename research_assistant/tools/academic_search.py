@@ -35,16 +35,23 @@ _OPENALEX_URL = "https://api.openalex.org/works"
 _ELSEVIER_URL = "https://api.elsevier.com/content/search/scopus"
 _SPRINGER_URL = "https://api.springernature.com/meta/v2/json"
 _SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
+_SEMANTIC_SCHOLAR_PAPER_URL = "https://api.semanticscholar.org/graph/v1/paper"
 _ARXIV_URL = "https://export.arxiv.org/api/query"
+_PUBMED_ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+_PUBMED_ESUMMARY_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+_DBLP_URL = "https://dblp.org/search/publ/api"
 _VALID_SOURCES = frozenset({
     "both",
     "auto",
+    "all",
     "crossref",
     "openalex",
     "elsevier",
     "springer",
     "semantic_scholar",
     "arxiv",
+    "pubmed",
+    "dblp",
 })
 
 _PROVIDER_LIMITS: dict[str, tuple[int, float]] = {
@@ -55,6 +62,8 @@ _PROVIDER_LIMITS: dict[str, tuple[int, float]] = {
     "semantic_scholar_keyed": (2, 1.05),
     "semantic_scholar_anon": (1, 3.0),
     "arxiv": (1, 3.0),
+    "pubmed": (2, 0.35),
+    "dblp": (2, 0.35),
 }
 
 _PROVIDER_COOLDOWN_UNTIL: dict[str, float] = {}
@@ -333,6 +342,8 @@ async def _search_crossref(
     year_from: int | None,
     year_to: int | None,
     client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], str | None]:
     mailto = os.getenv("CROSSREF_MAILTO") or os.getenv("OPENALEX_EMAIL") or "research-assistant@local"
     params: dict[str, str] = {
@@ -341,6 +352,8 @@ async def _search_crossref(
         "select": "DOI,title,author,container-title,published-print,published-online,issued,is-referenced-by-count,abstract,link",
         "mailto": mailto,
     }
+    if offset > 0:
+        params["offset"] = str(offset)
     filters: list[str] = []
     if year_from is not None:
         filters.append(f"from-pub-date:{year_from}")
@@ -392,12 +405,16 @@ async def _search_openalex(
     year_from: int | None,
     year_to: int | None,
     client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], str | None]:
     params: dict[str, str] = {
         "search": query,
         "per_page": str(rows),
         "select": "id,doi,title,authorships,publication_year,primary_location,cited_by_count,abstract_inverted_index,best_oa_location,open_access",
     }
+    if offset > 0:
+        params["page"] = str((offset // max(rows, 1)) + 1)
     email = (os.getenv("OPENALEX_EMAIL") or "").strip()
     if email:
         params["mailto"] = email
@@ -459,6 +476,8 @@ async def _search_elsevier(
     year_from: int | None,
     year_to: int | None,
     client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], str | None]:
     key = (os.getenv("ELSEVIER_API_KEY") or "").strip()
     if not key:
@@ -486,6 +505,8 @@ async def _search_elsevier(
         "count": str(min(rows, 25)),
         "view": view,
     }
+    if offset > 0:
+        params["start"] = str(offset)
     resp, err = await _guarded_get(
         "elsevier", client, _ELSEVIER_URL, params=params, headers=headers, timeout=_HTTP_TIMEOUT,
     )
@@ -565,6 +586,8 @@ async def _search_springer(
     year_from: int | None,
     year_to: int | None,
     client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], str | None]:
     key = (os.getenv("SPRINGER_API_KEY") or "").strip()
     if not key:
@@ -579,6 +602,8 @@ async def _search_springer(
         "p": str(min(rows, 25)),
         "api_key": key,
     }
+    if offset > 0:
+        params["s"] = str(offset + 1)
     resp, err = await _guarded_get(
         "springer", client, _SPRINGER_URL, params=params, timeout=_HTTP_TIMEOUT,
     )
@@ -660,6 +685,8 @@ async def _search_semantic_scholar(
     year_from: int | None,
     year_to: int | None,
     client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], str | None]:
     key = (os.getenv("SEMANTIC_SCHOLAR_API_KEY") or "").strip()
     provider = "semantic_scholar_keyed" if key else "semantic_scholar_anon"
@@ -671,6 +698,8 @@ async def _search_semantic_scholar(
         "limit": str(min(rows, 20)),
         "fields": "title,authors,year,venue,citationCount,externalIds,abstract,tldr,openAccessPdf",
     }
+    if offset > 0:
+        params["offset"] = str(offset)
     if year_from is not None or year_to is not None:
         params["year"] = f"{year_from or ''}-{year_to or ''}"
 
@@ -760,6 +789,8 @@ async def _search_arxiv(
     year_from: int | None,
     year_to: int | None,
     client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], str | None]:
     words = [w for w in query.split() if w]
     arxiv_q = "+AND+".join(f"all:{w}" for w in words) if words else f"all:{query}"
@@ -769,7 +800,7 @@ async def _search_arxiv(
         arxiv_q += f"+AND+submittedDate:[{start_date}+TO+{end_date}]"
     params: dict[str, str] = {
         "search_query": arxiv_q,
-        "start": "0",
+        "start": str(max(0, offset)),
         "max_results": str(min(rows, 20)),
     }
     resp, err = await _guarded_get("arxiv", client, _ARXIV_URL, params=params, timeout=_HTTP_TIMEOUT)
@@ -832,6 +863,209 @@ async def _search_arxiv(
             "abstract": summary,
             "oa_pdf_url": oa_pdf_url,
             "sources": ["arxiv"],
+            "score": 1.0 / (60 + rank),
+        })
+    return records, None
+
+
+async def _search_pubmed(
+    query: str,
+    rows: int,
+    year_from: int | None,
+    year_to: int | None,
+    client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Search PubMed via NCBI E-utilities (esearch + esummary)."""
+    api_key = (os.getenv("NCBI_API_KEY") or "").strip()
+    esearch_params: dict[str, str] = {
+        "db": "pubmed",
+        "term": query,
+        "retmax": str(min(rows, 30)),
+        "retstart": str(max(0, offset)),
+        "retmode": "json",
+    }
+    if year_from is not None or year_to is not None:
+        esearch_params["datetype"] = "pdat"
+        if year_from is not None:
+            esearch_params["mindate"] = str(year_from)
+        if year_to is not None:
+            esearch_params["maxdate"] = str(year_to)
+    if api_key:
+        esearch_params["api_key"] = api_key
+
+    resp, err = await _guarded_get(
+        "pubmed", client, _PUBMED_ESEARCH_URL, params=esearch_params, timeout=_HTTP_TIMEOUT,
+    )
+    if resp is None:
+        return [], err
+    if resp.status_code != 200:
+        return [], f"PubMed esearch HTTP {resp.status_code}"
+
+    try:
+        search_payload = resp.json()
+    except ValueError:
+        return [], "PubMed esearch returned a non-JSON body"
+
+    esearch_res = search_payload.get("esearchresult") if isinstance(search_payload, dict) else None
+    idlist = esearch_res.get("idlist", []) if isinstance(esearch_res, dict) else []
+    pmids = [str(pid).strip() for pid in idlist if str(pid).strip()]
+    if not pmids:
+        return [], None
+
+    esummary_params: dict[str, str] = {
+        "db": "pubmed",
+        "id": ",".join(pmids),
+        "retmode": "json",
+    }
+    if api_key:
+        esummary_params["api_key"] = api_key
+
+    sum_resp, sum_err = await _guarded_get(
+        "pubmed", client, _PUBMED_ESUMMARY_URL, params=esummary_params, timeout=_HTTP_TIMEOUT,
+    )
+    if sum_resp is None:
+        return [], sum_err
+    if sum_resp.status_code != 200:
+        return [], f"PubMed esummary HTTP {sum_resp.status_code}"
+
+    try:
+        sum_payload = sum_resp.json()
+    except ValueError:
+        return [], "PubMed esummary returned a non-JSON body"
+
+    result_map = sum_payload.get("result") if isinstance(sum_payload, dict) else None
+    if not isinstance(result_map, dict):
+        return [], None
+
+    records: list[dict[str, Any]] = []
+    for rank, pmid in enumerate(pmids):
+        item = result_map.get(pmid)
+        if not isinstance(item, dict):
+            continue
+        title = _strip_tags(str(item.get("title") or "")).rstrip(".")
+        if not title:
+            continue
+        authors = [
+            str(a.get("name") or "").strip()
+            for a in (item.get("authors") or [])[:8]
+            if isinstance(a, dict) and str(a.get("name") or "").strip()
+        ]
+        pubdate = str(item.get("pubdate") or "")
+        year_match = re.search(r"\b(19|20)\d{2}\b", pubdate)
+        year = int(year_match.group(0)) if year_match else 0
+        venue = _strip_tags(str(item.get("fulljournalname") or item.get("source") or ""))
+        doi = ""
+        for aid in item.get("articleids") or []:
+            if isinstance(aid, dict) and str(aid.get("idtype") or "").lower() == "doi":
+                raw_doi = str(aid.get("value") or "").strip()
+                doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.IGNORECASE).strip()
+                break
+        if not doi:
+            eloc = str(item.get("elocationid") or "").strip()
+            if eloc.lower().startswith("doi:"):
+                doi = eloc[4:].strip()
+        records.append({
+            "title": title,
+            "authors": authors,
+            "year": year,
+            "venue": venue,
+            "doi": doi,
+            "citations": 0,
+            "abstract": "",
+            "oa_pdf_url": "",
+            "pmid": pmid,
+            "sources": ["pubmed"],
+            "score": 1.0 / (60 + rank),
+        })
+    return records, None
+
+
+async def _search_dblp(
+    query: str,
+    rows: int,
+    year_from: int | None,
+    year_to: int | None,
+    client: httpx.AsyncClient,
+    *,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Search DBLP computer science bibliography API."""
+    params: dict[str, str] = {
+        "q": query,
+        "format": "json",
+        "h": str(min(rows, 30)),
+        "f": str(max(0, offset)),
+    }
+    resp, err = await _guarded_get(
+        "dblp", client, _DBLP_URL, params=params, timeout=_HTTP_TIMEOUT,
+    )
+    if resp is None:
+        return [], err
+    if resp.status_code != 200:
+        return [], f"DBLP HTTP {resp.status_code}"
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        return [], "DBLP returned a non-JSON body"
+
+    result_obj = payload.get("result") if isinstance(payload, dict) else None
+    hits_obj = result_obj.get("hits") if isinstance(result_obj, dict) else None
+    raw_hits = hits_obj.get("hit", []) if isinstance(hits_obj, dict) else []
+    if isinstance(raw_hits, dict):
+        raw_hits = [raw_hits]
+    if not isinstance(raw_hits, list):
+        raw_hits = []
+
+    records: list[dict[str, Any]] = []
+    for rank, hit in enumerate(raw_hits):
+        if not isinstance(hit, dict):
+            continue
+        info = hit.get("info")
+        if not isinstance(info, dict):
+            continue
+        title = _strip_tags(str(info.get("title") or "")).rstrip(".")
+        if not title:
+            continue
+
+        raw_authors = info.get("authors", {}).get("author", []) if isinstance(info.get("authors"), dict) else []
+        if isinstance(raw_authors, (dict, str)):
+            raw_authors = [raw_authors]
+        authors: list[str] = []
+        for a in raw_authors[:8]:
+            if isinstance(a, dict):
+                name = str(a.get("text") or "").strip()
+            else:
+                name = str(a or "").strip()
+            if name:
+                authors.append(name)
+
+        try:
+            year = int(info.get("year") or 0)
+        except (TypeError, ValueError):
+            year = 0
+        if year > 0:
+            if year_from is not None and year < year_from:
+                continue
+            if year_to is not None and year > year_to:
+                continue
+
+        venue = _strip_tags(str(info.get("venue") or ""))
+        raw_doi = str(info.get("doi") or "").strip()
+        doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.IGNORECASE).strip()
+
+        records.append({
+            "title": title,
+            "authors": authors,
+            "year": year,
+            "venue": venue,
+            "doi": doi,
+            "citations": 0,
+            "abstract": "",
+            "oa_pdf_url": "",
+            "sources": ["dblp"],
             "score": 1.0 / (60 + rank),
         })
     return records, None
@@ -1005,11 +1239,14 @@ def _query_cache_key(
     year_to: int | None,
     sources: str,
     extra_sources: tuple[str, ...] | list[str] | None = None,
+    offset: int = 0,
 ) -> str:
     norm_q = re.sub(r"\s+", " ", query.strip().lower())
     parts: list[Any] = [norm_q, max_results, year_from, year_to, sources]
     if extra_sources:
         parts.append(sorted(extra_sources))
+    if offset > 0:
+        parts.append(f"offset={offset}")
     return json.dumps(parts, ensure_ascii=False)
 
 
@@ -1155,6 +1392,7 @@ async def academic_search(
     year_to: int | None = None,
     sources: str = "both",
     sandbox: str | None = None,
+    offset: int = 0,
 ) -> str:
     """Search configured academic APIs concurrently with caching and anti-429 guards.
 
@@ -1163,10 +1401,11 @@ async def academic_search(
         max_results: Maximum deduplicated papers to return (clamped to 1..30).
         year_from: Optional earliest publication year (inclusive).
         year_to: Optional latest publication year (inclusive).
-        sources: ``"both"``/``"auto"`` (default ``"both"``), or a single source
+        sources: ``"both"``/``"auto"`` (default ``"both"``), ``"all"``, or a single source
             (``"crossref"``, ``"openalex"``, ``"elsevier"``, ``"springer"``,
-            ``"semantic_scholar"``, ``"arxiv"``).
+            ``"semantic_scholar"``, ``"arxiv"``, ``"pubmed"``, ``"dblp"``).
         sandbox: Workspace root injected by ``ToolRegistry`` for disk caching.
+        offset: Zero-based pagination offset forwarded to providers.
     """
     cleaned_query = (query or "").strip()
     if not cleaned_query:
@@ -1182,6 +1421,11 @@ async def academic_search(
     except (TypeError, ValueError):
         limit = 10
 
+    try:
+        start_offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        start_offset = 0
+
     optional_sources: list[str] = []
     if src in ("both", "auto"):
         if (os.getenv("ELSEVIER_API_KEY") or "").strip():
@@ -1191,6 +1435,20 @@ async def academic_search(
         if (os.getenv("SEMANTIC_SCHOLAR_API_KEY") or "").strip():
             optional_sources.append("semantic_scholar")
         active_sources = ["crossref", "openalex", *optional_sources]
+    elif src == "all":
+        if (os.getenv("ELSEVIER_API_KEY") or "").strip():
+            optional_sources.append("elsevier")
+        if (os.getenv("SPRINGER_API_KEY") or "").strip():
+            optional_sources.append("springer")
+        active_sources = [
+            "crossref",
+            "openalex",
+            "semantic_scholar",
+            "arxiv",
+            "pubmed",
+            "dblp",
+            *optional_sources,
+        ]
     else:
         active_sources = [src]
 
@@ -1202,6 +1460,7 @@ async def academic_search(
         year_to,
         src,
         extra_sources=optional_sources or None,
+        offset=start_offset,
     )
     mem_scope = str(Path(sandbox).resolve()) if sandbox else ""
     mem_key = f"{mem_scope}::{q_key}"
@@ -1241,8 +1500,13 @@ async def academic_search(
                     "springer": _search_springer,
                     "semantic_scholar": _search_semantic_scholar,
                     "arxiv": _search_arxiv,
+                    "pubmed": _search_pubmed,
+                    "dblp": _search_dblp,
                 }
-                coros = [dispatch[name](cleaned_query, rows, year_from, year_to, client) for name in active_sources]
+                coros = [
+                    dispatch[name](cleaned_query, rows, year_from, year_to, client, offset=start_offset)
+                    for name in active_sources
+                ]
 
                 raw_batches = await asyncio.gather(*coros)
                 batches: list[list[dict[str, Any]]] = []
@@ -1291,3 +1555,336 @@ async def academic_search(
                 inflight.pop(mem_key, None)
             if not current_entry.task.done():
                 current_entry.task.cancel()
+
+
+def _parse_snowball_identifier(identifier: str) -> tuple[str, str]:
+    raw = (identifier or "").strip()
+    if not raw:
+        return ("", "")
+    doi_stripped = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", raw, flags=re.IGNORECASE).strip()
+    if doi_stripped.startswith("10."):
+        return ("doi", doi_stripped)
+    oa_match = re.match(r"^(?:https?://openalex\.org/)?(W\d+)$", raw, flags=re.IGNORECASE)
+    if oa_match:
+        return ("openalex", oa_match.group(1).upper())
+    arxiv_match = re.match(
+        r"^(?:https?://arxiv\.org/(?:abs|pdf)/|arXiv:)?(\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if arxiv_match:
+        return ("arxiv", re.sub(r"v\d+$", "", arxiv_match.group(1)))
+    pmid_match = re.match(r"^PMID:\s*(\d+)$", raw, flags=re.IGNORECASE)
+    if pmid_match:
+        return ("pmid", pmid_match.group(1))
+    return ("s2", raw)
+
+
+def _openalex_item_to_record(item: dict[str, Any]) -> dict[str, Any] | None:
+    title = _strip_tags(str(item.get("title") or ""))
+    if not title:
+        return None
+    raw_doi = str(item.get("doi") or "").strip()
+    doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.IGNORECASE).strip()
+    authors = [
+        str(a.get("author", {}).get("display_name") or "").strip()
+        for a in (item.get("authorships") or [])[:8]
+        if isinstance(a, dict) and isinstance(a.get("author"), dict)
+    ]
+    authors = [a for a in authors if a]
+    loc = item.get("primary_location") or {}
+    src = loc.get("source") if isinstance(loc, dict) else {}
+    venue = str((src or {}).get("display_name") or "").strip() if isinstance(src, dict) else ""
+    oa_id = str(item.get("id") or "").rsplit("/", 1)[-1]
+    return {
+        "title": title,
+        "authors": authors,
+        "year": int(item.get("publication_year") or 0),
+        "venue": venue,
+        "doi": doi,
+        "citations": int(item.get("cited_by_count") or 0),
+        "openalex_id": oa_id,
+        "oa_pdf_url": _extract_openalex_oa_pdf_url(item),
+        "sources": ["openalex"],
+    }
+
+
+def _s2_item_to_record(item: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    title = _strip_tags(str(item.get("title") or ""))
+    if not title:
+        return None
+    authors = [
+        str(a.get("name") or "").strip()
+        for a in (item.get("authors") or [])[:8]
+        if isinstance(a, dict) and str(a.get("name") or "").strip()
+    ]
+    ext_ids = item.get("externalIds") if isinstance(item.get("externalIds"), dict) else {}
+    doi = str((ext_ids or {}).get("DOI") or "").strip()
+    oa_obj = item.get("openAccessPdf") if isinstance(item.get("openAccessPdf"), dict) else {}
+    return {
+        "title": title,
+        "authors": authors,
+        "year": int(item.get("year") or 0),
+        "venue": _strip_tags(str(item.get("venue") or "")),
+        "doi": doi,
+        "citations": int(item.get("citationCount") or 0),
+        "oa_pdf_url": str((oa_obj or {}).get("url") or "").strip(),
+        "sources": ["semantic_scholar"],
+    }
+
+
+async def _snowball_openalex(
+    id_kind: str,
+    id_val: str,
+    *,
+    need_cited_by: bool,
+    need_references: bool,
+    limit: int,
+    client: httpx.AsyncClient,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    if id_kind == "doi":
+        work_url = f"{_OPENALEX_URL}/https://doi.org/{id_val}"
+    elif id_kind == "openalex":
+        work_url = f"{_OPENALEX_URL}/{id_val}"
+    elif id_kind == "arxiv":
+        work_url = f"{_OPENALEX_URL}/https://doi.org/10.48550/arXiv.{id_val}"
+    else:
+        return None, [], []
+
+    email = (os.getenv("OPENALEX_EMAIL") or "").strip()
+    base_params: dict[str, str] = {}
+    if email:
+        base_params["mailto"] = email
+
+    resp, _ = await _guarded_get(
+        "openalex", client, work_url, params=base_params or None, timeout=_HTTP_TIMEOUT,
+    )
+    if resp is None or resp.status_code != 200:
+        return None, [], []
+    try:
+        seed_raw = resp.json()
+    except ValueError:
+        return None, [], []
+    if not isinstance(seed_raw, dict):
+        return None, [], []
+
+    seed = _openalex_item_to_record(seed_raw)
+    oa_short_id = str(seed_raw.get("id") or "").rsplit("/", 1)[-1]
+    select_fields = "id,doi,title,authorships,publication_year,primary_location,cited_by_count,best_oa_location,open_access"
+
+    cited_by: list[dict[str, Any]] = []
+    if need_cited_by and oa_short_id:
+        cb_params = {
+            **base_params,
+            "filter": f"cites:{oa_short_id}",
+            "per_page": str(limit),
+            "sort": "cited_by_count:desc",
+            "select": select_fields,
+        }
+        cb_resp, _ = await _guarded_get(
+            "openalex", client, _OPENALEX_URL, params=cb_params, timeout=_HTTP_TIMEOUT,
+        )
+        if cb_resp is not None and cb_resp.status_code == 200:
+            try:
+                cb_payload = cb_resp.json()
+                for item in (cb_payload.get("results") or []) if isinstance(cb_payload, dict) else []:
+                    rec = _openalex_item_to_record(item) if isinstance(item, dict) else None
+                    if rec:
+                        cited_by.append(rec)
+            except ValueError:
+                pass
+
+    references: list[dict[str, Any]] = []
+    if need_references:
+        ref_urls = seed_raw.get("referenced_works") or []
+        ref_ids = [str(u).rsplit("/", 1)[-1] for u in ref_urls if str(u).strip()][:limit]
+        if ref_ids:
+            ref_params = {
+                **base_params,
+                "filter": f"openalex_id:{'|'.join(ref_ids)}",
+                "per_page": str(limit),
+                "select": select_fields,
+            }
+            ref_resp, _ = await _guarded_get(
+                "openalex", client, _OPENALEX_URL, params=ref_params, timeout=_HTTP_TIMEOUT,
+            )
+            if ref_resp is not None and ref_resp.status_code == 200:
+                try:
+                    ref_payload = ref_resp.json()
+                    for item in (ref_payload.get("results") or []) if isinstance(ref_payload, dict) else []:
+                        rec = _openalex_item_to_record(item) if isinstance(item, dict) else None
+                        if rec:
+                            references.append(rec)
+                except ValueError:
+                    pass
+
+    return seed, cited_by[:limit], references[:limit]
+
+
+async def _snowball_semantic_scholar(
+    id_kind: str,
+    id_val: str,
+    *,
+    need_cited_by: bool,
+    need_references: bool,
+    limit: int,
+    client: httpx.AsyncClient,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    if id_kind == "doi":
+        s2_id = f"DOI:{id_val}"
+    elif id_kind == "arxiv":
+        s2_id = f"ARXIV:{id_val}"
+    elif id_kind == "pmid":
+        s2_id = f"PMID:{id_val}"
+    elif id_kind == "s2":
+        s2_id = id_val
+    else:
+        return None, [], []
+
+    key = (os.getenv("SEMANTIC_SCHOLAR_API_KEY") or "").strip()
+    provider = "semantic_scholar_keyed" if key else "semantic_scholar_anon"
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if key:
+        headers["x-api-key"] = key
+
+    fields = "title,authors,year,venue,citationCount,externalIds,openAccessPdf"
+    cited_by: list[dict[str, Any]] = []
+    references: list[dict[str, Any]] = []
+
+    if need_cited_by:
+        url = f"{_SEMANTIC_SCHOLAR_PAPER_URL}/{s2_id}/citations"
+        resp, _ = await _guarded_get(
+            provider,
+            client,
+            url,
+            params={"fields": fields, "limit": str(limit)},
+            headers=headers,
+            timeout=_HTTP_TIMEOUT,
+        )
+        if resp is not None and resp.status_code == 200:
+            try:
+                payload = resp.json()
+                for row in (payload.get("data") or []) if isinstance(payload, dict) else []:
+                    paper = row.get("citingPaper") if isinstance(row, dict) else None
+                    rec = _s2_item_to_record(paper) if isinstance(paper, dict) else None
+                    if rec:
+                        cited_by.append(rec)
+            except ValueError:
+                pass
+
+    if need_references:
+        url = f"{_SEMANTIC_SCHOLAR_PAPER_URL}/{s2_id}/references"
+        resp, _ = await _guarded_get(
+            provider,
+            client,
+            url,
+            params={"fields": fields, "limit": str(limit)},
+            headers=headers,
+            timeout=_HTTP_TIMEOUT,
+        )
+        if resp is not None and resp.status_code == 200:
+            try:
+                payload = resp.json()
+                for row in (payload.get("data") or []) if isinstance(payload, dict) else []:
+                    paper = row.get("citedPaper") if isinstance(row, dict) else None
+                    rec = _s2_item_to_record(paper) if isinstance(paper, dict) else None
+                    if rec:
+                        references.append(rec)
+            except ValueError:
+                pass
+
+    return None, cited_by[:limit], references[:limit]
+
+
+async def snowball_citations(
+    identifier: str,
+    *,
+    direction: str = "both",
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Perform forward (``cited_by``) and/or backward (``references``) citation snowballing.
+
+    Args:
+        identifier: Paper identifier — DOI, arXiv ID, OpenAlex ID (``W...``),
+            ``PMID:...``, or Semantic Scholar paper ID.
+        direction: ``"both"`` (default), ``"cited_by"``/``"forward"``, or
+            ``"references"``/``"backward"``.
+        limit: Maximum papers per direction (clamped to 1..50).
+    """
+    raw_dir = (direction or "both").strip().lower()
+    dir_map = {
+        "both": "both",
+        "forward": "cited_by",
+        "cited_by": "cited_by",
+        "backward": "references",
+        "references": "references",
+    }
+    norm_dir = dir_map.get(raw_dir)
+    if norm_dir is None:
+        return {
+            "identifier": identifier,
+            "direction": direction,
+            "seed": None,
+            "cited_by": [],
+            "references": [],
+            "counts": {"cited_by": 0, "references": 0},
+            "error": f"Invalid direction {direction!r}; expected 'both', 'cited_by'/'forward', or 'references'/'backward'.",
+        }
+
+    id_kind, id_val = _parse_snowball_identifier(identifier)
+    if not id_val:
+        return {
+            "identifier": identifier,
+            "direction": norm_dir,
+            "seed": None,
+            "cited_by": [],
+            "references": [],
+            "counts": {"cited_by": 0, "references": 0},
+            "error": "identifier must be a non-empty DOI, arXiv ID, OpenAlex ID, or paper ID.",
+        }
+
+    clamped_limit = max(1, min(50, int(limit)))
+    need_cited_by = norm_dir in ("both", "cited_by")
+    need_references = norm_dir in ("both", "references")
+    client = _shared_client()
+
+    seed, cited_by, references = await _snowball_openalex(
+        id_kind,
+        id_val,
+        need_cited_by=need_cited_by,
+        need_references=need_references,
+        limit=clamped_limit,
+        client=client,
+    )
+
+    missing_cb = need_cited_by and not cited_by
+    missing_ref = need_references and not references
+    if (seed is None or missing_cb or missing_ref) and id_kind in ("doi", "arxiv", "pmid", "s2"):
+        s2_seed, s2_cb, s2_ref = await _snowball_semantic_scholar(
+            id_kind,
+            id_val,
+            need_cited_by=missing_cb,
+            need_references=missing_ref,
+            limit=clamped_limit,
+            client=client,
+        )
+        if seed is None and s2_seed is not None:
+            seed = s2_seed
+        if missing_cb and s2_cb:
+            cited_by = s2_cb
+        if missing_ref and s2_ref:
+            references = s2_ref
+
+    return {
+        "identifier": identifier,
+        "direction": norm_dir,
+        "seed": seed,
+        "cited_by": cited_by,
+        "references": references,
+        "counts": {
+            "cited_by": len(cited_by),
+            "references": len(references),
+        },
+    }

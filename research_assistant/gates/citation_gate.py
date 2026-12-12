@@ -77,15 +77,43 @@ class CitationGate(Gate):
                 f"{self.min_pass_rate:.0%}"
             )
 
+        entries: list[dict[str, Any]] = []
+        preprint_upgrade_count = 0
+        for r in report.results:
+            pub_doi = getattr(r, "published_version_doi", None)
+            upgrade_note = getattr(r, "preprint_upgrade_note", "") or ""
+            if pub_doi:
+                preprint_upgrade_count += 1
+            entries.append({
+                "key": r.key,
+                "title": r.title,
+                "year": r.year,
+                "doi": r.doi or getattr(r, "matched_doi", None) or "",
+                "status": r.status,
+                "confidence": r.confidence,
+                "retracted": bool(getattr(r, "retracted", False)),
+                "preprint_upgrade": (
+                    {
+                        "published_version_doi": pub_doi,
+                        "note": upgrade_note,
+                    }
+                    if pub_doi
+                    else None
+                ),
+                "note": r.note,
+            })
+
         details = {
             "total": report.total,
             "verified": report.verified,
             "uncertain": report.uncertain,
             "unverified": report.unverified,
             "retracted": retracted_count,
+            "preprint_upgrades": preprint_upgrade_count,
             "verification_rate": round(report.verification_rate, 4),
             "pass_rate": round(report.pass_rate, 4),
             "min_pass_rate": self.min_pass_rate,
+            "entries": entries,
         }
 
         if self.report_output:
