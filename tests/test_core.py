@@ -1,12 +1,15 @@
 """Tests for research_assistant.core."""
 
+import json
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
+import research_assistant.core as core_mod
 from research_assistant.core import (
+    SYNC_MANIFEST_NAME,
     create_data_context_message,
     ensure_output_folder,
     execution_contract_addendum,
@@ -20,6 +23,7 @@ from research_assistant.core import (
     load_system_instructions,
     process_data_files,
     safe_resolve,
+    sync_tree,
 )
 
 
@@ -284,3 +288,76 @@ class TestExecutionContract:
             return len(execution_contract_addendum())
         finally:
             _sys.frozen = orig
+
+
+# ---------------------------------------------------------------------------
+# sync_tree isolation & atomic manifest write
+# ---------------------------------------------------------------------------
+
+
+class TestSyncTree:
+    def test_excludes_settings_local_and_manifest_from_sync(self, tmp_path):
+        src = tmp_path / "src"
+        dst = tmp_path / "dst"
+        (src / "skills" / "demo").mkdir(parents=True)
+        (src / "WRITER.md").write_text("# Writer\n", encoding="utf-8")
+        (src / "skills" / "demo" / "SKILL.md").write_text("demo skill\n", encoding="utf-8")
+        (src / "settings.local.json").write_text('{"secret": "source-local"}', encoding="utf-8")
+        (src / "skills" / "settings.local.json").write_text('{"secret": "nested"}', encoding="utf-8")
+        (src / SYNC_MANIFEST_NAME).write_text('{"stale": "hash"}', encoding="utf-8")
+
+        report = sync_tree(src, dst)
+        assert report == {"updated": 2, "removed": 0}
+        assert (dst / "WRITER.md").read_text(encoding="utf-8") == "# Writer\n"
+        assert (dst / "skills" / "demo" / "SKILL.md").read_text(encoding="utf-8") == "demo skill\n"
+        assert not (dst / "settings.local.json").exists()
+        assert not (dst / "skills" / "settings.local.json").exists()
+
+        manifest = json.loads((dst / SYNC_MANIFEST_NAME).read_text(encoding="utf-8"))
+        assert set(manifest.keys()) == {"WRITER.md", "skills/demo/SKILL.md"}
+        assert "settings.local.json" not in manifest
+        assert SYNC_MANIFEST_NAME not in manifest
+
+    def test_preserves_user_settings_local_even_if_in_legacy_manifest(self, tmp_path):
+        src = tmp_path / "src"
+        dst = tmp_path / "dst"
+        src.mkdir()
+        dst.mkdir()
+        (src / "WRITER.md").write_text("v1", encoding="utf-8")
+        (src / "settings.local.json").write_text('{"from": "src"}', encoding="utf-8")
+
+        user_settings = dst / "settings.local.json"
+        user_settings.write_text('{"permissions": {"allow": ["user"]}}', encoding="utf-8")
+        (dst / "stale.md").write_text("old", encoding="utf-8")
+        (dst / SYNC_MANIFEST_NAME).write_text(
+            json.dumps({"settings.local.json": "legacy-hash", "stale.md": "old-hash"}),
+            encoding="utf-8",
+        )
+
+        report = sync_tree(src, dst)
+        assert report == {"updated": 1, "removed": 1}
+        assert user_settings.read_text(encoding="utf-8") == '{"permissions": {"allow": ["user"]}}'
+        assert not (dst / "stale.md").exists()
+
+        manifest = json.loads((dst / SYNC_MANIFEST_NAME).read_text(encoding="utf-8"))
+        assert set(manifest.keys()) == {"WRITER.md"}
+
+    def test_writes_manifest_via_atomic_write_text(self, tmp_path, monkeypatch):
+        src = tmp_path / "src"
+        dst = tmp_path / "dst"
+        src.mkdir()
+        (src / "WRITER.md").write_text("hello", encoding="utf-8")
+
+        calls: list[Path] = []
+        orig_atomic = core_mod.atomic_write_text
+
+        def _spy(path, content, **kwargs):
+            calls.append(Path(path))
+            return orig_atomic(path, content, **kwargs)
+
+        monkeypatch.setattr(core_mod, "atomic_write_text", _spy)
+        sync_tree(src, dst)
+
+        assert calls == [dst / SYNC_MANIFEST_NAME]
+        assert json.loads((dst / SYNC_MANIFEST_NAME).read_text(encoding="utf-8"))
+        assert not list(dst.glob("*.tmp"))

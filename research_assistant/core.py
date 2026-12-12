@@ -118,6 +118,7 @@ def ensure_dotenv_loaded() -> None:
 
 
 SYNC_MANIFEST_NAME = ".sync_manifest.json"
+SYNC_EXCLUDED_FILES = frozenset({SYNC_MANIFEST_NAME, "settings.local.json"})
 
 
 def _file_hash(path: Path) -> str:
@@ -130,7 +131,7 @@ def _file_hash(path: Path) -> str:
     return digest.hexdigest()
 
 
-def sync_tree(source_dir: Path, dest_dir: Path) -> dict:
+def sync_tree(source_dir: Path, dest_dir: Path) -> dict[str, int]:
     """Incrementally mirror *source_dir* into *dest_dir*.
 
     Fixes the long-standing bug where ``copytree(dirs_exist_ok=True)`` left
@@ -140,7 +141,10 @@ def sync_tree(source_dir: Path, dest_dir: Path) -> dict:
     - previously-synced files that vanished from the source are deleted;
     - **existing untracked files are never touched** — a WRITER.md the user
       edited locally stays theirs until they delete it;
-    - a ``.sync_manifest.json`` of content hashes records what we shipped.
+    - local-only state files (``settings.local.json`` and
+      ``.sync_manifest.json``) are always excluded from syncing and cleanup;
+    - a ``.sync_manifest.json`` of content hashes records what we shipped
+      and is written atomically via :func:`atomic_write_text`.
 
     Returns ``{"updated": int, "removed": int}``.
     """
@@ -158,7 +162,11 @@ def sync_tree(source_dir: Path, dest_dir: Path) -> dict:
     for p in sorted(source_dir.rglob("*")):
         if p.is_file():
             rel = p.relative_to(source_dir).as_posix()
-            if rel == SYNC_MANIFEST_NAME or "__pycache__" in p.parts:
+            if (
+                rel in SYNC_EXCLUDED_FILES
+                or p.name in SYNC_EXCLUDED_FILES
+                or "__pycache__" in p.parts
+            ):
                 continue
             try:
                 source_files[rel] = _file_hash(p)
@@ -179,6 +187,8 @@ def sync_tree(source_dir: Path, dest_dir: Path) -> dict:
         updated += 1
 
     for rel in list(old.keys()):
+        if rel in SYNC_EXCLUDED_FILES or Path(rel).name in SYNC_EXCLUDED_FILES:
+            continue
         if rel not in source_files:
             target = dest_dir / rel
             try:
@@ -189,8 +199,10 @@ def sync_tree(source_dir: Path, dest_dir: Path) -> dict:
                 pass  # 尽力而为：陈旧副本清理失败不阻断同步主流程（下次重试）
 
     try:
-        manifest_path.write_text(
-            _json.dumps(source_files, indent=0, sort_keys=True), encoding="utf-8",
+        atomic_write_text(
+            manifest_path,
+            _json.dumps(source_files, indent=0, sort_keys=True),
+            encoding="utf-8",
         )
     except OSError:
         pass  # 尽力而为：清单写失败只退化下次同步为全量比对，不影响本次结果

@@ -49,6 +49,12 @@ def test_docgen_legacy_exports_resolve() -> None:
     assert callable(_format_apa_intext)
 
 
-def test_docgen_does_not_export_export_latex() -> None:
-    """Ensure deprecated export_latex is neither defined nor exported on docgen."""
+def test_docgen_does_not_export_latex_builders() -> None:
+    """Ensure deprecated export_latex and removed LaTeX builders are not exported on docgen."""
     assert not hasattr(docgen, "export_latex")
+    assert not hasattr(docgen, "LatexPaperBuilder")
+    assert not hasattr(docgen, "LatexVenueConfig")
+    assert not hasattr(docgen, "resolve_latex_venue")
+    assert hasattr(docgen, "CSLFormatter")
+    assert hasattr(docgen, "DocxDiffResult")
+    assert hasattr(docgen, "diff_docx")

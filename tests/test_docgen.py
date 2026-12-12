@@ -489,33 +489,29 @@ class TestParseBibtexRobustness:
 # ---------------------------------------------------------------------------
 
 class TestTemplateRegistry:
-    def test_list_templates_includes_defaults(self):
-        names = list_templates()
-        assert "default" in names
-        assert "ieee_journal" in names
-        assert "nature" in names
-        assert "apa7" in names
-        assert "asce" in names
-        assert "elsevier" in names
+    def test_list_templates_returns_only_default(self):
+        assert list_templates() == ["default"]
 
-    def test_get_template_known(self):
-        t = get_template("ieee_journal")
-        assert t.name == "ieee_journal"
-        assert t.columns == 2
-
-    def test_get_template_unknown_returns_default(self):
-        t = get_template("nonexistent_venue")
+    def test_get_template_default(self):
+        t = get_template("default")
         assert t.name == "default"
-
-    def test_template_fields(self):
-        t = get_template("nature")
-        assert t.body_font == "Arial"
-        assert t.heading_font == "Arial"
         assert t.columns == 1
+        assert t.body_font == "Times New Roman"
 
-    def test_apa7_double_spaced(self):
-        t = get_template("apa7")
-        assert t.line_spacing == 2.0
+    def test_get_template_unknown_and_legacy_names_return_default(self):
+        for name in (
+            "nonexistent_venue",
+            "ieee_journal",
+            "ieee_conference",
+            "nature",
+            "apa7",
+            "asce",
+            "elsevier",
+            "gbt7714",
+        ):
+            t = get_template(name)
+            assert t.name == "default"
+            assert t.columns == 1
 
 
 class TestPaperBuilderTemplate:
@@ -525,9 +521,10 @@ class TestPaperBuilderTemplate:
         out = paper.save(str(tmp_path / "paper.docx"))
         assert Path(out).exists()
 
-    def test_ieee_template_string(self, tmp_path):
+    def test_legacy_template_string_falls_back_to_default(self, tmp_path):
         paper = PaperBuilder("IEEE Paper", template="ieee_journal")
-        assert paper.template.name == "ieee_journal"
+        assert paper.template.name == "default"
+        assert paper.template.columns == 1
         paper.add_section("Introduction", "Content here.")
         out = paper.save(str(tmp_path / "ieee.docx"))
         assert Path(out).exists()
@@ -547,11 +544,15 @@ class TestPaperBuilderTemplate:
 
     def test_available_templates_static_method(self):
         templates = PaperBuilder.available_templates()
-        assert isinstance(templates, list)
-        assert "default" in templates
+        assert templates == ["default"]
 
-    def test_numbered_headings_ieee(self, tmp_path):
-        paper = PaperBuilder("Title", template="ieee_journal")
+    def test_numbered_headings_custom_template(self, tmp_path):
+        numbered = DocumentTemplate(
+            name="numbered",
+            display_name="Numbered Headings",
+            heading_numbered=True,
+        )
+        paper = PaperBuilder("Title", template=numbered)
         paper.add_section("Introduction", "Body.")
         paper.add_section("Methods", "Body.")
         out = paper.save(str(tmp_path / "paper.docx"))
@@ -560,8 +561,8 @@ class TestPaperBuilderTemplate:
         assert any("1." in h for h in headings)
         assert any("2." in h for h in headings)
 
-    def test_unnumbered_headings_nature(self, tmp_path):
-        paper = PaperBuilder("Title", template="nature")
+    def test_unnumbered_headings_default(self, tmp_path):
+        paper = PaperBuilder("Title", template="default")
         paper.add_section("Introduction", "Body.")
         out = paper.save(str(tmp_path / "paper.docx"))
         doc = Document(out)

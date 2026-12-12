@@ -1,9 +1,6 @@
-"""Comprehensive tests for W3 deliverables: CSL, OMML, BibTeX, LatexPaperBuilder, TexGate, and docx_diff."""
+"""Comprehensive tests for W3 deliverables: CSL, OMML, BibTeX, PaperBuilder, and docx_diff."""
 
 from __future__ import annotations
-
-import asyncio
-from pathlib import Path
 
 from docx import Document
 from docx.enum.section import WD_SECTION
@@ -17,9 +14,8 @@ from research_assistant.docgen.csl import (
     format_gbt7714_authors,
 )
 from research_assistant.docgen.docx_diff import diff_docx
-from research_assistant.docgen.latex_builder import LatexPaperBuilder
 from research_assistant.docgen.omml import latex_to_omml_element
-from research_assistant.gates.tex_gate import TexGate
+from research_assistant.docgen.templates import DocumentTemplate
 
 
 def _sample_refs() -> list[Reference]:
@@ -128,15 +124,25 @@ class TestPaperBuilderWiringAndLayout:
         assert "[1–3, 5]" in body
         assert "Ignored" not in body
 
-    def test_ieee_two_column_continuous_section_break(self, tmp_path):
-        paper = PaperBuilder(
-            "IEEE Two Column Title",
+    def test_custom_two_column_continuous_section_break_and_legacy_fallback(self, tmp_path):
+        fallback_paper = PaperBuilder(
+            "Legacy Venue Name Fallback",
             authors=["Alice", "Bob"],
             abstract="Full width abstract text.",
             template="ieee_conference",
         )
+        assert fallback_paper.template.name == "default"
+        assert fallback_paper.template.columns == 1
+
+        two_col = DocumentTemplate(name="two_col", display_name="Two Column", columns=2)
+        paper = PaperBuilder(
+            "Custom Two Column Title",
+            authors=["Alice", "Bob"],
+            abstract="Full width abstract text.",
+            template=two_col,
+        )
         paper.add_section("Introduction", "Two-column body paragraph.")
-        out = paper.save(str(tmp_path / "ieee_cols.docx"))
+        out = paper.save(str(tmp_path / "two_cols.docx"))
 
         doc = Document(out)
         assert len(doc.sections) == 2
@@ -207,95 +213,6 @@ class TestOmmlExtensions:
         assert "\U0001d538" in txt  # A
         assert "\U0001d539" in txt  # B
         assert "\u2124" in txt      # Z
-
-
-class TestLatexPaperBuilderAndTexGate:
-    def test_latex_builder_venues_and_save(self, tmp_path):
-        for venue, cls in (
-            ("ieee", "IEEEtran"),
-            ("elsevier", "elsarticle"),
-            ("springer", "sn-jnl"),
-            ("acm", "acmart"),
-            ("cn_xelatex", "ctexart"),
-        ):
-            lb = LatexPaperBuilder(
-                "Sample Paper",
-                authors=["Alice", "Bob"],
-                abstract="Short abstract.",
-                template=venue,
-                keywords=["AI", "Science"],
-            )
-            tex = lb.render_tex()
-            assert f"{{{cls}}}" in tex
-
-        fig = tmp_path / "fig1.png"
-        fig.write_bytes(b"PNG")
-        lb = LatexPaperBuilder(
-            "Complete Paper",
-            authors=["Alice"],
-            abstract="Abstract.",
-            template="ieee",
-        )
-        lb.add_section("Introduction", "See [zhang2023] and {ref:tab:res}.", label="sec:intro")
-        lb.add_equation("E = mc^2", label="eq:e")
-        lb.add_figure("fig1.png", "Overview", label="fig:ov")
-        lb.add_table(["Metric", "Score"], [["F1", "0.95"]], caption="Results", label="tab:res")
-        lb.add_references([_sample_refs()[0]])
-        tex_path, bib_path = lb.save(str(tmp_path / "paper.tex"))
-
-        tex_src = Path(tex_path).read_text(encoding="utf-8")
-        bib_src = Path(bib_path).read_text(encoding="utf-8")
-        assert r"\toprule" in tex_src and r"\bottomrule" in tex_src
-        assert r"\cite{zhang2023}" in tex_src
-        assert "@article{zhang2023," in bib_src
-
-        gate = TexGate(tex_path, bib_path, required_sections=["abstract", "introduction"], which_fn=lambda _: None)
-        res = asyncio.run(gate.run({}))
-        assert res.passed, res.failures
-        assert res.details["compile_status"] == "skipped_no_compiler"
-
-    def test_tex_gate_catches_errors_and_mocked_compiler(self, tmp_path):
-        bad_tex = tmp_path / "bad.tex"
-        bad_tex.write_text(
-            r"\documentclass{article}" "\n"
-            r"\begin{document}" "\n"
-            r"\section{Intro}" "\n"
-            r"TODO: fix \cite{missing_key} and \includegraphics{missing.png} {" "\n"
-            r"\begin{itemize}\item x" "\n"
-            r"\end{document}" "\n",
-            encoding="utf-8",
-        )
-        bib = tmp_path / "refs.bib"
-        bib.write_text("@article{other, author={A}, title={T}, year={2024}}\n", encoding="utf-8")
-
-        gate = TexGate(bad_tex, bib, required_sections=["conclusion"], which_fn=lambda _: None)
-        res = asyncio.run(gate.run({}))
-        assert not res.passed
-        joined = "\n".join(res.failures)
-        assert "missing_key" in joined
-        assert "missing.png" in joined
-        assert "TODO" in joined
-        assert "conclusion" in joined
-
-        good_tex = tmp_path / "good.tex"
-        good_tex.write_text("\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n", encoding="utf-8")
-        gate_ok = TexGate(
-            good_tex,
-            which_fn=lambda c: "/usr/bin/tectonic" if c == "tectonic" else None,
-            compile_fn=lambda comp, p: (True, "ok"),
-        )
-        res_ok = asyncio.run(gate_ok.run({}))
-        assert res_ok.passed
-        assert res_ok.details["compile_status"] == "passed"
-
-        gate_fail = TexGate(
-            good_tex,
-            which_fn=lambda c: "/usr/bin/pdflatex" if c == "pdflatex" else None,
-            compile_fn=lambda comp, p: (False, "! Undefined control sequence."),
-        )
-        res_fail = asyncio.run(gate_fail.run({}))
-        assert not res_fail.passed
-        assert res_fail.details["compile_status"] == "failed"
 
 
 class TestDocxDiff:

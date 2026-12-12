@@ -5,7 +5,6 @@ from .citation_gate import CitationGate
 from .claim_grounding_gate import ClaimGroundingGate
 from .doc_gate import DocGate
 from .figure_gate import FigureGate
-from .tex_gate import TexGate
 
 __all__ = [
     "Gate",
@@ -16,5 +15,4 @@ __all__ = [
     "ClaimGroundingGate",
     "DocGate",
     "FigureGate",
-    "TexGate",
 ]

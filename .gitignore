@@ -66,6 +66,7 @@ existing_figures/
 .claude/plans/
 .claude/memory/
 .claude/settings.local.json
+.claude/.sync_manifest.json
 .claude/skills.zip
 
 # Evaluation results (generated at runtime)

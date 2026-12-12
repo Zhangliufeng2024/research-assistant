@@ -34,7 +34,6 @@ from .builder import (
 )
 from .csl import CSLFormatter, compress_numeric_ranges, sort_references
 from .docx_diff import DocxDiffResult, diff_docx
-from .latex_builder import LatexPaperBuilder, LatexVenueConfig, resolve_latex_venue
 from .omml import (
     _append_omml_children,
     _apply_style_to_nodes,
@@ -65,8 +64,6 @@ __all__ = [
     "CrossReferenceManager",
     "DocumentTemplate",
     "DocxDiffResult",
-    "LatexPaperBuilder",
-    "LatexVenueConfig",
     "PaperBuilder",
     "Reference",
     "TEMPLATES",
@@ -76,6 +73,5 @@ __all__ = [
     "latex_to_omml_element",
     "list_templates",
     "parse_bibtex",
-    "resolve_latex_venue",
     "sort_references",
 ]
