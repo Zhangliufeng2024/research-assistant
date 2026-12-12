@@ -3,8 +3,32 @@ import { IconBolt, IconFileText } from "@/components/icons";
 import { commandSuggestions, type CommandDef } from "@/lib/commands";
 import type { ModelOption } from "@/lib/modelHistory";
 import type { AttachmentRef } from "@/lib/types";
+import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
 import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
+
+const DRAFT_DEBOUNCE_MS = 300;
+const MAX_DRAFT_ENTRIES = 50;
+
+function writeDraftBounded(key: string | null, value: string): void {
+  const store = useSessionStore.getState();
+  store.setDraft(key, value);
+  const drafts = useSessionStore.getState().drafts;
+  const keys = Object.keys(drafts);
+  if (keys.length > MAX_DRAFT_ENTRIES) {
+    const activeKey = key ?? NEW_DRAFT_KEY;
+    const excess = keys.length - MAX_DRAFT_ENTRIES;
+    const pruned = { ...drafts };
+    let removed = 0;
+    for (const k of keys) {
+      if (k === activeKey) continue;
+      delete pruned[k];
+      removed += 1;
+      if (removed >= excess) break;
+    }
+    useSessionStore.setState({ drafts: pruned });
+  }
+}
 
 /** 发送结果串（与 chatStore.send 对齐）；undefined 视同成功。 */
 type SendResult = "ok" | "empty" | "offline" | void;
@@ -94,27 +118,66 @@ export function Composer({
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceError, setEnhanceError] = useState("");
 
-  // ---- 每会话草稿恢复 ----
+  // ---- 每会话草稿恢复（300ms 防抖写盘 + 切会话前刷盘） ----
   const prevDraftKeyRef = useRef<string | null | undefined>(draftKey);
   const valueRef = useRef(value);
   valueRef.current = value;
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraftRef = useRef<{ key: string | null; value: string } | null>(null);
+
+  const flushPendingDraft = () => {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    const pending = pendingDraftRef.current;
+    if (pending) {
+      pendingDraftRef.current = null;
+      writeDraftBounded(pending.key, pending.value);
+    }
+  };
+
+  const scheduleDraftSave = (key: string | null, nextVal: string) => {
+    pendingDraftRef.current = { key, value: nextVal };
+    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
+      const pending = pendingDraftRef.current;
+      if (pending) {
+        pendingDraftRef.current = null;
+        writeDraftBounded(pending.key, pending.value);
+      }
+    }, DRAFT_DEBOUNCE_MS);
+  };
+
+  useEffect(() => () => flushPendingDraft(), []);
 
   useEffect(() => {
     const prevKey = prevDraftKeyRef.current;
     prevDraftKeyRef.current = draftKey;
     if (!draftEnabled) return;
     const store = useSessionStore.getState();
-    const draft = store.getDraft(draftKey ?? null);
     const promotedFromNew =
       prevKey === NEW_DRAFT_KEY &&
       typeof draftKey === "string" &&
       draftKey !== "" &&
       draftKey !== NEW_DRAFT_KEY;
-    if (promotedFromNew && !draft && valueRef.current.trim().length > 0) {
-      store.setDraft(draftKey, valueRef.current);
-      store.clearDraft(NEW_DRAFT_KEY);
-      return;
+    if (promotedFromNew) {
+      if (draftTimerRef.current !== null) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      pendingDraftRef.current = null;
+      const draft = store.getDraft(draftKey ?? null);
+      if (!draft && valueRef.current.trim().length > 0) {
+        writeDraftBounded(draftKey, valueRef.current);
+        store.clearDraft(NEW_DRAFT_KEY);
+        return;
+      }
+    } else if (prevKey !== draftKey) {
+      flushPendingDraft();
     }
+    const draft = store.getDraft(draftKey ?? null);
     setValue(draft);
     requestAnimationFrame(() => {
       if (ref.current) {
@@ -134,7 +197,9 @@ export function Composer({
     return () => window.removeEventListener(EVENT_COMPOSER_SEND, onSendEvent);
   }, [active]);
 
-  // 点击外部或 Esc 关闭模型下拉菜单
+  // 点击外部或 Esc（统一走层级栈）关闭模型下拉菜单
+  useEscapeStack(modelMenuOpen, () => setModelMenuOpen(false));
+
   useEffect(() => {
     if (!modelMenuOpen) {
       setModelFilter("");
@@ -145,14 +210,9 @@ export function Composer({
         setModelMenuOpen(false);
       }
     };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setModelMenuOpen(false);
-    };
     window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
     };
   }, [modelMenuOpen]);
 
@@ -162,6 +222,8 @@ export function Composer({
   );
   const menuActive = suggestions.length > 0;
   const activeIdx = menuIdx < suggestions.length ? menuIdx : 0;
+
+  useEscapeStack(menuActive, () => setMenuOpen(false));
 
   function applySuggestion(c: CommandDef) {
     setValue(`/${c.name} `);
@@ -176,16 +238,21 @@ export function Composer({
   function submit() {
     const v = value.trim();
     if (!v || disabled || attaching) return;
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    pendingDraftRef.current = null;
     Promise.resolve(onSend(v)).then((r) => {
       if (r !== undefined && r !== "ok") {
         setValue(v);
-        if (draftEnabled) useSessionStore.getState().setDraft(draftKey ?? null, v);
+        if (draftEnabled) writeDraftBounded(draftKey ?? null, v);
       } else if (draftEnabled) {
         useSessionStore.getState().clearDraft(draftKey ?? null);
       }
     });
     setValue("");
-    if (draftEnabled) useSessionStore.getState().setDraft(draftKey ?? null, "");
+    if (draftEnabled) writeDraftBounded(draftKey ?? null, "");
     setMenuOpen(false);
     requestAnimationFrame(() => {
       if (ref.current) ref.current.style.height = "auto";
@@ -212,7 +279,14 @@ export function Composer({
         return;
       }
       setValue(out.text);
-      if (draftEnabled) useSessionStore.getState().setDraft(draftKey ?? null, out.text);
+      if (draftEnabled) {
+        if (draftTimerRef.current !== null) {
+          clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = null;
+        }
+        pendingDraftRef.current = null;
+        writeDraftBounded(draftKey ?? null, out.text);
+      }
       requestAnimationFrame(() => {
         if (ref.current) {
           ref.current.style.height = "auto";
@@ -338,7 +412,7 @@ export function Composer({
             className="max-h-44 min-h-[38px] w-full resize-none bg-transparent px-1 py-1 text-[14px] leading-6 outline-none placeholder:text-ink-3"
             onChange={(e) => {
               setValue(e.target.value);
-              if (draftEnabled) useSessionStore.getState().setDraft(draftKey ?? null, e.target.value);
+              if (draftEnabled) scheduleDraftSave(draftKey ?? null, e.target.value);
               if (enhanceError) setEnhanceError("");
               setMenuOpen(true);
               setMenuIdx(0);
@@ -364,6 +438,7 @@ export function Composer({
                 }
                 if (e.key === "Escape") {
                   e.preventDefault();
+                  e.stopPropagation();
                   setMenuOpen(false);
                   return;
                 }

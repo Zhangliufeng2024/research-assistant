@@ -21,6 +21,7 @@
  * 已自行 stopPropagation，天然免疫全局分发。
  */
 import { useEffect } from "react";
+import { hasActiveEscapeScope } from "@/hooks/useEscapeStack";
 import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
 
@@ -244,6 +245,7 @@ export function useHotkeys(): void {
       // 输入框聚焦时仅发送类与 Esc 生效（不劫持打字键）
       if (isEditableTarget(ev.target) && !cmd.allowInInput) return;
       if (cmd.id === "overlay.close") {
+        if (hasActiveEscapeScope()) return;
         if (cmd.run()) ev.preventDefault();
         return;
       }

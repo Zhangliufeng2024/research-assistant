@@ -13,6 +13,7 @@ const WF_LABEL: Record<string, string> = {
   research_sprint: "研究冲刺",
   data_analysis: "数据分析",
   paper: "论文流水线",
+  rebuttal: "审稿返修",
   dynamic: "动态编排",
 };
 

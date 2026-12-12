@@ -24,6 +24,11 @@ interface StackEntry {
 
 const stack: StackEntry[] = [];
 
+/** 当前是否存在激活的 Esc 层级作用域（供全局快捷键判断是否有浮层接管 Esc）。 */
+export function hasActiveEscapeScope(): boolean {
+  return stack.length > 0;
+}
+
 /**
  * 压入一个 Esc 响应层。active=false 时为无操作（返回空注销函数）。
  * 返回注销函数：移除条目与监听；重复调用安全。
@@ -41,6 +46,7 @@ export function enterEscapeScope(
     if ((ev as KeyboardEvent).key !== "Escape") return;
     if (stack[stack.length - 1] !== entry) return; // 只有栈顶响应
     ev.preventDefault?.();
+    ev.stopPropagation?.();
     entry.handler();
   };
   target.addEventListener("keydown", onKey);

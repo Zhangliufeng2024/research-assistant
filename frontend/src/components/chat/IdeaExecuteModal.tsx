@@ -5,14 +5,12 @@ import { api } from "@/lib/api";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import type { AttachmentRef, IdeaBrief, IdeaHandoffMode, IdeaWorkflowId } from "@/lib/types";
 
-type ModalWorkflowId = IdeaWorkflowId | "rebuttal";
-
 const PRIMARY_INTENTS: Array<{
   intentId: "quick" | "deep" | "paper" | "rebuttal";
   title: string;
   subtitle: string;
   options: Array<{
-    id: ModalWorkflowId;
+    id: IdeaWorkflowId;
     label: string;
     desc: string;
   }>;
@@ -73,7 +71,7 @@ const PRIMARY_INTENTS: Array<{
 ];
 
 const ADVANCED_OPTION: {
-  id: ModalWorkflowId;
+  id: IdeaWorkflowId;
   label: string;
   desc: string;
 } = {
@@ -91,7 +89,7 @@ function buildLocalFallbackBrief(
   draftMessages: DraftMsg[],
   focusText: string,
   attachments: AttachmentRef[],
-): Omit<IdeaBrief, "workflow_id"> & { workflow_id: ModalWorkflowId } {
+): IdeaBrief {
   const userMsgs = draftMessages.filter((m) => m.role === "user").map((m) => m.content.trim()).filter(Boolean);
   const assistantMsgs = draftMessages.filter((m) => m.role === "assistant").map((m) => m.content.trim()).filter(Boolean);
   const rawTitle = userMsgs[userMsgs.length - 1] || focusText || "对话想法落地";
@@ -107,7 +105,7 @@ function buildLocalFallbackBrief(
     }
   }
   const combined = `${title}\n${focusText}\n${userMsgs.slice(-3).join("\n")}`.toLowerCase();
-  let workflow_id: ModalWorkflowId = "single";
+  let workflow_id: IdeaWorkflowId = "single";
   let reason = "适合快速把讨论想法产成可交付结果";
   if (/返修|审稿|rebuttal|response letter|reviewer|revision/.test(combined)) {
     workflow_id = "rebuttal";
@@ -159,8 +157,8 @@ export function IdeaExecuteModal({
 }) {
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [workflowId, setWorkflowId] = useState<ModalWorkflowId>("single");
-  const [recommendedId, setRecommendedId] = useState<ModalWorkflowId>("single");
+  const [workflowId, setWorkflowId] = useState<IdeaWorkflowId>("single");
+  const [recommendedId, setRecommendedId] = useState<IdeaWorkflowId>("single");
   const [reason, setReason] = useState("");
   const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
   const [sessionArtifacts, setSessionArtifacts] = useState<AttachmentRef[]>([]);
@@ -272,7 +270,7 @@ export function IdeaExecuteModal({
       const ok = await onLaunch({
         title: title.trim() || "对话想法落地",
         goal: cleanGoal,
-        workflowId: workflowId as IdeaWorkflowId,
+        workflowId,
         includeContext,
         handoffMode,
         attachments,

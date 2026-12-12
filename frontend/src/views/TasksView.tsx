@@ -53,6 +53,76 @@ import { useUiStore } from "@/stores/uiStore";
 
 export { extractCitationBlameTargets } from "@/components/tasks/tasksViewModel";
 
+type WorkflowStepStatus = "pending" | "running" | "done" | "failed" | "cancelled";
+
+interface WorkflowStepNode {
+  id: string;
+  title: string;
+  role?: string;
+  status: WorkflowStepStatus;
+  elapsedSeconds?: number;
+}
+
+const FALLBACK_WORKFLOW_STEPS: Record<
+  string,
+  Array<{ id: string; title: string; role: string }>
+> = {
+  research_sprint: [
+    { id: "scope", title: "问题界定", role: "planner" },
+    { id: "evidence", title: "证据汇总", role: "literature_researcher" },
+    { id: "action", title: "研究行动方案", role: "reviewer" },
+  ],
+  data_analysis: [
+    { id: "analysis_plan", title: "分析计划", role: "planner" },
+    { id: "analysis_run", title: "执行分析", role: "data_analyst" },
+    { id: "interpretation", title: "结果解释", role: "scientific_writer" },
+  ],
+  rebuttal: [
+    { id: "triage_comments", title: "拆解审稿意见", role: "planner" },
+    { id: "revise_manuscript", title: "修订稿件内容", role: "scientific_writer" },
+    { id: "draft_response", title: "撰写返修回复", role: "rebuttal_writer" },
+  ],
+};
+
+function normalizeStepStatus(raw: unknown): WorkflowStepStatus {
+  if (raw === "complete" || raw === "done") return "done";
+  if (raw === "running" || raw === "start") return "running";
+  if (raw === "failed" || raw === "error") return "failed";
+  if (raw === "cancelled") return "cancelled";
+  return "pending";
+}
+
+const WF_STEP_STYLE: Record<
+  WorkflowStepStatus,
+  { label: string; nodeCls: string; pillCls: string }
+> = {
+  done: {
+    label: "已完成",
+    nodeCls: "border-ok/50 bg-ok/5",
+    pillCls: "bg-ok/15 text-ok",
+  },
+  running: {
+    label: "执行中",
+    nodeCls: "border-accent bg-accent-tint/50 ring-1 ring-accent/25",
+    pillCls: "bg-accent-tint text-accent-hover dark:text-accent",
+  },
+  failed: {
+    label: "失败",
+    nodeCls: "border-danger/50 bg-danger/5",
+    pillCls: "bg-danger/15 text-danger",
+  },
+  cancelled: {
+    label: "已取消",
+    nodeCls: "border-edge bg-surface-2/50",
+    pillCls: "bg-surface-2 text-ink-3",
+  },
+  pending: {
+    label: "等待",
+    nodeCls: "border-edge bg-surface",
+    pillCls: "bg-surface-2 text-ink-3",
+  },
+};
+
 /* ---------- 主视图（Master-Detail 交付物优先） ---------- */
 
 export function TasksView() {
@@ -104,6 +174,8 @@ export function TasksView() {
   const [multiAgent, setMultiAgent] = useState(true);
   const [workflowId, setWorkflowId] = useState("paper");
   const [maxCost, setMaxCost] = useState("");
+  const [dataFiles, setDataFiles] = useState<string[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
   const [steerText, setSteerText] = useState("");
   const [notice, setNotice] = useState("");
   const [composerOpen, setComposerOpen] = useState(false);
@@ -339,7 +411,7 @@ export function TasksView() {
     }
     api
       .get<{ kind?: string; content?: string }>(
-        `/api/workspace/file?path=${encodeURIComponent(`${dockRoot}/plan.json`)}`,
+        `/api/workspace/file?path=${encodeURIComponent(`${dockRoot}/.ra/artifacts/plan.json`)}`,
       )
       .then((res) => {
         if (!alive || !res?.content) return;
@@ -453,8 +525,12 @@ export function TasksView() {
     (isLiveSelected && liveDurableTask?.status === "stopping") || stopBusy;
 
   // 只有论文流水线才有 5 阶段；其它工作流（research_sprint / data_analysis /
-  // single / dynamic）不应渲染论文专用步进器（否则会显示 5 个永远 pending 的卡片）。
-  const selectedWorkflowId = selectedDurableTask?.workflow_id ?? "";
+  // rebuttal / dynamic）展示各自的工作流步骤进度。
+  const selectedWorkflowId =
+    selectedDurableTask?.workflow_id ??
+    (isLiveSelected && task.mode?.startsWith("workflow:")
+      ? task.mode.slice("workflow:".length)
+      : "");
   // 旧运行（无 workflow_id）按论文流水线处理，保持向后兼容。
   const isPaperWorkflow = selectedWorkflowId === "paper" || selectedWorkflowId === "";
 
@@ -490,6 +566,98 @@ export function TasksView() {
   );
 
   const rfSubTargets = stages.find((s) => s.key === "research_figures")?.subTargets ?? [];
+
+  const nonPaperSteps = useMemo<WorkflowStepNode[]>(() => {
+    if (isPaperWorkflow || !selectedWorkflowId) return [];
+    const wfMeta = workflows.find((w) => w.id === selectedWorkflowId);
+    const defs =
+      wfMeta?.steps?.length
+        ? wfMeta.steps.map((s) => ({ id: s.id, title: s.title, role: s.role_title || s.role }))
+        : FALLBACK_WORKFLOW_STEPS[selectedWorkflowId] ?? [];
+
+    const statusById = new Map<string, { status: WorkflowStepStatus; elapsed?: number }>();
+    const statusByPhase = new Map<string, WorkflowStepStatus>();
+
+    const allEvents = [...runEvents, ...taskEvents];
+    for (const ev of allEvents) {
+      if (ev.kind !== "workflow_event") continue;
+      const payload =
+        ev.data && typeof ev.data === "object"
+          ? (ev.data as { event?: Record<string, unknown> }).event
+          : undefined;
+      if (!payload || typeof payload !== "object") continue;
+      if (payload.type === "agent_status" && typeof payload.agent_id === "string") {
+        const elapsed =
+          typeof payload.seconds === "number"
+            ? payload.seconds
+            : typeof payload.elapsed === "number"
+              ? payload.elapsed
+              : undefined;
+        statusById.set(payload.agent_id, {
+          status: normalizeStepStatus(payload.status),
+          elapsed,
+        });
+      } else if (payload.type === "phase" && typeof payload.phase === "string") {
+        statusByPhase.set(payload.phase, normalizeStepStatus(payload.status));
+      }
+    }
+
+    if (dynamicWorkflowView) {
+      for (const w of dynamicWorkflowView.workers) {
+        if (!statusById.has(w.id)) {
+          statusById.set(w.id, {
+            status: normalizeStepStatus(w.status),
+            elapsed: w.elapsed,
+          });
+        }
+      }
+      for (const p of dynamicWorkflowView.phases) {
+        if (!statusByPhase.has(p.name)) {
+          statusByPhase.set(p.name, normalizeStepStatus(p.status));
+        }
+      }
+    }
+
+    if (defs.length === 0) {
+      if (!dynamicWorkflowView?.phases?.length) return [];
+      return dynamicWorkflowView.phases.map((p, idx) => ({
+        id: `phase-${idx}`,
+        title: p.name,
+        status: normalizeStepStatus(p.status),
+      }));
+    }
+
+    const overallDone = isCompleteStatus(selectedStatus);
+    return defs.map((def) => {
+      const fromWorker = statusById.get(def.id);
+      const fromPhase = statusByPhase.get(def.title) ?? statusByPhase.get(def.id);
+      let status: WorkflowStepStatus =
+        fromWorker?.status ?? fromPhase ?? "pending";
+      if (status === "pending" && overallDone) {
+        status = "done";
+      } else if (
+        status === "running" &&
+        (selectedStatus === "failed" || selectedStatus === "cancelled")
+      ) {
+        status = selectedStatus;
+      }
+      return {
+        id: def.id,
+        title: def.title,
+        role: def.role,
+        status,
+        elapsedSeconds: fromWorker?.elapsed,
+      };
+    });
+  }, [
+    isPaperWorkflow,
+    selectedWorkflowId,
+    workflows,
+    runEvents,
+    taskEvents,
+    dynamicWorkflowView,
+    selectedStatus,
+  ]);
 
   // 是否支持阶段重跑
   const canRerun = Boolean(
@@ -561,17 +729,66 @@ export function TasksView() {
     }
   }
 
+  function addDataFile(path: string) {
+    const clean = path.trim();
+    if (!clean) return;
+    setDataFiles((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+  }
+
+  function removeDataFile(path: string) {
+    setDataFiles((prev) => prev.filter((p) => p !== path));
+  }
+
+  async function uploadDataFiles(files: File[]) {
+    if (files.length === 0) return;
+    setUploadingFiles(true);
+    try {
+      const form = new FormData();
+      for (const f of files) form.append("files", f, f.name);
+      const res = await api.upload<{
+        ok?: boolean;
+        path?: string;
+        sources?: Array<{ path?: string; name?: string }>;
+      }>("/api/sources/upload", form);
+      const added: string[] = [];
+      for (const src of res.sources ?? []) {
+        if (src.path) added.push(src.path);
+      }
+      if (added.length === 0 && res.path) {
+        added.push(res.path);
+      }
+      if (added.length > 0) {
+        setDataFiles((prev) => {
+          const next = [...prev];
+          for (const p of added) {
+            if (!next.includes(p)) next.push(p);
+          }
+          return next;
+        });
+        toast.success(`已上传 ${added.length} 个文件`);
+      } else {
+        toast.info("文件已导入参考资料库");
+      }
+    } catch (e) {
+      toast.error(`上传失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setUploadingFiles(false);
+    }
+  }
+
   async function launch() {
     const r = await start({
       query,
       multiAgent,
       workflowId,
+      dataFiles: dataFiles.length > 0 ? dataFiles : undefined,
       maxCostUsd: maxCost.trim() ? Number(maxCost) : null,
     });
     if (r === "empty") setNotice("请填写研究主题");
     else if (r === "offline") setNotice("无法建立与服务端的连接");
     else {
       setQuery("");
+      setDataFiles([]);
       setComposerOpen(false);
       setNotice("");
     }
@@ -595,6 +812,11 @@ export function TasksView() {
       workflowsLoading={workflowsLoading}
       maxCost={maxCost}
       onMaxCostChange={setMaxCost}
+      dataFiles={dataFiles}
+      onAddDataFile={addDataFile}
+      onRemoveDataFile={removeDataFile}
+      onUploadDataFiles={(files) => void uploadDataFiles(files)}
+      uploadingFiles={uploadingFiles}
       running={running}
       notice={notice}
       onLaunch={() => void launch()}
@@ -777,8 +999,8 @@ export function TasksView() {
             </div>
           </div>
 
-          {/* 仅论文流水线显示 5 阶段步进器 */}
-          {isPaperWorkflow && (
+          {/* 论文流水线 5 阶段步进器；其它多阶段工作流显示对应步骤进度 */}
+          {isPaperWorkflow ? (
             <StageStepper
               stages={stages}
               canRerun={canRerun}
@@ -787,7 +1009,62 @@ export function TasksView() {
                 setRerunModal({ open: true, stage: st, targets: targets ?? null })
               }
             />
-          )}
+          ) : nonPaperSteps.length > 0 ? (
+            <div
+              data-testid="workflow-stepper"
+              className="grid grid-cols-[repeat(auto-fit,minmax(165px,1fr))] gap-2"
+            >
+              {nonPaperSteps.map((step, idx) => {
+                const badge = WF_STEP_STYLE[step.status];
+                return (
+                  <div
+                    key={step.id}
+                    data-step-id={step.id}
+                    data-step-status={step.status}
+                    className={`flex flex-col justify-between rounded-xl border px-3 py-2 transition-colors ${badge.nodeCls}`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {step.status === "done" ? (
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-ok/15 text-[11px] font-bold text-ok">
+                          ✓
+                        </span>
+                      ) : step.status === "running" ? (
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-solid text-[11px] font-semibold text-on-accent">
+                          <span className="h-2 w-2 animate-ping rounded-full bg-white" />
+                        </span>
+                      ) : step.status === "failed" ? (
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-danger/15 text-[11px] font-bold text-danger">
+                          !
+                        </span>
+                      ) : (
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-edge bg-canvas text-[11px] font-semibold text-ink-3">
+                          {idx + 1}
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
+                        {step.title}
+                      </span>
+                      <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${badge.pillCls}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                    {(step.role || typeof step.elapsedSeconds === "number") && (
+                      <div className="mt-1 flex items-center gap-2 text-[11px] text-ink-3">
+                        {step.role && <span className="truncate">{step.role}</span>}
+                        {typeof step.elapsedSeconds === "number" && step.elapsedSeconds > 0 && (
+                          <span className="font-mono">
+                            · {step.elapsedSeconds < 60
+                              ? `${step.elapsedSeconds.toFixed(1)}s`
+                              : `${Math.floor(step.elapsedSeconds / 60)}m${Math.round(step.elapsedSeconds % 60)}s`}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
         </header>
 
         {/* 实时审批与错误提示 */}

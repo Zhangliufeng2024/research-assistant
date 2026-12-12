@@ -240,10 +240,16 @@ describe("DD-09 Part B：SettingsView 加载保存守卫与 ChatExecutionPanel I
     expect(afterStart).toBeGreaterThanOrEqual(0);
     expect(afterStart).toBe(0);
 
-    // 推进 3 秒应正常累计到 3 秒
+    // 推进 3 秒尚未达到静默阈值，不触发宿主重渲染（保持 0）
     act(() => {
       vi.advanceTimersByTime(3_000);
     });
-    expect(Number(screen.getByTestId("wait-sec").textContent)).toBe(3);
+    expect(Number(screen.getByTestId("wait-sec").textContent)).toBe(0);
+
+    // 推进到 20 秒静默阈值后，一次性触发提示（返回 20）
+    act(() => {
+      vi.advanceTimersByTime(17_000);
+    });
+    expect(Number(screen.getByTestId("wait-sec").textContent)).toBe(20);
   });
 });

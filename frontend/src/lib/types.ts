@@ -460,6 +460,7 @@ export type IdeaWorkflowId =
   | "research_sprint"
   | "data_analysis"
   | "paper"
+  | "rebuttal"
   | "dynamic";
 
 export type IdeaHandoffMode = "plan" | "summary";

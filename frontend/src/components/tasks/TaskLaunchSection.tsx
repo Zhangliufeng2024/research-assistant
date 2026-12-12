@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { SourceSessionLink } from "@/components/tasks/taskPieces";
 import { RUN_BADGE, type StatusFilter } from "@/components/tasks/tasksViewModel";
 import { formatRelative, sessionTitle } from "@/lib/format";
@@ -22,6 +23,11 @@ export interface TaskLaunchSectionProps {
   workflowsLoading: boolean;
   maxCost: string;
   onMaxCostChange: (value: string) => void;
+  dataFiles?: string[];
+  onAddDataFile?: (path: string) => void;
+  onRemoveDataFile?: (path: string) => void;
+  onUploadDataFiles?: (files: File[]) => void;
+  uploadingFiles?: boolean;
   running: boolean;
   notice: string;
   onLaunch: () => void;
@@ -57,6 +63,11 @@ export function TaskLaunchSection({
   workflowsLoading,
   maxCost,
   onMaxCostChange,
+  dataFiles = [],
+  onAddDataFile,
+  onRemoveDataFile,
+  onUploadDataFiles,
+  uploadingFiles = false,
   running,
   notice,
   onLaunch,
@@ -74,6 +85,18 @@ export function TaskLaunchSection({
   onObserveTask,
   onRestartTask,
 }: TaskLaunchSectionProps) {
+  const [filePathInput, setFilePathInput] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const showAttachments =
+    multiAgent && (workflowId === "data_analysis" || workflowId === "rebuttal");
+
+  function submitFilePath() {
+    const trimmed = filePathInput.trim();
+    if (!trimmed || !onAddDataFile) return;
+    onAddDataFile(trimmed);
+    setFilePathInput("");
+  }
+
   return (
     <div className="flex h-full flex-col gap-3 p-3">
       <div className="flex items-center justify-between px-1">
@@ -166,6 +189,95 @@ export function TaskLaunchSection({
             disabled={running}
             className="mt-2 w-full rounded-lg border border-edge bg-canvas px-2.5 py-1.5 font-mono text-[12px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60"
           />
+          {showAttachments && (onAddDataFile || onUploadDataFiles) && (
+            <div className="mt-2 space-y-1.5 rounded-lg border border-edge/80 bg-canvas/60 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-ink-2">
+                  {workflowId === "rebuttal"
+                    ? "原稿与审稿意见文件（可选）"
+                    : "数据文件（可选）"}
+                </span>
+                {onUploadDataFiles && (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      aria-label="上传任务附件"
+                      className="hidden"
+                      onChange={(e) => {
+                        const list = e.target.files ? Array.from(e.target.files) : [];
+                        if (list.length > 0) onUploadDataFiles(list);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={running || uploadingFiles}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="rounded-md border border-edge bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                    >
+                      {uploadingFiles ? "上传中…" : "上传文件"}
+                    </button>
+                  </>
+                )}
+              </div>
+              {onAddDataFile && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={filePathInput}
+                    onChange={(e) => setFilePathInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        submitFilePath();
+                      }
+                    }}
+                    placeholder={
+                      workflowId === "rebuttal"
+                        ? "工作区路径，如 manuscript.pdf、reviews.md"
+                        : "工作区路径，如 data/results.csv"
+                    }
+                    aria-label="附件文件路径"
+                    disabled={running}
+                    className="min-w-0 flex-1 rounded-md border border-edge bg-surface px-2 py-1 font-mono text-[11px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    disabled={running || !filePathInput.trim()}
+                    onClick={submitFilePath}
+                    className="shrink-0 rounded-md border border-edge bg-surface px-2 py-1 text-[11px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-45"
+                  >
+                    添加
+                  </button>
+                </div>
+              )}
+              {dataFiles.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {dataFiles.map((filePath) => (
+                    <span
+                      key={filePath}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/25 bg-accent-tint/60 px-2 py-0.5 font-mono text-[11px] text-accent-hover dark:text-accent"
+                    >
+                      <span className="max-w-[11rem] truncate" title={filePath}>
+                        {filePath}
+                      </span>
+                      {onRemoveDataFile && (
+                        <button
+                          type="button"
+                          aria-label={`移除附件 ${filePath}`}
+                          onClick={() => onRemoveDataFile(filePath)}
+                          className="text-accent/70 hover:text-danger"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={onLaunch}

@@ -312,7 +312,7 @@ describe("Phase 3 stores & scroll anchors", () => {
       expect(el.scrollTop).toBe(500);
     });
 
-    it("restoring anchor > 0 keeps viewport at anchor across rAF and clears anchor at scrollTop=0 or pinned=true", () => {
+    it("restoring anchor > 0 keeps viewport at anchor across rAF and clears anchor at scrollTop=0 or pinned=true", async () => {
       const rafQueue: FrameRequestCallback[] = [];
       vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
         rafQueue.push(cb);
@@ -395,11 +395,14 @@ describe("Phase 3 stores & scroll anchors", () => {
       });
       expect(useSessionStore.getState().getAnchor("s-anc")).toBe(0);
 
-      // Scroll away again to save anchor, then return to bottom (pinned = true) -> anchor cleared to 0
+      // Scroll away again to save anchor (debounced 300ms), then return to bottom (pinned = true) -> anchor cleared to 0
       act(() => {
         containerEl!.scrollTop = 300;
         containerEl!.dispatchEvent(new Event("scroll"));
         flushRaf();
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 320));
       });
       expect(useSessionStore.getState().getAnchor("s-anc")).toBe(300);
 

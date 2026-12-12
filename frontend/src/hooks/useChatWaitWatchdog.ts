@@ -1,20 +1,20 @@
 /* 运行期静默看门狗（R9/R13-I）：长时无可见输出时给出等待提示。
- * 从 ChatView 抽出，工程债拆分 2026-08-31。 */
-import { useEffect, useRef, useState } from "react";
+ * 从 ChatView 抽出，工程债拆分 2026-08-31；改为单次阈值定时器，避免每秒重渲染 ChatView。 */
+import { useEffect, useState } from "react";
 import type { ChatState } from "@/lib/types";
+import { WAIT_HINT_THRESHOLD_S } from "@/lib/waitHint";
 
 export function useChatWaitWatchdog(chat: ChatState): number {
-  const [nowTick, setNowTick] = useState(() => Date.now());
-  const lastActivityAt = useRef(Date.now());
+  const [timedOut, setTimedOut] = useState(false);
+
   useEffect(() => {
-    if (chat.phase === "running") lastActivityAt.current = Date.now();
-  }, [chat.phase, chat.items, chat.cards, chat.budget]);
-  useEffect(() => {
+    setTimedOut(false);
     if (chat.phase !== "running") return;
-    const t = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [chat.phase]);
-  return chat.phase === "running"
-    ? Math.max(0, Math.floor((nowTick - lastActivityAt.current) / 1000))
-    : 0;
+    const timer = window.setTimeout(() => {
+      setTimedOut(true);
+    }, WAIT_HINT_THRESHOLD_S * 1000);
+    return () => window.clearTimeout(timer);
+  }, [chat.phase, chat.items, chat.cards, chat.budget]);
+
+  return chat.phase === "running" && timedOut ? WAIT_HINT_THRESHOLD_S : 0;
 }

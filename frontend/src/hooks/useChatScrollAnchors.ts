@@ -1,9 +1,32 @@
 /* 会话滚动锚点持久化（从 ChatView 抽出，工程债拆分 2026-08-31）。
- * 仅非贴底（用户上翻过）时记录 scrollTop；切走/重进恢复。 */
+ * 仅非贴底（用户上翻过）时记录 scrollTop；切走/重进恢复。
+ * 对 localStorage 持久化做 300ms 防抖，并限制最大条目数上限。 */
 import { useEffect, useRef } from "react";
 import { notifyPinnedScrollRestore } from "@/hooks/usePinnedScroll";
 import type { ChatState } from "@/lib/types";
 import { useSessionStore } from "@/stores/sessionStore";
+
+const ANCHOR_DEBOUNCE_MS = 300;
+const MAX_ANCHOR_ENTRIES = 50;
+
+function writeAnchorBounded(sid: string, top: number): void {
+  const store = useSessionStore.getState();
+  if (store.getAnchor(sid) === top) return;
+  store.setAnchor(sid, top);
+  const keys = Object.keys(useSessionStore.getState().anchors);
+  if (keys.length > MAX_ANCHOR_ENTRIES) {
+    const excess = keys.length - MAX_ANCHOR_ENTRIES;
+    const pruned = { ...useSessionStore.getState().anchors };
+    let removed = 0;
+    for (const k of keys) {
+      if (k === sid) continue;
+      delete pruned[k];
+      removed += 1;
+      if (removed >= excess) break;
+    }
+    useSessionStore.setState({ anchors: pruned });
+  }
+}
 
 export function useChatScrollAnchors(
   active: boolean,
@@ -32,18 +55,37 @@ export function useChatScrollAnchors(
     const el = containerRef.current;
     if (!el || !sidForAnchor) return;
     let raf = 0;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingTop: number | null = null;
+
+    const flushAnchor = () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      if (pendingTop !== null) {
+        const top = pendingTop;
+        pendingTop = null;
+        writeAnchorBounded(sidForAnchor, top);
+      }
+    };
+
     const onScroll = () => {
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
         if (pendingAnchorSidRef.current === sidForAnchor) return;
-        const store = useSessionStore.getState();
         if (pinnedRef.current || el.scrollTop <= 0) {
-          if (store.getAnchor(sidForAnchor) !== 0) {
-            store.setAnchor(sidForAnchor, 0);
+          if (debounceTimer !== null) {
+            clearTimeout(debounceTimer);
+            debounceTimer = null;
           }
+          pendingTop = null;
+          writeAnchorBounded(sidForAnchor, 0);
         } else {
-          store.setAnchor(sidForAnchor, el.scrollTop);
+          pendingTop = el.scrollTop;
+          if (debounceTimer !== null) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(flushAnchor, ANCHOR_DEBOUNCE_MS);
         }
       });
     };
@@ -51,6 +93,7 @@ export function useChatScrollAnchors(
     return () => {
       el.removeEventListener("scroll", onScroll);
       if (raf) cancelAnimationFrame(raf);
+      flushAnchor();
     };
   }, [sidForAnchor, containerRef]);
 
