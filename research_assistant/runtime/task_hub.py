@@ -439,6 +439,25 @@ class BackgroundTaskHub:
             pass
         return True
 
+    async def stop_and_wait(self, task_id: str, *, grace_seconds: float = 3.0) -> bool:
+        """Request cooperative stop and wait until the underlying task exits."""
+        handle = self.handles.get(task_id)
+        if handle is None:
+            return False
+        stopped = self.stop(task_id, grace_seconds=grace_seconds)
+        task = handle.task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task),
+                    timeout=max(0.1, float(grace_seconds)) + 1.0,
+                )
+            except BaseException:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        return stopped
+
     def steer(self, task_id: str, message: str) -> bool:
         handle = self.handles.get(task_id)
         if handle is None or handle.status not in {"queued", "running"}:
@@ -493,4 +512,24 @@ class BackgroundTaskHub:
                 continue
             if os.path.normcase(str(Path(other_dir).resolve())) == target:
                 return handle.task_id
+        store = getattr(self, "store", None)
+        if store is not None and hasattr(store, "_lock") and hasattr(store, "_connect"):
+            with store._lock, store._connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, output_dir FROM tasks "
+                    "WHERE status IN ('queued', 'running', 'stopping') "
+                    "AND output_dir IS NOT NULL AND output_dir != ''"
+                ).fetchall()
+            for row in rows:
+                task_id = str(row["id"])
+                if task_id in self.handles:
+                    continue
+                other_dir = row["output_dir"]
+                if not other_dir:
+                    continue
+                try:
+                    if os.path.normcase(str(Path(other_dir).resolve())) == target:
+                        return task_id
+                except OSError:
+                    continue
         return None

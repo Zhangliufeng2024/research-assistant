@@ -171,6 +171,13 @@ class WorkflowRegistry:
         ]
 
 
+def is_dynamic_workflow_enabled() -> bool:
+    """Return True when the experimental ``dynamic`` workflow is enabled via env."""
+    return os.environ.get("RA_ENABLE_DYNAMIC_WORKFLOW", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def _paper_steps() -> tuple[WorkflowStep, ...]:
     return (
         WorkflowStep("plan", "规划研究", "planner", prompt="规划论文研究问题、章节和证据需求。"),
@@ -371,23 +378,24 @@ def get_workflow_registry() -> WorkflowRegistry:
         steps=_paper_steps(),
         specialized_executor="paper_pipeline",
     ))
-    registry.register_workflow(WorkflowDefinition(
-        id="dynamic",
-        title="动态编排",
-        description="由协调 Agent 在运行时自主编写多 Agent 并发/流水线编排脚本完成研究任务。",
-        steps=(
-            WorkflowStep(
-                "coordinator",
-                "动态编排执行",
-                "coordinator",
-                prompt=(
-                    "分析研究任务并使用 run_workflow 工具编写 Python 动态编排脚本"
-                    "（利用 phase / agent / parallel / pipeline 原语组织并行检索、数据分析或分节撰写），"
-                    "最后汇总结果与产出文件路径。"
+    if is_dynamic_workflow_enabled():
+        registry.register_workflow(WorkflowDefinition(
+            id="dynamic",
+            title="动态编排",
+            description="由协调 Agent 在运行时自主编写多 Agent 并发/流水线编排脚本完成研究任务。",
+            steps=(
+                WorkflowStep(
+                    "coordinator",
+                    "动态编排执行",
+                    "coordinator",
+                    prompt=(
+                        "分析研究任务并使用 run_workflow 工具编写 Python 动态编排脚本"
+                        "（利用 phase / agent / parallel / pipeline 原语组织并行检索、数据分析或分节撰写），"
+                        "最后汇总结果与产出文件路径。"
+                    ),
                 ),
             ),
-        ),
-    ))
+        ))
     registry.register_workflow(WorkflowDefinition(
         id="research_sprint",
         title="研究问题冲刺",

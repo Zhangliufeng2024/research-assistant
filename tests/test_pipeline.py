@@ -1269,3 +1269,34 @@ async def test_run_gates_executes_concurrently(tmp_path, monkeypatch):
     ))
     assert any(u.get("type") == "result" and u["status"] == "success" for u in updates)
     assert max_active == 3
+
+
+async def test_run_pipeline_reuses_session_store_when_checkpoints_exist(
+    tmp_path, monkeypatch, gate_stub,
+):
+    from research_assistant.pipeline import runner
+
+    out_dir = tmp_path / "resume_out"
+    out_dir.mkdir(parents=True)
+    plan_file = out_dir / "plan.json"
+    plan_file.write_text(json.dumps(PLAN_JSON), encoding="utf-8")
+
+    artifacts = ArtifactStore(out_dir)
+    artifacts.register("plan.json", plan_file, "plan")
+
+    prior_session = SessionStore.create(out_dir, "q", "m", mode="pipeline")
+    prior_session.state.stages["plan"] = {"status": "done", "artifacts": ["plan.json"]}
+    prior_session.state.status = "failed"
+    prior_session.save()
+    original_created_at = prior_session.state.created_at
+
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "_run_stage_agent", _make_fake_agent(calls, {}))
+
+    updates = await _collect(runner.run_pipeline(
+        "q", "m", tmp_path, out_dir, start_from_stage=None, run_review=False,
+    ))
+    assert any(u.get("type") == "result" and u["status"] == "success" for u in updates)
+    reloaded = SessionStore(out_dir)
+    assert reloaded.state.created_at == original_created_at
+    assert "plan" not in calls
