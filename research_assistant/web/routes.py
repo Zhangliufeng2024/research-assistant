@@ -1,4 +1,12 @@
-"""REST API routes for papers listing, detail, and file serving."""
+"""REST API routes for system status, tasks, scheduler, search, and sub-router assembly.
+
+Phase 5 模块化拆分：
+- 项目导出/导入位于 ``routes_export.py``；
+- 产物审阅/预览/差异/修订派发位于 ``routes_reviews.py``；
+- 科研对象图谱与 Rebuttal 矩阵位于 ``routes_rebuttal.py``；
+- 论文/分析/资料子路由分别位于 ``routes_papers.py``、``routes_analysis.py``、``routes_sources.py``；
+- 本模块挂载全部子路由并完整 re-export 所有公开与内部符号，保持 100% 向后兼容。
+"""
 
 import asyncio
 import hashlib
@@ -6,25 +14,19 @@ import importlib.metadata
 import json
 import logging
 import math
-import mimetypes
+import mimetypes  # noqa: F401 - 保留供测试打桩 routes.mimetypes.guess_type
 import os
 import platform
 import shutil  # noqa: F401 - 保留供测试打桩 routes.shutil.rmtree
 import subprocess  # noqa: F401 - 保留供测试打桩 routes.subprocess.run
-import tempfile
+import tempfile  # noqa: F401 - 保留供测试打桩 routes.tempfile.NamedTemporaryFile
 import time
-import zipfile
-from collections.abc import AsyncIterator, Callable
+import zipfile  # noqa: F401 - 保留供测试打桩 routes.zipfile.ZipFile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from ..runtime.platform_store import PlatformStore
-from urllib.parse import quote, urlsplit
+from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
 
 from ..api import generate_paper
 from ..config import resolve_model
@@ -45,6 +47,23 @@ from .routes_analysis import (
     _ScriptResult,  # noqa: F401
 )
 from .routes_analysis import router as _analysis_router
+from .routes_export import (
+    _IMPORT_CHUNK_BYTES,  # noqa: F401
+    MAX_IMPORT_ARCHIVE_BYTES,  # noqa: F401
+    MAX_IMPORT_METADATA_BYTES,  # noqa: F401
+    MAX_IMPORT_SINGLE_FILE_BYTES,  # noqa: F401
+    MAX_IMPORT_UNCOMPRESSED_BYTES,  # noqa: F401
+    _build_project_export_bytes,  # noqa: F401
+    _build_project_export_zip,  # noqa: F401
+    _execute_project_import,  # noqa: F401
+    _project_root,
+    _read_bounded_zip_entry,  # noqa: F401
+    _validate_import_rel_path,  # noqa: F401
+    _verify_zip_entry_stream,  # noqa: F401
+    export_project,  # noqa: F401
+    import_project,  # noqa: F401
+)
+from .routes_export import router as _export_router
 from .routes_papers import (
     _EXPORT_SENSITIVE_PREFIXES,  # noqa: F401
     _EXPORT_SENSITIVE_SUFFIXES,  # noqa: F401
@@ -53,16 +72,66 @@ from .routes_papers import (
     MAX_TAIL_EVENTS,  # noqa: F401
     _build_paper_export_bytes,  # noqa: F401
     _build_paper_export_zip,  # noqa: F401
-    _content_disposition,
-    _is_sensitive_export_path,
+    _content_disposition,  # noqa: F401
+    _is_sensitive_export_path,  # noqa: F401
     _paper_summary,  # noqa: F401
     _parse_events_file,  # noqa: F401
     _rel,  # noqa: F401
     _run_summary,  # noqa: F401
     _safe_run_dir,  # noqa: F401
-    _unlink_quietly,
+    _unlink_quietly,  # noqa: F401
 )
 from .routes_papers import router as _papers_router
+from .routes_rebuttal import (
+    _workspace_snapshot,  # noqa: F401
+    create_research_claim,  # noqa: F401
+    create_research_decision,  # noqa: F401
+    create_research_evidence,  # noqa: F401
+    create_research_item,  # noqa: F401
+    create_research_rebuttal,  # noqa: F401
+    delete_research_claim,  # noqa: F401
+    delete_research_decision,  # noqa: F401
+    delete_research_evidence,  # noqa: F401
+    delete_research_item,  # noqa: F401
+    delete_research_rebuttal,  # noqa: F401
+    link_research_evidence,  # noqa: F401
+    list_research_claims,  # noqa: F401
+    list_research_decisions,  # noqa: F401
+    list_research_evidence,  # noqa: F401
+    list_research_items,  # noqa: F401
+    list_research_rebuttals,  # noqa: F401
+    research_evidence_matrix,  # noqa: F401
+    research_overview,  # noqa: F401
+    research_quality,  # noqa: F401
+    unlink_research_evidence,  # noqa: F401
+    update_research_claim,  # noqa: F401
+    update_research_decision,  # noqa: F401
+    update_research_evidence,  # noqa: F401
+    update_research_item,  # noqa: F401
+    update_research_rebuttal,  # noqa: F401
+)
+from .routes_rebuttal import router as _rebuttal_router
+from .routes_reviews import (
+    _ARTIFACT_REVISION_DOCX_SYSTEM_PROMPT,  # noqa: F401
+    _ARTIFACT_REVISION_MAX_TURNS,  # noqa: F401
+    _ARTIFACT_REVISION_STEP_ID,  # noqa: F401
+    _ARTIFACT_REVISION_SYSTEM_PROMPT,  # noqa: F401
+    _ARTIFACT_TEXT_EXTENSIONS,  # noqa: F401
+    _artifact_review_or_404,  # noqa: F401
+    _artifact_revision_runner,  # noqa: F401
+    _build_revision_tools,  # noqa: F401
+    _dispatch_artifact_revision,  # noqa: F401
+    _json_dict,
+    _research_store,
+    diff_artifact_review,  # noqa: F401
+    get_artifact_review,  # noqa: F401
+    get_artifact_review_provenance,  # noqa: F401
+    list_artifact_reviews,  # noqa: F401
+    preview_artifact_review,  # noqa: F401
+    request_artifact_changes,  # noqa: F401
+    review_artifact,  # noqa: F401
+)
+from .routes_reviews import router as _reviews_router
 from .routes_sources import (
     _TABULAR_EXTENSIONS,  # noqa: F401
     _sync_project_bib,  # noqa: F401
@@ -74,30 +143,11 @@ router = APIRouter()
 
 LOG = logging.getLogger(__name__)
 
-
-async def _json_dict(request: Request) -> dict[str, Any]:
-    """Parse a JSON request body and ensure it is a JSON object (dict)."""
-    try:
-        body = await request.json()
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail="请求体必须是合法的 JSON 对象") from exc
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="请求体必须是合法的 JSON 对象")
-    return body
-
-
 _SCHEDULER_PAYLOAD_KEYS = {
     "query", "model", "provider", "output_dir", "data_files",
     "source_session_id",
     "max_cost_usd", "max_wall_seconds", "rerun_step",
     "start_from_stage", "rerun_targets", "stage_instructions",
-}
-
-_ARTIFACT_TEXT_EXTENSIONS = {
-    ".txt", ".md", ".markdown", ".rst", ".py", ".js", ".ts", ".tsx", ".json",
-    ".csv", ".tsv", ".bib", ".log", ".yaml", ".yml", ".tex", ".html", ".htm",
-    ".css", ".scss", ".xml", ".toml", ".ini", ".cfg", ".conf", ".sh", ".bat",
-    ".ps1", ".sql",
 }
 
 
@@ -215,8 +265,7 @@ def _bool_env(name: str, default: bool) -> bool:
 
 
 def _package_version() -> str:
-    """版本号以包内 __version__ 为准——冻结环境里 dist-metadata 可能是
-    构建机上残留的旧安装（曾把 3.1.0 带进 exe），包内常量才与发布一致。"""
+    """版本号以包内 __version__ 为准。"""
     from .. import __version__
 
     if __version__:
@@ -235,7 +284,6 @@ async def get_status(request: Request):
         if handle.status in {"queued", "running", "stopping"}
     )
     return {
-        # 实时解析而非 lifespan 快照：设置页保存后免刷新即反映（R7 反馈 #2）
         "model": resolve_model(None),
         "model_profiles": {
             "default": resolve_model(None),
@@ -252,7 +300,6 @@ async def get_status(request: Request):
         },
         "output_folder": str(request.app.state.output_folder),
         "active_tasks": live_count,
-        # --- B7 追加的系统信息字段（只增不改） ---
         "provider": _llm_provider(),
         "base_url_host": _base_url_host(),
         "approval_mode": os.getenv("RA_APPROVAL_MODE") or "off",
@@ -310,727 +357,6 @@ async def resolve_project_approval(approval_id: str, request: Request):
     return resolved or {"id": approval_id, "status": "resolved"}
 
 
-def _build_project_export_zip(root: Path, manifest: dict, sources: list) -> Path:
-    """流式打包工作区导出包到临时 ZIP 文件（防大项目导出 OOM；同步重 IO 经线程池调用）。
-
-    Internal databases, caches, VCS metadata, symlinks, private keys and dotenv
-    files are excluded; their decoded project records are represented in
-    ``research_manifest.json``.
-    """
-    base_resolved = root.resolve()
-    excluded = {".ra", ".git", "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache", "build", "dist"}
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix="ra_project_export_", suffix=".zip", delete=False,
-        ) as tmp_file:
-            tmp_path = Path(tmp_file.name)
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("research_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-            zf.writestr("sources.json", json.dumps(sources, ensure_ascii=False, indent=2))
-            for path in sorted(base_resolved.rglob("*")):
-                if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-                    continue
-                cur = path.parent
-                has_link_ancestor = False
-                while cur != base_resolved and cur != cur.parent:
-                    if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
-                        has_link_ancestor = True
-                        break
-                    cur = cur.parent
-                if has_link_ancestor:
-                    continue
-                try:
-                    resolved = safe_resolve(path, base_resolved)
-                    rel = resolved.relative_to(base_resolved)
-                except (ValueError, OSError):
-                    continue
-                if not resolved.is_file():
-                    continue
-                if any(part in excluded for part in rel.parts) or _is_sensitive_export_path(rel):
-                    continue
-                zf.write(resolved, arcname=f"workspace/{rel.as_posix()}")
-        return tmp_path
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _build_project_export_bytes(root: Path, manifest: dict, sources: list) -> bytes:
-    """向后兼容辅助函数：打包工作区导出包并返回字节（底层复用临时文件流式打包）。"""
-    tmp_path = _build_project_export_zip(root, manifest, sources)
-    try:
-        return tmp_path.read_bytes()
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
-
-@router.get("/project/export")
-async def export_project(request: Request):
-    """Export a portable research package (artifacts + auditable manifest), streaming from a temp file."""
-    store = request.app.state.platform_store
-    project_id = request.app.state.project["id"]
-    manifest = await asyncio.to_thread(store.export_project_manifest, project_id)
-    if not manifest:
-        raise HTTPException(status_code=404, detail="项目不存在")
-    source_store = getattr(request.app.state, "source_store", None)
-    sources = await asyncio.to_thread(source_store.list_sources, limit=1000) if source_store is not None else []
-    root = _project_root(request)
-    # rglob + zip 压缩是同步重 IO，放线程池写入临时文件并由 FileResponse 分块流式返回
-    tmp_zip = await asyncio.to_thread(_build_project_export_zip, root, manifest, sources)
-    name = str((manifest.get("project") or {}).get("name") or root.name).replace("/", "_").replace("\\", "_")
-    try:
-        return FileResponse(
-            path=str(tmp_zip),
-            media_type="application/zip",
-            headers={"Content-Disposition": _content_disposition("attachment", f"{name}.research.zip")},
-            background=BackgroundTask(_unlink_quietly, tmp_zip),
-        )
-    except BaseException:
-        _unlink_quietly(tmp_zip)
-        raise
-
-
-#: 研究包导入的解压上限（P0-6 / BUG-WEB-9：请求体流式限流 + zip bomb 防护）。
-MAX_IMPORT_ARCHIVE_BYTES = 1024 * 1024 * 1024  # 压缩包请求体上限 1GB
-MAX_IMPORT_UNCOMPRESSED_BYTES = 2 * 1024**3    # 解压后总量 2GB
-MAX_IMPORT_SINGLE_FILE_BYTES = 1024**3         # 单文件 1GB
-MAX_IMPORT_METADATA_BYTES = 32 * 1024 * 1024   # 清单 / 来源元数据上限 32MB
-_IMPORT_CHUNK_BYTES = 64 * 1024                # 流式分块读写尺寸 64KB
-
-
-def _validate_import_rel_path(name: str, root: Path, excluded: set[str]) -> tuple[Path, Path]:
-    """Validate a workspace ZIP entry path and resolve it inside *root*."""
-    rel_str = name.removeprefix("workspace/")
-    if (
-        not rel_str
-        or rel_str.startswith("/")
-        or ":" in rel_str
-        or "\x00" in rel_str
-    ):
-        raise HTTPException(status_code=422, detail="研究包包含不安全路径")
-    rel = Path(rel_str)
-    if (
-        rel.is_absolute()
-        or rel.drive
-        or not rel.parts
-        or ".." in rel.parts
-        or any(part in excluded or part.startswith(".") or ":" in part for part in rel.parts)
-    ):
-        raise HTTPException(status_code=422, detail="研究包包含不安全路径")
-    try:
-        resolved = safe_resolve(root / rel, root)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="研究包包含不安全路径") from exc
-    return rel, resolved
-
-
-def _verify_zip_entry_stream(
-    archive: zipfile.ZipFile,
-    info: zipfile.ZipInfo,
-    rel: Path,
-    *,
-    verified_total: int,
-) -> int:
-    """Stream-decompress one ZIP entry to verify true size before any DB/disk mutation."""
-    entry_size = 0
-    with archive.open(info, "r") as zsrc:
-        while True:
-            chunk = zsrc.read(_IMPORT_CHUNK_BYTES)
-            if not chunk:
-                break
-            entry_size += len(chunk)
-            if entry_size > MAX_IMPORT_SINGLE_FILE_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"单个文件解压后超过上限（实际 {entry_size} 字节）：{rel.as_posix()}",
-                )
-            if verified_total + entry_size > MAX_IMPORT_UNCOMPRESSED_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail="研究包解压后总量超过上限（疑似压缩包炸弹），已拒绝导入且未写入任何文件",
-                )
-    return verified_total + entry_size
-
-
-def _read_bounded_zip_entry(
-    archive: zipfile.ZipFile,
-    name: str,
-    *,
-    max_bytes: int | None = None,
-) -> bytes | None:
-    """Read a metadata ZIP entry with ZipInfo file_size and chunked stream bounds."""
-    limit = MAX_IMPORT_METADATA_BYTES if max_bytes is None else max_bytes
-    try:
-        info = archive.getinfo(name)
-    except KeyError:
-        return None
-    if info.file_size > limit:
-        raise HTTPException(
-            status_code=413,
-            detail=f"研究包元数据 {name} 超过大小上限（疑似压缩包炸弹），已拒绝导入且未写入任何文件",
-        )
-    chunks: list[bytes] = []
-    total = 0
-    with archive.open(info, "r") as zsrc:
-        while True:
-            chunk = zsrc.read(_IMPORT_CHUNK_BYTES)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"研究包元数据 {name} 解压后超过大小上限（疑似压缩包炸弹），已拒绝导入且未写入任何文件",
-                )
-            chunks.append(chunk)
-    return b"".join(chunks)
-
-
-def _execute_project_import(
-    archive_path: Path,
-    *,
-    root: Path,
-    conflict: str,
-    platform_store: "PlatformStore",
-    project_id: str,
-    source_store: Any,
-) -> dict[str, Any]:
-    """Verify and extract an uploaded project archive off the event loop."""
-    try:
-        archive = zipfile.ZipFile(archive_path, "r")
-    except zipfile.BadZipFile as exc:
-        raise HTTPException(status_code=422, detail="不是有效的研究包") from exc
-    imported: list[str] = []
-    conflicts: list[str] = []
-    excluded = {".ra", ".git", "__pycache__", "node_modules", "build", "dist"}
-    try:
-        safe_entries: list[tuple[zipfile.ZipInfo, Path, Path]] = []
-        total_uncompressed = 0
-        verified_uncompressed = 0
-        # 阶段 1：在落库 import_project_manifest 与写盘前完成全部路径与真实解压体积预检
-        for info in archive.infolist():
-            name = info.filename.replace("\\", "/")
-            if not name.startswith("workspace/") or name.endswith("/"):
-                continue
-            rel, target = _validate_import_rel_path(name, root, excluded)
-            if info.file_size > MAX_IMPORT_SINGLE_FILE_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"单个文件解压后超过 {MAX_IMPORT_SINGLE_FILE_BYTES // 1024**3}GB：{rel.as_posix()}",
-                )
-            total_uncompressed += info.file_size
-            if total_uncompressed > MAX_IMPORT_UNCOMPRESSED_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=(
-                        f"研究包解压后总量超过 {MAX_IMPORT_UNCOMPRESSED_BYTES // 1024**3}GB"
-                        "（疑似压缩包炸弹），已拒绝导入且未写入任何文件"
-                    ),
-                )
-            verified_uncompressed = _verify_zip_entry_stream(
-                archive, info, rel, verified_total=verified_uncompressed,
-            )
-            safe_entries.append((info, rel, target))
-
-        manifest_bytes = _read_bounded_zip_entry(archive, "research_manifest.json")
-        sources_bytes = _read_bounded_zip_entry(archive, "sources.json")
-
-        # 阶段 2：所有条目预检通过后再落库 manifest 与流式写入文件，消除半导入脏数据
-        manifest: dict = {}
-        if manifest_bytes is not None:
-            try:
-                decoded = json.loads(manifest_bytes.decode("utf-8"))
-                if isinstance(decoded, dict):
-                    manifest = decoded
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                pass  # 合理降级：清单文件缺失或损坏时按无 manifest 导入（不阻断包导入）
-        imported_rows = platform_store.import_project_manifest(project_id, manifest) if manifest else {}
-        written_uncompressed = 0
-        for info, rel, target in safe_entries:
-            if target.exists():
-                conflicts.append(rel.as_posix())
-                if conflict == "skip":
-                    continue
-                if conflict == "rename":
-                    stem, suffix = target.stem, target.suffix
-                    index = 1
-                    while target.exists():
-                        target = target.with_name(f"{stem}.import-{index}{suffix}")
-                        index += 1
-            target.parent.mkdir(parents=True, exist_ok=True)
-            entry_written = 0
-            with archive.open(info, "r") as zsrc, open(target, "wb") as dst:
-                while True:
-                    chunk = zsrc.read(_IMPORT_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    entry_written += len(chunk)
-                    if entry_written > MAX_IMPORT_SINGLE_FILE_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=f"单个文件解压后超过上限（实际 {entry_written} 字节）：{rel.as_posix()}",
-                        )
-                    written_uncompressed += len(chunk)
-                    if written_uncompressed > MAX_IMPORT_UNCOMPRESSED_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail="研究包解压后总量超过上限（疑似压缩包炸弹），导入已中止",
-                        )
-                    dst.write(chunk)
-            imported.append(rel.as_posix())
-        sources_imported = 0
-        if source_store is not None:
-            raw_sources: object = []
-            if sources_bytes is not None:
-                try:
-                    raw_sources = json.loads(sources_bytes.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    raw_sources = []
-            if isinstance(raw_sources, list) and raw_sources:
-                existing_names = {
-                    str(item.get("name"))
-                    for item in source_store.list_sources(limit=1000)
-                }
-                for src in raw_sources:
-                    if not isinstance(src, dict):
-                        continue
-                    src_name = str(src.get("name") or "").strip()
-                    if not src_name or src_name in existing_names:
-                        continue
-                    match_path = next(
-                        (
-                            safe_resolve(root / rel_str, root)
-                            for rel_str in imported
-                            if Path(rel_str).name == src_name
-                        ),
-                        None,
-                    )
-                    if match_path is not None and match_path.is_file():
-                        source_store.ingest_file(match_path, src_name)
-                        existing_names.add(src_name)
-                        sources_imported += 1
-    finally:
-        archive.close()
-    return {
-        "ok": True,
-        "imported": imported,
-        "conflicts": conflicts,
-        "conflict_strategy": conflict,
-        "imported_rows": imported_rows,
-        "sources_imported": sources_imported,
-        "skipped_existing": conflict == "skip",
-    }
-
-
-@router.post("/project/import")
-async def import_project(request: Request, overwrite: bool | None = None, conflict: str = "skip"):
-    """Merge a package with explicit skip/overwrite/rename conflict semantics."""
-    if overwrite is not None:
-        conflict = "overwrite" if overwrite else "skip"
-    if conflict not in {"skip", "overwrite", "rename"}:
-        raise HTTPException(status_code=422, detail="conflict 必须是 skip、overwrite 或 rename")
-    content_length_raw = request.headers.get("content-length")
-    if content_length_raw is not None:
-        try:
-            content_length = int(content_length_raw)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="无效的 Content-Length 头") from exc
-        if content_length < 0 or content_length > MAX_IMPORT_ARCHIVE_BYTES:
-            raise HTTPException(status_code=413, detail="研究包过大")
-    root = _project_root(request)
-    tmp_path: Path | None = None
-    total_bytes = 0
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp_file:
-            tmp_path = Path(tmp_file.name)
-            async for chunk in request.stream():
-                if not chunk:
-                    continue
-                total_bytes += len(chunk)
-                if total_bytes > MAX_IMPORT_ARCHIVE_BYTES:
-                    raise HTTPException(status_code=413, detail="研究包过大")
-                await asyncio.to_thread(tmp_file.write, chunk)
-        return await asyncio.to_thread(
-            _execute_project_import,
-            tmp_path,
-            root=root,
-            conflict=conflict,
-            platform_store=request.app.state.platform_store,
-            project_id=request.app.state.project["id"],
-            source_store=getattr(request.app.state, "source_store", None),
-        )
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-
-
-@router.get("/artifacts/reviews")
-async def list_artifact_reviews(request: Request, status: str | None = None, limit: int = 200):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_artifact_reviews, project_id, status=status, limit=limit)
-
-
-def _project_root(request: Request) -> Path:
-    project = getattr(request.app.state, "project", {}) or {}
-    return Path(str(project.get("root") or request.app.state.cwd)).resolve()
-
-
-async def _artifact_review_or_404(review_id: str, request: Request) -> tuple["PlatformStore", dict[str, Any], Path]:
-    store, project_id = _research_store(request)
-    review = await asyncio.to_thread(store.get_artifact_review, review_id, project_id)
-    if review is None:
-        raise HTTPException(status_code=404, detail="产物审阅记录不存在")
-    root = _project_root(request)
-    try:
-        target = safe_resolve(root / str(review.get("artifact_path") or ""), root)
-    except ValueError as exc:
-        raise HTTPException(status_code=403, detail="产物路径越界，拒绝访问") from exc
-    return store, review, target
-
-
-@router.get("/artifacts/reviews/{review_id}")
-async def get_artifact_review(review_id: str, request: Request):
-    store, review, _ = await _artifact_review_or_404(review_id, request)
-    project_id = request.app.state.project["id"]
-    return {
-        "review": review,
-        "provenance": await asyncio.to_thread(store.list_provenance, project_id, object_type="artifact_review", object_id=review_id),
-        "quality_items": await asyncio.to_thread(store.list_quality_items, project_id, object_type="artifact", object_id=review_id, limit=100),
-    }
-
-
-@router.get("/artifacts/reviews/{review_id}/provenance")
-async def get_artifact_review_provenance(review_id: str, request: Request):
-    store, _, _ = await _artifact_review_or_404(review_id, request)
-    return await asyncio.to_thread(
-        store.list_provenance, request.app.state.project["id"],
-        object_type="artifact_review", object_id=review_id,
-    )
-
-
-@router.get("/artifacts/reviews/{review_id}/preview")
-async def preview_artifact_review(review_id: str, request: Request):
-    _, review, target = await _artifact_review_or_404(review_id, request)
-
-    def _read_preview() -> dict:
-        if not target.is_file():
-            raise HTTPException(status_code=404, detail="产物文件不存在")
-        size = target.stat().st_size
-        suffix = target.suffix.lower()
-        if suffix in _ARTIFACT_TEXT_EXTENSIONS or suffix == "":
-            with target.open("rb") as fh:
-                data = fh.read(256 * 1024)
-            return {
-                "kind": "text", "path": review["artifact_path"],
-                "content": data.decode("utf-8", errors="replace"),
-                "truncated": size > len(data), "size": size,
-            }
-        mime, _ = mimetypes.guess_type(str(target))
-        inline_preview = mime is not None and (
-            (mime.startswith("image/") and mime != "image/svg+xml")
-            or mime == "application/pdf"
-        )
-        encoded_path = quote(str(review["artifact_path"]), safe="")
-        url = (
-            f"/api/workspace/file?path={encoded_path}"
-            if inline_preview
-            else f"/api/workspace/file?path={encoded_path}&download=1"
-        )
-        return {
-            "kind": "binary", "path": review["artifact_path"], "size": size,
-            "mime": mime or "application/octet-stream",
-            "url": url,
-        }
-
-    return await asyncio.to_thread(_read_preview)
-
-
-@router.get("/artifacts/reviews/{review_id}/diff")
-async def diff_artifact_review(review_id: str, request: Request):
-    _, review, _ = await _artifact_review_or_404(review_id, request)
-    root = _project_root(request)
-    artifact_path = review.get("artifact_path")
-
-    def _load_diffs() -> list[dict]:
-        from ..artifacts import ArtifactVersionStore
-        vstore = ArtifactVersionStore(root)
-        versions = vstore.list(limit=1000)
-        changes = [item for item in versions if item.get("path") == artifact_path]
-        result = []
-        for item in changes[:20]:
-            try:
-                result.append(vstore.diff(str(item["id"])))
-            except (KeyError, OSError):
-                continue
-        return result
-
-    result = await asyncio.to_thread(_load_diffs)
-    return {"artifact_path": artifact_path, "version": review.get("version"), "changes": result}
-
-
-#: RA-PROD-9：产物修订任务的步骤 id / 单次修订的最大回合数。
-_ARTIFACT_REVISION_STEP_ID = "revise"
-_ARTIFACT_REVISION_MAX_TURNS = 40
-
-_ARTIFACT_REVISION_SYSTEM_PROMPT = """你是科研产物修订 Agent。
-
-任务边界（必须遵守）：
-1. 只允许修改 {artifact_path} 这一个文件，不得新建、删除或改写其他任何文件。
-2. 先用 read_file 通读该文件，再依据审阅意见逐条修改；需要局部替换时优先用 edit_file。
-3. 保留原文结构、引用编号与既有有效内容，不要整篇重写。
-4. 审阅意见存在歧义时，按「最小必要改动」处理，并在最终回复中说明你的取舍。
-5. 完成后用一两句话总结改了哪些地方。"""
-
-_ARTIFACT_REVISION_DOCX_SYSTEM_PROMPT = """你是科研产物修订 Agent。
-
-任务边界（必须遵守）：
-1. 只允许修改 {artifact_path} 这一个文件，不得新建、删除或改写其他任何文件。
-2. 这是 .docx 文档，禁止用 read_file 或 edit_file 直接读写二进制内容；请先用 read_document 通读该文件，再用 run_python（通过 python-docx 或 PaperBuilder）依据审阅意见原地修订该文件。
-3. 保留原文结构、引用编号与既有有效内容，不要整篇重写。
-4. 审阅意见存在歧义时，按「最小必要改动」处理，并在最终回复中说明你的取舍。
-5. 完成后用一两句话总结改了哪些地方。"""
-
-
-def _build_revision_tools(
-    *,
-    root: Path,
-    target_parent: Path,
-    store: Any,
-    session_id: str,
-) -> Any:
-    """Build a scoped ToolRegistry for artifact revision (via tools.factory when available)."""
-    try:
-        from ..tools.factory import build_tool_registry
-
-        tools = build_tool_registry(
-            root,
-            output_dir=target_parent,
-            artifact_store=store,
-            enable_mcp=False,
-            enable_research_os=False,
-            enable_memory_tools=False,
-        )
-        if hasattr(tools, "_artifact_session"):
-            tools._artifact_session = session_id
-        return tools
-    except ImportError:
-        from ..tools.registry import ToolRegistry
-
-        return ToolRegistry(
-            work_dir=str(root),
-            write_anchor=str(target_parent),
-            exec_cwd=str(target_parent),
-            artifact_store=store,
-            artifact_session=session_id,
-        )
-
-
-def _artifact_revision_runner(
-    *,
-    artifact_path: str,
-    target: Path,
-    root: Path,
-    comment: str,
-    store: Any,
-    session_id: str,
-    model: str | None,
-    provider: str | None,
-) -> Callable[[Any], AsyncIterator[dict[str, Any]]]:
-    """RA-PROD-9：把「要求修改」落成真实的单代理修订任务。
-
-    返回 ``hub.start`` 需要的 runner_factory：它是一个轻量 async generator，
-    直接驱动 :func:`research_assistant.agent.run_agent`，写锚点固定在产物
-    所在目录，系统提示里写死「只改这个文件」。
-    """
-    prompt_tpl = (
-        _ARTIFACT_REVISION_DOCX_SYSTEM_PROMPT
-        if target.suffix.lower() == ".docx"
-        else _ARTIFACT_REVISION_SYSTEM_PROMPT
-    )
-    system_prompt = prompt_tpl.format(artifact_path=artifact_path)
-
-    async def _runner(handle) -> AsyncIterator[dict[str, Any]]:
-        from ..agent import RunConfig, run_agent
-        from ..config import build_llm_client
-
-        yield {
-            "type": "status", "stage": _ARTIFACT_REVISION_STEP_ID,
-            "details": {"step_id": _ARTIFACT_REVISION_STEP_ID},
-            "message": f"开始按审阅意见修订 {artifact_path}",
-        }
-
-        tools = _build_revision_tools(
-            root=root, target_parent=target.parent, store=store, session_id=session_id,
-        )
-        chunks: list[str] = []
-        tool_names: list[str] = []
-        llm_client = None
-        try:
-            llm_client = build_llm_client(model=model, provider=provider)
-            result = await run_agent(
-                prompt=comment,
-                system_prompt=system_prompt,
-                llm_client=llm_client,
-                tools=tools,
-                config=RunConfig(
-                    max_turns=_ARTIFACT_REVISION_MAX_TURNS,
-                    auto_continue=False,
-                    cancel_event=handle.cancel_event,
-                ),
-                on_text=chunks.append,
-                on_tool_use=lambda name, args, out: tool_names.append(name),
-            )
-        except Exception as exc:  # noqa: BLE001 - 修订失败必须降级成失败帧而非崩掉 hub
-            LOG.warning("产物修订任务执行失败 review_path=%s: %s", artifact_path, exc)
-            yield {
-                "type": "result", "status": "failed",
-                "details": {"step_id": _ARTIFACT_REVISION_STEP_ID, "status": "failed"},
-                "error": f"修订执行失败：{exc}",
-            }
-            return
-        finally:
-            if llm_client is not None:
-                try:
-                    await llm_client.close()
-                except Exception:  # noqa: BLE001 - 收尾失败不掩盖真实结果
-                    pass
-            try:
-                await tools.close()
-            except Exception:  # noqa: BLE001 - 同上
-                pass
-
-        text = "".join(chunks).strip()
-        if text:
-            yield {"type": "text", "content": text, "agent_id": handle.task_id}
-        if result.success:
-            yield {
-                "type": "result", "status": "success",
-                "details": {"step_id": _ARTIFACT_REVISION_STEP_ID, "status": "done"},
-                "text": text,
-                "files_written": list(result.files_written),
-                "tool_calls": tool_names,
-            }
-        else:
-            yield {
-                "type": "result", "status": "failed",
-                "details": {"step_id": _ARTIFACT_REVISION_STEP_ID, "status": "failed"},
-                "error": result.error or result.stop_reason or "修订任务未成功",
-            }
-
-    return _runner
-
-
-def _dispatch_artifact_revision(
-    request: Request,
-    *,
-    store: Any,
-    review: dict[str, Any],
-    review_id: str,
-    comment: str,
-) -> tuple[bool, str | None, str | None]:
-    """尝试把修订派发到 task_hub；任何失败都只降级为 ``dispatched=False``。"""
-    hub = getattr(request.app.state, "task_hub", None)
-    if hub is None:
-        return False, None, "后台任务中心未装配（task_hub 不可用），未派发修订任务"
-
-    artifact_path = str(review.get("artifact_path") or "")
-    try:
-        project = getattr(request.app.state, "project", {}) or {}
-        project_id = str(project.get("id") or "")
-        if not project_id:
-            return False, None, "当前项目未就绪（缺少 project id），未派发修订任务"
-        root = _project_root(request)
-        target = safe_resolve(root / artifact_path, root)
-        metadata: dict[str, Any] = {
-            "kind": "artifact_revision",
-            "artifact_path": artifact_path,
-            "comment": comment,
-            "review_id": review_id,
-        }
-        if review.get("thread_id"):
-            metadata["thread_id"] = str(review["thread_id"])
-        if review.get("turn_id"):
-            metadata["turn_id"] = str(review["turn_id"])
-        runner_factory = _artifact_revision_runner(
-            artifact_path=artifact_path,
-            target=target,
-            root=root,
-            comment=comment,
-            store=store,
-            session_id=f"artifact-revision:{review_id}",
-            model=getattr(request.app.state, "model", None) or resolve_model(None),
-            provider=getattr(request.app.state, "provider", None),
-        )
-        handle = hub.start(
-            project_id=project_id,
-            query=comment,
-            mode="single",
-            runner_factory=runner_factory,
-            output_dir=str(target.parent),
-            metadata=metadata,
-            steps=[{
-                "id": _ARTIFACT_REVISION_STEP_ID,
-                "title": f"修订产物 {artifact_path}",
-                "role": "scientific_writer",
-                "depends_on": [],
-            }],
-        )
-        return True, handle.task_id, None
-    except Exception as exc:  # noqa: BLE001 - 派发失败不得让请求 500
-        LOG.warning(
-            "产物修订任务派发失败 review=%s path=%s: %s",
-            review_id, artifact_path, exc, exc_info=True,
-        )
-        return False, None, f"修订任务派发失败：{exc}"
-
-
-@router.post("/artifacts/reviews/{review_id}/request-changes")
-async def request_artifact_changes(review_id: str, request: Request):
-    body = await _json_dict(request)
-    store, review, _ = await _artifact_review_or_404(review_id, request)
-    project_id = request.app.state.project["id"]
-    comment = str((body or {}).get("comment") or review.get("comment") or "请根据审阅意见修改此产物").strip()
-    updated = await asyncio.to_thread(
-        store.review_artifact, project_id=project_id,
-        artifact_path=str(review["artifact_path"]), version=int(review.get("version") or 1),
-        status="needs_changes", comment=comment,
-        task_id=review.get("task_id"), run_id=review.get("run_id"), thread_id=review.get("thread_id"),
-        metadata=review.get("metadata") if isinstance(review.get("metadata"), dict) else {},
-    )
-    note = await asyncio.to_thread(
-        store.create_notification, project_id=project_id, kind="artifact_changes_requested",
-        title="产物需要修改", message=f"{review['artifact_path']} v{review.get('version', 1)}：{comment}",
-        object_type="artifact_review", object_id=review_id,
-    )
-    # RA-PROD-9：状态与通知已落库，修订任务只是尽力派发——失败也只降级不报 500。
-    dispatched, task_id, reason = _dispatch_artifact_revision(
-        request, store=store, review=review, review_id=review_id, comment=comment,
-    )
-    return {
-        "review": updated,
-        "notification": note,
-        "agent_item": None,
-        "dispatched": dispatched,
-        "task_id": task_id,
-        "reason": reason,
-    }
-
-
-@router.post("/artifacts/reviews")
-async def review_artifact(request: Request):
-    body = await _json_dict(request)
-    path = str((body or {}).get("artifact_path") or "").strip()
-    if not path:
-        raise HTTPException(status_code=422, detail="artifact_path 不能为空")
-    store, project_id = _research_store(request)
-    try:
-        return await asyncio.to_thread(store.review_artifact, project_id=project_id, artifact_path=path, status=str(body.get("status") or "pending"), comment=str(body.get("comment") or ""), task_id=body.get("task_id"), run_id=body.get("run_id"), thread_id=body.get("thread_id"), version=int(body.get("version") or 1), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 @router.get("/workflows")
 async def list_workflows():
     """List safe, declarative multi-agent workflows available to the UI."""
@@ -1046,7 +372,6 @@ async def stop_task(task_id: str, request: Request):
     hub = getattr(request.app.state, "task_hub", None)
     if hub is not None and hub.stop(task_id):
         return {"ok": True, "task_id": task_id, "status": "stopping"}
-    # Legacy in-process task registry used by minimal/test app setups.
     legacy_tasks = getattr(request.app.state, "active_tasks", None) or {}
     legacy = legacy_tasks.get(task_id)
     if legacy is None:
@@ -1334,407 +659,6 @@ async def get_platform_task(task_id: str, request: Request):
     return task
 
 
-# ---------------------------------------------------------------------------
-# Research OS object graph
-# ---------------------------------------------------------------------------
-
-def _research_store(request: Request):
-    store = getattr(request.app.state, "platform_store", None)
-    if store is None:
-        raise HTTPException(status_code=503, detail="科研对象库不可用")
-    return store, request.app.state.project["id"]
-
-
-@router.get("/research/overview")
-async def research_overview(request: Request):
-    """只读统一视图：科研对象计数 + 工作区级快照（会话/任务/作业/产物/事件）。
-
-    计划项 3.6：给前端一个稳定读法。纯只读聚合——不触发任何清退、
-    不新增写入路径；原 research_overview 的 counts/uncovered_claims
-    键保持不变，工作区快照以新增键合并进同一响应。
-    """
-    store, project_id = _research_store(request)
-    base = await asyncio.to_thread(store.research_overview, project_id)
-    base.update(await asyncio.to_thread(_workspace_snapshot, request, store, project_id))
-    return base
-
-
-def _workspace_snapshot(request: Request, store, project_id: str) -> dict:
-    """聚合工作区级只读快照（全部走既有查询方法与只读 SQL）。"""
-    snapshot: dict[str, Any] = {}
-
-    # ---- 会话列表摘要：复用 chat.py 的会话目录摘要（不触发清退）----
-    from .chat import _load_run_state, _session_summary, _sessions_root
-
-    cwd = getattr(request.app.state, "cwd", None) or Path.cwd()
-    root = _sessions_root(cwd)
-    sessions: list[dict[str, Any]] = []
-    if root.is_dir():
-        for child in sorted(root.iterdir()):
-            if not child.is_dir() or child.name.startswith("."):
-                continue
-            if _load_run_state(child) is None:
-                continue  # 无 run.json 的杂散目录不算会话
-            try:
-                sessions.append(_session_summary(child))
-            except OSError:
-                continue  # 并发删除等竞态：跳过即可
-    sessions.sort(key=lambda s: -(s.get("updated_at") or 0))
-    snapshot["sessions"] = {
-        "total": len(sessions),
-        "recent": sessions[:20],
-    }
-
-    # ---- 任务计数与最近状态 ----
-    tasks = store.list_tasks(project_id, limit=200)
-    task_status_counts: dict[str, int] = {}
-    for t in tasks:
-        status = str(t.get("status") or "unknown")
-        task_status_counts[status] = task_status_counts.get(status, 0) + 1
-    snapshot["tasks"] = {
-        "total": len(tasks),
-        "by_status": task_status_counts,
-        "recent": [
-            {
-                "id": t.get("id"),
-                "title": t.get("title") or t.get("query") or "",
-                "status": t.get("status"),
-                "created_at": t.get("created_at"),
-                "updated_at": t.get("updated_at"),
-            }
-            for t in tasks[:5]
-        ],
-    }
-
-    # ---- 作业计数与最近状态 ----
-    jobs = store.list_jobs(project_id, limit=200)
-    job_status_counts: dict[str, int] = {}
-    for j in jobs:
-        status = str(j.get("status") or "unknown")
-        job_status_counts[status] = job_status_counts.get(status, 0) + 1
-    snapshot["jobs"] = {
-        "total": len(jobs),
-        "by_status": job_status_counts,
-        "recent": [
-            {
-                "id": j.get("id"),
-                "workflow_id": j.get("workflow_id"),
-                "status": j.get("status"),
-                "attempts": j.get("attempts"),
-                "updated_at": j.get("updated_at"),
-                "last_error": j.get("last_error") or "",
-            }
-            for j in jobs[:5]
-        ],
-    }
-
-    # ---- 产物计数（artifacts 表）与最近事件 ----
-    snapshot["artifacts"] = store.artifacts_overview()
-    snapshot["recent_events"] = store.recent_project_events(project_id, limit=10)
-    return snapshot
-
-
-@router.get("/research/quality")
-async def research_quality(request: Request):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.research_quality_report, project_id)
-
-
-@router.get("/research/evidence-matrix")
-async def research_evidence_matrix(request: Request, limit: int = 300):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.evidence_matrix, project_id, limit=limit)
-
-
-@router.patch("/research/claims/{claim_id}")
-async def update_research_claim(claim_id: str, request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
-    try:
-        claim = await asyncio.to_thread(
-            store.update_claim,
-            claim_id,
-            project_id=project_id,
-            status=body.get("status"),
-            confidence=body.get("confidence"),
-            text=body.get("text"),
-            metadata=metadata,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if claim is None:
-        raise HTTPException(status_code=404, detail="主张不存在")
-    return claim
-
-
-@router.delete("/research/claims/{claim_id}")
-async def delete_research_claim(claim_id: str, request: Request):
-    store, project_id = _research_store(request)
-    deleted = await asyncio.to_thread(store.delete_claim, claim_id, project_id=project_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="主张不存在")
-    return {"deleted": True, "id": claim_id}
-
-
-@router.get("/research/items")
-async def list_research_items(request: Request, kind: str | None = None, limit: int = 200):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_research_items, project_id, kind=kind, limit=limit)
-
-
-@router.post("/research/items")
-async def create_research_item(request: Request):
-    body = await _json_dict(request)
-    if not isinstance(body, dict) or not str(body.get("title") or "").strip():
-        raise HTTPException(status_code=422, detail="title 不能为空")
-    store, project_id = _research_store(request)
-    try:
-        return await asyncio.to_thread(
-            store.create_research_item, project_id=project_id, kind=str(body.get("kind") or "note"),
-            title=str(body["title"]), body=str(body.get("body") or ""), status=str(body.get("status") or "open"),
-            metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {},
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.patch("/research/items/{item_id}")
-async def update_research_item(item_id: str, request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
-    try:
-        item = await asyncio.to_thread(
-            store.update_research_item,
-            item_id,
-            project_id=project_id,
-            title=body.get("title"),
-            body=body.get("body"),
-            status=body.get("status"),
-            kind=body.get("kind"),
-            metadata=metadata,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if item is None:
-        raise HTTPException(status_code=404, detail="研究对象不存在")
-    return item
-
-
-@router.delete("/research/items/{item_id}")
-async def delete_research_item(item_id: str, request: Request):
-    store, project_id = _research_store(request)
-    deleted = await asyncio.to_thread(store.delete_research_item, item_id, project_id=project_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="研究对象不存在")
-    return {"deleted": True, "id": item_id}
-
-
-@router.get("/research/claims")
-async def list_research_claims(request: Request, limit: int = 200):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_claims, project_id, limit=limit)
-
-
-@router.post("/research/claims")
-async def create_research_claim(request: Request):
-    body = await _json_dict(request)
-    if not isinstance(body, dict) or not str(body.get("text") or "").strip():
-        raise HTTPException(status_code=422, detail="text 不能为空")
-    store, project_id = _research_store(request)
-    try:
-        return await asyncio.to_thread(store.create_claim, project_id=project_id, text=str(body["text"]), status=str(body.get("status") or "proposed"), confidence=body.get("confidence"), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/research/evidence")
-async def list_research_evidence(request: Request, claim_id: str | None = None, limit: int = 300):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_evidence, project_id, claim_id=claim_id, limit=limit)
-
-
-@router.post("/research/evidence")
-async def create_research_evidence(request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.create_evidence, project_id=project_id, source_id=body.get("source_id"), source_anchor=str(body.get("source_anchor") or ""), excerpt=str(body.get("excerpt") or ""), artifact_path=body.get("artifact_path"), kind=str(body.get("kind") or "source"), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
-
-
-@router.patch("/research/evidence/{evidence_id}")
-async def update_research_evidence(evidence_id: str, request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
-    item = await asyncio.to_thread(
-        store.update_evidence,
-        evidence_id,
-        project_id=project_id,
-        source_id=body.get("source_id"),
-        source_anchor=body.get("source_anchor"),
-        excerpt=body.get("excerpt"),
-        artifact_path=body.get("artifact_path"),
-        kind=body.get("kind"),
-        metadata=metadata,
-    )
-    if item is None:
-        raise HTTPException(status_code=404, detail="证据不存在")
-    return item
-
-
-@router.delete("/research/evidence/{evidence_id}")
-async def delete_research_evidence(evidence_id: str, request: Request):
-    store, project_id = _research_store(request)
-    deleted = await asyncio.to_thread(store.delete_evidence, evidence_id, project_id=project_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="证据不存在")
-    return {"deleted": True, "id": evidence_id}
-
-
-@router.post("/research/claims/{claim_id}/evidence")
-async def link_research_evidence(claim_id: str, request: Request):
-    body = await _json_dict(request)
-    evidence_id = str((body or {}).get("evidence_id") or "")
-    if not evidence_id:
-        raise HTTPException(status_code=422, detail="evidence_id 不能为空")
-    store, project_id = _research_store(request)
-    try:
-        return await asyncio.to_thread(store.link_evidence, project_id=project_id, claim_id=claim_id, evidence_id=evidence_id, relation=str(body.get("relation") or "supports"), strength=body.get("strength"))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.delete("/research/claims/{claim_id}/evidence/{evidence_id}")
-async def unlink_research_evidence(claim_id: str, evidence_id: str, request: Request, relation: str | None = None):
-    store, project_id = _research_store(request)
-    deleted = await asyncio.to_thread(
-        store.unlink_evidence,
-        project_id=project_id,
-        claim_id=claim_id,
-        evidence_id=evidence_id,
-        relation=relation,
-    )
-    if not deleted:
-        raise HTTPException(status_code=404, detail="证据关联不存在")
-    return {"deleted": True, "claim_id": claim_id, "evidence_id": evidence_id}
-
-
-@router.get("/research/decisions")
-async def list_research_decisions(request: Request, limit: int = 200):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_decisions, project_id, limit=limit)
-
-
-@router.post("/research/decisions")
-async def create_research_decision(request: Request):
-    body = await _json_dict(request)
-    if not isinstance(body, dict) or not str(body.get("title") or "").strip():
-        raise HTTPException(status_code=422, detail="title 不能为空")
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.create_decision, project_id=project_id, title=str(body["title"]), rationale=str(body.get("rationale") or ""), status=str(body.get("status") or "active"), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
-
-
-@router.patch("/research/decisions/{decision_id}")
-async def update_research_decision(decision_id: str, request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
-    try:
-        item = await asyncio.to_thread(
-            store.update_decision,
-            decision_id,
-            project_id=project_id,
-            title=body.get("title"),
-            rationale=body.get("rationale"),
-            status=body.get("status"),
-            metadata=metadata,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if item is None:
-        raise HTTPException(status_code=404, detail="决策不存在")
-    return item
-
-
-@router.delete("/research/decisions/{decision_id}")
-async def delete_research_decision(decision_id: str, request: Request):
-    store, project_id = _research_store(request)
-    deleted = await asyncio.to_thread(store.delete_decision, decision_id, project_id=project_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="决策不存在")
-    return {"deleted": True, "id": decision_id}
-
-
-@router.get("/research/rebuttal")
-async def list_research_rebuttals(request: Request, limit: int = 200):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_rebuttal_comments, project_id, limit=limit)
-
-
-@router.post("/research/rebuttal")
-async def create_research_rebuttal(request: Request):
-    body = await _json_dict(request)
-    if not str(body.get("comment") or "").strip():
-        raise HTTPException(status_code=422, detail="comment 不能为空")
-    store, project_id = _research_store(request)
-    linked_claim_id = body.get("linked_claim_id") if body.get("linked_claim_id") is not None else body.get("linkedClaimId")
-    change_summary = body.get("change_summary") if body.get("change_summary") is not None else body.get("changeSummary")
-    try:
-        return await asyncio.to_thread(
-            store.create_rebuttal_comment,
-            project_id=project_id,
-            comment=str(body["comment"]),
-            reviewer=str(body.get("reviewer") or "R1"),
-            severity=str(body.get("severity") or "Major"),
-            status=str(body.get("status") or "open"),
-            linked_claim_id=str(linked_claim_id or ""),
-            change_summary=str(change_summary or ""),
-            response=str(body.get("response") or ""),
-            metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {},
-            comment_id=str(body["id"]) if body.get("id") else None,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.put("/research/rebuttal/{comment_id}")
-async def update_research_rebuttal(comment_id: str, request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    linked_claim_id = body.get("linked_claim_id") if "linked_claim_id" in body else body.get("linkedClaimId")
-    change_summary = body.get("change_summary") if "change_summary" in body else body.get("changeSummary")
-    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
-    try:
-        item = await asyncio.to_thread(
-            store.update_rebuttal_comment,
-            comment_id,
-            project_id=project_id,
-            reviewer=body.get("reviewer"),
-            severity=body.get("severity"),
-            status=body.get("status"),
-            comment=body.get("comment"),
-            linked_claim_id=linked_claim_id,
-            change_summary=change_summary,
-            response=body.get("response"),
-            metadata=metadata,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if item is None:
-        raise HTTPException(status_code=404, detail="审稿返修条目不存在")
-    return item
-
-
-@router.delete("/research/rebuttal/{comment_id}")
-async def delete_research_rebuttal(comment_id: str, request: Request):
-    store, project_id = _research_store(request)
-    deleted = await asyncio.to_thread(store.delete_rebuttal_comment, comment_id, project_id=project_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="审稿返修条目不存在")
-    return {"deleted": True, "id": comment_id}
-
-
 @router.get("/scheduler/jobs")
 async def list_scheduler_jobs(request: Request, status: str | None = None, limit: int = 100):
     store, project_id = _research_store(request)
@@ -1767,12 +691,7 @@ async def put_ui_setting(key: str, request: Request):
 
 @router.get("/search")
 async def unified_search(request: Request, q: str = "", scope: str = "all", limit: int = 20):
-    """R17：统一检索入口（Ctrl+K 与历史页共用）。
-
-    scope: ``tasks``（标题，走 search_runs）| ``sessions``（会话目录标题）
-    | ``artifacts``（产物文件名/路径，读 artifacts 索引——由会话 manifest
-    端点回填，迭代2）| ``all``。
-    """
+    """R17：统一检索入口（Ctrl+K 与历史页共用）。"""
     q = q.strip()
     if not q:
         return {"sessions": [], "tasks": [], "artifacts": []}
@@ -1829,8 +748,6 @@ async def enqueue_scheduler_job(request: Request):
     if not workflow_id:
         raise HTTPException(status_code=422, detail="workflow_id 不能为空")
     store, project_id = _research_store(request)
-    # Built-ins and validated project definitions are both schedulable.  The
-    # dispatcher performs the same role/dependency validation before running.
     if workflow_id != "single":
         try:
             get_workflow_registry().get_workflow(workflow_id)
@@ -1850,8 +767,6 @@ async def retry_scheduler_job(job_id: str, request: Request):
     job = next((item for item in jobs if item.get("id") == job_id), None)
     if job is None:
         raise HTTPException(status_code=404, detail="队列任务不存在")
-    # Resetting a terminal job creates an auditable new attempt while keeping
-    # the original row's history in ``last_error``.
     return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=str(job["workflow_id"]), payload=_safe_scheduler_payload(job.get("payload"), cwd=_workspace_root(request)), max_attempts=int(job.get("max_attempts") or 3))
 
 
@@ -1870,3 +785,6 @@ async def get_platform_task_events(
 router.include_router(_analysis_router)
 router.include_router(_papers_router)
 router.include_router(_sources_router)
+router.include_router(_export_router)
+router.include_router(_reviews_router)
+router.include_router(_rebuttal_router)

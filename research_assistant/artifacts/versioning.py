@@ -45,46 +45,185 @@ class SnapshotMissingError(RuntimeError):
 
 
 _INDEX_LOCK = threading.RLock()
+#: 追加日志触发快照压缩的事件条数与字节阈值（兼顾 O(1) 高频写入与有界读取延迟）。
+_DEFAULT_COMPACT_EVENTS = 128
+_DEFAULT_COMPACT_BYTES = 64 * 1024
+
+
+def _merge_events(
+    base: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """将 ``index.json`` 基线快照与 ``events.jsonl`` 追加事件幂等合并。"""
+    if not events:
+        return list(base)
+    records = [dict(r) for r in base]
+    by_id: dict[str, int] = {
+        str(rec["id"]): idx for idx, rec in enumerate(records) if "id" in rec
+    }
+    for ev in events:
+        op = ev.get("op")
+        if op == "evict":
+            cid = str(ev.get("id") or "")
+            side = str(ev.get("side") or "")
+            if cid in by_id and side in {"before", "after"}:
+                records[by_id[cid]][f"{side}_evicted"] = True
+        elif op == "record" and isinstance(ev.get("record"), dict):
+            rec = dict(ev["record"])
+            cid = str(rec.get("id") or "")
+            if cid and cid in by_id:
+                records[by_id[cid]] = rec
+            else:
+                if cid:
+                    by_id[cid] = len(records)
+                records.append(rec)
+        elif op is None and "id" in ev:
+            rec = dict(ev)
+            cid = str(rec["id"])
+            if cid in by_id:
+                records[by_id[cid]] = rec
+            else:
+                by_id[cid] = len(records)
+                records.append(rec)
+    return records
 
 
 class ArtifactVersionStore:
     """Append-only changeset store scoped to one project workspace."""
 
-    def __init__(self, workspace: str | Path) -> None:
+    def __init__(
+        self,
+        workspace: str | Path,
+        *,
+        compact_threshold: int = _DEFAULT_COMPACT_EVENTS,
+        compact_max_bytes: int = _DEFAULT_COMPACT_BYTES,
+    ) -> None:
         self.workspace = Path(workspace).resolve()
         self.root = self.workspace / ".ra" / "changes"
         self.index_path = self.root / "index.json"
-        # BUG-WEB-14：index.json 的读-改-写必须串行，否则并发 record 会互覆丢记录。
+        self.events_path = self.root / "events.jsonl"
+        self.compact_threshold = max(1, int(compact_threshold))
+        self.compact_max_bytes = max(1024, int(compact_max_bytes))
+        # BUG-WEB-14：索引与追加日志的读-改-写必须串行，否则并发 record 会互覆丢记录。
         # 用类级锁，保证同一进程内不同 store 实例（多会话）也互斥。
         self._lock = _INDEX_LOCK
+        self._validated_index_stat: tuple[int, int] | None = None
+        self._pending_events = 0
+
+    def _index_stat_key(self) -> tuple[int, int] | None:
+        try:
+            st = self.index_path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise VersionIndexError(
+                f"无法访问版本索引 {self.index_path}: {exc}"
+            ) from exc
+
+    def _load_base_index(self) -> list[dict[str, Any]]:
+        try:
+            raw = self.index_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            raise VersionIndexError(
+                f"无法读取版本索引 {self.index_path}: {exc}"
+            ) from exc
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise VersionIndexError(
+                f"版本索引 {self.index_path} JSON 损坏: {exc}"
+            ) from exc
+        if not isinstance(data, list):
+            raise VersionIndexError(
+                f"版本索引 {self.index_path} 格式异常（期望 list）"
+            )
+        return data
+
+    def _load_events(self) -> list[dict[str, Any]]:
+        try:
+            raw = self.events_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            raise VersionIndexError(
+                f"无法读取版本变更日志 {self.events_path}: {exc}"
+            ) from exc
+        events: list[dict[str, Any]] = []
+        for lineno, line in enumerate(raw.splitlines(), 1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                item = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise VersionIndexError(
+                    f"版本变更日志 {self.events_path} 第 {lineno} 行 JSON 损坏: {exc}"
+                ) from exc
+            if not isinstance(item, dict):
+                raise VersionIndexError(
+                    f"版本变更日志 {self.events_path} 第 {lineno} 行格式异常（期望 dict）"
+                )
+            events.append(item)
+        return events
+
+    def _ensure_base_index_valid(self) -> bool:
+        """校验基线 index.json 可读且格式合法；返回该文件是否已存在。"""
+        stat_key = self._index_stat_key()
+        if stat_key is None:
+            self._validated_index_stat = None
+            return False
+        if stat_key != self._validated_index_stat:
+            try:
+                self._load_base_index()
+            except Exception:
+                self._validated_index_stat = None
+                raise
+            self._validated_index_stat = stat_key
+        return True
 
     def _load(self) -> list[dict[str, Any]]:
         with self._lock:
-            try:
-                raw = self.index_path.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                return []
-            except OSError as exc:
-                raise VersionIndexError(
-                    f"无法读取版本索引 {self.index_path}: {exc}"
-                ) from exc
-            try:
-                data = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                raise VersionIndexError(
-                    f"版本索引 {self.index_path} JSON 损坏: {exc}"
-                ) from exc
-            if not isinstance(data, list):
-                raise VersionIndexError(
-                    f"版本索引 {self.index_path} 格式异常（期望 list）"
-                )
-            return data
+            base = self._load_base_index()
+            events = self._load_events()
+            return _merge_events(base, events)
 
     def _save(self, records: list[dict[str, Any]]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         atomic_write_text(
             self.index_path, json.dumps(records, ensure_ascii=False, indent=2),
         )
+        # 快照已包含全部历史，安全清理已合入的追加日志。
+        try:
+            self.events_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._pending_events = 0
+        self._validated_index_stat = self._index_stat_key()
+
+    def _append_event(self, event: dict[str, Any]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+        with self.events_path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+        self._pending_events += 1
+        should_compact = self._pending_events >= self.compact_threshold
+        if not should_compact:
+            try:
+                should_compact = self.events_path.stat().st_size >= self.compact_max_bytes
+            except OSError:
+                should_compact = False
+        if should_compact:
+            self.compact()
+
+    def compact(self) -> int:
+        """将 ``events.jsonl`` 追加事件合并压缩回 ``index.json`` 快照。"""
+        with self._lock:
+            records = self._load()
+            self._save(records)
+            return len(records)
 
     def record(
         self, path: str | Path, before: bytes | None, after: bytes | None, *,
@@ -95,12 +234,6 @@ class ArtifactVersionStore:
             return None
         change_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
         rel = target.relative_to(self.workspace).as_posix()
-        change_dir = self.root / change_id
-        change_dir.mkdir(parents=True, exist_ok=True)
-        if before is not None:
-            (change_dir / "before.bin").write_bytes(before)
-        if after is not None:
-            (change_dir / "after.bin").write_bytes(after)
         record = {
             "id": change_id, "path": rel, "tool": tool, "created_at": time.time(),
             "before_sha256": _sha(before), "after_sha256": _sha(after),
@@ -115,9 +248,20 @@ class ArtifactVersionStore:
             record["before_unknown"] = True
             record["before_evicted"] = True
         with self._lock:
-            records = self._load()
-            records.append(record)
-            self._save(records)
+            has_base = self._ensure_base_index_valid()
+            change_dir = self.root / change_id
+            change_dir.mkdir(parents=True, exist_ok=True)
+            if before is not None:
+                (change_dir / "before.bin").write_bytes(before)
+            if after is not None:
+                (change_dir / "after.bin").write_bytes(after)
+            if not has_base and not self.events_path.exists():
+                # 首次写入直接建立兼容旧版的 index.json 基线快照，后续高频写入走 O(1) 追加日志。
+                self._save([record])
+            else:
+                if not has_base:
+                    self._save(self._load())
+                self._append_event({"op": "record", "record": record})
         return record
 
     def list(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -173,7 +317,7 @@ class ArtifactVersionStore:
                     bin_path.unlink()
                 if not rec.get(f"{side}_evicted"):
                     rec[f"{side}_evicted"] = True
-                    self._save(records)
+                    self._append_event({"op": "evict", "id": change_id, "side": side})
                 return existed
             return False
 
