@@ -227,9 +227,9 @@ def test_reconcile_startup_state(tmp_path: Path) -> None:
     assert approvals[resolved_ap["id"]]["status"] == "approved"
 
 
-def test_ws_chat_refactored_and_no_workflow_tool_import() -> None:
+def test_ws_chat_refactored_and_wires_workflow_tool() -> None:
     chat_src = Path("research_assistant/web/chat.py").read_text(encoding="utf-8")
-    assert "workflow_tool" not in chat_src
+    assert "build_workflow_extension" in chat_src
     tree = ast.parse(chat_src)
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name != "build_idea_brief":

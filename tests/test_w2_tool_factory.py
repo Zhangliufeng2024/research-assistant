@@ -193,11 +193,11 @@ class TestSnapshotDiffingAndExecDefaults:
         assert "RA_EXEC_PROVIDER=restricted" in out
 
 
-class TestPrunedDynamicWorkflow:
-    def test_dynamic_workflow_and_coordinator_removed(self) -> None:
+class TestHardenedDynamicWorkflow:
+    def test_dynamic_workflow_and_coordinator_registered_and_unified(self) -> None:
         reg = get_workflow_registry()
-        assert "dynamic" not in {wf["id"] for wf in reg.list_workflows()}
-        assert "coordinator" not in set(reg.roles.keys())
+        assert "dynamic" in {wf["id"] for wf in reg.list_workflows()}
+        assert "coordinator" in set(reg.roles.keys())
 
     def test_api_single_agent_passes_source_store_to_factory(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

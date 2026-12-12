@@ -2099,6 +2099,35 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             memory_store=conn.memory_store,
             session_id=conn.sid,
         )
+        from ..tools.workflow_tool import build_workflow_extension
+        from ..workflows.primitives import WorkflowContext
+
+        def _workflow_ctx_factory() -> WorkflowContext:
+            active_handle = _ACTIVE.get_scoped(conn.ws_key, conn.sid)
+            active_model = conn.rt.get("model_override") or resolve_model(None)
+            return WorkflowContext(
+                work_dir=conn.cwd,
+                output_dir=conn.outputs_abs,
+                model=active_model,
+                budget=conn.budget,
+                cancel_event=active_handle.cancel_event if active_handle else None,
+                approver=active_handle.approver if active_handle else None,
+                steer_queue=active_handle.steers if active_handle else None,
+                source_store=getattr(websocket.app.state, "source_store", None),
+                platform_store=conn.platform_store,
+                artifact_store=conn.platform_store,
+                analysis_project_id=conn.project_id,
+                artifact_session=conn.sid,
+                enable_mcp=True,
+                enable_research_os=True,
+                event_sink=(
+                    (lambda ev: conn.emit(active_handle, {"type": "workflow_event", "event": ev}))
+                    if active_handle is not None
+                    else None
+                ),
+            )
+
+        conn.tools.register_extension(build_workflow_extension(_workflow_ctx_factory))
         conn.system_instructions = _chat_system_instructions(conn.cwd, conn.outputs_abs)
 
         LOG.info("会话连接建立 sid=%s outputs=%s", conn.sid, store.state.outputs_dir)

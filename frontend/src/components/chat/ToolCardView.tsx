@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { DynamicWorkflowPanel } from "@/components/tasks/DynamicWorkflowPanel";
 import { diffLines, diffStats, type DiffRow } from "@/lib/diff";
 import type { ToolCard as ToolCardData } from "@/lib/types";
 import { selectDebug, usePrefsStore } from "@/stores/prefsStore";
@@ -183,6 +184,8 @@ export function ToolCardView({
         {!summary && <span className="flex-1" />}
         <StatusBadge status={card.status} />
       </button>
+
+      {card.workflow && <DynamicWorkflowPanel workflow={card.workflow} compact />}
 
       {open && (
         <div className="space-y-2 border-t border-edge px-3.5 py-3">

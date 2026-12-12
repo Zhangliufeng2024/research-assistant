@@ -24,7 +24,7 @@ from .api import generate_paper
 from .config import build_llm_client, resolve_model
 from .models import PaperFiles, PaperMetadata, PaperResult, ProgressUpdate, TextUpdate, TokenUsage
 
-__version__ = "3.10.0"
+__version__ = "3.10.1"
 __author__ = "zhangliufeng"
 __license__ = "MIT"
 

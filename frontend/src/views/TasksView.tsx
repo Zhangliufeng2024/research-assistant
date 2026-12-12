@@ -7,6 +7,7 @@ import { Markdown } from "@/components/Markdown";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { BudgetBar } from "@/components/chat/BudgetBar";
 import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
+import { DynamicWorkflowPanel } from "@/components/tasks/DynamicWorkflowPanel";
 import { StageRerunModal } from "@/components/tasks/StageRerunModal";
 import { StageStepper } from "@/components/tasks/StageStepper";
 import {
@@ -30,6 +31,7 @@ import {
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api } from "@/lib/api";
 import { resolveTaskDockRoot } from "@/lib/artifacts";
+import { reduceDynamicWorkflow } from "@/lib/dynamicWorkflow";
 import { sessionTitle } from "@/lib/format";
 import {
   derivePipelineStages,
@@ -554,6 +556,21 @@ export function TasksView() {
   // 旧运行（无 workflow_id）按论文流水线处理，保持向后兼容。
   const isPaperWorkflow = selectedWorkflowId === "paper" || selectedWorkflowId === "";
 
+  const dynamicWorkflowView = useMemo(() => {
+    if (isLiveSelected && task.dynamicWorkflow) return task.dynamicWorkflow;
+    let acc: ReturnType<typeof reduceDynamicWorkflow> | null = null;
+    for (const ev of taskEvents) {
+      if (ev.kind !== "workflow_event") continue;
+      const payload = ev.data && typeof ev.data === "object"
+        ? (ev.data as { event?: unknown }).event
+        : undefined;
+      if (payload && typeof payload === "object") {
+        acc = reduceDynamicWorkflow(acc, payload as never);
+      }
+    }
+    return acc;
+  }, [isLiveSelected, task.dynamicWorkflow, taskEvents]);
+
   const stages = useMemo(
     () =>
       derivePipelineStages({
@@ -605,8 +622,29 @@ export function TasksView() {
       }
     }
 
+    if (dynamicWorkflowView) {
+      for (const w of dynamicWorkflowView.workers) {
+        if (!statusById.has(w.id)) {
+          statusById.set(w.id, {
+            status: normalizeStepStatus(w.status),
+            elapsed: w.elapsed,
+          });
+        }
+      }
+      for (const p of dynamicWorkflowView.phases) {
+        if (!statusByPhase.has(p.name)) {
+          statusByPhase.set(p.name, normalizeStepStatus(p.status));
+        }
+      }
+    }
+
     if (defs.length === 0) {
-      return [];
+      if (!dynamicWorkflowView?.phases?.length) return [];
+      return dynamicWorkflowView.phases.map((p, idx) => ({
+        id: `phase-${idx}`,
+        title: p.name,
+        status: normalizeStepStatus(p.status),
+      }));
     }
 
     const overallDone = isCompleteStatus(selectedStatus);
@@ -637,6 +675,7 @@ export function TasksView() {
     workflows,
     runEvents,
     taskEvents,
+    dynamicWorkflowView,
     selectedStatus,
   ]);
 
@@ -1082,6 +1121,10 @@ export function TasksView() {
             </div>
           ) : (
             <div className="mx-auto max-w-5xl space-y-5">
+              {dynamicWorkflowView && (
+                <DynamicWorkflowPanel workflow={dynamicWorkflowView} />
+              )}
+
               {/* 1. 核心交付文件 + 摘要预览 */}
               <section className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
                 <div className="flex flex-wrap items-center justify-between gap-3">

@@ -209,6 +209,7 @@ def test_workflow_registry_roles_prompts_and_domain_requirements() -> None:
         "scientific_writer",
         "rebuttal_writer",
         "reviewer",
+        "coordinator",
     }
     assert set(registry.roles.keys()) == expected_roles
 

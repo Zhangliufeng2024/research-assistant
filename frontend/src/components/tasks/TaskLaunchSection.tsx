@@ -96,7 +96,7 @@ export function TaskLaunchSection({
   const [filePathInput, setFilePathInput] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const showAttachments =
-    multiAgent && (workflowId === "data_analysis" || workflowId === "rebuttal");
+    multiAgent && (workflowId === "data_analysis" || workflowId === "rebuttal" || workflowId === "dynamic");
 
   function submitFilePath() {
     const trimmed = filePathInput.trim();
