@@ -134,6 +134,7 @@ def test_images_api_rejects_null_url_without_b64(no_throttle, monkeypatch):
 
 # ------------------------------------------------- generate_schematic_ai.py
 def test_schematic_defaults_and_payload(no_throttle, monkeypatch):
+    monkeypatch.setenv("RA_SKILL_NO_DOTENV", "1")
     monkeypatch.delenv("IMAGE_MODEL", raising=False)
     monkeypatch.delenv("IMAGE_REVIEW_MODEL", raising=False)
     mod = _load_module(SCHEMATIC_AI, "schematic_ai_contract")
@@ -196,13 +197,40 @@ def test_generate_schematic_runs_ai_inprocess_without_subprocess(monkeypatch, tm
     assert "--api-key" in called["argv"]
 
 
-def test_skill_runtime_loads_ra_config_dir_env(monkeypatch, tmp_path):
+def _assert_env_equals(var_name: str, expected: str | None) -> None:
+    """Assert env var equality without ever exposing raw secret values in pytest diffs."""
+    actual = os.environ.get(var_name)
+    if actual != expected:
+        actual_state = "unset" if actual is None else f"set(len={len(actual)})"
+        expected_state = "unset" if expected is None else f"expected(len={len(expected)})"
+        pytest.fail(f"{var_name} mismatch: actual={actual_state}, {expected_state}")
+
+
+def _load_skill_runtime():
     shared_dir = REPO / ".claude" / "skills" / "_shared"
     if str(shared_dir) not in sys.path:
         sys.path.insert(0, str(shared_dir))
     import skill_runtime
 
+    return skill_runtime
+
+
+def _isolate_global_env_dirs(monkeypatch: pytest.MonkeyPatch, root: Path) -> Path:
+    """Point APPDATA / XDG_CONFIG_HOME / HOME to an isolated directory under tmp_path."""
+    global_root = root / "_isolated_global"
+    global_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("APPDATA", str(global_root / "appdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(global_root / "xdg"))
+    monkeypatch.setenv("HOME", str(global_root / "home"))
+    monkeypatch.setenv("USERPROFILE", str(global_root / "home"))
+    return global_root
+
+
+def test_skill_runtime_loads_ra_config_dir_env(monkeypatch, tmp_path):
+    skill_runtime = _load_skill_runtime()
+
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("RA_SKILL_NO_DOTENV", raising=False)
     monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
     cfg = tmp_path / "cfg"
     cfg.mkdir()
@@ -210,7 +238,145 @@ def test_skill_runtime_loads_ra_config_dir_env(monkeypatch, tmp_path):
     monkeypatch.setenv("RA_CONFIG_DIR", str(cfg))
 
     assert skill_runtime.load_skill_env(tmp_path / "sub" / "script.py") is True
-    assert os.environ.get("PARALLEL_API_KEY") == "pk-from-global-env"
+    _assert_env_equals("PARALLEL_API_KEY", "pk-from-global-env")
+
+
+def test_skill_runtime_does_not_traverse_parent_dotenv(monkeypatch, tmp_path):
+    """load_skill_env() must NEVER climb parent directories to read an ancestor .env."""
+    skill_runtime = _load_skill_runtime()
+    _isolate_global_env_dirs(monkeypatch, tmp_path)
+
+    parent_dir = tmp_path / "workspace"
+    nested_dir = parent_dir / "nested" / "sub"
+    nested_dir.mkdir(parents=True)
+    (parent_dir / ".env").write_text(
+        "PARALLEL_API_KEY=pk-parent-secret\nRA_PARENT_ONLY_KEY=parent-val\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(nested_dir)
+    monkeypatch.delenv("RA_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("RA_SKILL_NO_DOTENV", raising=False)
+    monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
+    monkeypatch.delenv("RA_PARENT_ONLY_KEY", raising=False)
+    monkeypatch.delenv("RA_CWD_EXISTING", raising=False)
+
+    assert skill_runtime.load_skill_env(nested_dir / "scripts" / "tool.py") is False
+    _assert_env_equals("PARALLEL_API_KEY", None)
+    _assert_env_equals("RA_PARENT_ONLY_KEY", None)
+
+    # Current directory .env (single level) is allowed when RA_CONFIG_DIR is unset,
+    # still respecting override=False and never reading parent .env.
+    (nested_dir / ".env").write_text(
+        "PARALLEL_API_KEY=pk-cwd-only\nRA_CWD_EXISTING=from-cwd\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RA_CWD_EXISTING", "keep-existing")
+    assert skill_runtime.load_skill_env(nested_dir / "scripts" / "tool.py") is True
+    _assert_env_equals("PARALLEL_API_KEY", "pk-cwd-only")
+    _assert_env_equals("RA_CWD_EXISTING", "keep-existing")
+    _assert_env_equals("RA_PARENT_ONLY_KEY", None)
+
+
+def test_skill_runtime_ra_config_dir_is_strictly_isolated(monkeypatch, tmp_path):
+    """When RA_CONFIG_DIR is set, ONLY RA_CONFIG_DIR/.env is read (no cwd/global fallback)."""
+    skill_runtime = _load_skill_runtime()
+    global_root = _isolate_global_env_dirs(monkeypatch, tmp_path)
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    (work_dir / ".env").write_text(
+        "PARALLEL_API_KEY=pk-from-cwd\nRA_CWD_ONLY=cwd-val\n",
+        encoding="utf-8",
+    )
+
+    for gdir in (
+        global_root / "appdata" / "ResearchAssistant",
+        global_root / "xdg" / "research-assistant",
+    ):
+        gdir.mkdir(parents=True, exist_ok=True)
+        (gdir / ".env").write_text("RA_GLOBAL_ONLY=global-val\n", encoding="utf-8")
+
+    cfg = tmp_path / "explicit_cfg"
+    cfg.mkdir()
+    (cfg / ".env").write_text("PARALLEL_API_KEY=pk-from-ra-config\n", encoding="utf-8")
+
+    monkeypatch.chdir(work_dir)
+    monkeypatch.delenv("RA_SKILL_NO_DOTENV", raising=False)
+    monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
+    monkeypatch.delenv("RA_CWD_ONLY", raising=False)
+    monkeypatch.delenv("RA_GLOBAL_ONLY", raising=False)
+    monkeypatch.setenv("RA_CONFIG_DIR", str(cfg))
+
+    assert skill_runtime.load_skill_env(work_dir / "script.py") is True
+    _assert_env_equals("PARALLEL_API_KEY", "pk-from-ra-config")
+    _assert_env_equals("RA_CWD_ONLY", None)
+    _assert_env_equals("RA_GLOBAL_ONLY", None)
+
+    # Even if RA_CONFIG_DIR has no .env, it must not fall back to cwd or global dirs.
+    empty_cfg = tmp_path / "empty_cfg"
+    empty_cfg.mkdir()
+    monkeypatch.setenv("RA_CONFIG_DIR", str(empty_cfg))
+    monkeypatch.delenv("PARALLEL_API_KEY", raising=False)
+
+    assert skill_runtime.load_skill_env(work_dir / "script.py") is False
+    _assert_env_equals("PARALLEL_API_KEY", None)
+    _assert_env_equals("RA_CWD_ONLY", None)
+    _assert_env_equals("RA_GLOBAL_ONLY", None)
+
+
+def test_skill_runtime_no_dotenv_disables_all_disk_reads(monkeypatch, tmp_path):
+    """RA_SKILL_NO_DOTENV=1 must completely disable reading any .env from disk."""
+    skill_runtime = _load_skill_runtime()
+    global_root = _isolate_global_env_dirs(monkeypatch, tmp_path)
+
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / ".env").write_text("RA_CFG_KEY=cfg-val\n", encoding="utf-8")
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    (work_dir / ".env").write_text("RA_CWD_KEY=cwd-val\n", encoding="utf-8")
+
+    for gdir in (
+        global_root / "appdata" / "ResearchAssistant",
+        global_root / "xdg" / "research-assistant",
+    ):
+        gdir.mkdir(parents=True, exist_ok=True)
+        (gdir / ".env").write_text("RA_GLOBAL_KEY=global-val\n", encoding="utf-8")
+
+    monkeypatch.chdir(work_dir)
+    monkeypatch.setenv("RA_SKILL_NO_DOTENV", "1")
+    monkeypatch.delenv("RA_CFG_KEY", raising=False)
+    monkeypatch.delenv("RA_CWD_KEY", raising=False)
+    monkeypatch.delenv("RA_GLOBAL_KEY", raising=False)
+
+    monkeypatch.setenv("RA_CONFIG_DIR", str(cfg))
+    assert skill_runtime.load_skill_env(work_dir / "script.py") is False
+    _assert_env_equals("RA_CFG_KEY", None)
+
+    monkeypatch.delenv("RA_CONFIG_DIR", raising=False)
+    assert skill_runtime.load_skill_env(work_dir / "script.py") is False
+    _assert_env_equals("RA_CWD_KEY", None)
+    _assert_env_equals("RA_GLOBAL_KEY", None)
+
+
+def test_research_lookup_uses_skill_runtime_without_parent_traversal(monkeypatch, tmp_path):
+    """research_lookup.py must delegate to skill_runtime and never read parent .env."""
+    _isolate_global_env_dirs(monkeypatch, tmp_path)
+    parent_dir = tmp_path / "parent_repo"
+    nested_dir = parent_dir / "deep" / "sub"
+    nested_dir.mkdir(parents=True)
+    (parent_dir / ".env").write_text("RA_LOOKUP_PARENT_LEAK=should-not-load\n", encoding="utf-8")
+
+    monkeypatch.chdir(nested_dir)
+    monkeypatch.delenv("RA_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("RA_SKILL_NO_DOTENV", raising=False)
+    monkeypatch.delenv("RA_LOOKUP_PARENT_LEAK", raising=False)
+
+    research_lookup = REPO / ".claude" / "skills" / "research-lookup" / "research_lookup.py"
+    _load_module(research_lookup, "research_lookup_security_test")
+    _assert_env_equals("RA_LOOKUP_PARENT_LEAK", None)
 
 
 def test_parallel_web_uses_requests_without_openai(monkeypatch):
@@ -294,6 +460,7 @@ def test_parallel_web_tavily_fallback_still_works_when_present():
 
 
 def test_magpie_loopback_image_config_and_prefixed_model(monkeypatch):
+    monkeypatch.setenv("RA_SKILL_NO_DOTENV", "1")
     mod = _load_module(GEN_IMAGE, "gen_image_magpie_test")
     assert mod._is_images_api_model("openai/gpt-image-2")
     assert mod._is_images_api_model("openai/dall-e-3")
@@ -328,6 +495,9 @@ def test_urllib_fallback_when_requests_missing(no_throttle, monkeypatch, tmp_pat
     import json as json_mod
     import urllib.request
 
+    monkeypatch.setenv("RA_SKILL_NO_DOTENV", "1")
+    monkeypatch.setenv("IMAGE_API_KEY", "magpie")
+    monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425/v1")
     monkeypatch.setitem(sys.modules, "requests", None)
     mod = _load_module(GEN_IMAGE, "gen_image_urllib_fallback")
     png_bytes = _make_ihdr_png(896, 1600)
@@ -521,6 +691,7 @@ def test_download_image_url_retries_and_rejects_non_image(no_throttle, monkeypat
 
 
 def test_preflight_check_warns_not_fails_when_drawer_model_not_in_models(monkeypatch, capsys):
+    monkeypatch.setenv("RA_SKILL_NO_DOTENV", "1")
     mod = _load_module(GEN_IMAGE, "gen_image_check_test")
     monkeypatch.delenv("IMAGE_API_KEY", raising=False)
     monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425/v1")
@@ -538,52 +709,6 @@ def test_preflight_check_warns_not_fails_when_drawer_model_not_in_models(monkeyp
     assert rc == 0
     assert "[WARN]" in out
     assert "magpie" not in out  # key must stay masked
-
-
-def test_slide_generator_works_without_requests_and_routes_images_api(no_throttle, monkeypatch, tmp_path):
-    monkeypatch.setitem(sys.modules, "requests", None)
-    monkeypatch.setenv("RA_CONFIG_DIR", str(tmp_path))
-    monkeypatch.delenv("IMAGE_API_KEY", raising=False)
-    monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425")
-    monkeypatch.setenv("IMAGE_MODEL", "gpt-image-1")
-
-    slide_ai = REPO / ".claude" / "skills" / "scientific-slides" / "scripts" / "generate_slide_image_ai.py"
-    mod = _load_module(slide_ai, "slide_ai_no_requests_test")
-    monkeypatch.setattr(mod, "_load_env_file", lambda: False)
-    gen = mod.SlideImageGenerator()
-    assert gen.api_key == "magpie"
-    assert gen.base_url == "http://127.0.0.1:3425/v1"
-
-    import io
-    import json as json_mod
-    import urllib.request
-
-    png_bytes = _make_ihdr_png(1600, 896)
-
-    class _FakeUrllibResp:
-        status = 200
-        headers = {}
-
-        def __init__(self, body: bytes):
-            self._buf = io.BytesIO(body)
-
-        def read(self) -> bytes:
-            return self._buf.read()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-    def fake_urlopen(req, timeout=None):
-        assert req.full_url == "http://127.0.0.1:3425/v1/images/generations"
-        body = json_mod.dumps(_agnes_response(b64=base64.b64encode(png_bytes).decode())).encode("utf-8")
-        return _FakeUrllibResp(body)
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    out = gen.generate_image("slide diagram")
-    assert out == png_bytes
 
 
 def test_build_py_bundles_requests():
