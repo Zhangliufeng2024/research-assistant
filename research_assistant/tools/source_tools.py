@@ -14,9 +14,14 @@ from .registry import ToolExtension
 if TYPE_CHECKING:  # pragma: no cover - 仅供类型检查
     from ..context.sources import SourceStore
 
-__all__ = ["build_source_store_extension"]
+__all__ = [
+    "build_source_store_extension",
+    "build_standard_lookup_extension",
+    "lookup_standard_clause",
+]
 
 SOURCE_SEARCH_TOOL_NAME = "search_project_sources"
+STANDARD_LOOKUP_TOOL_NAME = "lookup_standard_clause"
 
 _SOURCE_SEARCH_DESCRIPTION = (
     "在当前项目资料库（用户上传的 PDF/文献/BibTeX）中检索，返回带"
@@ -78,4 +83,74 @@ def build_source_store_extension(store: SourceStore) -> ToolExtension:
         description=_SOURCE_SEARCH_DESCRIPTION,
         schema=_SOURCE_SEARCH_SCHEMA,
         handler=search_project_sources,
+    )
+
+
+_STANDARD_LOOKUP_DESCRIPTION = (
+    "按条文号（如 4.2.3、第5.1.2条、Section 3.4）或关键词精准检索已入库的"
+    "工程规范/标准原文，返回附页码与条文号的规范条文。"
+)
+
+_STANDARD_LOOKUP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "description": "规范条文号（如 4.2.3）或条文关键词"},
+        "source_id": {"type": "string", "description": "可选，限定检索的规范资料 ID"},
+        "limit": {"type": "integer", "description": "返回条文片段数（默认 6）"},
+    },
+    "required": ["query"],
+}
+
+
+def lookup_standard_clause(
+    store: SourceStore,
+    query: str,
+    *,
+    source_id: str | None = None,
+    limit: int = 6,
+) -> str:
+    """按条文号或关键词检索规范/标准库，返回附文件名、页码与条文号的格式化文本。"""
+    if store is None:
+        return "Error: 资料库不可用"
+    q = " ".join(str(query or "").split())
+    if not q:
+        return "Error: query 不能为空"
+    try:
+        hits = store.lookup_standard_clause(
+            q,
+            source_id=(str(source_id).strip() or None) if source_id else None,
+            limit=int(limit or 6),
+        )
+    except Exception as exc:  # noqa: BLE001 - 工具面必须如实回报
+        return f"Error: 规范条文检索失败：{exc}"
+    if not hits:
+        return "未检到匹配的工程规范/标准条文。请确认已按 source_type='standard' 导入相关规范。"
+    lines: list[str] = []
+    for i, hit in enumerate(hits[:12], 1):
+        anchor = hit.get("anchor") or {}
+        where = f"{anchor.get('file') or '?'}"
+        clause_id = str(anchor.get("clause_id") or "").strip()
+        page = anchor.get("page")
+        if clause_id:
+            where += f" 条文 {clause_id}"
+        if page:
+            where += f" p.{page}"
+        snippet = " ".join(str(hit.get("snippet") or "").split())
+        lines.append(f"[{i}] {where} :: {snippet[:500]}")
+    return "以下为工程规范/标准命中条文（可直接引用并标注条文号与页码）：\n" + "\n".join(lines)
+
+
+def build_standard_lookup_extension(store: SourceStore) -> ToolExtension:
+    """构造只读的 ``lookup_standard_clause`` 工具扩展。"""
+    if store is None:
+        raise ValueError("build_standard_lookup_extension 需要非 None 的 SourceStore")
+
+    def _handler(query: str = "", source_id: str | None = None, limit: int = 6) -> str:
+        return lookup_standard_clause(store, query, source_id=source_id, limit=limit)
+
+    return ToolExtension(
+        name=STANDARD_LOOKUP_TOOL_NAME,
+        description=_STANDARD_LOOKUP_DESCRIPTION,
+        schema=_STANDARD_LOOKUP_SCHEMA,
+        handler=_handler,
     )

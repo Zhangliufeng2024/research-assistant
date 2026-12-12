@@ -42,6 +42,15 @@ _NUM_HEADING_RE = re.compile(r"^(?:\d+(?:\.\d+)*\.?|[IVXLCDM]+\.)\s+\S")
 _ZH_HEADING_RE = re.compile(
     r"^(?:[一二三四五六七八九十]+[、.]|第[一二三四五六七八九十\d]+[章节])\s*\S"
 )
+_STANDARD_CLAUSE_PATTERNS = (
+    re.compile(r"^第\s*(\d+(?:\.\d+)*)\s*条(?:\s*(.*))?$"),
+    re.compile(r"^(?:Section|Clause|Art\.?|Article|§)\s*(\d+(?:\.\d+)*)(?:\s*(.*))?$", re.IGNORECASE),
+    re.compile(r"^(\d+(?:\.\d+){1,4})(?:\s+(.*)|(?=[\u4e00-\u9fff])(.*)|$)$"),
+)
+_CLAUSE_QUERY_RE = re.compile(
+    r"(?:第\s*(\d+(?:\.\d+)*)\s*条|(?:Section|Clause|Art\.?|Article|§)\s*(\d+(?:\.\d+)*)|\b(\d+(?:\.\d+)+)\b)",
+    re.IGNORECASE,
+)
 _KNOWN_SECTION_TITLES = frozenset({
     "abstract",
     "introduction",
@@ -207,47 +216,114 @@ def _is_heading(line: str) -> bool:
     return normalized in _KNOWN_SECTION_TITLES
 
 
-def _chunk_units(
+def _extract_standard_clause(line: str) -> tuple[str, str] | None:
+    """Extract ``(clause_id, section_title)`` from an engineering standard line."""
+    stripped = line.strip()
+    if not stripped:
+        return None
+    for pattern in _STANDARD_CLAUSE_PATTERNS:
+        m = pattern.match(stripped)
+        if m:
+            clause_id = m.group(1).strip(".")
+            title = stripped[:80].strip()
+            return clause_id, title
+    return None
+
+
+def _extract_clause_query(query: str) -> str | None:
+    """Extract a normalized clause number like ``4.2.3`` from a user query."""
+    m = _CLAUSE_QUERY_RE.search(query or "")
+    if not m:
+        return None
+    for grp in m.groups():
+        if grp:
+            return grp.strip(".")
+    return None
+
+
+def _chunk_units_structured(
     units: list[tuple[int | None, str]],
-) -> list[tuple[int | None, int | None, str]]:
-    """Merge paragraph/page units into ~1500-char chunks with heading context and page spans."""
-    chunks: list[tuple[int | None, int | None, str]] = []
+    *,
+    source_type: str = "general",
+) -> list[tuple[int | None, int | None, str, str, str]]:
+    """Merge paragraph/page units into chunks with heading, section_title, and clause_id."""
+    is_standard = str(source_type or "general").strip().lower() == "standard"
+    chunks: list[tuple[int | None, int | None, str, str, str]] = []
     buf: list[str] = []
     buf_page_start: int | None = None
     buf_page_end: int | None = None
     current_heading: str | None = None
+    current_section_title = ""
+    current_clause_id = ""
+    chunk_section_title = ""
+    chunk_clause_id = ""
     size = 0
 
     def flush() -> None:
-        nonlocal size, buf_page_start, buf_page_end
+        nonlocal size, buf_page_start, buf_page_end, chunk_section_title, chunk_clause_id
         if buf:
-            chunks.append((buf_page_start, buf_page_end, "\n".join(buf)))
+            chunks.append((
+                buf_page_start,
+                buf_page_end,
+                "\n".join(buf),
+                chunk_section_title or current_section_title,
+                chunk_clause_id or current_clause_id,
+            ))
             buf.clear()
             size = 0
             buf_page_start = None
             buf_page_end = None
+            chunk_section_title = ""
+            chunk_clause_id = ""
 
     for page, text in units:
         for para in text.split("\n"):
             para = para.strip()
             if not para:
                 continue
+            clause_info = _extract_standard_clause(para) if is_standard else None
             is_heading = _is_heading(para)
-            if size + len(para) > 1500 and size > 0:
+
+            if clause_info is not None:
+                if buf:
+                    flush()
+                current_clause_id, current_section_title = clause_info
+                chunk_clause_id, chunk_section_title = clause_info
+                current_heading = current_section_title
+            elif size + len(para) > 1500 and size > 0:
                 flush()
-            if not buf and current_heading and not is_heading:
+
+            if not buf and current_heading and not is_heading and clause_info is None:
                 buf.append(current_heading)
                 size += len(current_heading)
+                chunk_section_title = current_section_title
+                chunk_clause_id = current_clause_id
             if page is not None:
                 if buf_page_start is None:
                     buf_page_start = page
                 buf_page_end = page
             buf.append(para)
             size += len(para)
-            if is_heading:
+            if is_heading and clause_info is None:
                 current_heading = para
+                if not current_section_title:
+                    current_section_title = para[:80]
+                elif not is_standard:
+                    current_section_title = para[:80]
+                if not chunk_section_title:
+                    chunk_section_title = current_section_title
     flush()
     return chunks
+
+
+def _chunk_units(
+    units: list[tuple[int | None, str]],
+) -> list[tuple[int | None, int | None, str]]:
+    """Merge paragraph/page units into ~1500-char chunks with heading context and page spans."""
+    return [
+        (ps, pe, text)
+        for ps, pe, text, _sec, _cid in _chunk_units_structured(units, source_type="general")
+    ]
 
 
 class SourceStore:
@@ -285,7 +361,8 @@ class SourceStore:
                     kind TEXT NOT NULL,
                     created_at REAL NOT NULL,
                     chunk_count INTEGER NOT NULL DEFAULT 0,
-                    file_path TEXT NOT NULL DEFAULT ''
+                    file_path TEXT NOT NULL DEFAULT '',
+                    source_type TEXT NOT NULL DEFAULT 'general'
                 );
                 CREATE TABLE IF NOT EXISTS source_chunks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -295,7 +372,9 @@ class SourceStore:
                     page_end INTEGER,
                     text TEXT NOT NULL,
                     hash TEXT NOT NULL,
-                    embedding_json TEXT NOT NULL DEFAULT ''
+                    embedding_json TEXT NOT NULL DEFAULT '',
+                    section_title TEXT NOT NULL DEFAULT '',
+                    clause_id TEXT NOT NULL DEFAULT ''
                 );
                 CREATE VIRTUAL TABLE IF NOT EXISTS source_fts USING fts5(
                     text, source_id UNINDEXED, idx UNINDEXED, page UNINDEXED
@@ -313,12 +392,24 @@ class SourceStore:
                 conn.execute(
                     "ALTER TABLE source_chunks ADD COLUMN page_end INTEGER"
                 )
+            if "section_title" not in columns:
+                conn.execute(
+                    "ALTER TABLE source_chunks ADD COLUMN section_title TEXT NOT NULL DEFAULT ''"
+                )
+            if "clause_id" not in columns:
+                conn.execute(
+                    "ALTER TABLE source_chunks ADD COLUMN clause_id TEXT NOT NULL DEFAULT ''"
+                )
             source_columns = {
                 str(row[1]) for row in conn.execute("PRAGMA table_info(sources)")
             }
             if "file_path" not in source_columns:
                 conn.execute(
                     "ALTER TABLE sources ADD COLUMN file_path TEXT NOT NULL DEFAULT ''"
+                )
+            if "source_type" not in source_columns:
+                conn.execute(
+                    "ALTER TABLE sources ADD COLUMN source_type TEXT NOT NULL DEFAULT 'general'"
                 )
 
     # ------------------------------------------------------------------ ingest
@@ -348,6 +439,7 @@ class SourceStore:
         file_rel_path: str = "",
         source_id: str | None = None,
         replace: bool = False,
+        source_type: str = "general",
     ) -> dict[str, Any]:
         """Parse a supported file into searchable chunks."""
         path = Path(file_path)
@@ -361,11 +453,12 @@ class SourceStore:
         else:
             units = [(None, path.read_text(encoding="utf-8", errors="replace"))]
             kind = "text"
-        chunks = _chunk_units(units)
+        normalized_source_type = str(source_type or "general").strip().lower() or "general"
+        chunks = _chunk_units_structured(units, source_type=normalized_source_type)
         source_id = source_id or uuid.uuid4().hex
         source_name = name or path.name
         now = time.time()
-        embeddings = _embed_texts([text for _ps, _pe, text in chunks])
+        embeddings = _embed_texts([text for _ps, _pe, text, _sec, _cid in chunks])
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN")
             if replace:
@@ -380,15 +473,16 @@ class SourceStore:
             else:
                 source_name = self._disambiguate_name(conn, source_name)
             conn.execute(
-                "INSERT INTO sources(id, name, kind, created_at, chunk_count, file_path) "
-                "VALUES(?,?,?,?,?,?)",
-                (source_id, source_name, kind, now, len(chunks), file_rel_path),
+                "INSERT INTO sources(id, name, kind, created_at, chunk_count, file_path, source_type) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (source_id, source_name, kind, now, len(chunks), file_rel_path, normalized_source_type),
             )
-            for idx, (page_start, page_end, text) in enumerate(chunks):
+            for idx, (page_start, page_end, text, section_title, clause_id) in enumerate(chunks):
                 emb_json = json.dumps(embeddings[idx]) if idx < len(embeddings) else ""
                 conn.execute(
-                    "INSERT INTO source_chunks(source_id, idx, page, page_end, text, hash, embedding_json) "
-                    "VALUES(?,?,?,?,?,?,?)",
+                    "INSERT INTO source_chunks("
+                    "source_id, idx, page, page_end, text, hash, embedding_json, section_title, clause_id"
+                    ") VALUES(?,?,?,?,?,?,?,?,?)",
                     (
                         source_id,
                         idx,
@@ -397,6 +491,8 @@ class SourceStore:
                         text,
                         _sha(text),
                         emb_json,
+                        section_title,
+                        clause_id,
                     ),
                 )
                 conn.execute(
@@ -407,6 +503,7 @@ class SourceStore:
             "id": source_id,
             "name": source_name,
             "kind": kind,
+            "source_type": normalized_source_type,
             "chunks": len(chunks),
             "file_path": file_rel_path,
         }
@@ -515,8 +612,10 @@ class SourceStore:
                     """
                     SELECT f.source_id AS sid, f.idx AS cidx, f.page AS page,
                         c.page_end AS page_end,
+                        c.section_title AS section_title,
+                        c.clause_id AS clause_id,
                         snippet(source_fts, 0, '[', ']', '…', 24) AS snip,
-                        s.name AS name, s.kind AS kind, c.hash AS hash
+                        s.name AS name, s.kind AS kind, s.source_type AS source_type, c.hash AS hash
                     FROM source_fts f
                     JOIN sources s ON s.id = f.source_id
                     JOIN source_chunks c ON c.source_id = f.source_id AND c.idx = f.idx
@@ -534,8 +633,10 @@ class SourceStore:
                     """
                     SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
                         c.page_end AS page_end,
+                        c.section_title AS section_title,
+                        c.clause_id AS clause_id,
                         substr(c.text, max(1, instr(lower(c.text), lower(?)) - 60), 400) AS snip,
-                        s.name AS name, s.kind AS kind, c.hash AS hash
+                        s.name AS name, s.kind AS kind, s.source_type AS source_type, c.hash AS hash
                     FROM source_chunks c JOIN sources s ON s.id = c.source_id
                     WHERE c.text LIKE ? LIMIT ?""",
                     (query, like, limit),
@@ -548,8 +649,10 @@ class SourceStore:
                 lexical_rows = conn.execute(
                     "SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page, "
                     "c.page_end AS page_end, "
+                    "c.section_title AS section_title, "
+                    "c.clause_id AS clause_id, "
                     "substr(c.text, 1, 400) AS snip, s.name AS name, "
-                    "s.kind AS kind, c.hash AS hash "
+                    "s.kind AS kind, s.source_type AS source_type, c.hash AS hash "
                     "FROM source_chunks c JOIN sources s ON s.id = c.source_id "
                     f"WHERE {clauses} LIMIT ?",
                     (*params, max(limit * 4, 24)),
@@ -561,8 +664,10 @@ class SourceStore:
                     """
                     SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
                         c.page_end AS page_end,
+                        c.section_title AS section_title,
+                        c.clause_id AS clause_id,
                         c.text AS text, c.hash AS hash, c.embedding_json AS embedding,
-                        s.name AS name, s.kind AS kind
+                        s.name AS name, s.kind AS kind, s.source_type AS source_type
                     FROM source_chunks c JOIN sources s ON s.id = c.source_id
                     WHERE c.embedding_json != '' LIMIT ?""",
                     (_MAX_REAL_VECTOR_CANDIDATES,),
@@ -575,10 +680,13 @@ class SourceStore:
                     "file": row["name"],
                     "source_id": row["sid"],
                     "kind": row["kind"],
+                    "source_type": row["source_type"],
                     "page": row["page"],
                     "page_end": row["page_end"],
                     "chunk": row["cidx"],
                     "hash": row["hash"],
+                    "section_title": row["section_title"],
+                    "clause_id": row["clause_id"],
                 },
                 "snippet": row["snip"],
                 "lexical_score": 1.0 / (rank + 1),
@@ -601,10 +709,13 @@ class SourceStore:
                         "file": row["name"],
                         "source_id": row["sid"],
                         "kind": row["kind"],
+                        "source_type": row["source_type"],
                         "page": row["page"],
                         "page_end": row["page_end"],
                         "chunk": row["cidx"],
                         "hash": row["hash"],
+                        "section_title": row["section_title"],
+                        "clause_id": row["clause_id"],
                     },
                     "snippet": str(row["text"])[:400],
                     "lexical_score": 0.0,
@@ -655,10 +766,118 @@ class SourceStore:
             results.append(item)
         return results
 
+    def lookup_standard_clause(
+        self,
+        query: str,
+        *,
+        source_id: str | None = None,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Look up engineering standard clauses by clause number (e.g. ``4.2.3``) or keyword."""
+        raw = (query or "").strip()
+        if not raw:
+            return []
+        limit = max(1, min(int(limit), 50))
+        clause_num = _extract_clause_query(raw)
+
+        where_filter = "c.source_id = ?" if source_id else "s.source_type = 'standard'"
+        base_params: list[Any] = [source_id] if source_id else []
+
+        hits: dict[tuple[str, int], dict[str, Any]] = {}
+
+        def _row_to_hit(row: sqlite3.Row, score: float) -> dict[str, Any]:
+            return {
+                "anchor": {
+                    "file": row["name"],
+                    "source_id": row["sid"],
+                    "kind": row["kind"],
+                    "source_type": row["source_type"],
+                    "page": row["page"],
+                    "page_end": row["page_end"],
+                    "chunk": row["cidx"],
+                    "hash": row["hash"],
+                    "section_title": row["section_title"],
+                    "clause_id": row["clause_id"],
+                },
+                "snippet": str(row["text"])[:800],
+                "score": round(score, 6),
+                "mode": "standard",
+            }
+
+        with self._lock, self._connect() as conn:
+            if clause_num:
+                rows = conn.execute(
+                    f"""
+                    SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
+                        c.page_end AS page_end, c.text AS text, c.hash AS hash,
+                        c.section_title AS section_title, c.clause_id AS clause_id,
+                        s.name AS name, s.kind AS kind, s.source_type AS source_type
+                    FROM source_chunks c
+                    JOIN sources s ON s.id = c.source_id
+                    WHERE {where_filter}
+                      AND (c.clause_id = ? OR c.clause_id LIKE ? OR c.text LIKE ?)
+                    ORDER BY
+                        CASE
+                            WHEN c.clause_id = ? THEN 0
+                            WHEN c.clause_id LIKE ? THEN 1
+                            ELSE 2
+                        END,
+                        c.idx ASC
+                    LIMIT ?
+                    """,
+                    (
+                        *base_params,
+                        clause_num,
+                        f"{clause_num}.%",
+                        f"%{clause_num}%",
+                        clause_num,
+                        f"{clause_num}.%",
+                        limit,
+                    ),
+                ).fetchall()
+                for rank, row in enumerate(rows):
+                    cid = str(row["clause_id"] or "")
+                    if cid == clause_num:
+                        score = 1.0 - rank * 0.01
+                    elif cid.startswith(f"{clause_num}."):
+                        score = 0.9 - rank * 0.01
+                    else:
+                        score = 0.75 - rank * 0.01
+                    hits[(row["sid"], int(row["cidx"]))] = _row_to_hit(row, max(0.1, score))
+
+            if len(hits) < limit:
+                terms = query_terms(raw)
+                like_clauses = ["c.text LIKE ?", "c.section_title LIKE ?"]
+                like_params: list[Any] = [f"%{raw}%", f"%{raw}%"]
+                for term in terms[:8]:
+                    like_clauses.append("c.text LIKE ?")
+                    like_params.append(f"%{term}%")
+                rows = conn.execute(
+                    f"""
+                    SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
+                        c.page_end AS page_end, c.text AS text, c.hash AS hash,
+                        c.section_title AS section_title, c.clause_id AS clause_id,
+                        s.name AS name, s.kind AS kind, s.source_type AS source_type
+                    FROM source_chunks c
+                    JOIN sources s ON s.id = c.source_id
+                    WHERE {where_filter} AND ({' OR '.join(like_clauses)})
+                    ORDER BY c.idx ASC
+                    LIMIT ?
+                    """,
+                    (*base_params, *like_params, limit),
+                ).fetchall()
+                for rank, row in enumerate(rows):
+                    key = (row["sid"], int(row["cidx"]))
+                    if key not in hits:
+                        hits[key] = _row_to_hit(row, max(0.1, 0.6 - rank * 0.02))
+
+        ranked = sorted(hits.values(), key=lambda h: h["score"], reverse=True)
+        return ranked[:limit]
+
     def list_sources(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, name, kind, created_at, chunk_count, file_path FROM sources "
+                "SELECT id, name, kind, source_type, created_at, chunk_count, file_path FROM sources "
                 "ORDER BY created_at DESC LIMIT ?",
                 (max(1, min(int(limit), 500)),),
             ).fetchall()
@@ -667,7 +886,7 @@ class SourceStore:
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT id, name, kind, created_at, chunk_count, file_path FROM sources WHERE id = ?",
+                "SELECT id, name, kind, source_type, created_at, chunk_count, file_path FROM sources WHERE id = ?",
                 (source_id,),
             ).fetchone()
         return dict(row) if row is not None else None
