@@ -361,3 +361,49 @@ async def test_protocol_version_2025_03_26_supported_and_attach_closed(monkeypat
     await registry.close()
     assert conns[0]._proc is None  # noqa: SLF001
     assert proc.returncode is not None
+
+
+async def test_stderr_tail_attached_on_startup_failure():
+    script = (
+        "import sys; "
+        "sys.stderr.write('boom line 1\\nboom line 2\\n'); "
+        "sys.stderr.flush(); "
+        "sys.exit(2)"
+    )
+    conn = McpServerConnection("crash", sys.executable, ["-c", script])
+    with pytest.raises(McpServerError) as exc_info:
+        await conn.connect()
+    assert "boom line 2" in str(exc_info.value)
+
+
+async def test_call_tool_maps_image_block_to_multimodal_result():
+    from research_assistant.agent import MultimodalToolResult
+
+    script = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    mid = msg.get('id')\n"
+        "    if mid is None:\n"
+        "        continue\n"
+        "    m = msg.get('method')\n"
+        "    if m == 'initialize':\n"
+        "        res = {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'img'}}\n"
+        "    elif m == 'tools/call':\n"
+        "        res = {'content': [\n"
+        "            {'type': 'text', 'text': 'plot ready'},\n"
+        "            {'type': 'image', 'mimeType': 'image/png', 'data': 'QUJD'},\n"
+        "        ]}\n"
+        "    else:\n"
+        "        res = {}\n"
+        "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+    )
+    conn = await McpServerConnection("img", sys.executable, ["-c", script]).connect()
+    try:
+        out = await conn.call_tool("render", {})
+        assert isinstance(out, MultimodalToolResult)
+        assert out.text == "plot ready"
+        assert out.images == [{"media_type": "image/png", "data": "QUJD"}]
+    finally:
+        await conn.close()

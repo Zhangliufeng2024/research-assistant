@@ -139,6 +139,8 @@ class BudgetReservation:
     reserved_cost_usd: float = 0.0
     warnings: list[str] = field(default_factory=list)
     active: bool = True
+    model: str = ""
+    prices: dict[str, float] = field(default_factory=lambda: dict(_DEFAULT_PRICE))
 
 
 class BudgetGuard:
@@ -192,7 +194,12 @@ class BudgetGuard:
 
     # -- accumulation -------------------------------------------------------
 
-    def _record_unlocked(self, response: LLMResponse) -> None:
+    def _record_unlocked(
+        self,
+        response: LLMResponse,
+        *,
+        prices: dict[str, float] | None = None,
+    ) -> None:
         u = response.usage
         s = self.state
         s.input_tokens += u.input_tokens
@@ -200,7 +207,7 @@ class BudgetGuard:
         s.cache_creation_tokens += u.cache_creation_input_tokens
         s.cache_read_tokens += u.cache_read_input_tokens
         s.turns += 1
-        p = self.prices
+        p = prices if prices is not None else self.prices
         s.cost_usd += (
             u.input_tokens * p["input"]
             + u.output_tokens * p["output"]
@@ -208,16 +215,18 @@ class BudgetGuard:
             + u.cache_read_input_tokens * p["cache_read"]
         ) / 1_000_000.0
 
-    def record(self, response: LLMResponse) -> None:
+    def record(self, response: LLMResponse, *, model: str | None = None) -> None:
         """Record a completed unreserved call (legacy/direct API)."""
+        prices = price_for(model) if model else None
         with self._lock:
-            self._record_unlocked(response)
+            self._record_unlocked(response, prices=prices)
 
     def reserve(
         self,
         *,
         max_output_tokens: int,
         estimated_input_tokens: int = 0,
+        model: str | None = None,
     ) -> BudgetReservation:
         """Atomically reserve capacity for an in-flight request.
 
@@ -228,6 +237,13 @@ class BudgetGuard:
         requested = max(1, int(max_output_tokens))
         estimated_input = max(0, int(estimated_input_tokens))
         with self._lock:
+            eff_model = model if model else self.model
+            prices = dict(price_for(model)) if model else dict(self.prices)
+            price_known = bool(prices.get("input") or prices.get("output"))
+            cost_cap_enforceable = (
+                not self.limits.max_cost_usd or price_known
+            ) if model else self.cost_cap_enforceable
+
             elapsed = time.monotonic() - self.started_at
             lim = self.limits
             s = self.state
@@ -259,12 +275,12 @@ class BudgetGuard:
                 allowed_output = min(allowed_output, remaining)
 
             input_unit_price = max(
-                self.prices["input"],
-                self.prices["cache_write"],
-                self.prices["cache_read"],
+                prices["input"],
+                prices["cache_write"],
+                prices["cache_read"],
             )
             input_cost = estimated_input * input_unit_price / 1_000_000.0
-            if lim.max_cost_usd and self.cost_cap_enforceable:
+            if lim.max_cost_usd and cost_cap_enforceable:
                 remaining_cost = (
                     lim.max_cost_usd - s.cost_usd - self._reserved_cost_usd
                     - input_cost
@@ -274,7 +290,7 @@ class BudgetGuard:
                         f"cost limit reached (${s.cost_usd + self._reserved_cost_usd:.2f}/"
                         f"${lim.max_cost_usd:.2f})"
                     )
-                output_price = self.prices["output"]
+                output_price = prices["output"]
                 if output_price > 0:
                     affordable = int(remaining_cost * 1_000_000.0 / output_price)
                     if affordable <= 0:
@@ -286,7 +302,7 @@ class BudgetGuard:
 
             reserved_tokens = estimated_input + allowed_output
             reserved_cost = input_cost + (
-                allowed_output * self.prices["output"] / 1_000_000.0
+                allowed_output * prices["output"] / 1_000_000.0
             )
             self._reserved_turns += 1
             self._reserved_tokens += reserved_tokens
@@ -296,6 +312,8 @@ class BudgetGuard:
                 reserved_tokens=reserved_tokens,
                 reserved_cost_usd=reserved_cost,
                 warnings=self._warnings(elapsed),
+                model=eff_model,
+                prices=prices,
             )
 
     def release(self, reservation: BudgetReservation) -> None:
@@ -308,7 +326,13 @@ class BudgetGuard:
             self._reserved_cost_usd -= reservation.reserved_cost_usd
             reservation.active = False
 
-    def commit(self, reservation: BudgetReservation, response: LLMResponse) -> None:
+    def commit(
+        self,
+        reservation: BudgetReservation,
+        response: LLMResponse,
+        *,
+        model: str | None = None,
+    ) -> None:
         """Replace a reservation with the completed request's actual usage."""
         with self._lock:
             if not reservation.active:
@@ -317,7 +341,13 @@ class BudgetGuard:
             self._reserved_tokens -= reservation.reserved_tokens
             self._reserved_cost_usd -= reservation.reserved_cost_usd
             reservation.active = False
-            self._record_unlocked(response)
+            if model:
+                prices = price_for(model)
+            elif reservation.prices:
+                prices = reservation.prices
+            else:
+                prices = self.prices
+            self._record_unlocked(response, prices=prices)
 
     # -- checking -----------------------------------------------------------
 

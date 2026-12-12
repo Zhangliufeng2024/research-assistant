@@ -27,7 +27,12 @@ from typing import Any, Protocol
 from .constants import DEFAULT_MAX_CONTINUATIONS, STEER_PREFIX, TASK_COMPLETE_MARKER
 from .kernel.approval import ToolApprovalRequest, resolve_approval
 from .kernel.budget import BudgetExceededError, BudgetGuard
-from .kernel.context import externalize_tool_result, maybe_compact
+from .kernel.context import (
+    _estimate_text_tokens,
+    estimate_tokens,
+    externalize_tool_result,
+    maybe_compact,
+)
 from .kernel.events import AgentEvent, EventKind, HookBus
 from .kernel.guards import is_search_bash_command, repeat_guard_from_env
 from .llm.base import LLMClient, LLMResponse, OnChunkCallback
@@ -116,17 +121,17 @@ class ToolExecutor(Protocol):
 def _conservative_request_token_estimate(
     messages: list[dict], system: str, tools: list[dict] | None,
 ) -> int:
-    """Upper-bound ordinary UTF-8 tokenizer usage for budget reservation.
+    """Estimate input tokens with a 1.15x safety margin for budget reservation.
 
-    Tokenizers may merge bytes but do not normally create more tokens than
-    the UTF-8 payload has bytes.  Reserving the serialized byte count keeps a
-    shared hard cap safe without coupling the kernel to one provider tokenizer.
+    Uses ``kernel.context.estimate_tokens`` (CJK ~1.5 chars/token, Latin ~4
+    chars/token) plus serialized tool schemas so CJK prompts are not
+    over-estimated by ~4.5x via raw UTF-8 byte counts.
     """
-    payload = json.dumps(
-        {"system": system, "messages": messages, "tools": tools or []},
-        ensure_ascii=False, default=str,
-    )
-    return max(1, len(payload.encode("utf-8")))
+    base = estimate_tokens(messages, system)
+    if tools:
+        tools_payload = json.dumps(tools, ensure_ascii=False, default=str)
+        base += int(_estimate_text_tokens(tools_payload))
+    return max(1, int(base * 1.15))
 
 
 @dataclass
@@ -383,7 +388,7 @@ class _ActivityWatchdog:
         # 静默大窗 300s，快失败语义失效）。
         self._activity.clear()
         task = asyncio.create_task(coro_factory())
-        started = time.time()
+        started = time.monotonic()
         ever_beaten = False
         try:
             while True:
@@ -397,7 +402,7 @@ class _ActivityWatchdog:
                         # 心跳在续期也要服从墙钟：keepalive 滴流不能无限续命
                         if (
                             self.wall_timeout is not None
-                            and time.time() - started >= self.wall_timeout
+                            and time.monotonic() - started >= self.wall_timeout
                         ):
                             await self._swallow(task)
                             raise HeartbeatTimeoutError(
@@ -584,6 +589,8 @@ async def run_agent(
             if blocked:
                 break
 
+            _maybe_inject_budget_soft_landing(env, state)
+
             # --- LLM call ------------------------------------------------------
             try:
                 response = await _call_llm_turn(
@@ -656,7 +663,7 @@ async def run_agent(
                                 "role": "user",
                                 "content": (
                                     f"[System Notice] You have completed {state.search_calls} literature/web "
-                                    "searches in this turn. You already have ample source material saved. "
+                                    "searches in this run. You already have ample source material saved. "
                                     "Stop launching broad searches and now synthesize the gathered papers, "
                                     "compare existing reviews, save any structured report/plan files, and "
                                     "deliver your final response."
@@ -792,15 +799,17 @@ async def run_agent(
         and state.structured_output is None
         and state.schema_error is None
         and state.stop_reason not in ("cancelled", "budget_exceeded")
-        and state.collected_text.strip()
     ):
-        parsed, schema_errors = _parse_and_validate_output(
-            state.collected_text, cfg.output_schema,
-        )
-        if not schema_errors:
-            state.structured_output = parsed
+        if state.collected_text.strip():
+            parsed, schema_errors = _parse_and_validate_output(
+                state.collected_text, cfg.output_schema,
+            )
+            if not schema_errors:
+                state.structured_output = parsed
+            else:
+                state.schema_error = f"Output schema validation failed: {'; '.join(schema_errors)}"
         else:
-            state.schema_error = f"Output schema validation failed: {'; '.join(schema_errors)}"
+            state.schema_error = "Empty output; expected JSON matching schema"
 
     return AgentResult(
         success=(
@@ -883,6 +892,7 @@ class _RunState:
     schema_error: str | None = None
     run_end_emitted: bool = False
     seen_version_ids: set[str] = field(default_factory=set)
+    budget_soft_landed: bool = False
 
 
 @dataclass
@@ -1071,6 +1081,7 @@ async def _reserve_budget(
             estimated_input_tokens=_conservative_request_token_estimate(
                 state.messages, env.system_prompt, env.tool_schemas,
             ),
+            model=getattr(env.llm_client, "model", ""),
         )
     except BudgetExceededError as exc:
         await env.emit(EventKind.BUDGET_EXCEEDED, payload={"report": exc.report})
@@ -1080,6 +1091,43 @@ async def _reserve_budget(
     for w in reservation.warnings:
         await env.emit(EventKind.BUDGET_WARNING, payload={"message": w})
     return reservation, reservation.max_output_tokens, False
+
+
+_SOFT_LANDING_THRESHOLD = 0.85
+
+
+def _maybe_inject_budget_soft_landing(env: _RunEnv, state: _RunState) -> None:
+    """Inject a one-time wrap-up notice when cost or token usage reaches 85%."""
+    if env.budget is None or state.budget_soft_landed:
+        return
+    snap = env.budget.snapshot(include_elapsed=False)
+    limits = snap.get("limits") or {}
+    max_cost = limits.get("max_cost_usd")
+    max_tokens = limits.get("max_total_tokens")
+    cost_ratio = (
+        float(snap.get("cost_usd", 0.0)) / float(max_cost)
+        if max_cost and snap.get("cost_cap_enforceable", True)
+        else 0.0
+    )
+    token_ratio = (
+        float(snap.get("total_tokens", 0)) / float(max_tokens)
+        if max_tokens
+        else 0.0
+    )
+    peak_ratio = max(cost_ratio, token_ratio)
+    if peak_ratio < _SOFT_LANDING_THRESHOLD:
+        return
+    state.budget_soft_landed = True
+    pct = min(99, int(peak_ratio * 100))
+    notice = (
+        f"[System Notice] Budget usage has reached ~{pct}% of the run limit. "
+        "STOP launching new searches or exploratory runs immediately. "
+        "Prioritize saving your existing experimental/writing results to disk, "
+        "and output a concise summary of completed work and any remaining TODO gaps."
+    )
+    state.messages.append({"role": "user", "content": notice})
+    state.mirror.log_append(state.messages[-1])
+    state.mirror.slog("budget_soft_landing", ratio=round(peak_ratio, 3))
 
 
 async def _call_llm_turn(
@@ -1122,6 +1170,15 @@ async def _call_llm_turn(
         # 也绝不混入 reply 正文）。
         await _maybe_await(env.on_thought, chunk)
 
+    def _on_retry(attempt: int, exc: Exception, was_published: bool) -> None:
+        mirror.slog(
+            "llm_retry",
+            turn=turn + 1,
+            attempt=attempt,
+            published=was_published,
+            error=str(exc),
+        )
+
     async def _do_call() -> LLMResponse:
         kwargs: dict[str, Any] = {}
         if env.use_activity:
@@ -1136,6 +1193,7 @@ async def _call_llm_turn(
             on_chunk=_stream_chunk if env.streaming else None,
             extra_kwargs=kwargs,
             watchdog=watchdog,
+            on_retry=_on_retry,
         )
 
     await env.emit(EventKind.LLM_REQUEST, turn=turn + 1,
@@ -1182,15 +1240,16 @@ async def _call_llm_turn(
     if env.budget is not None:
         active_model = getattr(env.llm_client, "model", "")
         if (
-            active_model
+            isinstance(env.llm_client, FallbackLLMClient)
+            and active_model
             and active_model != getattr(env.budget, "model", "")
             and hasattr(env.budget, "set_model")
         ):
             env.budget.set_model(active_model)
         if reservation is not None:
-            env.budget.commit(reservation, response)
+            env.budget.commit(reservation, response, model=active_model)
         else:
-            env.budget.record(response)
+            env.budget.record(response, model=active_model)
     await env.emit(EventKind.LLM_RESPONSE, turn=turn + 1, payload={
         "stop_reason": response.stop_reason,
         "tool_calls": len(response.tool_calls),
@@ -1657,6 +1716,7 @@ async def _llm_call_with_retry(
     on_chunk: OnChunkCallback | None = None,
     extra_kwargs: dict | None = None,
     watchdog: "_ActivityWatchdog | None" = None,
+    on_retry: Callable[[int, Exception, bool], Awaitable[None] | None] | None = None,
 ) -> LLMResponse:
     """Call the LLM with retry on transient errors and a silence watchdog.
 
@@ -1664,11 +1724,10 @@ async def _llm_call_with_retry(
     会从循环外一击穿、绕过全部重试（retryable 形同虚设）。每次尝试都获得
     完整的首字节窗口 / 静默窗口与墙钟。
 
-    R12.x 流式直通：on_chunk 实时透传给调用方，不再缓冲到整次调用成功后
-    回放（旧行为让 UI 全程看不到正文）。若某次尝试已发布过正文后才失败，
-    下一次尝试开始前先补一条「生成中断，正在自动重试」标注——诚实告知，
-    避免两段文本无解释地拼接；首块之前的失败（连接 / 429 / 首字节超时等
-    最常见场景）依旧无痕重试。
+    流式直通：on_chunk 实时透传给调用方；重试时绝不向正文流插入提示文本，
+    而是通过日志与 ``on_retry`` 状态钩子通知，保证 ``on_chunk`` 与
+    ``collected_text`` 语义一致。当 ``not published[0]`` 且存在备选客户端时，
+    ``ModelConfigError`` / ``AuthError`` 也会触发 fallback 切换。
     """
     last_exc: BaseException | None = None
     extra_kwargs = extra_kwargs or {}
@@ -1723,13 +1782,36 @@ async def _llm_call_with_retry(
 
                 if _is_context_limit(exc):
                     raise ContextLimitError(exc) from exc
-                if _is_model_error(exc):
-                    raise ModelConfigError(exc) from exc
-
-                # AuthError, ContextLimitError, and other non-retryable LLMError
-                # subclasses must never be retried or failed over.
-                if isinstance(exc, (AuthError, ContextLimitError)):
+                if isinstance(exc, ContextLimitError):
                     raise
+
+                if _is_model_error(exc) or isinstance(exc, (ModelConfigError, AuthError)):
+                    mapped_exc = (
+                        exc
+                        if isinstance(exc, (ModelConfigError, AuthError))
+                        else ModelConfigError(exc)
+                    )
+                    last_exc = mapped_exc
+                    if not published[0] and has_next:
+                        label = (
+                            client.labels[index]
+                            if isinstance(client, FallbackLLMClient) and index < len(client.labels)
+                            else type(candidate).__name__
+                        )
+                        next_label = (
+                            client.labels[index + 1]
+                            if isinstance(client, FallbackLLMClient) and index + 1 < len(client.labels)
+                            else type(candidates[index + 1]).__name__
+                        )
+                        logger.warning(
+                            "主模型 %s 配置/鉴权失败（%s: %s），切换备选 %s",
+                            label, type(mapped_exc).__name__, mapped_exc, next_label,
+                        )
+                        break
+                    if mapped_exc is exc:
+                        raise
+                    raise mapped_exc from exc
+
                 if isinstance(exc, LLMError) and not exc.retryable:
                     raise
 
@@ -1738,9 +1820,13 @@ async def _llm_call_with_retry(
                     raise
 
                 if attempt < max_retries:
-                    # 本次尝试已流出过正文才需要标注；首块之前的失败保持无痕重试。
-                    if on_chunk is not None and published[0]:
-                        await _maybe_await(on_chunk, "\n\n[生成中断，正在自动重试…]\n\n")
+                    if published[0]:
+                        logger.warning(
+                            "LLM 流式调用在已输出正文后中断（attempt %d/%d: %s），正在自动重试",
+                            attempt + 1, max_retries + 1, exc,
+                        )
+                    if on_retry is not None:
+                        await _maybe_await(on_retry, attempt + 1, exc, published[0])
 
                     delay = base_delay * (2 ** attempt)
                     retry_after = getattr(exc, "retry_after", None)

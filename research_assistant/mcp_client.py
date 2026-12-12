@@ -7,7 +7,7 @@
   注册进 ``ToolRegistry``（工具名加 ``mcp_<server>_<tool>`` 前缀防冲突）。
 - ``parse_servers_config``：解析 RA_MCP_SERVERS 环境变量（容错）。
 
-已知限制：仅支持 stdio 传输与文本内容结果（不做 SSE/HTTP、图片/资源）。
+已知限制：仅支持 stdio 传输（不做 SSE/HTTP）；支持文本与图像块返回，捕获有限长度 stderr 尾部用于诊断。
 """
 
 import asyncio
@@ -19,10 +19,12 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import __version__
+from .agent import MultimodalToolResult
 from .tools.registry import ToolExtension, ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,8 @@ class McpServerConnection:
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._next_id = 1
         self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=40)
         #: 读循环读到 EOF（子进程退出）后置 True，之后的请求直接报错
         self._eof = False
         self._notification_handlers: dict[str, list[Callable[[dict], None]]] = {}
@@ -113,7 +117,7 @@ class McpServerConnection:
         exec_kwargs: dict[str, Any] = {
             "stdin": asyncio.subprocess.PIPE,
             "stdout": asyncio.subprocess.PIPE,
-            "stderr": asyncio.subprocess.DEVNULL,
+            "stderr": asyncio.subprocess.PIPE,
             "env": self._child_env(),
             "limit": _STDIO_READER_LIMIT,
         }
@@ -134,10 +138,26 @@ class McpServerConnection:
                 f"MCP 服务器 {self.name!r} 启动失败（command={self.command!r}）: {e}"
             ) from e
         self._reader_task = asyncio.create_task(self._read_loop())
+        self._stderr_task = asyncio.create_task(self._read_stderr_loop())
         try:
             await self._initialize()
-        except BaseException:
+        except BaseException as exc:
+            if self._stderr_task is not None and not self._stderr_task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(self._stderr_task), timeout=0.1)
+                except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                    pass
             await self.close()
+            if isinstance(exc, asyncio.TimeoutError):
+                raise McpServerError(
+                    f"MCP 服务器 {self.name!r} 启动超时（{self.startup_timeout}s）{self._stderr_suffix()}"
+                ) from None
+            if (
+                isinstance(exc, McpServerError)
+                and self._stderr_tail
+                and " | stderr: " not in str(exc)
+            ):
+                raise type(exc)(f"{exc}{self._stderr_suffix()}") from exc
             raise
         return self
 
@@ -175,11 +195,40 @@ class McpServerConnection:
 
     # ---- 请求 / 通知 ---------------------------------------------------
 
+    def _stderr_suffix(self) -> str:
+        """Format bounded recent stderr lines for error diagnostics."""
+        if not self._stderr_tail:
+            return ""
+        tail = "\n".join(self._stderr_tail)
+        if len(tail) > 2000:
+            tail = tail[-2000:]
+        return f" | stderr: {tail}"
+
+    async def _read_stderr_loop(self) -> None:
+        """Capture bounded trailing stderr lines without blocking the child."""
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return
+        try:
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if text:
+                    self._stderr_tail.append(text[:500])
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — stderr reader must not crash connection
+            pass
+
     async def _request(self, method: str, params: dict[str, Any]) -> Any:
         """发送一条 JSON-RPC 请求并等待按 id 匹配的响应。"""
         proc = self._proc
         if proc is None or self._eof or proc.returncode is not None:
-            raise McpServerError(f"MCP 服务器 {self.name!r} 已退出，无法发送 {method!r}")
+            raise McpServerError(
+                f"MCP 服务器 {self.name!r} 已退出，无法发送 {method!r}{self._stderr_suffix()}"
+            )
         rid = self._next_id
         self._next_id += 1
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
@@ -189,7 +238,7 @@ class McpServerConnection:
             return await asyncio.wait_for(future, timeout=self.request_timeout)
         except asyncio.TimeoutError:
             raise McpServerError(
-                f"MCP 服务器 {self.name!r} 请求 {method!r} 超时（{self.request_timeout}s）"
+                f"MCP 服务器 {self.name!r} 请求 {method!r} 超时（{self.request_timeout}s）{self._stderr_suffix()}"
             ) from None
         finally:
             self._pending.pop(rid, None)
@@ -227,12 +276,16 @@ class McpServerConnection:
             logger.warning("MCP 服务器 %s stdout 读取异常: %s", self.name, exc)
         finally:
             self._eof = True
+            if self._stderr_task is not None and not self._stderr_task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(self._stderr_task), timeout=0.1)
+                except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                    pass
             # 子进程退出：所有挂起请求立即失败，调用方感知而非挂死
+            err_msg = f"MCP 服务器 {self.name!r} 意外退出，请求未完成{self._stderr_suffix()}"
             for future in self._pending.values():
                 if not future.done():
-                    future.set_exception(
-                        McpServerError(f"MCP 服务器 {self.name!r} 意外退出，请求未完成")
-                    )
+                    future.set_exception(McpServerError(err_msg))
 
     def _dispatch(self, line: str) -> None:
         try:
@@ -259,7 +312,7 @@ class McpServerConnection:
             error = message["error"] or {}
             future.set_exception(McpServerError(
                 f"MCP 服务器 {self.name!r} 返回错误: "
-                f"{error.get('code')} {error.get('message')}"
+                f"{error.get('code')} {error.get('message')}{self._stderr_suffix()}"
             ))
         else:
             future.set_result(message.get("result"))
@@ -286,8 +339,8 @@ class McpServerConnection:
             raise McpProtocolError(f"MCP 服务器 {self.name!r} tools/list 响应非法")
         return [tool for tool in tools if isinstance(tool, dict)]
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        """tools/call：调用远端工具，把文本内容拼接为字符串返回。"""
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> str | MultimodalToolResult:
+        """tools/call：调用远端工具，返回文本或包含图像块的 MultimodalToolResult。"""
         if (
             self._loop is not None
             and self._loop.is_running()
@@ -302,12 +355,31 @@ class McpServerConnection:
         if not isinstance(result, dict):
             raise McpProtocolError(f"MCP 服务器 {self.name!r} tools/call 响应非法")
         if result.get("isError"):
-            raise McpServerError(f"MCP 工具 {name!r} 调用失败: {result.get('content')}")
+            raise McpServerError(
+                f"MCP 工具 {name!r} 调用失败: {result.get('content')}{self._stderr_suffix()}"
+            )
         parts: list[str] = []
+        images: list[dict[str, str]] = []
         for item in result.get("content") or []:
-            if isinstance(item, dict) and item.get("type") == "text":
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type")
+            if item_type == "text":
                 parts.append(str(item.get("text", "")))
-        return "\n".join(parts)
+            elif item_type == "image":
+                data = str(item.get("data") or "")
+                if data:
+                    media_type = str(
+                        item.get("mimeType")
+                        or item.get("media_type")
+                        or item.get("mime_type")
+                        or "image/png"
+                    )
+                    images.append({"media_type": media_type, "data": data})
+        text = "\n".join(parts)
+        if images:
+            return MultimodalToolResult(text=text, images=images)
+        return text
 
     # ---- 关闭 ----------------------------------------------------------
 
@@ -339,6 +411,13 @@ class McpServerConnection:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 — 回收路径尽力而为
                 pass
             self._reader_task = None
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            try:
+                await self._stderr_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 — 回收路径尽力而为
+                pass
+            self._stderr_task = None
         proc = self._proc
         if proc is not None:
             self._proc = None
@@ -408,10 +487,12 @@ def _build_mcp_tool_name(
     return candidate
 
 
-def _make_tool_handler(conn: McpServerConnection, remote_name: str) -> Callable[..., Awaitable[str]]:
-    """生成 ToolExtension 的 handler：转发 arguments → 拼接文本结果。"""
+def _make_tool_handler(
+    conn: McpServerConnection, remote_name: str,
+) -> Callable[..., Awaitable[Any]]:
+    """生成 ToolExtension 的 handler：转发 arguments → 文本或 MultimodalToolResult。"""
 
-    async def handler(**kwargs: Any) -> str:
+    async def handler(**kwargs: Any) -> str | MultimodalToolResult:
         return await conn.call_tool(remote_name, kwargs)
 
     handler.__name__ = f"mcp_tool_{_sanitize_name_part(remote_name)}"
