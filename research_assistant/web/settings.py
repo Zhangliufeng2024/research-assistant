@@ -44,7 +44,13 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..config import ensure_global_config, resolve_model
+from ..config import (
+    ensure_global_config,
+    resolve_model,
+)
+from ..config import (
+    is_dynamic_workflow_enabled as is_dynamic_workflow_enabled,
+)
 from ..llm.factory import (
     MAGPIE_DEFAULT_API_KEY,
     MAGPIE_DEFAULT_BASE_URL,
@@ -188,11 +194,6 @@ def _validate_test_base_url(base_url: str) -> str:
             raise ValueError("LLM Base URL 禁止指向链路本地或云元数据地址")
     return base_url
 
-
-def is_dynamic_workflow_enabled() -> bool:
-    """动态工作流实验开关：默认关闭，仅当 RA_ENABLE_DYNAMIC_WORKFLOW 为真值时开启。"""
-    raw = os.getenv("RA_ENABLE_DYNAMIC_WORKFLOW", "").strip().lower()
-    return raw in ("true", "1", "yes", "on")
 
 
 def _is_secret(key: str) -> bool:

@@ -12,6 +12,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..config import is_dynamic_workflow_enabled
+
 
 @dataclass(frozen=True)
 class AgentRole:
@@ -170,12 +172,6 @@ class WorkflowRegistry:
             for key in sorted(self.workflows)
         ]
 
-
-def is_dynamic_workflow_enabled() -> bool:
-    """Return True when the experimental ``dynamic`` workflow is enabled via env."""
-    return os.environ.get("RA_ENABLE_DYNAMIC_WORKFLOW", "").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
 
 
 def _paper_steps() -> tuple[WorkflowStep, ...]:

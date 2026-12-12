@@ -319,7 +319,7 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
         try:
             await asyncio.to_thread(store.attach_job_task, str(job["id"]), handle.task_id)
             if handle.task is not None:
-                await handle.task
+                await asyncio.shield(handle.task)
         except asyncio.CancelledError:
             if hasattr(hub, "stop_and_wait"):
                 await hub.stop_and_wait(handle.task_id)

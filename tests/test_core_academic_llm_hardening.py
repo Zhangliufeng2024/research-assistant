@@ -327,7 +327,7 @@ class _StubLLM(LLMClient):
 
 
 class _CommitBudgetExceedingGuard(BudgetGuard):
-    def commit(self, reservation, response):
+    def commit(self, reservation, response, *, model: str | None = None):
         raise BudgetExceededError("cost limit reached during commit")
 
 

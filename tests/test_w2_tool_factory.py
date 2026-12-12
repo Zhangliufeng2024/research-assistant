@@ -194,7 +194,10 @@ class TestSnapshotDiffingAndExecDefaults:
 
 
 class TestHardenedDynamicWorkflow:
-    def test_dynamic_workflow_and_coordinator_registered_and_unified(self) -> None:
+    def test_dynamic_workflow_and_coordinator_registered_and_unified(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("RA_ENABLE_DYNAMIC_WORKFLOW", "1")
         reg = get_workflow_registry()
         assert "dynamic" in {wf["id"] for wf in reg.list_workflows()}
         assert "coordinator" in set(reg.roles.keys())

@@ -121,6 +121,7 @@ class TestSingleInstanceAndGracefulShutdown:
 
         ws = tmp_path / "ws"
         ws.mkdir()
+        monkeypatch.chdir(ws)
         notified: list[tuple[str, str]] = []
         setup_called = False
 

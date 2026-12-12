@@ -185,8 +185,14 @@ def test_task_hub_has_active_output_dir_and_dispatcher_mutex(
         claimed2 = store.claim_job(worker_id="w2")
         assert claimed2 and claimed2["id"] == job2["id"]
 
+        await dispatch(claimed2)
+        deferred = next(r for r in store.list_jobs(project["id"]) if r["id"] == job2["id"])
+        assert deferred["status"] == "queued"
+        assert deferred["attempts"] == 0
+        assert "已有正在运行的任务" in deferred["last_error"]
+
         with pytest.raises(RuntimeError, match="已有正在运行的任务"):
-            await dispatch(claimed2)
+            await dispatch({"workflow_id": "single", "payload": {"query": "synthetic", "output_dir": str(shared_out)}})
 
         release.set()
         await asyncio.wait_for(task1, timeout=2.0)

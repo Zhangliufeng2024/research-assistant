@@ -303,10 +303,12 @@ def test_dispatcher_waits_for_hub_stop_on_lease_loss_cancellation(tmp_path, monk
     import pytest
 
     task_exited = False
+    started = asyncio.Event()
 
     async def slow_generate_paper(**kwargs):
         nonlocal task_exited
         try:
+            started.set()
             yield {"type": "progress", "stage": "initialization", "message": "running"}
             await asyncio.sleep(10)
         finally:
@@ -330,10 +332,7 @@ def test_dispatcher_waits_for_hub_stop_on_lease_loss_cancellation(tmp_path, monk
 
     async def _run():
         runner = asyncio.create_task(dispatch(claimed))
-        for _ in range(50):
-            if hub.handles:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(started.wait(), timeout=2.0)
         assert hub.handles
         runner.cancel()
         with pytest.raises(asyncio.CancelledError):
