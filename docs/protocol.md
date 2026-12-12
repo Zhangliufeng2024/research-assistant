@@ -146,7 +146,7 @@ ws 服务端                                浏览器
 
 `write_file`/`edit_file` 之外，`run_python` 与 `bash` 也会对其执行产物目录做前后
 快照（最多 512 个文件、32 MB，且在工作线程完成）。新增、修改和删除均写入
-`.ra/changes/`，并可从「变更」页查看 diff 或恢复。会话/论文任务配置了产物锚点时只
+`.ra/changes/`，并可从产物审阅页（`/artifacts` 或 `/library`）查看 diff 或恢复。会话/论文任务配置了产物锚点时只
 扫描该锚点，不扫描整个工作区；同时，执行工具的 `cwd` 必须位于工作区围栏内。
 
 首帧三选一：
@@ -207,12 +207,13 @@ provenance 边；任务完成时保存产物目录和最近一次 usage/budget �
 `RA_AGENT_CONCURRENCY` 限制。资源 key 达到并发上限时，任务会延迟回队且不消耗
 `max_attempts`，避免正常的资源背压被误记为失败。
 
-## 5.5 统一科研工作空间（v3.7+）
+## 5.5 统一科研工作空间（v3.7+ / v3.9 三工作面收敛）
 
-项目默认入口为 `/` 的 Project Home。旧会话页保留在 `/chat`，并新增：
+前端采用简洁三工作面信息架构，默认入口为 `/`（Chat-first 对话工作台，含右侧产出 Dock）：
 
-- `/threads`：统一 Thread 列表和 Agent Item 时间线，支持线程分支；
-- `/artifacts`：产物版本审阅、接受、拒绝和要求修改；
+- `/`、`/chat`：对话工作台；
+- `/runs`（`/tasks`、`/threads/*` 兼容重定向）：后台任务、DAG 监控与可复现分析运行（`/analysis`）；
+- `/library`（`/overview`、`/sources`、`/research` 兼容重定向）：统一项目资料库、研究台账、证据矩阵与产物审阅（`/artifacts`，整合原变更 diff 对比；`/changes`、`/papers`、`/notifications` 保留兼容重定向）；
 - `/api/project/home`：项目摘要、活跃任务、线程、质量风险、待审阅产物和决策；
 - `/api/project/search`：跨线程、任务、研究对象、决策和产物的项目级搜索；
 - `/api/research/evidence-matrix`：主张—证据矩阵；
@@ -288,7 +289,7 @@ class ExecProvider(Protocol):
     ) -> str: ...
 ```
 
-`ToolRegistry(exec_provider=None)` 默认装配 `LocalExecProvider`（委托现有本地实现）。替换 provider 即把 bash/run_python 整体迁移到其他执行世界（容器/远程沙箱），工具定义与提示词零改动。扩展点仅此一处，暂无远程实现。
+`ToolRegistry(exec_provider=None)` 默认通过 `build_exec_provider(work_dir)` 装配 `RestrictedProcessExecProvider`（受 `RA_EXEC_PROVIDER=restricted|docker|local` 控制，默认 `restricted`；`LocalExecProvider` 作为显式兼容模式保留）。替换 provider 即把 bash/run_python 整体迁移到其他执行世界（容器/远程沙箱），工具定义与提示词零改动。扩展点仅此一处，暂无远程实现。
 
 R12 加性扩展：`run_python` 的 `workspace_root=None` 关键字参数由 registry 固定传
 `self.work_dir`（§11.3）——冻结执行器用它给子进程注入全局常量 `WS`。自定义 provider

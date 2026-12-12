@@ -4,12 +4,12 @@
 # 用法：把本脚本与 research-assistant-${APP_VERSION}-image.tar 放在同一目录后执行
 #       bash deploy-tumu.sh
 #       宿主端口默认 8000，被占用时换端口：PORT=8001 bash deploy-tumu.sh
-#       可选环境变量：APP_VERSION（默认 3.8.0）、HOST_IP（默认自动检测或 127.0.0.1）
+#       可选环境变量：APP_VERSION（默认 3.9.0）、HOST_IP（默认自动检测或 127.0.0.1）
 
 set -euo pipefail
 
 APP_NAME="research-assistant"
-APP_VERSION="${APP_VERSION:-3.8.0}"
+APP_VERSION="${APP_VERSION:-3.9.0}"
 APP_TAG="${APP_TAG:-$APP_VERSION}"
 IMAGE_TAR="${IMAGE_TAR:-research-assistant-${APP_VERSION}-image.tar}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/research-assistant}"

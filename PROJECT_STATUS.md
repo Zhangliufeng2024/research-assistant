@@ -1,10 +1,16 @@
 # PROJECT_STATUS — 研究助手 (research-assistant-v3)
 
-> **当前版本 v3.8.0（2026-12-05 全仓质量审计与 P0/P1 修复）** — 在 v3.8.0 路由模块化、
+> **当前版本 v3.9.0（Wave 2 收敛与架构对齐）** — 统一版本号至 `3.9.0`，并完成技能、前端视图、工作流与文档的收口对齐：
+> - **核心能力与工具**：17 个内建核心工具（文件操作、受限/容器执行、Playwright 浏览器、学术检索与引用核验、科研台账）；`ExecProvider` 默认采用 `RestrictedProcessExecProvider`（Windows Job Object / POSIX rlimit），支持 `RA_EXEC_PROVIDER=docker` 隔离容器。
+> - **工作流与技能收口**：移除实验性动态 Python 编排（`dynamic_runner.py` / `workflow_tool.py`），统一为论文流水线 + 声明式 `WorkflowRegistry`；精简非核心技能，保留 20 个科研核心技能并修复全量引用契约。
+> - **前端三工作面架构**：`/`（Chat-first 对话工作台与产出 Dock）、`/runs`（任务监控与分析运行）、`/library`（统一项目资料库、研究台账与产物审阅/变更对比）；移除冗余视图并保留路由兼容重定向。
+> - **文档与发布卫生**：清理私有部署信息与个人本机路径，归档历史计划至 `docs/archive/plans/`。
+
+> **历史：v3.8.0（2026-12-05 全仓质量审计与 P0/P1 修复）** — 在 v3.8.0 路由模块化、
 > 五大核心学术能力、Stitch Studio UI 重设计与多源学术检索升级的基础上，完成全仓质量审计与
 > P0/P1/P2 专项修复：
-> - **安全边界与沙箱**：加固 `dynamic_runner.py` 沙箱执行与属性/导入限制；收紧 `bash.py`、
->   `permissions.py`、`workflow_tool.py`、`mcp_client.py`、`browser_automation.py`、
+> - **安全边界与沙箱**：收紧 `bash.py`、
+>   `permissions.py`、`mcp_client.py`、`browser_automation.py`、
 >   `versioning.py`、`web/settings.py` 与 `web/app.py` 的权限校验与路径/网络围栏。
 > - **Agent 运行时与通信协议**：收敛 `agent.py` 看门狗/重试/预算与取消逻辑；修复
 >   `llm/anthropic.py`、`llm/openai_compat.py` 流式解析与用量统计；加固 `web/chat.py`、
@@ -24,8 +30,7 @@
 > 前端 Vitest **43 files / 354 passed**，`ruff` 0 错误，`tsc --noEmit` 0 错误。
 >
 > 本轮主要修复：
-> - **安全**：`run_workflow` 动态编排加 AST 白名单 + 受限 `__builtins__`（原为主进程裸 `eval`）；
->   浏览器 SSRF 补尾点归一化与 DNS 私网拦截；`.env` 写入禁换行注入改原子写；ZIP 导出跳 symlink
+> - **安全**：浏览器 SSRF 补尾点归一化与 DNS 私网拦截；`.env` 写入禁换行注入改原子写；ZIP 导出跳 symlink
 >   与敏感文件、导入先预检后落库；系统打开拦截可执行/私钥文件。
 > - **科研诚信**：引用核验取消 DOI `0.75` 地板分（假标题+真 DOI 不再蒙混）、DOI 做 URL 编码、
 >   网络故障不再写 30 天负向缓存；中文文献支持 CJK bigram 归一化与相似度。
@@ -39,8 +44,7 @@
 >   字号 17 档收敛为 6 档；模态补 `useEscapeStack`/`aria-modal`/`onMouseDown` 防误关；
 >   `MotionConfig reducedMotion`；中文输入法 `isComposing` 守卫；`OUTBOX_MAXSIZE` 4096 对齐
 >   4000 帧环形缓冲；删除死视图 `ProjectHomeView`、死开关 `RA_RESEARCH_OS`、空壳 `ThreadsView`。
-> - **专业度**：引用格式真正分离（IEEE / APA 作者-年份 / GB/T 7714）；新增 LaTeX 导出 + `TexGate`
->   （**可选导出，未接入主流水线**）；`FigureGate` 支持多模态 `inspect_fn`；去掉土木领域硬编码与
+> - **专业度**：引用格式真正分离（IEEE / APA 作者-年份 / GB/T 7714）；`FigureGate` 支持多模态 `inspect_fn`；去掉土木领域硬编码与
 >   私有网关（`apihub.agnes-ai.com` → 标准 OpenAI 兼容端点）耦合。
 > - **仓库卫生**：`.claude/skills` 93 处坏路径修正；`dist/` 移出版本库（`.gitignore` 不再放行 exe）。
 
@@ -337,7 +341,7 @@ source_integrity 风险回写，以及 Citation/Doc/复现门禁失败时禁止�
   innerText 探测前必须先展开卡片；守卫类断言还要加反向信号（cmd 报错文本、
   真实 Python 版本输出都不得出现），否则开发机上守卫失效会假绿。
 
-**真实 UI E2E 脚本**：`C:\Users\zhangliufeng\AppData\Local\Temp\ra_ws_e2e\e2e_r10_ui.py`
+**真实 UI E2E 脚本**：`%TEMP%\ra_ws_e2e\e2e_r10_ui.py`
 （依赖：mock OpenAI SSE 服务 `mock_llm.py` 同目录 18999 端口；已装安装版；运行方式
 `PYTHONIOENCODING=utf-8 python e2e_r10_ui.py`）。Temp 目录可能被系统清理，必要时
 按 §7 坑位说明重写——核心断言：单次点击 → posts=1 / sockets=1 → 回复上屏 →

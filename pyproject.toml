@@ -1,6 +1,6 @@
 [project]
 name = "research-assistant"
-version = "3.8.1"
+version = "3.9.0"
 description = "Deep research and writing tool - combines AI-driven deep research with well-formatted written outputs. Supports Anthropic and OpenAI-compatible LLM APIs."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -72,7 +72,6 @@ source = ["research_assistant"]
 # 排除：打包/入口脚本、只被 PyInstaller 用的一次性 launcher、类型桩。
 omit = [
     "*/launcher_desktop.py",
-    "*/launcher_restricted.py",
     "*/__main__.py",
 ]
 

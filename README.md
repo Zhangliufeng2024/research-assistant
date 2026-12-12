@@ -17,12 +17,12 @@ AI-powered research and writing assistant that combines deep research with publi
 - **科研工作平台运行时** — SQLite WAL durable tasks、断线事件回放、DAG 节点指标、进程重启后的精确续跑与项目隔离
 - **通用 Agent 工作流** — `AgentRole` / `WorkflowRegistry` 支持论文流水线、研究问题冲刺和可复现数据分析，任务页可切换工作流
 - **项目资料库** — PDF/DOCX/Markdown/TXT/BibTeX 导入，keyword/semantic/hybrid 检索，页码、片段和哈希锚点可追溯
-- **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可从变更页恢复；通用工作流节点保存检查点
+- **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可在产物审阅视图对比并恢复；通用工作流节点保存检查点
 - **Web console（Claude 式现代界面，浅/深双主题）** — React 18 + TypeScript + Vite +
   Tailwind v4 构建的前端（源码 `frontend/`，产物直出 `research_assistant/web/static/`）：
   stage timeline, live activity & LLM output stream, real-time budget gauges,
   mid-run steer injection, tool approval cards, run history with one-click resume
-  (ArtifactStore checkpointing), events.jsonl audit timeline, paper library with
+  (ArtifactStore checkpointing), events.jsonl audit timeline, research bundle
   zip export; GFM 表格 + KaTeX 公式 + 代码高亮；归约器等纯函数层由 vitest 覆盖
 - **会话工作台 + 桌面壳** — chat-first「会话」视图（`/ws/chat` 直连 agent 循环：流式
   文本、内联工具/文件卡片、审批卡与 steer 注入），采用主流 Agent 桌面布局
@@ -30,8 +30,8 @@ AI-powered research and writing assistant that combines deep research with publi
   集成工作目录与已配置模型切换、空白新会话居中首屏）+ 产出文件预览；
   `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop`
   即可在原生窗口中开工（pywebview，零 node）
-- **26 specialized skills** — from scientific writing and venue templates to LCA/carbon analysis and infographics
-- **Built-in tools** — read_file, write_file, edit_file, bash, glob_files, grep_search, run_python
+- **20 specialized skills** — from scientific writing and venue templates to LCA/carbon analysis and figure generation
+- **Built-in tools** — 17 core tools including file ops (`read_file`, `read_document`, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `verify_citations`), and research ledger tools
 - **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
 - **Layered memory** — confirmed workspace memory plus cross-workspace user memory, end-of-turn candidates, and optional real embedding retrieval
 - **Isolated execution providers** — restricted local processes by default, or an ephemeral network-disabled Docker container for `bash` / `run_python`
@@ -223,7 +223,7 @@ research_assistant/
 │   ├── openai_compat.py # OpenAI Chat Completions (httpx)
 │   └── factory.py       # Auto-detect provider, create client
 ├── tools/               # Built-in tool implementations
-│   ├── registry.py      # 7 tool schemas + dispatch
+│   ├── registry.py      # 17 core tool schemas + dispatch
 │   ├── file_ops.py      # read, write, edit, glob, grep
 │   ├── bash.py          # Shell command execution
 │   └── python_exec.py   # Python code sandbox (run_python)
@@ -302,10 +302,9 @@ writing_outputs/YYYYMMDD_HHMMSS_<description>/
 |----------|--------|
 | **Writing & Review** | scientific-writing, peer-review, literature-review, hypothesis-generation, scientific-critical-thinking, scholar-evaluation |
 | **Venue & Citation** | venue-templates, citation-management, research-lookup |
-| **Visuals** | figure-generation, scientific-schematics, generate-image, nvidia-image-gen, infographics, scientific-slides |
-| **Documents** | docx, pdf, latex-posters, pptx-posters, paper-2-web, markitdown, document-skills |
-| **Domain-Specific** | lca-carbon, research-grants, market-research-reports |
-| **Infrastructure** | parallel-web, frontend-design |
+| **Visuals & Slides** | figure-generation, scientific-schematics, generate-image, scientific-slides |
+| **Documents & Posters** | document-skills, latex-posters, pptx-posters, markitdown |
+| **Domain-Specific & Web** | lca-carbon, research-grants, parallel-web |
 
 ## Multi-Agent Mode
 
@@ -336,7 +335,7 @@ Runtime dependencies (minimal):
 - `python-dotenv` — environment variable loading
 - `python-docx` — Word document generation (PaperBuilder)
 - `requests` — used by skill scripts
-- `pymupdf` — PDF to image conversion
+- `pymupdf` — optional `[pdf-images]` extra for PDF to image conversion
 
 No SDK dependencies — pure `httpx` HTTP calls.
 

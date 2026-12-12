@@ -1,12 +1,12 @@
-# Docker 部署指南（离线镜像 · 适配 tumu 等受限网络服务器）
+# Docker 部署指南（离线镜像 · 适配内网/受限网络服务器）
 
-> **适用版本**：v3.7.4（2026-09-03 已端到端验证）
-> **流程**：本地 Windows 构建镜像并导出 tar → WinSCP 上传 tumu → `docker load` + 一键脚本部署。
-> tumu 无法访问 Docker Hub / PyPI / GitHub，因此**不在服务器上构建**，镜像与依赖全部离线携带。
+> **适用版本**：v3.9.0
+> **流程**：本地 Windows 构建镜像并导出 tar → 上传目标服务器 → `docker load` + 一键脚本部署。
+> 受限网络服务器无法访问 Docker Hub / PyPI / GitHub，因此**不在服务器上构建**，镜像与依赖全部离线携带。
 
 > ⚠️ **废弃说明**：仓库根目录的 `Dockerfile`、`docker-compose.yml`、`requirements.txt`、
 > `scripts/docker-deploy.ps1` 与 `docs/DEPLOYMENT.md` 是早期"服务器在线构建"方案的产物，
-> **已废弃勿用**（tumu 拉不到基础镜像与依赖）。标准流程以本文与 `.deploy/` 为准。
+> **已废弃勿用**（离线环境拉不到基础镜像与依赖）。标准流程以本文与 `.deploy/` 为准。
 
 ---
 
@@ -17,8 +17,8 @@
 | 构建上下文 | 仓库 `.deploy/` | `Dockerfile.offline` + `requirements.txt` + `wheels/`（生成）+ `research_assistant/`、`.claude/`（源码副本） |
 | 镜像构建 | 本地 Windows（Docker Desktop） | 基础镜像走 daocloud 镜像源；`--provenance=false --sbom=false` 兼容 Docker 20.10 |
 | 本地验证 | 容器回环测试 | 4 断言：静态页 200 / API 200 / RA_EXTRA_ORIGINS 放行 200 / 恶意 Origin 403 |
-| 交付物 | `dist-deploy/research-assistant-docker-3.7.4.tar.gz`（209MB） | 镜像 tar（210MB，含 manifest.json）+ `deploy-tumu.sh` + `README-部署说明.md` |
-| 服务器部署 | tumu，全部 **user** 身份 | `bash deploy-tumu.sh` 一键完成 |
+| 交付物 | `dist-deploy/research-assistant-docker-3.9.0.tar.gz` | 镜像 tar（含 manifest.json）+ `deploy-tumu.sh` + `README-部署说明.md` |
+| 服务器部署 | 目标服务器，全部 **user** 身份 | `bash deploy-tumu.sh` 一键完成 |
 
 ## 二、本地构建步骤（Windows）
 
@@ -66,26 +66,26 @@ find .deploy/research_assistant .deploy/.claude -name "__pycache__" -type d -exe
 
 ```bash
 docker build --provenance=false --sbom=false \
-    -f .deploy/Dockerfile.offline -t research-assistant:3.7.4 .deploy
+    -f .deploy/Dockerfile.offline -t research-assistant:3.9.0 .deploy
 ```
 
 `--provenance=false --sbom=false`：新版构建器默认附加 attestation manifest，
-会导致 tumu 的 Docker 20.10 `docker load` 报错，必须关闭。
+会导致部分旧版 Docker（如 20.10）`docker load` 报错，必须关闭。
 
 ### 5. 导出镜像并本地回环验证
 
 ```bash
-docker save research-assistant:3.7.4 -o .deploy/research-assistant-3.7.4-image.tar
+docker save research-assistant:3.9.0 -o .deploy/research-assistant-3.9.0-image.tar
 
 # 启动验证容器（RA_EXTRA_ORIGINS 模拟局域网访问场景）
 docker run -d --name ra-verify -p 18000:8000 \
-    -e RA_EXTRA_ORIGINS=10.88.112.46 research-assistant:3.7.4
+    -e RA_EXTRA_ORIGINS=192.0.2.10 research-assistant:3.9.0
 
 # 4 断言（git-bash 下 curl 用 -o <文件>，不要用 -o /dev/null——后者退出码恒 23）
 curl -s -o /tmp/a.html -w "%{http_code}" http://127.0.0.1:18000/                  # 200
 curl -s -o /tmp/b.json -w "%{http_code}" http://127.0.0.1:18000/api/status        # 200（无 Origin）
 curl -s -o /tmp/c.json -w "%{http_code}" \
-    -H "Origin: http://10.88.112.46:18000" http://127.0.0.1:18000/api/status      # 200（白名单放行）
+    -H "Origin: http://192.0.2.10:18000" http://127.0.0.1:18000/api/status      # 200（白名单放行）
 curl -s -o /tmp/d.json -w "%{http_code}" \
     -H "Origin: http://evil.example.com" http://127.0.0.1:18000/api/status        # 403（恶意拒绝）
 ```
@@ -95,23 +95,23 @@ curl -s -o /tmp/d.json -w "%{http_code}" \
 ### 6. 打包交付物
 
 ```bash
-mkdir -p dist-deploy/research-assistant-docker-3.7.4
-cp .deploy/research-assistant-3.7.4-image.tar .deploy/deploy-tumu.sh \
-   ".deploy/README-部署说明.md" dist-deploy/research-assistant-docker-3.7.4/
-tar czf dist-deploy/research-assistant-docker-3.7.4.tar.gz \
-    -C dist-deploy research-assistant-docker-3.7.4
+mkdir -p dist-deploy/research-assistant-docker-3.9.0
+cp .deploy/research-assistant-3.9.0-image.tar .deploy/deploy-tumu.sh \
+   ".deploy/README-部署说明.md" dist-deploy/research-assistant-docker-3.9.0/
+tar czf dist-deploy/research-assistant-docker-3.9.0.tar.gz \
+    -C dist-deploy research-assistant-docker-3.9.0
 ```
 
-## 三、tumu 部署（3 步，全部 **user** 身份）
+## 三、目标服务器部署（3 步，全部 **user** 身份）
 
-1. WinSCP 上传 `dist-deploy/research-assistant-docker-3.7.4.tar.gz` 到 `~/` 后解压；
-2. （可选）`nano .env` 预填 `LLM_API_KEY`（模板默认 DeepSeek，tumu 已验证可连通）；
+1. 上传 `dist-deploy/research-assistant-docker-3.9.0.tar.gz` 到服务器 `~/` 后解压；
+2. （可选）`nano .env` 预填 `LLM_API_KEY`（模板默认 DeepSeek）；
 3. `bash deploy-tumu.sh` —— 自动：端口预检 → 导入镜像 → 建 `~/research-assistant/workspace` →
-   生成 `.env` 模板 → 清旧容器 → `docker run`（注入 `RA_EXTRA_ORIGINS=10.88.112.46`）→ 健康检查。
+   生成 `.env` 模板 → 清旧容器 → `docker run`（注入 `RA_EXTRA_ORIGINS=${HOST_IP}`）→ 健康检查。
    宿主端口默认 8000，被占用时换端口：`PORT=8001 bash deploy-tumu.sh`（仅映射侧变更，
-   容器内仍 8000；tumu 实测 8000 被 Hermes 网关占用，实际用 8001）。
+   容器内仍 8000）。
 
-成功后访问 **http://10.88.112.46:<端口>**（本机需在 NetBird VPN 内）。
+成功后访问 **http://<服务器IP>:<端口>**（如通过内网或 VPN 访问，请确保对应网段可达）。
 详细说明见交付包内 `README-部署说明.md`。
 
 ## 四、镜像设计要点
@@ -140,7 +140,7 @@ tar czf dist-deploy/research-assistant-docker-3.7.4.tar.gz \
 | 容器启动 ModuleNotFoundError: research_assistant | 确认 `ENV PYTHONPATH=/app` 且 `.claude` 在 `/app/.claude` |
 | 镜像内出现 `research_assistant/research_assistant/` 嵌套死副本 | 同步源码副本时上下文不干净所致；功能无害但应清理后重建（v3.7.4 交付物存在该副本，已验证无害） |
 
-## 六、tumu 运维速查（全部 **user** 身份）
+## 六、服务器运维速查（全部 **user** 身份）
 
 ```bash
 docker logs -f research-assistant        # 实时日志

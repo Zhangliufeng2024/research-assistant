@@ -6,6 +6,7 @@ R7 起默认打包为**无黑框桌面应用**（--noconsole，单窗口 pywebvi
 Usage:
     python build.py                    # 无控制台桌面版（发布用）
     python build.py --debug-console    # 保留控制台的调试版
+    python build.py --check-only       # 仅执行版本一致性与密钥安全检查
 
 打包前置检查（任一失败即中止）：
     1. 四处版本号一致：pyproject.toml / __init__.py / installer.iss / package.json
@@ -380,5 +381,9 @@ def _check_for_leaked_keys(dist_dir: Path) -> list[tuple[Path, str]]:
 
 
 if __name__ == "__main__":
-    debug_console = "--debug-console" in sys.argv
-    build(debug_console=debug_console)
+    if "--check-only" in sys.argv:
+        check_version_consistency()
+        check_env_safety()
+    else:
+        debug_console = "--debug-console" in sys.argv
+        build(debug_console=debug_console)

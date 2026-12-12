@@ -1,10 +1,10 @@
-# Research Assistant v3.8.0 — Docker 离线部署包（tumu 专用）
+# Research Assistant v3.9.0 — Docker 离线部署包（tumu 专用）
 
 ## 包内容
 
 | 文件 | 说明 |
 |------|------|
-| `research-assistant-3.8.0-image.tar` | Docker 镜像（含应用 + 全部 Python 依赖，版本号可通过 `APP_VERSION` 参数化） |
+| `research-assistant-3.9.0-image.tar` | Docker 镜像（含应用 + 全部 Python 依赖，版本号可通过 `APP_VERSION` 参数化） |
 | `deploy-tumu.sh` | 一键部署脚本（全部 user 身份，无需 root） |
 | `README-部署说明.md` | 本文档 |
 
@@ -15,7 +15,7 @@ WinSCP 把整个文件夹上传到 tumu 的 `~/` 下，然后：
 
 ```bash
 # [user]
-cd ~/research-assistant-docker-3.8.0
+cd ~/research-assistant-docker-3.9.0
 ```
 
 ### 2. 填 API Key（可选，也可部署后再填）
@@ -30,9 +30,9 @@ nano ~/research-assistant/.env   # 把 LLM_API_KEY 改成真实 Key（模板默�
 
 ```bash
 # [user]
-bash deploy-tumu.sh                                # 默认宿主端口 8000、APP_VERSION=3.8.0
+bash deploy-tumu.sh                                # 默认宿主端口 8000、APP_VERSION=3.9.0
 PORT=8001 HOST_IP=<服务器IP> bash deploy-tumu.sh   # 端口被占用或需指定访问 IP 时传参
-APP_VERSION=3.8.0 bash deploy-tumu.sh              # 显式指定镜像版本标签与 tar 包版本
+APP_VERSION=3.9.0 bash deploy-tumu.sh              # 显式指定镜像版本标签与 tar 包版本
 ```
 
 脚本自动完成：端口预检 → 导入镜像 → 建工作区 → 清旧容器 → 启动 → 健康检查。

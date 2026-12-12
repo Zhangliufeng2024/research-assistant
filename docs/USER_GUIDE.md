@@ -1,7 +1,7 @@
-# Research Assistant 使用与配置说明书（v3.8.0）
+# Research Assistant 使用与配置说明书（v3.9.0）
 
-> 适用于 **Research Assistant v3.8.0**（Windows 安装包 `ResearchAssistant_setup_3.8.0.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
-> 本应用是一款以**工作区为边界**的 AI 科研与写作平台：支持对话探索、可复现数据分析、学术文献检索与核验、多阶段论文流水线、动态多 Agent 编排与可审计科研台账。
+> 适用于 **Research Assistant v3.9.0**（Windows 安装包 `ResearchAssistant_setup_3.9.0.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
+> 本应用是一款以**工作区为边界**的 AI 科研与写作平台：支持对话探索、可复现数据分析、学术文献检索与核验、多阶段论文流水线、声明式多 Agent 工作流与可审计科研台账。
 >
 > - **运行形态**：Windows 单窗口桌面应用（`pywebview` / Edge WebView2），无需单独安装 Python 即可运行内置科学计算沙箱。
 > - **本地优先**：后端服务仅绑定 `127.0.0.1` 随机端口，所有会话、文献缓存与研究成果保存在本地工作区；大模型通过你的 API Key 调用云端或本地自建端点（如 Ollama / vLLM）。
@@ -10,12 +10,12 @@
 
 ## 目录
 
-1. [产品定位与 v3.8.0 核心能力](#1-产品定位与-v380-核心能力)
+1. [产品定位与 v3.9.0 核心能力](#1-产品定位与-v390-核心能力)
 2. [安装、启动与工作区管理](#2-安装启动与工作区管理)
 3. [完整配置指南（从零配通到进阶调优）](#3-完整配置指南从零配通到进阶调优)
 4. [界面总览与 10 分钟首轮验收](#4-界面总览与-10-分钟首轮验收)
 5. [对话工作台、Slash 命令与多角色/技能协作](#5-对话工作台slash-命令与多角色技能协作)
-6. [任务工作台、论文流水线与动态多 Agent 编排](#6-任务工作台论文流水线与动态多-agent-编排)
+6. [任务工作台、论文流水线与声明式多 Agent 工作流](#6-任务工作台论文流水线与声明式多-agent-工作流)
 7. [资料库、研究台账（科研 OS）与可复现分析](#7-资料库研究台账科研-os与可复现分析)
 8. [浏览器自动化、执行隔离与记忆系统](#8-浏览器自动化执行隔离与记忆系统)
 9. [运行目录、常见排障与安全隐私基线](#9-运行目录常见排障与安全隐私基线)
@@ -23,14 +23,14 @@
 
 ---
 
-## 1. 产品定位与 v3.8.0 核心能力
+## 1. 产品定位与 v3.9.0 核心能力
 
 | 能力模块 | 核心功能 | 关键保障机制 |
 |---|---|---|
 | **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
-| **论文与文档流水线** | 规划 → 并发文献检索 → 数据图表/示意图生成 → Word `.docx` / LaTeX 组装 → 同行审阅 → 定稿 | `CitationGate` 零造假引用拦截、`DocGate` 完整性门禁（≤3 轮有界自动修订） |
-| **多 Agent 与动态编排** | 7 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅、协调）+ `run_workflow` 动态编排 | 四级科研认识论标注、保留文献分歧、数值脚本自检 |
-| **渐进式技能生态** | 内置 28 个专业技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、期刊模板、LCA 碳核算、海报/幻灯片、文档处理 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
+| **论文与文档流水线** | 规划 → 并发文献检索 → 数据图表/示意图生成 → Word `.docx` 组装 → 同行审阅 → 定稿 | `CitationGate` 零造假引用拦截、`DocGate` 完整性门禁（≤3 轮有界自动修订） |
+| **多 Agent 科研协作** | 7 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅、协调）+ 声明式 DAG 工作流 | 科研认识论标注、保留文献分歧、数值脚本自检 |
+| **渐进式技能生态** | 内置 20 个专业技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、期刊模板、LCA 碳核算、海报/幻灯片、文档处理 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
 | **科研 OS 与资料库** | 研究线程、假设、主张、证据矩阵、决策记录；本地 PDF/DOCX/MD/BibTeX 导入与离线混合检索；版本 Diff 与审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、研究包安全导出（自动剔除 `.env`） |
 
 ---
@@ -39,7 +39,7 @@
 
 ### 2.1 安装包方式（推荐）
 
-1. 双击运行 `ResearchAssistant_setup_3.8.0.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
+1. 双击运行 `ResearchAssistant_setup_3.9.0.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
 2. 安装完成后从开始菜单或桌面图标启动 **Research Assistant**。
 3. **无需安装 Python**：解释器及 `numpy`、`pandas`、`scipy`、`matplotlib`、`python-docx` 等科学计算与文档依赖均已打包内置。
 4. **WebView2 运行时**：Windows 11 通常已内置 Edge WebView2；若系统缺失，首次启动会弹出指引链接，安装后重新打开即可。
@@ -235,12 +235,12 @@ RA_PERMISSION_MODE=deny_dangerous
 
 ### 4.1 三工作面信息架构
 
-v3.8.0 采用简洁的三工作面侧栏导航与底部工具簇：
+v3.9.0 采用简洁的三工作面侧栏导航与底部工具簇：
 
 | 导航区 | 页面 / 入口 | 核心功能 |
 |---|---|---|
 | **主工作面 1** | **对话**（`/`） | 日常研究对话、附件上传、工具实时卡片、`/plan` / `/role` / `/skill` 命令、右侧产物预览 Dock |
-| **主工作面 2** | **任务**（`/runs`） | 论文生成流水线、动态多 Agent 编排监控、DAG 节点状态、耗时/费用统计，以及二级标签页「分析运行」 |
+| **主工作面 2** | **任务**（`/runs`） | 论文生成流水线、声明式多 Agent 工作流监控、DAG 节点状态、耗时/费用统计，以及二级标签页「分析运行」 |
 | **主工作面 3** | **资料**（`/library`） | 统一项目与资料库：项目概览、研究台账（线程/主张/证据/决策）、文献资料导入与检索、论文库、版本变更与审阅闭环 |
 | **底部工具簇** | **全局搜索 / 通知 / 主题 / 设置** | `Ctrl+K` 全局命令面板与搜索、系统通知浮层、浅/深色主题切换、四标签页设置中心（`/settings`） |
 
@@ -284,24 +284,24 @@ v3.8.0 采用简洁的三工作面侧栏导航与底部工具簇：
 | `scientific_writer` | 科研写作 Agent | 遵循 IMRaD 与目标期刊风格、定量结论逐一溯源、未提供作者时保持 `authors=None`（绝不写占位姓名）、`PaperBuilder` + `DocGate` 自检 |
 | `rebuttal_writer` | 审稿回复写作 Agent | 构建「审稿人编号 / Major vs Minor / 原文引用 / 核心关切 / 修改方案 / 精确修改位置」逐条回应矩阵 |
 | `reviewer` | 质量审阅 Agent | 采用对抗式同行评审视角，从创新性、统计与方法有效性、论据匹配度、引用完整性与图表数值一致性五维给出 Major/Minor 修订意见 |
-| `coordinator` | 动态编排协调 Agent | 评估任务复杂度，自主决定何时通过 `run_workflow` 扇出 `parallel` / `pipeline` 多 Agent 协同，汇总并交叉核验最终结论 |
+| `coordinator` | 研究协调 Agent | 评估任务复杂度，协调多阶段调研、分组分析或审校聚合，汇总并交叉核验最终结论 |
 
-### 5.4 28 项渐进式技能（`<available_skills>`）
+### 5.4 20 项渐进式技能（`<available_skills>`）
 
-助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。主要覆盖四大类：
-- **科研写作与评审**：`scientific-writing`（含 `PaperBuilder` 多轮配方）、`literature-review`、`venue-templates`、`peer-review`、`scholar-evaluation`、`scientific-critical-thinking`、`hypothesis-generation`、`research-grants`、`market-research-reports`、`citation-management`、`research-lookup`
-- **图表与学术演示**：`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`、`infographics`、`scientific-slides`、`latex-posters`、`pptx-posters`、`paper-2-web`
-- **工程与办公文档处理**：`document-skills`（`docx` / `pdf` / `pptx` / `xlsx`）、`markitdown`、`lca-carbon`（ISO 14040/14044 生命周期与碳核算）、`frontend-design`、`parallel-web`
+助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。主要覆盖三大类：
+- **科研写作与评审**：`scientific-writing`（含 `PaperBuilder` 多轮配方）、`literature-review`、`venue-templates`、`peer-review`、`scholar-evaluation`、`scientific-critical-thinking`、`hypothesis-generation`、`research-grants`、`citation-management`、`research-lookup`
+- **图表与学术演示**：`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`、`scientific-slides`、`latex-posters`、`pptx-posters`
+- **工程与办公文档处理**：`document-skills`（`docx` / `pdf` / `pptx` / `xlsx`）、`markitdown`、`lca-carbon`（ISO 14040/14044 生命周期与碳核算）、`parallel-web`
 
 ---
 
-## 6. 任务工作台、论文流水线与动态多 Agent 编排
+## 6. 任务工作台、论文流水线与声明式多 Agent 工作流
 
 ### 6.1 任务模式与实时 DAG 监控
 
 切换到左侧 **「任务」**（`/runs`），输入研究目标并选择工作流模板即可启动后台持久化任务（关闭或切换页面不中断）：
 - **论文科研流水线**：规划 → 并发分节检索 → 并发数据/示意图生成 → `PaperBuilder` 组装 → `CitationGate` + `DocGate` 质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`。
-- **动态多 Agent 编排（`dynamic` / `run_workflow`）**：由 `coordinator` 编写安全沙箱 Python 编排脚本，利用 `phase`、`agent`、`parallel`、`pipeline` 原语调度多个子 Agent 并行调研、分组分析或审校聚合。
+- **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（如研究问题冲刺、可复现数据分析），节点状态与检查点持久化于 `.ra/workflow/`。
 - **科研认识论红线（`<research_rigor>`）**：系统强制区分 `[已验证实证]`、`[文献转述]`、`[模型推断]`、`[待验证假设]` 四类信息来源，禁止无依据外推或编造数据/DOI。
 
 ---
