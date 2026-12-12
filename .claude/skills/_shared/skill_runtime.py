@@ -1,4 +1,4 @@
-"""Shared runtime helpers for skill scripts (global .env loading + in-process execution)."""
+"""Shared runtime helpers for skill scripts (isolated .env loading + in-process execution)."""
 
 from __future__ import annotations
 
@@ -7,15 +7,21 @@ import runpy
 import sys
 from pathlib import Path
 
+_TRUTHY_FLAGS = frozenset({"1", "true", "yes", "on"})
+
+
+def _is_dotenv_disabled() -> bool:
+    return os.environ.get("RA_SKILL_NO_DOTENV", "").strip().lower() in _TRUTHY_FLAGS
+
 
 def _parse_env_file(env_path: Path) -> bool:
-    if not env_path.is_file():
+    try:
+        if not env_path.is_file():
+            return False
+    except OSError:
         return False
     try:
         from dotenv import load_dotenv
-
-        load_dotenv(dotenv_path=env_path, override=False)
-        return True
     except ImportError:
         try:
             for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -30,13 +36,15 @@ def _parse_env_file(env_path: Path) -> bool:
             return True
         except OSError:
             return False
+    try:
+        load_dotenv(dotenv_path=env_path, override=False)
+        return True
+    except OSError:
+        return False
 
 
 def _global_env_candidates() -> list[Path]:
     candidates: list[Path] = []
-    override = os.environ.get("RA_CONFIG_DIR", "").strip()
-    if override:
-        candidates.append(Path(override) / ".env")
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         candidates.append(Path(appdata) / "ResearchAssistant" / ".env")
@@ -50,19 +58,29 @@ def _global_env_candidates() -> list[Path]:
 
 
 def load_skill_env(script_file: str | Path | None = None) -> bool:
-    """Load workspace/script .env files and global ResearchAssistant .env (override=False)."""
+    """Load skill ``.env`` files without upward directory traversal (``override=False``).
+
+    Resolution order:
+    1. If ``RA_SKILL_NO_DOTENV`` is truthy (e.g. ``1``), skip all disk ``.env`` reads.
+    2. If ``RA_CONFIG_DIR`` is set, load ONLY ``RA_CONFIG_DIR/.env`` (no fallback to
+       ``cwd`` or global directories so callers stay strictly isolated).
+    3. Otherwise, load ``Path.cwd() / ".env"`` (current directory only, never parent
+       directories) and the first existing global ResearchAssistant ``.env``.
+
+    The ``script_file`` parameter is retained for backwards compatibility only; parent
+    directories of the script are never traversed.
+    """
+    del script_file
+    if _is_dotenv_disabled():
+        return False
+
+    config_dir = os.environ.get("RA_CONFIG_DIR", "").strip()
+    if config_dir:
+        return _parse_env_file(Path(config_dir) / ".env")
+
     loaded = False
-    cwd = Path.cwd()
-    for level in [cwd, *list(cwd.parents)[:5]]:
-        if _parse_env_file(level / ".env"):
-            loaded = True
-            break
-    if script_file:
-        base = Path(script_file).resolve().parent
-        for level in [base, *list(base.parents)[:5]]:
-            if _parse_env_file(level / ".env"):
-                loaded = True
-                break
+    if _parse_env_file(Path.cwd() / ".env"):
+        loaded = True
     for global_env in _global_env_candidates():
         if _parse_env_file(global_env):
             loaded = True

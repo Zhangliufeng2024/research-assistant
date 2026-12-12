@@ -11,40 +11,26 @@ Prioritizes academic databases for scientific queries to eliminate hallucination
 Supplementary SEARCH_MODEL is invoked when academic databases return thin results.
 """
 
-import os
-import sys
+from __future__ import annotations
+
 import json
+import os
 import re
+import sys
 import time
-import requests
-from concurrent.futures import ThreadPoolExecutor, as_completed, Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
+import requests
 
-def _load_env():
-    """Load .env from cwd and parent directories (does not override existing env vars)."""
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return
-    cwd = Path.cwd()
-    for p in [cwd] + list(cwd.parents):
-        env_file = p / ".env"
-        if env_file.exists():
-            load_dotenv(dotenv_path=env_file, override=False)
-            return
-    # Also try script's parent directories
-    script_dir = Path(__file__).resolve().parent
-    for p in [script_dir] + list(script_dir.parents):
-        env_file = p / ".env"
-        if env_file.exists():
-            load_dotenv(dotenv_path=env_file, override=False)
-            return
+_SHARED_DIR = Path(__file__).resolve().parents[1] / "_shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+from skill_runtime import load_skill_env as _load_env  # noqa: E402
 
-
-_load_env()
+_load_env(__file__)
 
 
 class ResearchLookup:
@@ -74,7 +60,7 @@ class ResearchLookup:
         "preprint", "research studies", "find local data",
     ]
 
-    def __init__(self, force_backend: Optional[str] = None):
+    def __init__(self, force_backend: str | None = None):
         """Initialize clients and check API availability."""
         self.force_backend = force_backend
 
@@ -126,7 +112,7 @@ class ResearchLookup:
 
     # --- Backend Clients ---
 
-    def _semantic_scholar_search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    def _semantic_scholar_search(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         """Query Semantic Scholar for academic papers (with one retry on network error)."""
         if not self.sem_scholar_key:
             return []
@@ -175,7 +161,7 @@ class ResearchLookup:
                     print(f"[Warning] Semantic Scholar error: {e}", file=sys.stderr)
         return []
 
-    def _openalex_search(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    def _openalex_search(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         """Query OpenAlex for publications (with one retry on network error)."""
         endpoint = f"{self.openalex_url}/works"
         params = {
@@ -235,7 +221,7 @@ class ResearchLookup:
                     print(f"[Warning] OpenAlex error: {e}", file=sys.stderr)
         return []
 
-    def _parallel_research(self, query: str) -> Dict[str, Any]:
+    def _parallel_research(self, query: str) -> dict[str, Any]:
         """Call Parallel Chat API for supplementary academic context.
 
         Used concurrently inside _academic_strict_route to enrich context without
@@ -264,7 +250,7 @@ class ResearchLookup:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    def _tavily_search(self, query: str) -> Dict[str, Any]:
+    def _tavily_search(self, query: str) -> dict[str, Any]:
         """Query Tavily for web search and context."""
         if not self.tavily_key:
             return {"success": False, "error": "No Tavily API Key"}
@@ -290,7 +276,7 @@ class ResearchLookup:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    def _llm_synthesis(self, query: str, context: str, system_prompt: str) -> Dict[str, Any]:
+    def _llm_synthesis(self, query: str, context: str, system_prompt: str) -> dict[str, Any]:
         """Use LLM to synthesize a report from context."""
         if not self.openrouter_key:
             return {"success": False, "error": "No LLM_API_KEY for synthesis"}
@@ -316,15 +302,15 @@ class ResearchLookup:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    def _deduplicate_results(self, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _deduplicate_results(self, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Remove duplicate papers from combined SS + OA results.
 
         Deduplication is based on DOI (exact match) and normalised title prefix
         (first 80 characters, lowercased).  Papers without DOI or title are kept.
         """
-        seen_dois: set = set()
-        seen_titles: set = set()
-        unique: List[Dict[str, Any]] = []
+        seen_dois: set[str] = set()
+        seen_titles: set[str] = set()
+        unique: list[dict[str, Any]] = []
 
         for r in results:
             doi = (r.get("doi") or "").strip().lower()
@@ -347,7 +333,7 @@ class ResearchLookup:
 
     # --- High Level Routes ---
 
-    def _academic_strict_route(self, query: str) -> Dict[str, Any]:
+    def _academic_strict_route(self, query: str) -> dict[str, Any]:
         """Academic pipeline: SS + OA + Parallel run concurrently, SEARCH_MODEL as supplement.
 
         All three sources fire simultaneously via ThreadPoolExecutor:
@@ -364,12 +350,12 @@ class ResearchLookup:
         print(f"[Research] Querying {' + '.join(sources_active)} concurrently...", file=sys.stderr)
 
         # --- Concurrent fetch ---
-        ss_results: List[Dict[str, Any]] = []
-        oa_results: List[Dict[str, Any]] = []
-        parallel_result: Dict[str, Any] = {"success": False}
+        ss_results: list[dict[str, Any]] = []
+        oa_results: list[dict[str, Any]] = []
+        parallel_result: dict[str, Any] = {"success": False}
 
         with ThreadPoolExecutor(max_workers=3) as executor:
-            futures: Dict[str, Future] = {
+            futures: dict[str, Future[Any]] = {
                 "ss": executor.submit(self._semantic_scholar_search, query),
                 "oa": executor.submit(self._openalex_search, query),
             }
@@ -473,7 +459,7 @@ class ResearchLookup:
         })
         return synth
 
-    def _broad_web_route(self, query: str) -> Dict[str, Any]:
+    def _broad_web_route(self, query: str) -> dict[str, Any]:
         """Tavily/Parallel route for market/news."""
         if self.tavily_key:
             print("[Research] Routing to Tavily...", file=sys.stderr)
@@ -489,7 +475,7 @@ class ResearchLookup:
 
         return self._general_route(query)
 
-    def _general_route(self, query: str) -> Dict[str, Any]:
+    def _general_route(self, query: str) -> dict[str, Any]:
         """SEARCH_MODEL route via LLM_BASE_URL."""
         if not self.openrouter_key:
             return {
@@ -537,7 +523,7 @@ class ResearchLookup:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    def _parallel_lookup(self, query: str) -> Dict[str, Any]:
+    def _parallel_lookup(self, query: str) -> dict[str, Any]:
         """Parallel client for broad_web route (standalone call, not concurrent)."""
         try:
             from openai import OpenAI
@@ -565,7 +551,7 @@ class ResearchLookup:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    def lookup(self, query: str) -> Dict[str, Any]:
+    def lookup(self, query: str) -> dict[str, Any]:
         """Main entry point for lookup."""
         intent = self._detect_intent(query)
         print(f"[Research] Intent detected: {intent}", file=sys.stderr)
@@ -577,7 +563,7 @@ class ResearchLookup:
         else:
             return self._general_route(query)
 
-    def batch_lookup(self, queries: List[str]) -> List[Dict[str, Any]]:
+    def batch_lookup(self, queries: list[str]) -> list[dict[str, Any]]:
         return [self.lookup(q) for q in queries]
 
 

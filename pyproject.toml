@@ -101,8 +101,7 @@ dev-dependencies = [
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-# .claude/ 内是第三方技能脚本（非项目代码），不参与 lint。
-extend-exclude = [".claude"]
+# .claude/skills 纳入 ruff 检查范围（非源码 JSON/Markdown 文件会被 ruff 自动跳过）。
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
