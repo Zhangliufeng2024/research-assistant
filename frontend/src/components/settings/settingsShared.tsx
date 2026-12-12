@@ -57,6 +57,7 @@ export type ExtendedSettings = SettingsData & {
   ra_llm_first_byte_timeout?: number | string | null;
   ra_approval_mode?: string;
   ra_permission_mode?: string;
+  enable_dynamic_workflow?: boolean;
   openalex_email?: string;
   elsevier_api_key_masked?: string;
   elsevier_insttoken_masked?: string;
@@ -87,6 +88,7 @@ export type SavePayload = {
   ra_llm_first_byte_timeout: string;
   ra_approval_mode: string;
   ra_permission_mode: string;
+  enable_dynamic_workflow: boolean;
   openalex_email: string;
   elsevier_api_key: string;
   elsevier_insttoken: string;

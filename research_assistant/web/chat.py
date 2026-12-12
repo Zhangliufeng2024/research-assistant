@@ -78,8 +78,6 @@ from .chat_history import router as _chat_history_router
 from .chat_protocol import (
     COMMAND_HELP_TEXT,
     EARLY_CONTEXT_COMPRESS_SYSTEM_PROMPT,
-    IDEA_BRIEF_SYSTEM_PROMPT,
-    IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT,
     MAX_STEER_LENGTH,
     MAX_USER_LENGTH,
     OUTBOX_MAXSIZE,
@@ -106,6 +104,8 @@ from .chat_protocol import (
     detect_session_plan,
     extract_artifact_paths,
     fallback_idea_brief,
+    idea_brief_system_prompt,
+    idea_plan_supplement_system_prompt,
     parse_brief_json,
     parse_plan_supplement_json,
 )
@@ -133,6 +133,7 @@ from .chat_state import (
     _workspace_key,
     _write_history,
 )
+from .settings import is_dynamic_workflow_enabled
 
 rest_router = APIRouter()
 ws_router = APIRouter()
@@ -452,7 +453,7 @@ async def build_idea_brief(session_id: str, request: Request):
             resp = await asyncio.wait_for(
                 client.chat(
                     [{"role": "user", "content": "\n\n".join(prompt_lines)}],
-                    system=IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT,
+                    system=idea_plan_supplement_system_prompt(),
                     max_tokens=700,
                     on_chunk=lambda d: chunks.append(d) if d else None,
                 ),
@@ -547,7 +548,7 @@ async def build_idea_brief(session_id: str, request: Request):
         resp = await asyncio.wait_for(
             client.chat(
                 [{"role": "user", "content": "\n\n".join(prompt_lines)}],
-                system=IDEA_BRIEF_SYSTEM_PROMPT,
+                system=idea_brief_system_prompt(),
                 max_tokens=2000,
                 on_chunk=lambda d: chunks.append(d) if d else None,
             ),
@@ -679,6 +680,10 @@ async def promote_session_to_task(session_id: str, request: Request):
     goal = str(body.get("prompt") or "").strip()[:MAX_USER_LENGTH]
     custom_title = str(body.get("title") or "").strip()[:120]
     workflow_id = str(body.get("workflow_id") or "single").strip() or "single"
+    if workflow_id == "dynamic" and not is_dynamic_workflow_enabled():
+        raise HTTPException(
+            status_code=422, detail="动态工作流未启用，请在设置中开启后再使用"
+        )
     if workflow_id != "single":
         # P1-16：workflow_id 是客户端输入，落库前必须对齐注册表/项目定义。
         # 旧实现原样写入 job payload，未知 ID 要到派发阶段才暴露（或静默降级）。
@@ -2099,35 +2104,36 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
             memory_store=conn.memory_store,
             session_id=conn.sid,
         )
-        from ..tools.workflow_tool import build_workflow_extension
-        from ..workflows.primitives import WorkflowContext
+        if is_dynamic_workflow_enabled():
+            from ..tools.workflow_tool import build_workflow_extension
+            from ..workflows.primitives import WorkflowContext
 
-        def _workflow_ctx_factory() -> WorkflowContext:
-            active_handle = _ACTIVE.get_scoped(conn.ws_key, conn.sid)
-            active_model = conn.rt.get("model_override") or resolve_model(None)
-            return WorkflowContext(
-                work_dir=conn.cwd,
-                output_dir=conn.outputs_abs,
-                model=active_model,
-                budget=conn.budget,
-                cancel_event=active_handle.cancel_event if active_handle else None,
-                approver=active_handle.approver if active_handle else None,
-                steer_queue=active_handle.steers if active_handle else None,
-                source_store=getattr(websocket.app.state, "source_store", None),
-                platform_store=conn.platform_store,
-                artifact_store=conn.platform_store,
-                analysis_project_id=conn.project_id,
-                artifact_session=conn.sid,
-                enable_mcp=True,
-                enable_research_os=True,
-                event_sink=(
-                    (lambda ev: conn.emit(active_handle, {"type": "workflow_event", "event": ev}))
-                    if active_handle is not None
-                    else None
-                ),
-            )
+            def _workflow_ctx_factory() -> WorkflowContext:
+                active_handle = _ACTIVE.get_scoped(conn.ws_key, conn.sid)
+                active_model = conn.rt.get("model_override") or resolve_model(None)
+                return WorkflowContext(
+                    work_dir=conn.cwd,
+                    output_dir=conn.outputs_abs,
+                    model=active_model,
+                    budget=conn.budget,
+                    cancel_event=active_handle.cancel_event if active_handle else None,
+                    approver=active_handle.approver if active_handle else None,
+                    steer_queue=active_handle.steers if active_handle else None,
+                    source_store=getattr(websocket.app.state, "source_store", None),
+                    platform_store=conn.platform_store,
+                    artifact_store=conn.platform_store,
+                    analysis_project_id=conn.project_id,
+                    artifact_session=conn.sid,
+                    enable_mcp=True,
+                    enable_research_os=True,
+                    event_sink=(
+                        (lambda ev: conn.emit(active_handle, {"type": "workflow_event", "event": ev}))
+                        if active_handle is not None
+                        else None
+                    ),
+                )
 
-        conn.tools.register_extension(build_workflow_extension(_workflow_ctx_factory))
+            conn.tools.register_extension(build_workflow_extension(_workflow_ctx_factory))
         conn.system_instructions = _chat_system_instructions(conn.cwd, conn.outputs_abs)
 
         LOG.info("会话连接建立 sid=%s outputs=%s", conn.sid, store.state.outputs_dir)
