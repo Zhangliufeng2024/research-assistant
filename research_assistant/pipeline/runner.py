@@ -1330,12 +1330,14 @@ async def _run_pipeline_impl(
         # ------------------------------------------------------------ GATES LOOP
         from ..gates import (
             CitationGate,
+            ClaimGroundingGate,
             DocGate,
             FigureGate,
             GateReport,
             GateResult,
             render_gate_report_md,
         )
+        from ..gates.claim_grounding_gate import _extract_bib_abstracts
 
         expected_sections = [s.title for s in plan.sections]
         expected_fig_names = [
@@ -1400,6 +1402,19 @@ async def _run_pipeline_impl(
                     ).run({}),
                 ),
             ]
+            has_grounding_evidence = source_store is not None or (
+                bib_file.exists() and bool(_extract_bib_abstracts(bib_file))
+            )
+            claim_severity = "blocking" if has_grounding_evidence else "warn"
+            gate_specs.append((
+                "claim_grounding",
+                ClaimGroundingGate(
+                    docx_file,
+                    bib_file,
+                    source_store=source_store,
+                    severity=claim_severity,
+                ).run({}),
+            ))
             if expected_fig_names:
                 gate_specs.append((
                     "figures",

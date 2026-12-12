@@ -35,6 +35,29 @@ _STOPWORDS: frozenset[str] = frozenset({
     "report", "reported", "study", "studies", "paper", "work", "method",
     "results", "using", "used", "based", "approach",
 })
+_RAW_WORD_RE = re.compile(r"[a-zA-Z0-9']+")
+_NEGATION_TERMS: frozenset[str] = frozenset({
+    "not", "no", "never", "neither", "nor", "without", "none", "failed",
+    "fail", "fails", "unable", "cannot", "can't", "doesn't", "didn't",
+    "won't", "isn't", "aren't", "wasn't", "weren't", "lack", "lacks",
+    "lacking", "absent",
+})
+_CJK_NEGATION_TERMS: tuple[str, ...] = ("未能", "没有", "无法", "并非", "无效", "未", "不")
+_POS_DIRECTION_TERMS: frozenset[str] = frozenset({
+    "increase", "increases", "increased", "increasing", "improve", "improves",
+    "improved", "improving", "enhance", "enhances", "enhanced", "outperform",
+    "outperforms", "outperformed", "higher", "greater", "superior", "gain",
+    "gains", "boost", "boosts", "boosted", "positive", "effective",
+})
+_CJK_POS_TERMS: tuple[str, ...] = ("提高", "提升", "增加", "优于", "增强")
+_NEG_DIRECTION_TERMS: frozenset[str] = frozenset({
+    "decrease", "decreases", "decreased", "decreasing", "reduce", "reduces",
+    "reduced", "reducing", "degrade", "degrades", "degraded", "underperform",
+    "underperforms", "underperformed", "lower", "worse", "inferior", "drop",
+    "drops", "dropped", "decline", "declines", "declined", "negative",
+    "ineffective", "insignificant",
+})
+_CJK_NEG_TERMS: tuple[str, ...] = ("降低", "下降", "减少", "劣于", "低于", "减弱")
 
 
 def _read_document_text(doc_path: Path) -> str:
@@ -156,13 +179,47 @@ def _numeric_tokens(text: str, *, exclude_year: int = 0) -> set[str]:
     return nums
 
 
+def _extract_polarity_signals(text: str) -> tuple[bool, bool, bool]:
+    """Return ``(has_negation, has_positive_dir, has_negative_dir)``."""
+    cleaned = _LATEX_CITE_RE.sub(" ", text)
+    cleaned = _BRACKET_CITE_RE.sub(" ", cleaned)
+    words = set(_RAW_WORD_RE.findall(cleaned.lower()))
+    has_neg = bool(words & _NEGATION_TERMS) or any(t in cleaned for t in _CJK_NEGATION_TERMS)
+    has_pos = bool(words & _POS_DIRECTION_TERMS) or any(t in cleaned for t in _CJK_POS_TERMS)
+    has_neg_dir = bool(words & _NEG_DIRECTION_TERMS) or any(t in cleaned for t in _CJK_NEG_TERMS)
+    return has_neg, has_pos, has_neg_dir
+
+
+def _detect_polarity_conflict(sentence: str, evidence_text: str) -> str:
+    """Detect negation asymmetry or directional polarity reversal."""
+    c_neg, c_pos, c_neg_dir = _extract_polarity_signals(sentence)
+    e_neg, e_pos, e_neg_dir = _extract_polarity_signals(evidence_text)
+
+    if (c_pos and e_neg_dir and not e_pos) or (c_neg_dir and e_pos and not e_neg_dir):
+        return "Polarity reversal (opposite direction between claim and evidence)"
+
+    if c_neg and not e_neg:
+        return "Negation reversal (claim negates while evidence affirms)"
+
+    if not c_neg and e_neg:
+        claim_toks = _content_tokens(sentence)
+        for ev_sent in _SENTENCE_SPLIT_RE.split(evidence_text):
+            ev_s = ev_sent.strip()
+            if not ev_s:
+                continue
+            ev_s_neg, _, _ = _extract_polarity_signals(ev_s)
+            if ev_s_neg and len(claim_toks & _content_tokens(ev_s)) >= 2:
+                return "Negation reversal (evidence negates while claim affirms)"
+    return ""
+
+
 def _heuristic_classify(
     sentence: str,
     evidence_text: str,
     *,
     ref_year: int = 0,
 ) -> tuple[str, float, str]:
-    """Classify claim-evidence grounding using lexical and numeric overlap."""
+    """Classify claim-evidence grounding using lexical, polarity, and numeric checks."""
     claim_tokens = _content_tokens(sentence)
     ev_tokens = _content_tokens(evidence_text)
     if not claim_tokens or not ev_tokens:
@@ -182,11 +239,20 @@ def _heuristic_classify(
     elif num_mismatch:
         score = max(0.0, score - 0.15)
 
-    if num_mismatch and len(shared) <= 1:
+    if shared:
+        polarity_conflict = _detect_polarity_conflict(sentence, evidence_text)
+        if polarity_conflict:
+            return (
+                "mismatched",
+                round(max(0.0, score - 0.35), 3),
+                polarity_conflict,
+            )
+
+    if num_mismatch:
         return (
             "mismatched",
-            round(score, 3),
-            f"Numeric mismatch ({sorted(claim_nums)} vs {sorted(ev_nums)}) with low lexical overlap",
+            round(max(0.0, score - 0.10), 3),
+            f"Numeric contradiction ({sorted(claim_nums)} vs {sorted(ev_nums)})",
         )
     if score >= 0.30 or (len(shared) >= 2 and score >= 0.20):
         return (
@@ -286,21 +352,36 @@ class ClaimGroundingGate(Gate):
                 failures.append(f"UNDEFINED [{key}] in claim: {sentence[:100]}")
             else:
                 ref = bib_map[key]
-                ev_parts: list[str] = [
-                    ref.title or "",
-                    ref.journal or ref.booktitle or "",
-                    extra_abstracts.get(key, "") or bib_abstracts.get(key, ""),
-                ]
+                source_chunks: list[dict[str, Any]] = []
+                source_snippets: list[str] = []
                 if source_store is not None and hasattr(source_store, "search"):
                     try:
                         query = f"{ref.title} {sentence}".strip()
-                        hits = source_store.search(query, limit=3)
+                        hits = source_store.search(query, limit=5)
                         for hit in hits or []:
-                            snip = str(hit.get("snippet") or "").strip() if isinstance(hit, dict) else ""
-                            if snip:
-                                ev_parts.append(snip)
+                            if not isinstance(hit, dict):
+                                continue
+                            snip = str(hit.get("snippet") or "").strip()
+                            if not snip:
+                                continue
+                            raw_anchor = hit.get("anchor")
+                            anchor: dict[str, Any] = raw_anchor if isinstance(raw_anchor, dict) else {}
+                            source_snippets.append(snip)
+                            source_chunks.append({
+                                "file": anchor.get("file", ""),
+                                "page": anchor.get("page"),
+                                "snippet": snip,
+                            })
                     except Exception:
                         pass
+                # Prioritize full-text SourceStore paragraphs (with page anchors)
+                # ahead of .bib abstract / title metadata.
+                ev_parts: list[str] = [
+                    *source_snippets,
+                    extra_abstracts.get(key, "") or bib_abstracts.get(key, ""),
+                    ref.title or "",
+                    ref.journal or ref.booktitle or "",
+                ]
                 evidence_text = " ".join(p for p in ev_parts if p).strip()
 
                 if self._judge_fn is not None:
@@ -328,13 +409,16 @@ class ClaimGroundingGate(Gate):
                     failures.append(f"MISMATCHED [{key}] ({reason}): {sentence[:100]}")
 
             counts[status] += 1
-            links.append({
+            link_entry: dict[str, Any] = {
                 "key": key,
                 "sentence": sentence,
                 "status": status,
                 "overlap_score": score,
                 "reason": reason,
-            })
+            }
+            if key in bib_map and source_chunks:
+                link_entry["evidence_sources"] = source_chunks
+            links.append(link_entry)
 
         passed = (
             counts["retracted"] == 0

@@ -230,8 +230,16 @@ def test_cjk_authors_conflict_rejects_single_char_overlap():
 def test_uncertain_cache_ttl_24h_vs_verified_30d():
     now = 10_000_000.0
     age_25h = now - 25 * 3600
-    uncertain_entry = {"cached_at": age_25h, "result": {"status": "uncertain"}}
-    verified_entry = {"cached_at": age_25h, "result": {"status": "verified"}}
+    uncertain_entry = {
+        "schema_version": cv_mod._CACHE_SCHEMA_VERSION,
+        "cached_at": age_25h,
+        "result": {"status": "uncertain"},
+    }
+    verified_entry = {
+        "schema_version": cv_mod._CACHE_SCHEMA_VERSION,
+        "cached_at": age_25h,
+        "result": {"status": "verified"},
+    }
     assert cv_mod._cache_entry_fresh(uncertain_entry, now) is False
     assert cv_mod._cache_entry_fresh(verified_entry, now) is True
 
