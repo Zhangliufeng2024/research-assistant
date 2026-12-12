@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,12 @@ _TABLE_REF_NUM_RE = re.compile(
 _FIGURE_REF_NUM_RE = re.compile(
     r"(?:(?:^|[\s\W]|详见|见|如|据|按|看|附|与|和|及|第)图|\b(?:Figure|Fig\.))\s*(\d+)"
 )
+_FIGURE_CAPTION_NUM_RE = re.compile(
+    r"^\s*(?:Figure|Fig\.|图)\s*(\d+)\s*[:.：]",
+    re.IGNORECASE | re.MULTILINE,
+)
+_NUMBERED_CITE_BRACKET_RE = re.compile(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]")
+_NUMBERED_REF_LINE_RE = re.compile(r"^\s*\[(\d+)\]\s*(.+)$", re.MULTILINE)
 _LOOKS_LIKE_BIB_KEY_RE = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9_:-]*\d{2,4}[A-Za-z0-9_:-]*|[A-Za-z]+_[A-Za-z0-9_]+)$"
 )
@@ -132,6 +139,135 @@ def count_words(text: str) -> int:
     return cjk_count + len(re.findall(r"\S+", non_cjk))
 
 
+_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
+    "r2": ("r²", "r^2", "r2", "r-squared", "r_squared"),
+    "p_value": ("p-value", "p_value", "p value", "p"),
+    "accuracy": ("accuracy", "acc"),
+    "f1": ("f1-score", "f1_score", "f1 score", "f1"),
+    "precision": ("precision",),
+    "recall": ("recall",),
+    "auc": ("roc_auc", "roc-auc", "auc"),
+    "rmse": ("rmse",),
+    "mae": ("mae",),
+    "mse": ("mse",),
+    "mape": ("mape",),
+}
+_ALIAS_TO_CANON: dict[str, str] = {
+    alias: canon for canon, aliases in _METRIC_ALIASES.items() for alias in aliases
+}
+_RATIO_METRICS: frozenset[str] = frozenset({
+    "r2", "accuracy", "f1", "precision", "recall", "auc",
+})
+
+
+def _collect_metrics(obj: Any, out: dict[str, list[float]]) -> None:
+    """Recursively collect numeric metric values keyed by canonical metric name."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                norm_k = str(k).strip().lower()
+                canon = _ALIAS_TO_CANON.get(norm_k, norm_k)
+                out.setdefault(canon, []).append(float(v))
+            elif isinstance(v, (dict, list)):
+                _collect_metrics(v, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                _collect_metrics(item, out)
+
+
+def _discover_metrics_file(docx_path: Path) -> Path | None:
+    """Search common workspace/output locations for ``metrics.json``."""
+    candidates = [
+        docx_path.parent / "metrics.json",
+        docx_path.parent / "analysis" / "metrics.json",
+        docx_path.parent.parent / "metrics.json",
+        docx_path.parent.parent / "analysis" / "metrics.json",
+        docx_path.parent / "analysis_capture.json",
+        docx_path.parent / "analysis" / "analysis_capture.json",
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return p
+    return None
+
+
+def _values_consistent(
+    canon: str,
+    text_val: float,
+    is_pct: bool,
+    op: str,
+    measured_vals: list[float],
+) -> bool:
+    """Return True when *text_val* (with optional ``%`` and comparison *op*) matches any measured value."""
+    candidates = [text_val / 100.0] if is_pct else [text_val]
+    if not is_pct and canon in _RATIO_METRICS and text_val > 1.0:
+        candidates.append(text_val / 100.0)
+
+    for meas in measured_vals:
+        meas_norm = meas / 100.0 if (canon in _RATIO_METRICS and meas > 1.0) else meas
+        if op == "<":
+            if any(meas < c or meas_norm < c for c in candidates):
+                return True
+            continue
+        if op == ">":
+            if any(meas > c or meas_norm > c for c in candidates):
+                return True
+            continue
+        for c in candidates:
+            tol = max(0.015, 0.02 * abs(meas))
+            if abs(c - meas) <= tol:
+                return True
+            if meas_norm != meas:
+                tol_norm = max(0.015, 0.02 * abs(meas_norm))
+                if abs(c - meas_norm) <= tol_norm:
+                    return True
+    return False
+
+
+def _check_metrics_consistency(
+    body_text: str,
+    metrics: dict[str, list[float]],
+) -> list[str]:
+    """Verify that statistical metrics cited in *body_text* match *metrics*."""
+    if not metrics or not body_text:
+        return []
+    mismatches: list[str] = []
+    seen_labels: list[str] = []
+    for canon in metrics:
+        seen_labels.extend(_METRIC_ALIASES.get(canon, (canon,)))
+    # Sort longest-first so "p-value" matches before "p", "f1_score" before "f1".
+    unique_labels = sorted(set(seen_labels), key=len, reverse=True)
+    if not unique_labels:
+        return []
+    label_alt = "|".join(re.escape(lbl) for lbl in unique_labels)
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9_])({label_alt})\s*(?:(=|:|<|>|of|is|was|reached|achieved)\s*)([-+]?\d+(?:\.\d+)?)\s*(%?)",
+        re.IGNORECASE,
+    )
+    for m in pattern.finditer(body_text):
+        raw_label = m.group(1).lower()
+        op = m.group(2).strip().lower()
+        if op not in ("<", ">"):
+            op = "="
+        try:
+            val = float(m.group(3))
+        except ValueError:
+            continue
+        is_pct = bool(m.group(4))
+        canon = _ALIAS_TO_CANON.get(raw_label, raw_label)
+        measured_vals = metrics.get(canon)
+        if not measured_vals:
+            continue
+        if not _values_consistent(canon, val, is_pct, op, measured_vals):
+            raw_num = f"{m.group(3)}{m.group(4)}"
+            mismatches.append(
+                f"metric mismatch for '{raw_label}': document states {op} {raw_num}, "
+                f"measured {measured_vals}"
+            )
+    return mismatches
+
+
 class DocGate(Gate):
     """Check a generated .docx for completeness and publication hygiene.
 
@@ -157,6 +293,7 @@ class DocGate(Gate):
         target_words: int | None = None,
         min_words_ratio: float = 0.8,
         bib_path: str | Path | None = None,
+        metrics_path: str | Path | None = None,
     ) -> None:
         self.docx_path = Path(docx_path)
         self.expected_sections = expected_sections or []
@@ -164,6 +301,7 @@ class DocGate(Gate):
         self.target_words = target_words
         self.min_words_ratio = min_words_ratio
         self.bib_path = Path(bib_path) if bib_path else None
+        self.metrics_path = Path(metrics_path) if metrics_path else None
 
     async def run(self, context: dict[str, Any]) -> GateResult:
         failures: list[str] = []
@@ -266,9 +404,27 @@ class DocGate(Gate):
                     f"undefined BibTeX citation keys ({len(undefined_keys)}): {sample}"
                 )
 
-            # Check for uncited .bib entries (not referenced via [key] or author+year)
-            search_haystack = (refs_text or body_text).lower()
+            # Check for uncited .bib entries strictly against body_text (never refs_text)
             body_lower = body_text.lower()
+            cited_nums: set[int] = set()
+            for nm in _NUMBERED_CITE_BRACKET_RE.finditer(body_text):
+                for part in nm.group(1).split(","):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    rng = re.split(r"[-–]", part)
+                    if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
+                        lo, hi = int(rng[0].strip()), int(rng[1].strip())
+                        if lo <= hi and hi - lo <= 50:
+                            cited_nums.update(range(lo, hi + 1))
+                    elif part.isdigit():
+                        cited_nums.add(int(part))
+
+            ref_num_lines: dict[int, str] = {}
+            if refs_text:
+                for rm in _NUMBERED_REF_LINE_RE.finditer(refs_text):
+                    ref_num_lines[int(rm.group(1))] = rm.group(2).lower()
+
             for r in bib_entries:
                 kl = r.key.lower()
                 if kl in cited_lower:
@@ -278,15 +434,30 @@ class DocGate(Gate):
                 first_author = re.split(r"\band\b|[,;]", authors_raw)[0].strip()
                 surname_parts = re.findall(r"[A-Za-z]+|[\u4e00-\u9fff]{2,}", first_author)
                 surname = surname_parts[-1].lower() if surname_parts else ""
-                if surname and year_str and (
-                    (surname in search_haystack and year_str in search_haystack)
-                    or (surname in body_lower and year_str in body_lower)
+                if surname and year_str and re.search(
+                    rf"{re.escape(surname)}[^.\n]{{0,40}}{re.escape(year_str)}",
+                    body_lower,
                 ):
                     continue
                 if not surname and r.title:
                     title_prefix = r.title[:30].strip().lower()
-                    if title_prefix and title_prefix in search_haystack:
+                    if title_prefix and title_prefix in body_lower:
                         continue
+                # Numbered citation fallback: [n] in body_text matches [n] entry in refs_text
+                matched_numbered = False
+                if cited_nums and ref_num_lines:
+                    for num in cited_nums:
+                        line = ref_num_lines.get(num, "")
+                        if not line:
+                            continue
+                        if surname and year_str and surname in line and year_str in line:
+                            matched_numbered = True
+                            break
+                        if r.title and r.title[:30].strip().lower() in line:
+                            matched_numbered = True
+                            break
+                if matched_numbered:
+                    continue
                 uncited_keys.append(r.key)
 
             if uncited_keys:
@@ -329,18 +500,59 @@ class DocGate(Gate):
             )
         details["table_count"] = table_count
 
-        # 6b. Figure numbering monotonicity (first-seen order must be 1..N)
+        # 6b. Figure numbering monotonicity (captions ordered 1..N; allow forward refs in prose)
+        body_or_full = body_text or text
         fig_nums = [
-            int(n) for n in _FIGURE_REF_NUM_RE.findall(body_text or text)
+            int(n) for n in _FIGURE_REF_NUM_RE.findall(body_or_full)
             if 0 < int(n) < 100
         ]
         unique_fig_nums = list(dict.fromkeys(fig_nums))
+        caption_nums = [
+            int(n) for n in _FIGURE_CAPTION_NUM_RE.findall(body_or_full)
+            if 0 < int(n) < 100
+        ]
+        unique_caption_nums = list(dict.fromkeys(caption_nums))
         details["figure_numbers"] = unique_fig_nums
-        if unique_fig_nums != list(range(1, len(unique_fig_nums) + 1)):
-            failures.append(
-                f"non-monotonic figure numbering: {unique_fig_nums} "
-                f"(expected {list(range(1, len(unique_fig_nums) + 1))})"
-            )
+        details["figure_caption_numbers"] = unique_caption_nums
+        if unique_caption_nums:
+            expected_caps = list(range(1, len(unique_caption_nums) + 1))
+            if unique_caption_nums != expected_caps:
+                failures.append(
+                    f"non-monotonic figure caption numbering: {unique_caption_nums} "
+                    f"(expected {expected_caps})"
+                )
+            elif unique_fig_nums and max(unique_fig_nums) > len(unique_caption_nums):
+                failures.append(
+                    f"referenced figure number(s) exceed figure captions ({len(unique_caption_nums)}): "
+                    f"{[n for n in unique_fig_nums if n > len(unique_caption_nums)]}"
+                )
+        elif unique_fig_nums:
+            expected_set = set(range(1, len(unique_fig_nums) + 1))
+            if set(unique_fig_nums) != expected_set:
+                failures.append(
+                    f"non-monotonic figure numbering: {unique_fig_nums} "
+                    f"(expected {list(range(1, len(unique_fig_nums) + 1))})"
+                )
+
+        # 6c. Data-text numerical consistency against metrics.json (if present)
+        collected_metrics: dict[str, list[float]] = {}
+        ctx_metrics = context.get("metrics")
+        if isinstance(ctx_metrics, dict):
+            _collect_metrics(ctx_metrics, collected_metrics)
+        else:
+            m_path_raw = context.get("metrics_path") or self.metrics_path
+            m_path = Path(m_path_raw) if m_path_raw else _discover_metrics_file(self.docx_path)
+            if m_path is not None and m_path.exists():
+                details["metrics_path"] = str(m_path)
+                try:
+                    raw_metrics = json.loads(m_path.read_text(encoding="utf-8"))
+                    _collect_metrics(raw_metrics, collected_metrics)
+                except (OSError, json.JSONDecodeError):
+                    pass
+        if collected_metrics:
+            metric_mismatches = _check_metrics_consistency(body_text or text, collected_metrics)
+            details["metric_mismatches"] = metric_mismatches
+            failures.extend(metric_mismatches)
 
         # 7. Word count (body only, excluding References section)
         words = count_words(body_text)

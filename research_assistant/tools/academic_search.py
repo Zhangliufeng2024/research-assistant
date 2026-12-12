@@ -321,11 +321,21 @@ def _extract_openalex_oa_pdf_url(item: dict[str, Any]) -> str:
     return ""
 
 
+_AUTHOR_LIST_LIMIT: int = 25
+
+
+def _cap_author_items(items: list[Any], limit: int = _AUTHOR_LIST_LIMIT) -> list[Any]:
+    """Keep up to *limit* author items, preserving the first *limit-1* and the last."""
+    if len(items) <= limit:
+        return items
+    return [*items[: limit - 1], items[-1]]
+
+
 def _format_crossref_authors(raw_authors: Any) -> list[str]:
     if not isinstance(raw_authors, list):
         return []
     out: list[str] = []
-    for author in raw_authors[:8]:
+    for author in _cap_author_items(raw_authors):
         if not isinstance(author, dict):
             continue
         given = str(author.get("given") or "").strip()
@@ -447,7 +457,7 @@ async def _search_openalex(
         doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.IGNORECASE).strip()
         authors = [
             str(a.get("author", {}).get("display_name") or "").strip()
-            for a in (item.get("authorships") or [])[:8]
+            for a in _cap_author_items(item.get("authorships") or [])
             if isinstance(a, dict) and isinstance(a.get("author"), dict)
         ]
         authors = [a for a in authors if a]
@@ -542,7 +552,7 @@ async def _search_elsevier(
         authors: list[str] = []
         raw_authors = entry.get("author")
         if isinstance(raw_authors, list):
-            for a in raw_authors[:8]:
+            for a in _cap_author_items(raw_authors):
                 if isinstance(a, dict):
                     name = str(a.get("authname") or "").strip()
                     if not name:
@@ -629,7 +639,7 @@ async def _search_springer(
             continue
 
         authors: list[str] = []
-        for c in (item.get("creators") or [])[:8]:
+        for c in _cap_author_items(item.get("creators") or []):
             if isinstance(c, dict):
                 name = str(c.get("creator") or "").strip()
                 if name:
@@ -741,7 +751,7 @@ async def _search_semantic_scholar(
 
         authors = [
             str(a.get("name") or "").strip()
-            for a in (item.get("authors") or [])[:8]
+            for a in _cap_author_items(item.get("authors") or [])
             if isinstance(a, dict)
         ]
         authors = [a for a in authors if a]
@@ -822,7 +832,7 @@ async def _search_arxiv(
             continue
 
         authors: list[str] = []
-        for author_el in entry.findall(f"{_ATOM_NS}author")[:8]:
+        for author_el in _cap_author_items(entry.findall(f"{_ATOM_NS}author")):
             name_el = author_el.find(f"{_ATOM_NS}name")
             name = (name_el.text or "").strip() if name_el is not None else ""
             if name:
@@ -949,7 +959,7 @@ async def _search_pubmed(
             continue
         authors = [
             str(a.get("name") or "").strip()
-            for a in (item.get("authors") or [])[:8]
+            for a in _cap_author_items(item.get("authors") or [])
             if isinstance(a, dict) and str(a.get("name") or "").strip()
         ]
         pubdate = str(item.get("pubdate") or "")
@@ -1034,7 +1044,7 @@ async def _search_dblp(
         if isinstance(raw_authors, (dict, str)):
             raw_authors = [raw_authors]
         authors: list[str] = []
-        for a in raw_authors[:8]:
+        for a in _cap_author_items(raw_authors):
             if isinstance(a, dict):
                 name = str(a.get("text") or "").strip()
             else:
@@ -1149,6 +1159,8 @@ def _merge_and_rank(
     for batch in batches:
         for rank, rec in enumerate(batch):
             year = int(rec.get("year") or 0)
+            if (year_from is not None or year_to is not None) and year <= 0:
+                continue
             if year > 0:
                 if year_from is not None and year < year_from:
                     continue
@@ -1527,7 +1539,7 @@ async def academic_search(
                 ):
                     await _enrich_missing_abstracts_via_openalex(merged, client)
 
-                if merged:
+                if merged and not errors:
                     _store_memory_cache(mem_key, merged, now)
                     if disk_path is not None:
                         try:
@@ -1588,7 +1600,7 @@ def _openalex_item_to_record(item: dict[str, Any]) -> dict[str, Any] | None:
     doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.IGNORECASE).strip()
     authors = [
         str(a.get("author", {}).get("display_name") or "").strip()
-        for a in (item.get("authorships") or [])[:8]
+        for a in _cap_author_items(item.get("authorships") or [])
         if isinstance(a, dict) and isinstance(a.get("author"), dict)
     ]
     authors = [a for a in authors if a]
@@ -1617,7 +1629,7 @@ def _s2_item_to_record(item: dict[str, Any]) -> dict[str, Any] | None:
         return None
     authors = [
         str(a.get("name") or "").strip()
-        for a in (item.get("authors") or [])[:8]
+        for a in _cap_author_items(item.get("authors") or [])
         if isinstance(a, dict) and str(a.get("name") or "").strip()
     ]
     ext_ids = item.get("externalIds") if isinstance(item.get("externalIds"), dict) else {}

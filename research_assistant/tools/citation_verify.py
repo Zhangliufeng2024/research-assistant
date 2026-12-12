@@ -32,6 +32,7 @@ import unicodedata
 import urllib.parse
 import weakref
 from dataclasses import asdict, dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ _REQUEST_DELAY: float = 0.35   # polite inter-request gap (seconds per slot)
 _HTTP_TIMEOUT: float = 12.0
 _CACHE_TTL_SECONDS: float = 30 * 24 * 60 * 60
 _UNCERTAIN_CACHE_TTL_SECONDS: float = 24 * 60 * 60
+_CACHE_SCHEMA_VERSION: int = 2
 _CACHE_LOCK = threading.Lock()
 _429_COOLDOWN_SECONDS: float = 30.0
 _429_DEFAULT_RETRY_SLEEP: float = 1.2
@@ -332,6 +334,71 @@ def _jaccard(a: str, b: str) -> float:
     return len(wa & wb) / len(wa | wb)
 
 
+_DIGIT_TOKEN_RE = re.compile(r"[a-z0-9]*\d[a-z0-9]*", re.IGNORECASE)
+_TECH_ACRONYM_RE = re.compile(r"\b[A-Z]{2,}[A-Za-z0-9]*\b")
+_HYPHEN_MODEL_RE = re.compile(r"\b[A-Za-z0-9]+-[A-Za-z0-9]+\b")
+_METHOD_TERMS: frozenset[str] = frozenset({
+    "bert", "roberta", "gpt", "vit", "resnet", "vgg", "yolo", "unet",
+    "lstm", "gru", "rnn", "cnn", "gnn", "gcn", "gat", "gan", "vae",
+    "svm", "mlp", "xgboost", "lightgbm", "catboost", "transformer",
+    "mamba", "diffusion", "pinn", "fem", "cfd", "llm", "rag", "lora", "nerf",
+})
+_ROMAN_NUMERALS: frozenset[str] = frozenset({"ii", "iii", "iv", "vi", "vii", "viii", "ix"})
+_RETRACTED_TITLE_RE = re.compile(
+    r"^\s*(?:\[?\s*retracted\s*\]?(?:\s*[:\-]|$)|retraction\s*:)",
+    re.IGNORECASE,
+)
+
+
+def _extract_key_entities(text: str) -> tuple[set[str], set[str]]:
+    """Extract digit-bearing tokens and technical/method entities from a title."""
+    norm = _normalize(text)
+    digits = {tok for tok in _DIGIT_TOKEN_RE.findall(norm) if len(tok) >= 1}
+    methods: set[str] = set()
+    for tok in norm.split():
+        if tok in _METHOD_TERMS:
+            methods.add(tok)
+    for m in _TECH_ACRONYM_RE.findall(text or ""):
+        low = m.lower()
+        if low not in _ROMAN_NUMERALS and low not in _STOPWORDS:
+            methods.add(low)
+    for m in _HYPHEN_MODEL_RE.findall(text or ""):
+        low = _normalize(m).replace(" ", "")
+        if any(ch.isdigit() for ch in low):
+            digits.add(low)
+    return digits, methods
+
+
+def _title_entity_conflict(expected: str, found: str) -> str:
+    """Return a conflict description when key numbers or method entities differ."""
+    exp_digits, exp_methods = _extract_key_entities(expected)
+    fnd_digits, fnd_methods = _extract_key_entities(found)
+    if exp_digits and fnd_digits and exp_digits != fnd_digits:
+        return "key numeric/version mismatch"
+    if (exp_digits - fnd_digits) and any(
+        re.fullmatch(r"\d+d|v\d+", tok) for tok in (exp_digits ^ fnd_digits)
+    ):
+        return "key numeric/version mismatch"
+    if exp_methods and fnd_methods and exp_methods != fnd_methods:
+        return "key method/model mismatch"
+    return ""
+
+
+def _title_similarity(expected: str, found: str) -> tuple[float, float, str]:
+    """Return ``(combined_sim, raw_jaccard, entity_conflict_note)`` for two titles."""
+    j_sim = _jaccard(expected, found)
+    if j_sim < _DOI_TITLE_MISMATCH_THRESHOLD:
+        return j_sim, j_sim, _title_entity_conflict(expected, found)
+    norm_exp = _normalize(expected)
+    norm_fnd = _normalize(found)
+    seq_sim = SequenceMatcher(None, norm_exp, norm_fnd).ratio() if norm_exp and norm_fnd else 0.0
+    combined = 0.65 * j_sim + 0.35 * seq_sim
+    conflict = _title_entity_conflict(expected, found)
+    if not conflict and seq_sim < 0.60:
+        conflict = "title sequence mismatch"
+    return combined, j_sim, conflict
+
+
 def _classify(confidence: float) -> str:
     if confidence >= _VERIFIED_THRESHOLD:
         return "verified"
@@ -422,29 +489,30 @@ def _candidate_surname_token(raw: str) -> str:
     return tokens[-1] if tokens else ""
 
 
-def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
-    """Return True when both sides have authors and no surname/name overlaps."""
-    norm_expected = _normalize_author_text(expected_authors)
-    if not norm_expected or not isinstance(candidate_authors, list) or not candidate_authors:
-        return False
+_SKIP_AUTHOR_MARKERS: frozenset[str] = frozenset({"others", "et al", "et al."})
 
+
+def _parse_expected_author_tokens(expected_authors: str) -> list[tuple[str, str]]:
+    """Return ordered ``[(surname, cjk_run)]`` from a BibTeX author string."""
     expected_chunks, _ = _split_author_names(expected_authors)
-    expected_surnames: set[str] = set()
-    expected_cjk: list[str] = []
+    out: list[tuple[str, str]] = []
     for chunk in expected_chunks:
         norm_chunk = _normalize_author_text(chunk)
-        if not norm_chunk:
+        if not norm_chunk or norm_chunk in _SKIP_AUTHOR_MARKERS:
             continue
         if _CJK_RUN_RE.search(norm_chunk):
-            expected_cjk.append(norm_chunk)
-        surname = _candidate_surname_token(chunk)
-        if surname:
-            expected_surnames.add(surname)
+            cjk = "".join(_CJK_RUN_RE.findall(norm_chunk))
+            out.append(("", cjk))
+        else:
+            surname = _candidate_surname_token(chunk)
+            if surname:
+                out.append((surname, ""))
+    return out
 
-    if not expected_surnames and not expected_cjk:
-        return False
 
-    saw_candidate = False
+def _parse_candidate_author_tokens(candidate_authors: list) -> list[tuple[str, str]]:
+    """Return ordered ``[(surname, cjk_run)]`` from API candidate author dicts."""
+    out: list[tuple[str, str]] = []
     for author in candidate_authors:
         if not isinstance(author, dict):
             continue
@@ -452,31 +520,143 @@ def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
         norm_name = _normalize_author_text(raw)
         if not norm_name:
             continue
-        saw_candidate = True
         if _CJK_RUN_RE.search(norm_name):
-            cjk_cand = "".join(_CJK_RUN_RE.findall(norm_name))
-            matched_cjk = False
-            for cjk in expected_cjk:
-                cjk_exp = "".join(_CJK_RUN_RE.findall(cjk))
-                if not cjk_exp:
-                    continue
-                if cjk_cand == cjk_exp:
-                    matched_cjk = True
-                    break
-                if (
-                    len(cjk_cand) >= 2
-                    and len(cjk_exp) >= 2
-                    and any(cjk_cand[i : i + 2] in cjk_exp for i in range(len(cjk_cand) - 1))
-                ):
-                    matched_cjk = True
-                    break
-            if matched_cjk:
-                return False
+            cjk = "".join(_CJK_RUN_RE.findall(norm_name))
+            out.append(("", cjk))
         else:
             surname = _candidate_surname_token(raw)
-            if surname and surname in expected_surnames:
-                return False
-    return saw_candidate
+            if surname:
+                out.append((surname, ""))
+    return out
+
+
+def _author_token_matches(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    """True when two ``(surname, cjk_run)`` author tokens represent the same author."""
+    sur_a, cjk_a = a
+    sur_b, cjk_b = b
+    if cjk_a and cjk_b:
+        if cjk_a == cjk_b:
+            return True
+        return (
+            len(cjk_a) >= 2
+            and len(cjk_b) >= 2
+            and any(cjk_a[i : i + 2] in cjk_b for i in range(len(cjk_a) - 1))
+        )
+    if sur_a and sur_b:
+        return sur_a == sur_b
+    return False
+
+
+def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
+    """Return True when both sides have authors and first author or overlap fails."""
+    norm_expected = _normalize_author_text(expected_authors)
+    if not norm_expected or not isinstance(candidate_authors, list) or not candidate_authors:
+        return False
+
+    exp_list = _parse_expected_author_tokens(expected_authors)
+    cand_list = _parse_candidate_author_tokens(candidate_authors)
+    if not exp_list or not cand_list:
+        return False
+
+    # First author must match when both sides provide authors.
+    if not _author_token_matches(exp_list[0], cand_list[0]):
+        return True
+
+    # Multi-author overlap ratio check.
+    min_len = min(len(exp_list), len(cand_list))
+    if min_len >= 2:
+        matched = sum(
+            1 for ea in exp_list if any(_author_token_matches(ea, ca) for ca in cand_list)
+        )
+        if min_len == 2 and matched < 2:
+            return True
+        if min_len >= 3 and (matched / min_len) < 0.5:
+            return True
+    return False
+
+
+_VENUE_STOPWORDS: frozenset[str] = frozenset({
+    "the", "of", "and", "in", "on", "for", "a", "an", "proc", "proceedings",
+    "international", "conference", "symposium", "workshop", "journal", "trans",
+    "transactions", "ieee", "acm", "letters", "review", "annals",
+})
+
+
+def _venue_conflict(expected_venue: str, found_venue: str) -> bool:
+    """Return True when both venues are provided and clearly refer to different venues."""
+    exp_norm = _normalize(_clean_bibtex_text(expected_venue or ""))
+    fnd_norm = _normalize(_clean_bibtex_text(found_venue or ""))
+    if not exp_norm or not fnd_norm:
+        return False
+    if exp_norm == fnd_norm or exp_norm in fnd_norm or fnd_norm in exp_norm:
+        return False
+
+    exp_tokens = [t for t in exp_norm.split() if t not in _VENUE_STOPWORDS] or exp_norm.split()
+    fnd_tokens = [t for t in fnd_norm.split() if t not in _VENUE_STOPWORDS] or fnd_norm.split()
+    exp_set, fnd_set = set(exp_tokens), set(fnd_tokens)
+    if exp_set & fnd_set:
+        containment = len(exp_set & fnd_set) / min(len(exp_set), len(fnd_set))
+        if containment >= 0.4:
+            return False
+
+    # Handle abbreviated journal names (e.g. "J. Struct. Eng." vs "Journal of Structural Engineering")
+    # or conference acronyms (e.g. "CVPR" vs "Conference on Computer Vision and Pattern Recognition").
+    exp_raw_tokens = exp_norm.split()
+    fnd_raw_tokens = fnd_norm.split()
+    if all(any(ft.startswith(et) for ft in fnd_raw_tokens) for et in exp_raw_tokens if len(et) >= 2):
+        return False
+    if all(any(et.startswith(ft) for et in exp_raw_tokens) for ft in fnd_raw_tokens if len(ft) >= 2):
+        return False
+    if len(exp_raw_tokens) == 1 and len(exp_raw_tokens[0]) >= 2:
+        initials = "".join(t[0] for t in fnd_tokens if t)
+        if exp_raw_tokens[0] in initials or all(ch in initials for ch in exp_raw_tokens[0]):
+            return False
+    if len(fnd_raw_tokens) == 1 and len(fnd_raw_tokens[0]) >= 2:
+        initials = "".join(t[0] for t in exp_tokens if t)
+        if fnd_raw_tokens[0] in initials or all(ch in initials for ch in fnd_raw_tokens[0]):
+            return False
+    return True
+
+
+def _norm_biblio_num(val: str) -> str:
+    cleaned = _clean_bibtex_text(val or "").strip().lower()
+    cleaned = re.sub(r"^(?:vol\.?|volume|no\.?|issue|pp\.?|pages?)\s*", "", cleaned)
+    return re.sub(r"\s+", "", cleaned)
+
+
+def _norm_pages_pair(val: str) -> tuple[str, str]:
+    cleaned = _norm_biblio_num(val)
+    if not cleaned:
+        return "", ""
+    cleaned = cleaned.replace("--", "-").replace("\u2013", "-").replace("\u2014", "-")
+    parts = [p.strip() for p in cleaned.split("-") if p.strip()]
+    if len(parts) == 1:
+        return parts[0], parts[0]
+    return parts[0], parts[-1]
+
+
+def _biblio_conflict(
+    expected_volume: str = "",
+    expected_issue: str = "",
+    expected_pages: str = "",
+    found_volume: str = "",
+    found_issue: str = "",
+    found_pages: str = "",
+) -> list[str]:
+    """Return list of conflict descriptions for volume, issue, or pages when both provided."""
+    conflicts: list[str] = []
+    ev, fv = _norm_biblio_num(expected_volume), _norm_biblio_num(found_volume)
+    if ev and fv and ev != fv:
+        conflicts.append(f"volume mismatch: expected {expected_volume}, found {found_volume}")
+    ei, fi = _norm_biblio_num(expected_issue), _norm_biblio_num(found_issue)
+    if ei and fi and ei != fi:
+        conflicts.append(f"issue mismatch: expected {expected_issue}, found {found_issue}")
+    ep_start, ep_end = _norm_pages_pair(expected_pages)
+    fp_start, fp_end = _norm_pages_pair(found_pages)
+    if ep_start and fp_start:
+        if ep_start != fp_start or (ep_end != ep_start and fp_end != fp_start and ep_end != fp_end):
+            conflicts.append(f"pages mismatch: expected {expected_pages}, found {found_pages}")
+    return conflicts
 
 
 def _metadata_discrepancies(
@@ -484,17 +664,34 @@ def _metadata_discrepancies(
     candidate_authors: list,
     expected_year: int,
     found_year: int,
-) -> tuple[bool, bool, str]:
-    """Return ``(year_conflict, author_conflict, discrepancy_suffix)``."""
+    *,
+    expected_venue: str = "",
+    found_venue: str = "",
+    expected_volume: str = "",
+    found_volume: str = "",
+    expected_issue: str = "",
+    found_issue: str = "",
+    expected_pages: str = "",
+    found_pages: str = "",
+) -> tuple[bool, bool, bool, str]:
+    """Return ``(year_conflict, author_conflict, venue_or_biblio_conflict, discrepancy_suffix)``."""
     year_conflict = _year_conflict(expected_year, found_year)
     author_conflict = _authors_conflict(expected_authors, candidate_authors)
+    venue_conflict = _venue_conflict(expected_venue, found_venue)
+    biblio_conflicts = _biblio_conflict(
+        expected_volume, expected_issue, expected_pages,
+        found_volume, found_issue, found_pages,
+    )
     discrepancies: list[str] = []
     if year_conflict:
         discrepancies.append(f"year mismatch: expected {expected_year}, found {found_year}")
     if author_conflict:
         discrepancies.append("author mismatch")
+    if venue_conflict:
+        discrepancies.append(f"venue mismatch: expected '{expected_venue}', found '{found_venue}'")
+    discrepancies.extend(biblio_conflicts)
     suffix = f"; {', '.join(discrepancies)}" if discrepancies else ""
-    return year_conflict, author_conflict, suffix
+    return year_conflict, author_conflict, bool(venue_conflict or biblio_conflicts), suffix
 
 
 def _apply_title_match_conflicts(
@@ -504,20 +701,45 @@ def _apply_title_match_conflicts(
     candidate_authors: list,
     expected_year: int,
     found_year: int,
+    *,
+    expected_venue: str = "",
+    found_venue: str = "",
+    expected_volume: str = "",
+    found_volume: str = "",
+    expected_issue: str = "",
+    found_issue: str = "",
+    expected_pages: str = "",
+    found_pages: str = "",
+    title_conflict: str = "",
 ) -> tuple[str, float, str]:
     """Downgrade status/confidence and append discrepancy details on metadata conflicts."""
     status = _classify(base_confidence)
     confidence = base_confidence
-    year_conflict, author_conflict, suffix = _metadata_discrepancies(
-        expected_authors, candidate_authors, expected_year, found_year,
+    year_conflict, author_conflict, bib_conflict, suffix = _metadata_discrepancies(
+        expected_authors,
+        candidate_authors,
+        expected_year,
+        found_year,
+        expected_venue=expected_venue,
+        found_venue=found_venue,
+        expected_volume=expected_volume,
+        found_volume=found_volume,
+        expected_issue=expected_issue,
+        found_issue=found_issue,
+        expected_pages=expected_pages,
+        found_pages=found_pages,
     )
-    if year_conflict or author_conflict:
+    if title_conflict:
+        suffix = f"; {title_conflict}{suffix}"
+    if year_conflict or author_conflict or bib_conflict or title_conflict:
         if status == "verified":
             status = "uncertain"
         if author_conflict and year_conflict:
             confidence = min(confidence, 0.60)
-        elif author_conflict:
+        elif author_conflict or title_conflict:
             confidence = min(confidence, 0.72)
+        elif bib_conflict:
+            confidence = min(confidence, 0.74)
         elif year_conflict:
             confidence = min(confidence, 0.75)
     return status, round(confidence, 3), f"{base_note}{suffix}"
@@ -613,7 +835,8 @@ async def _check_preprint_upgrade_openalex(
         if not isinstance(item, dict):
             continue
         cand_title = str(item.get("title") or "")
-        if _jaccard(title, cand_title) < 0.80:
+        sim, _, conflict = _title_similarity(title, cand_title)
+        if sim < 0.80 or conflict:
             continue
         cand_doi = normalize_doi(str(item.get("doi") or ""))
         if not cand_doi or cand_doi.lower() == norm_preprint or _is_preprint_doi(cand_doi):
@@ -637,6 +860,10 @@ async def _crossref_doi(
     client: httpx.AsyncClient,
     expected_authors: str = "",
     expected_year: int = 0,
+    expected_venue: str = "",
+    expected_volume: str = "",
+    expected_issue: str = "",
+    expected_pages: str = "",
 ) -> CitationResult | None:
     """Verify a DOI via Crossref /works/{doi}."""
     doi = normalize_doi(doi)
@@ -667,7 +894,13 @@ async def _crossref_doi(
                 return None
             found_title = (msg.get("title") or [""])[0]
             found_year = _extract_crossref_year(msg)
-            retracted = _is_crossref_retracted(msg)
+            found_venue = (msg.get("container-title") or [""])[0]
+            found_volume = str(msg.get("volume") or "").strip()
+            found_issue = str(msg.get("issue") or "").strip()
+            found_pages = str(msg.get("page") or "").strip()
+            retracted = _is_crossref_retracted(msg) or bool(
+                found_title and _RETRACTED_TITLE_RE.match(found_title)
+            )
             published_version_doi = _extract_crossref_published_doi(msg)
             preprint_upgrade_note = (
                 f"Published version available: {published_version_doi}"
@@ -675,8 +908,19 @@ async def _crossref_doi(
                 else ""
             )
             retracted_suffix = "; RETRACTED" if retracted else ""
-            year_conflict, author_conflict, discrepancy_suffix = _metadata_discrepancies(
-                expected_authors, msg.get("author") or [], expected_year, found_year,
+            year_conflict, author_conflict, bib_conflict, discrepancy_suffix = _metadata_discrepancies(
+                expected_authors,
+                msg.get("author") or [],
+                expected_year,
+                found_year,
+                expected_venue=expected_venue,
+                found_venue=found_venue,
+                expected_volume=expected_volume,
+                found_volume=found_volume,
+                expected_issue=expected_issue,
+                found_issue=found_issue,
+                expected_pages=expected_pages,
+                found_pages=found_pages,
             )
 
             expected_title_clean = (expected_title or "").strip()
@@ -690,21 +934,24 @@ async def _crossref_doi(
                         note=f"DOI resolved on Crossref (no title returned){discrepancy_suffix}{retracted_suffix}",
                         retracted=retracted,
                     )
-                sim = _jaccard(expected_title_clean, found_title)
-                if sim < _DOI_TITLE_MISMATCH_THRESHOLD:
+                sim, raw_j, title_conflict = _title_similarity(expected_title_clean, found_title)
+                if raw_j < _DOI_TITLE_MISMATCH_THRESHOLD:
                     return CitationResult(
                         key="", title=expected_title, doi=doi, year=expected_year,
                         authors=expected_authors, status="unverified",
-                        confidence=round(sim, 3),
+                        confidence=round(raw_j, 3),
                         matched_title=found_title, matched_doi=doi,
                         source="crossref_doi",
-                        note=f"DOI_MISMATCH: DOI resolves to '{found_title}' (sim={sim:.2f}){retracted_suffix}",
+                        note=f"DOI_MISMATCH: DOI resolves to '{found_title}' (sim={raw_j:.2f}){retracted_suffix}",
                         retracted=retracted,
                     )
+                title_conflict_suffix = f"; {title_conflict}" if title_conflict else ""
                 if (
                     sim >= _DOI_TITLE_VERIFIED_THRESHOLD
                     and not year_conflict
                     and not author_conflict
+                    and not bib_conflict
+                    and not title_conflict
                 ):
                     confidence = round(min(1.0, 0.80 + (sim - 0.65) * (0.20 / 0.35)), 3)
                     status = "verified"
@@ -715,15 +962,17 @@ async def _crossref_doi(
                         confidence = round(0.55 + (sim - 0.45), 3)
                     if author_conflict and year_conflict:
                         confidence = min(confidence, 0.60)
-                    elif author_conflict:
+                    elif author_conflict or title_conflict:
                         confidence = min(confidence, 0.72)
+                    elif bib_conflict:
+                        confidence = min(confidence, 0.74)
                     status = "uncertain"
                 return CitationResult(
                     key="", title=expected_title, doi=doi, year=expected_year,
                     authors=expected_authors, status=status, confidence=confidence,
                     matched_title=found_title, matched_doi=doi,
                     source="crossref_doi",
-                    note=f"DOI resolved on Crossref (title similarity {sim:.2f}){discrepancy_suffix}{retracted_suffix}",
+                    note=f"DOI resolved on Crossref (title similarity {sim:.2f}){title_conflict_suffix}{discrepancy_suffix}{retracted_suffix}",
                     retracted=retracted,
                     published_version_doi=published_version_doi,
                     preprint_upgrade_note=preprint_upgrade_note,
@@ -766,6 +1015,10 @@ async def _crossref_title(
     authors: str,
     client: httpx.AsyncClient,
     expected_year: int = 0,
+    expected_venue: str = "",
+    expected_volume: str = "",
+    expected_issue: str = "",
+    expected_pages: str = "",
 ) -> CitationResult | None:
     """Search Crossref by bibliographic query."""
     if not title:
@@ -780,7 +1033,7 @@ async def _crossref_title(
     params = {
         "query.bibliographic": query,
         "rows": "5",
-        "select": "DOI,title,author,issued,published-print,published-online,update-to",
+        "select": "DOI,title,author,issued,published-print,published-online,update-to,container-title,volume,issue,page",
         "mailto": email or "citation-verify@research-assistant.local",
     }
     headers = (
@@ -805,17 +1058,23 @@ async def _crossref_title(
             return None
         message = payload.get("message") if isinstance(payload, dict) else None
         items = message.get("items", []) if isinstance(message, dict) else []
-        best_sim, best_item = 0.0, None
+        best_sim, best_item, best_conflict = 0.0, None, ""
         for item in items:
             candidate = (item.get("title") or [""])[0]
-            sim = _jaccard(title, candidate)
+            sim, _, conflict = _title_similarity(title, candidate)
             if sim > best_sim:
-                best_sim, best_item = sim, item
+                best_sim, best_item, best_conflict = sim, item, conflict
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = (best_item.get("title") or [""])[0]
             found_doi = best_item.get("DOI", "")
             found_year = _extract_crossref_year(best_item)
-            retracted = _is_crossref_retracted(best_item)
+            found_venue = (best_item.get("container-title") or [""])[0]
+            found_volume = str(best_item.get("volume") or "").strip()
+            found_issue = str(best_item.get("issue") or "").strip()
+            found_pages = str(best_item.get("page") or "").strip()
+            retracted = _is_crossref_retracted(best_item) or bool(
+                found_title and _RETRACTED_TITLE_RE.match(found_title)
+            )
             status, confidence, note = _apply_title_match_conflicts(
                 round(best_sim, 3),
                 f"Title match on Crossref (similarity {best_sim:.2f})",
@@ -823,6 +1082,15 @@ async def _crossref_title(
                 best_item.get("author") or [],
                 expected_year,
                 found_year,
+                expected_venue=expected_venue,
+                found_venue=found_venue,
+                expected_volume=expected_volume,
+                found_volume=found_volume,
+                expected_issue=expected_issue,
+                found_issue=found_issue,
+                expected_pages=expected_pages,
+                found_pages=found_pages,
+                title_conflict=best_conflict,
             )
             if retracted:
                 note = f"{note}; RETRACTED"
@@ -847,11 +1115,19 @@ async def _semantic_scholar_title(
     client: httpx.AsyncClient,
     expected_authors: str = "",
     expected_year: int = 0,
+    expected_venue: str = "",
+    expected_volume: str = "",
+    expected_issue: str = "",
+    expected_pages: str = "",
 ) -> CitationResult | None:
     """Search Semantic Scholar by title."""
     if not title:
         return None
-    params = {"query": title, "fields": "title,externalIds,authors,year", "limit": "5"}
+    params = {
+        "query": title,
+        "fields": "title,externalIds,authors,year,venue,journal,publicationTypes",
+        "limit": "5",
+    }
     headers: dict[str, str] = {"Accept": "application/json"}
     if ss_api_key:
         headers["x-api-key"] = ss_api_key
@@ -886,15 +1162,23 @@ async def _semantic_scholar_title(
         except ValueError:
             return None
         items = payload.get("data", []) if isinstance(payload, dict) else []
-        best_sim, best_item = 0.0, None
+        best_sim, best_item, best_conflict = 0.0, None, ""
         for item in items:
-            sim = _jaccard(title, item.get("title", ""))
+            sim, _, conflict = _title_similarity(title, item.get("title", ""))
             if sim > best_sim:
-                best_sim, best_item = sim, item
+                best_sim, best_item, best_conflict = sim, item, conflict
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = best_item.get("title", "")
             found_doi = (best_item.get("externalIds") or {}).get("DOI", "")
             found_year = _safe_int_year(best_item.get("year"))
+            journal_obj = best_item.get("journal") if isinstance(best_item.get("journal"), dict) else {}
+            found_venue = str(best_item.get("venue") or journal_obj.get("name") or "").strip()
+            found_volume = str(journal_obj.get("volume") or "").strip()
+            found_pages = str(journal_obj.get("pages") or "").strip()
+            pub_types = best_item.get("publicationTypes") or []
+            retracted = bool(best_item.get("isRetracted", False)) or any(
+                "retract" in str(pt).lower() for pt in pub_types
+            ) or bool(found_title and _RETRACTED_TITLE_RE.match(found_title))
             status, confidence, note = _apply_title_match_conflicts(
                 round(best_sim, 3),
                 f"Title match on Semantic Scholar (similarity {best_sim:.2f})",
@@ -902,12 +1186,22 @@ async def _semantic_scholar_title(
                 best_item.get("authors") or [],
                 expected_year,
                 found_year,
+                expected_venue=expected_venue,
+                found_venue=found_venue,
+                expected_volume=expected_volume,
+                found_volume=found_volume,
+                expected_issue=expected_issue,
+                expected_pages=expected_pages,
+                found_pages=found_pages,
+                title_conflict=best_conflict,
             )
+            if retracted:
+                note = f"{note}; RETRACTED"
             return CitationResult(
                 key="", title=title, doi="", year=expected_year, authors=expected_authors,
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
-                source="semantic_scholar", note=note,
+                source="semantic_scholar", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
@@ -924,6 +1218,10 @@ async def _openalex_title(
     client: httpx.AsyncClient,
     expected_authors: str = "",
     expected_year: int = 0,
+    expected_venue: str = "",
+    expected_volume: str = "",
+    expected_issue: str = "",
+    expected_pages: str = "",
 ) -> CitationResult | None:
     """Search OpenAlex by title."""
     if not title:
@@ -931,7 +1229,7 @@ async def _openalex_title(
     params: dict[str, str] = {
         "search": title,
         "per_page": "5",
-        "select": "title,doi,authorships,publication_year,is_retracted",
+        "select": "title,doi,authorships,publication_year,is_retracted,primary_location,biblio",
     }
     if email:
         params["mailto"] = email
@@ -950,16 +1248,27 @@ async def _openalex_title(
         except ValueError:
             return None
         items = payload.get("results", []) if isinstance(payload, dict) else []
-        best_sim, best_item = 0.0, None
+        best_sim, best_item, best_conflict = 0.0, None, ""
         for item in items:
-            sim = _jaccard(title, item.get("title", "") or "")
+            sim, _, conflict = _title_similarity(title, item.get("title", "") or "")
             if sim > best_sim:
-                best_sim, best_item = sim, item
+                best_sim, best_item, best_conflict = sim, item, conflict
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = best_item.get("title", "")
             found_doi = normalize_doi(best_item.get("doi", "") or "")
             found_year = _safe_int_year(best_item.get("publication_year"))
-            retracted = bool(best_item.get("is_retracted", False))
+            loc = best_item.get("primary_location") or {}
+            src = loc.get("source") if isinstance(loc, dict) else {}
+            found_venue = str((src or {}).get("display_name") or "").strip() if isinstance(src, dict) else ""
+            biblio = best_item.get("biblio") if isinstance(best_item.get("biblio"), dict) else {}
+            found_volume = str(biblio.get("volume") or "").strip()
+            found_issue = str(biblio.get("issue") or "").strip()
+            fp = str(biblio.get("first_page") or "").strip()
+            lp = str(biblio.get("last_page") or "").strip()
+            found_pages = f"{fp}-{lp}" if fp and lp and fp != lp else fp
+            retracted = bool(best_item.get("is_retracted", False)) or bool(
+                found_title and _RETRACTED_TITLE_RE.match(found_title)
+            )
             status, confidence, note = _apply_title_match_conflicts(
                 round(best_sim, 3),
                 f"Title match on OpenAlex (similarity {best_sim:.2f})",
@@ -967,6 +1276,15 @@ async def _openalex_title(
                 best_item.get("authorships") or [],
                 expected_year,
                 found_year,
+                expected_venue=expected_venue,
+                found_venue=found_venue,
+                expected_volume=expected_volume,
+                found_volume=found_volume,
+                expected_issue=expected_issue,
+                found_issue=found_issue,
+                expected_pages=expected_pages,
+                found_pages=found_pages,
+                title_conflict=best_conflict,
             )
             if retracted:
                 note = f"{note}; RETRACTED"
@@ -1021,6 +1339,10 @@ async def _elsevier_title(
     client: httpx.AsyncClient,
     expected_authors: str = "",
     expected_year: int = 0,
+    expected_venue: str = "",
+    expected_volume: str = "",
+    expected_issue: str = "",
+    expected_pages: str = "",
 ) -> CitationResult | None:
     """Search Elsevier Scopus by title."""
     if not title or not elsevier_key:
@@ -1063,18 +1385,30 @@ async def _elsevier_title(
         entries = search_results.get("entry", []) if isinstance(search_results, dict) else []
         if not isinstance(entries, list):
             return None
-        best_sim, best_item = 0.0, None
+        best_sim, best_item, best_conflict = 0.0, None, ""
         for item in entries:
             if not isinstance(item, dict) or item.get("error"):
                 continue
-            sim = _jaccard(title, item.get("dc:title", "") or "")
+            sim, _, conflict = _title_similarity(title, item.get("dc:title", "") or "")
             if sim > best_sim:
-                best_sim, best_item = sim, item
+                best_sim, best_item, best_conflict = sim, item, conflict
         if best_item and best_sim >= _UNCERTAIN_THRESHOLD:
             found_title = best_item.get("dc:title", "") or ""
             found_doi = normalize_doi(best_item.get("prism:doi", "") or "")
             cover_date = str(best_item.get("prism:coverDate") or "").strip()
             found_year = _safe_int_year(cover_date[:4]) if len(cover_date) >= 4 else 0
+            found_venue = str(best_item.get("prism:publicationName") or "").strip()
+            found_volume = str(best_item.get("prism:volume") or "").strip()
+            found_issue = str(best_item.get("prism:issueIdentifier") or "").strip()
+            found_pages = str(best_item.get("prism:pageRange") or "").strip()
+            subtype_desc = str(
+                best_item.get("subtypeDescription") or best_item.get("subtype") or ""
+            ).lower()
+            retracted = (
+                bool(best_item.get("is_retracted", False))
+                or "retract" in subtype_desc
+                or bool(found_title and _RETRACTED_TITLE_RE.match(found_title))
+            )
             status, confidence, note = _apply_title_match_conflicts(
                 round(best_sim, 3),
                 f"Title match on Elsevier Scopus (similarity {best_sim:.2f})",
@@ -1082,12 +1416,23 @@ async def _elsevier_title(
                 _extract_elsevier_authors(best_item),
                 expected_year,
                 found_year,
+                expected_venue=expected_venue,
+                found_venue=found_venue,
+                expected_volume=expected_volume,
+                found_volume=found_volume,
+                expected_issue=expected_issue,
+                found_issue=found_issue,
+                expected_pages=expected_pages,
+                found_pages=found_pages,
+                title_conflict=best_conflict,
             )
+            if retracted:
+                note = f"{note}; RETRACTED"
             return CitationResult(
                 key="", title=title, doi="", year=expected_year, authors=expected_authors,
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
-                source="elsevier", note=note,
+                source="elsevier", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：来源链最后一层，失败即按 unverified 处理
@@ -1147,9 +1492,13 @@ async def _verify_one(
         elsevier_api_key or os.getenv("ELSEVIER_API_KEY", "")
     ).strip()
 
+    venue_str = str(getattr(ref, "journal", "") or getattr(ref, "booktitle", "") or "")
+    vol_str = str(getattr(ref, "volume", "") or "")
+    issue_str = str(getattr(ref, "issue", "") or "")
+    pages_str = str(getattr(ref, "pages", "") or "")
+    url_str = str(getattr(ref, "url", "") or "")
+
     async def _attach_preprint_upgrade(res: CitationResult) -> CitationResult:
-        venue_str = str(getattr(ref, "journal", "") or getattr(ref, "booktitle", "") or "")
-        url_str = str(getattr(ref, "url", "") or "")
         if (
             res.status in ("verified", "uncertain")
             and not res.published_version_doi
@@ -1176,6 +1525,10 @@ async def _verify_one(
             client,
             expected_authors=base.authors,
             expected_year=base.year,
+            expected_venue=venue_str,
+            expected_volume=vol_str,
+            expected_issue=issue_str,
+            expected_pages=pages_str,
         )
         if result:
             result.key, result.year, result.authors = base.key, base.year, base.authors
@@ -1186,7 +1539,14 @@ async def _verify_one(
     if base.title:
         tiers = [
             lambda: _crossref_title(
-                base.title, base.authors, client, expected_year=base.year,
+                base.title,
+                base.authors,
+                client,
+                expected_year=base.year,
+                expected_venue=venue_str,
+                expected_volume=vol_str,
+                expected_issue=issue_str,
+                expected_pages=pages_str,
             ),
         ]
         # Without a Semantic Scholar API key, prefer OpenAlex (10 req/s Polite
@@ -1199,6 +1559,10 @@ async def _verify_one(
                     client,
                     expected_authors=base.authors,
                     expected_year=base.year,
+                    expected_venue=venue_str,
+                    expected_volume=vol_str,
+                    expected_issue=issue_str,
+                    expected_pages=pages_str,
                 ),
                 lambda: _openalex_title(
                     base.title,
@@ -1206,6 +1570,10 @@ async def _verify_one(
                     client,
                     expected_authors=base.authors,
                     expected_year=base.year,
+                    expected_venue=venue_str,
+                    expected_volume=vol_str,
+                    expected_issue=issue_str,
+                    expected_pages=pages_str,
                 ),
             ])
         else:
@@ -1216,6 +1584,10 @@ async def _verify_one(
                     client,
                     expected_authors=base.authors,
                     expected_year=base.year,
+                    expected_venue=venue_str,
+                    expected_volume=vol_str,
+                    expected_issue=issue_str,
+                    expected_pages=pages_str,
                 ),
                 lambda: _semantic_scholar_title(
                     base.title,
@@ -1223,6 +1595,10 @@ async def _verify_one(
                     client,
                     expected_authors=base.authors,
                     expected_year=base.year,
+                    expected_venue=venue_str,
+                    expected_volume=vol_str,
+                    expected_issue=issue_str,
+                    expected_pages=pages_str,
                 ),
             ])
         if resolved_elsevier_key:
@@ -1233,6 +1609,10 @@ async def _verify_one(
                     client,
                     expected_authors=base.authors,
                     expected_year=base.year,
+                    expected_venue=venue_str,
+                    expected_volume=vol_str,
+                    expected_issue=issue_str,
+                    expected_pages=pages_str,
                 )
             )
         for run_tier in tiers:
@@ -1430,6 +1810,8 @@ def _cache_entry_fresh(cached: object, now: float) -> bool:
     """
     if not isinstance(cached, dict):
         return False
+    if cached.get("schema_version") != _CACHE_SCHEMA_VERSION:
+        return False
     try:
         cached_at = float(cached.get("cached_at", 0))
     except (TypeError, ValueError):
@@ -1540,7 +1922,11 @@ async def verify_bibtex_file(
         # Do not persist negative (unverified) results so transient network
         # failures or timeouts cannot poison the cache.
         if result.status != "unverified":
-            cache_updates[_cache_key(ref)] = {"cached_at": now, "result": asdict(result)}
+            cache_updates[_cache_key(ref)] = {
+                "schema_version": _CACHE_SCHEMA_VERSION,
+                "cached_at": now,
+                "result": asdict(result),
+            }
     if cache_updates:
         try:
             _update_cache_entries(resolved_cache_path, cache_updates)

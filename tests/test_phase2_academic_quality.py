@@ -169,7 +169,7 @@ class TestTitleTiersConflictChecks:
                 "Structural Health Monitoring with Transformers",
                 "",
                 client,
-                expected_authors="Smith, Alice",
+                expected_authors="Li, Wei and Smith, Alice",
                 expected_year=2022,
             )
             bad_author = await cv_mod._semantic_scholar_title(

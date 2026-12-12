@@ -223,7 +223,7 @@ def _make_fake_agent(calls: list, workdir_holder: dict):
             doc = Document()
             for s in PLAN_JSON["sections"]:
                 doc.add_heading(s["title"], level=1)
-                doc.add_paragraph(" ".join(["data"] * 150))
+                doc.add_paragraph(" ".join(["data"] * 150) + " [1].")
             doc.add_heading("References", level=1)
             doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
@@ -810,7 +810,7 @@ async def test_pipeline_single_target_figure_and_section_rerun(tmp_path, monkeyp
             doc = Document()
             for s in custom_plan["sections"]:
                 doc.add_heading(s["title"], level=1)
-                doc.add_paragraph(" ".join(["data"] * 150))
+                doc.add_paragraph(" ".join(["data"] * 150) + " [1].")
             doc.add_heading("References", level=1)
             doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
@@ -954,7 +954,7 @@ async def test_pipeline_filters_abstract_sections_and_injects_coherence(tmp_path
             from docx import Document
             doc = Document()
             doc.add_heading("Introduction", level=1)
-            doc.add_paragraph(" ".join(["word"] * 300))
+            doc.add_paragraph(" ".join(["word"] * 300) + " [1].")
             doc.add_heading("References", level=1)
             doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
@@ -1049,7 +1049,7 @@ async def test_pipeline_runs_figure_gate_and_citation_blame_routing(tmp_path, mo
             doc = Document()
             for s in custom_plan["sections"]:
                 doc.add_heading(s["title"], level=1)
-                doc.add_paragraph(" ".join(["data"] * 120))
+                doc.add_paragraph(" ".join(["data"] * 120) + " [1].")
             doc.add_heading("References", level=1)
             doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
@@ -1191,7 +1191,7 @@ async def test_pipeline_pools_and_closes_llm_clients_and_skips_review(tmp_path, 
             doc = Document()
             for s in PLAN_JSON["sections"]:
                 doc.add_heading(s["title"], level=1)
-                doc.add_paragraph(" ".join(["data"] * 150))
+                doc.add_paragraph(" ".join(["data"] * 150) + " [1].")
             doc.add_heading("References", level=1)
             doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
