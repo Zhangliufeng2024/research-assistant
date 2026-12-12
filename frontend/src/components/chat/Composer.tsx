@@ -1,68 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { IconBolt, IconFileText } from "@/components/icons";
-import { api } from "@/lib/api";
+import { IconBolt } from "@/components/icons";
+import {
+  ComposerAttachmentChips,
+  ComposerCommandMenu,
+  ComposerMentionsPopover,
+  ComposerModelPicker,
+} from "@/components/chat/ComposerMentions";
+import {
+  DRAFT_DEBOUNCE_MS,
+  useComposerMentions,
+  writeDraftBounded,
+} from "@/components/chat/useComposerMentions";
 import { commandSuggestions, type CommandDef } from "@/lib/commands";
 import type { ModelOption } from "@/lib/modelHistory";
 import type { AttachmentRef } from "@/lib/types";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
 import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
-
-interface MentionSourceItem {
-  id: string;
-  name: string;
-  kind?: string;
-}
-
-interface MentionClaimItem {
-  id: string;
-  text: string;
-  status?: string;
-}
-
-interface MentionCandidate {
-  key: string;
-  kind: "source" | "claim";
-  label: string;
-  sublabel: string;
-  insertText: string;
-}
-
-function detectMentionTrigger(
-  text: string,
-  cursorPos: number | null,
-): { start: number; end: number; query: string } | null {
-  const pos = cursorPos === null ? text.length : Math.max(0, Math.min(cursorPos, text.length));
-  const prefix = text.slice(0, pos);
-  const match = prefix.match(/(?:^|\s)@([^\s@]*)$/);
-  if (!match) return null;
-  const query = match[1] ?? "";
-  const atOffset = prefix.lastIndexOf("@");
-  if (atOffset < 0) return null;
-  return { start: atOffset, end: pos, query };
-}
-const DRAFT_DEBOUNCE_MS = 300;
-const MAX_DRAFT_ENTRIES = 50;
-
-function writeDraftBounded(key: string | null, value: string): void {
-  const store = useSessionStore.getState();
-  store.setDraft(key, value);
-  const drafts = useSessionStore.getState().drafts;
-  const keys = Object.keys(drafts);
-  if (keys.length > MAX_DRAFT_ENTRIES) {
-    const activeKey = key ?? NEW_DRAFT_KEY;
-    const excess = keys.length - MAX_DRAFT_ENTRIES;
-    const pruned = { ...drafts };
-    let removed = 0;
-    for (const k of keys) {
-      if (k === activeKey) continue;
-      delete pruned[k];
-      removed += 1;
-      if (removed >= excess) break;
-    }
-    useSessionStore.setState({ drafts: pruned });
-  }
-}
 
 /** 发送结果串（与 chatStore.send 对齐）；undefined 视同成功。 */
 type SendResult = "ok" | "empty" | "offline" | void;
@@ -142,21 +96,12 @@ export function Composer({
   const [dragOver, setDragOver] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuIdx, setMenuIdx] = useState(0);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [modelFilter, setModelFilter] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const modelMenuRef = useRef<HTMLDivElement>(null);
   const dragDepth = useRef(0);
   const draftEnabled = draftKey !== undefined;
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceError, setEnhanceError] = useState("");
-  const [cursorPos, setCursorPos] = useState<number | null>(null);
-  const [mentionDismissed, setMentionDismissed] = useState(false);
-  const [mentionIdx, setMentionIdx] = useState(0);
-  const [mentionSources, setMentionSources] = useState<MentionSourceItem[]>([]);
-  const [mentionClaims, setMentionClaims] = useState<MentionClaimItem[]>([]);
-  const [mentionLoading, setMentionLoading] = useState(false);
 
   // ---- 每会话草稿恢复（300ms 防抖写盘 + 切会话前刷盘） ----
   const prevDraftKeyRef = useRef<string | null | undefined>(draftKey);
@@ -237,25 +182,6 @@ export function Composer({
     return () => window.removeEventListener(EVENT_COMPOSER_SEND, onSendEvent);
   }, [active]);
 
-  // 点击外部或 Esc（统一走层级栈）关闭模型下拉菜单
-  useEscapeStack(modelMenuOpen, () => setModelMenuOpen(false));
-
-  useEffect(() => {
-    if (!modelMenuOpen) {
-      setModelFilter("");
-      return;
-    }
-    const onDown = (ev: MouseEvent) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(ev.target as Node)) {
-        setModelMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-    };
-  }, [modelMenuOpen]);
-
   const suggestions = useMemo(
     () => (menuOpen ? commandSuggestions(value) : []),
     [menuOpen, value],
@@ -265,92 +191,30 @@ export function Composer({
 
   useEscapeStack(menuActive, () => setMenuOpen(false));
 
-  const mentionTrigger = useMemo(
-    () => (mentionDismissed ? null : detectMentionTrigger(value, cursorPos)),
-    [mentionDismissed, value, cursorPos],
-  );
-  const mentionActive = mentionTrigger !== null && !menuActive;
-
-  useEffect(() => {
-    if (!mentionActive) return;
-    let cancelled = false;
-    const fetchMentions = () => {
-      setMentionLoading(true);
-      Promise.all([
-        api.get<MentionSourceItem[]>("/api/sources").catch(() => [] as MentionSourceItem[]),
-        api.get<MentionClaimItem[]>("/api/research/claims").catch(() => [] as MentionClaimItem[]),
-      ])
-        .then(([srcs, clms]) => {
-          if (cancelled) return;
-          setMentionSources(Array.isArray(srcs) ? srcs : []);
-          setMentionClaims(Array.isArray(clms) ? clms : []);
-        })
-        .finally(() => {
-          if (!cancelled) setMentionLoading(false);
-        });
-    };
-    fetchMentions();
-    const onSourcesUpdated = () => fetchMentions();
-    window.addEventListener("ra:sources-updated", onSourcesUpdated);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("ra:sources-updated", onSourcesUpdated);
-    };
-  }, [mentionActive]);
-
-  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
-    if (!mentionTrigger) return [];
-    const q = mentionTrigger.query.trim().toLowerCase();
-    const out: MentionCandidate[] = [];
-    for (const s of mentionSources) {
-      if (!s?.name) continue;
-      if (q && !s.name.toLowerCase().includes(q)) continue;
-      out.push({
-        key: `source:${s.id}`,
-        kind: "source",
-        label: s.name,
-        sublabel: `资料 · ${(s.kind || "file").toUpperCase()}`,
-        insertText: `@[source:${s.name}]`,
+  const {
+    mentionActive,
+    mentionLoading,
+    mentionCandidates,
+    activeMentionIdx,
+    setMentionIdx,
+    setCursorPos,
+    applyMention,
+    handleMentionKeyDown,
+    resetMentionOnInput,
+  } = useComposerMentions({
+    value,
+    menuActive,
+    onInsertMention: (nextValue, nextCursor) => {
+      setValue(nextValue);
+      if (draftEnabled) scheduleDraftSave(draftKey ?? null, nextValue);
+      requestAnimationFrame(() => {
+        if (ref.current) {
+          ref.current.focus();
+          ref.current.setSelectionRange(nextCursor, nextCursor);
+        }
       });
-    }
-    for (const c of mentionClaims) {
-      if (!c?.text) continue;
-      if (q && !c.text.toLowerCase().includes(q)) continue;
-      const short = c.text.length > 60 ? `${c.text.slice(0, 60)}…` : c.text;
-      out.push({
-        key: `claim:${c.id}`,
-        kind: "claim",
-        label: short,
-        sublabel: `研究主张 · ${c.status || "proposed"}`,
-        insertText: `@[claim:${short}]`,
-      });
-    }
-    return out.slice(0, 12);
-  }, [mentionTrigger, mentionSources, mentionClaims]);
-
-  const activeMentionIdx =
-    mentionCandidates.length > 0 ? mentionIdx % mentionCandidates.length : 0;
-
-  useEscapeStack(mentionActive, () => setMentionDismissed(true));
-
-  function applyMention(candidate: MentionCandidate) {
-    if (!mentionTrigger) return;
-    const before = value.slice(0, mentionTrigger.start);
-    const after = value.slice(mentionTrigger.end);
-    const nextValue = `${before}${candidate.insertText} ${after}`;
-    const nextCursor = before.length + candidate.insertText.length + 1;
-    setValue(nextValue);
-    if (draftEnabled) scheduleDraftSave(draftKey ?? null, nextValue);
-    setMentionDismissed(false);
-    setMentionIdx(0);
-    setCursorPos(nextCursor);
-    requestAnimationFrame(() => {
-      if (ref.current) {
-        ref.current.focus();
-        ref.current.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
-  }
+    },
+  });
 
   function applySuggestion(c: CommandDef) {
     setValue(`/${c.name} `);
@@ -429,11 +293,6 @@ export function Composer({
   }
 
   const showModelPicker = Boolean(onSelectModel || onOpenModelSettings || currentModel);
-  const modelLabel = currentModel?.trim()
-    ? currentModel.trim()
-    : configured === false
-      ? "配置模型"
-      : "未选模型";
 
   return (
     <div className={centered ? "w-full" : "px-4 pb-4"}>
@@ -463,121 +322,30 @@ export function Composer({
             addFiles(e.dataTransfer?.files ?? null);
           }}
         >
-          {/* @ 上下文引用下拉（悬浮于输入框上方） */}
           {mentionActive && (
-            <div
-              role="listbox"
-              aria-label="引用资料与研究主张"
-              className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border border-edge bg-surface shadow-card"
-            >
-              <div className="border-b border-edge/60 px-3.5 py-1.5 text-[11px] font-medium text-ink-3">
-                引用项目资料或研究主张
-              </div>
-              {mentionLoading && mentionCandidates.length === 0 ? (
-                <div className="px-3.5 py-2.5 text-[12px] text-ink-3">正在加载资料与主张…</div>
-              ) : mentionCandidates.length === 0 ? (
-                <div className="px-3.5 py-2.5 text-[12px] text-ink-3">
-                  未找到匹配的资料或主张
-                </div>
-              ) : (
-                mentionCandidates.map((item, i) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    role="option"
-                    aria-selected={i === activeMentionIdx}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applyMention(item);
-                    }}
-                    onMouseEnter={() => setMentionIdx(i)}
-                    className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors ${
-                      i === activeMentionIdx ? "bg-surface-2" : ""
-                    }`}
-                  >
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                        item.kind === "source"
-                          ? "bg-accent-tint text-accent-hover dark:text-accent"
-                          : "bg-ok/15 text-ok"
-                      }`}
-                    >
-                      {item.kind === "source" ? "资料" : "主张"}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
-                      {item.label}
-                    </span>
-                    <span className="shrink-0 text-[11px] text-ink-3">{item.sublabel}</span>
-                  </button>
-                ))
-              )}
-            </div>
+            <ComposerMentionsPopover
+              loading={mentionLoading}
+              candidates={mentionCandidates}
+              activeIdx={activeMentionIdx}
+              onHover={setMentionIdx}
+              onSelect={applyMention}
+            />
           )}
 
-          {/* 命令下拉（悬浮于输入框上方） */}
           {menuActive && (
-            <div
-              role="listbox"
-              aria-label="可用命令"
-              className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-edge bg-surface shadow-card"
-            >
-              {suggestions.map((c, i) => (
-                <button
-                  key={c.name}
-                  type="button"
-                  role="option"
-                  aria-selected={i === activeIdx}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applySuggestion(c);
-                  }}
-                  onMouseEnter={() => setMenuIdx(i)}
-                  className={`flex w-full items-baseline gap-2.5 px-3.5 py-2 text-left transition-colors ${
-                    i === activeIdx ? "bg-surface-2" : ""
-                  }`}
-                >
-                  <span className="shrink-0 font-mono text-[13px] font-medium text-accent-hover dark:text-accent">
-                    /{c.name}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-ink-2">
-                    {c.description}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] text-ink-3">
-                    {c.usage}
-                  </span>
-                </button>
-              ))}
-            </div>
+            <ComposerCommandMenu
+              suggestions={suggestions}
+              activeIdx={activeIdx}
+              onHover={setMenuIdx}
+              onSelect={applySuggestion}
+            />
           )}
 
-          {/* 待发附件 chips */}
-          {(pendingAttachments.length > 0 || attaching) && (
-            <div className="mb-1.5 flex w-full flex-wrap gap-1.5 border-b border-edge/60 px-1 pb-2">
-              {attaching && (
-                <span className="flex items-center gap-1 rounded-lg border border-edge bg-surface-2 px-2 py-0.5 text-[11px] text-ink-3">
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-ink-3 border-t-transparent" />
-                  上传中…
-                </span>
-              )}
-              {pendingAttachments.map((a) => (
-                <span
-                  key={a.path}
-                  className="flex items-center gap-1.5 rounded-lg border border-accent/25 bg-accent-tint/70 px-2.5 py-1 font-mono text-[11px] font-medium text-accent"
-                >
-                  <IconFileText className="h-3.5 w-3.5 shrink-0" />
-                  <span className="max-w-[12rem] truncate">{a.name}</span>
-                  <button
-                    type="button"
-                    aria-label={`移除附件 ${a.name}`}
-                    onClick={() => onRemoveAttachment(a.path)}
-                    className="ml-0.5 text-accent/70 transition-colors hover:text-danger"
-                  >
-                    ✕
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+          <ComposerAttachmentChips
+            pendingAttachments={pendingAttachments}
+            attaching={attaching}
+            onRemoveAttachment={onRemoveAttachment}
+          />
 
           {/* 上行：全宽文本输入区 */}
           <textarea
@@ -590,9 +358,7 @@ export function Composer({
             className="max-h-44 min-h-[38px] w-full resize-none bg-transparent px-1 py-1 text-[14px] leading-6 outline-none placeholder:text-ink-3"
             onChange={(e) => {
               setValue(e.target.value);
-              setCursorPos(e.target.selectionStart);
-              setMentionDismissed(false);
-              setMentionIdx(0);
+              resetMentionOnInput(e.target.selectionStart);
               if (draftEnabled) scheduleDraftSave(draftKey ?? null, e.target.value);
               if (enhanceError) setEnhanceError("");
               setMenuOpen(true);
@@ -604,34 +370,7 @@ export function Composer({
               setCursorPos((e.target as HTMLTextAreaElement).selectionStart);
             }}
             onKeyDown={(e) => {
-              if (mentionActive) {
-                if (e.key === "ArrowDown" && mentionCandidates.length > 0) {
-                  e.preventDefault();
-                  setMentionIdx((i) => (i + 1) % mentionCandidates.length);
-                  return;
-                }
-                if (e.key === "ArrowUp" && mentionCandidates.length > 0) {
-                  e.preventDefault();
-                  setMentionIdx(
-                    (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length,
-                  );
-                  return;
-                }
-                if (
-                  mentionCandidates.length > 0 &&
-                  (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing))
-                ) {
-                  e.preventDefault();
-                  applyMention(mentionCandidates[activeMentionIdx]!);
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setMentionDismissed(true);
-                  return;
-                }
-              }
+              if (handleMentionKeyDown(e)) return;
               if (menuActive) {
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
@@ -798,116 +537,15 @@ export function Composer({
 
             <div className="flex shrink-0 items-center gap-1.5">
               {showModelPicker && (
-                <div ref={modelMenuRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setModelMenuOpen((v) => !v)}
-                    disabled={modelSwitching}
-                    aria-label="切换模型"
-                    aria-expanded={modelMenuOpen}
-                    aria-haspopup="menu"
-                    title={currentModel ? `当前模型：${currentModel}` : "选择或配置模型"}
-                    className="inline-flex max-w-[9rem] items-center gap-1 rounded-lg px-2 py-1 text-[12px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-50"
-                  >
-                    <span className="truncate font-medium">{modelLabel}</span>
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="h-3 w-3 shrink-0 text-ink-3"
-                      aria-hidden
-                    >
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </button>
-
-                  {modelMenuOpen && (
-                    <div
-                      role="menu"
-                      data-testid="model-switcher-menu"
-                      className="absolute bottom-full right-0 z-30 mb-2 w-64 overflow-hidden rounded-2xl border border-edge bg-surface p-1.5 shadow-2xl"
-                    >
-                      <div className="px-2.5 py-1 text-[11px] font-medium text-ink-3">
-                        已配置的模型
-                      </div>
-                      {modelOptions.length > 8 && (
-                        <div className="px-1.5 pb-1.5">
-                          <input
-                            type="search"
-                            value={modelFilter}
-                            onChange={(e) => setModelFilter(e.target.value)}
-                            placeholder="筛选模型…"
-                            aria-label="筛选模型"
-                            className="w-full rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[12px] outline-none placeholder:text-ink-3 focus:border-accent/60"
-                          />
-                        </div>
-                      )}
-                      {modelOptions.length === 0 ? (
-                        <div className="px-2.5 py-2 text-[12px] text-ink-3">
-                          尚未配置模型，请前往设置页添加
-                        </div>
-                      ) : (
-                        <div className="max-h-56 space-y-0.5 overflow-y-auto">
-                          {modelOptions
-                            .filter((opt) => {
-                              const q = modelFilter.trim().toLowerCase();
-                              return !q || opt.id.toLowerCase().includes(q);
-                            })
-                            .map((opt) => {
-                              const activeModel = opt.id === currentModel;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  role="menuitem"
-                                  disabled={running || modelSwitching}
-                                  onClick={() => {
-                                    setModelMenuOpen(false);
-                                    if (!activeModel) void onSelectModel?.(opt.id);
-                                  }}
-                                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] transition-colors disabled:opacity-50 ${
-                                    activeModel
-                                      ? "bg-accent-tint text-accent font-medium"
-                                      : "text-ink hover:bg-surface-2"
-                                  }`}
-                                >
-                                  <span className="min-w-0 truncate">{opt.id}</span>
-                                  <span className="flex shrink-0 items-center gap-1.5">
-                                    {opt.badge && (
-                                      <span className="rounded-md bg-surface-2 px-1.5 py-px text-[10.5px] text-ink-3">
-                                        {opt.badge}
-                                      </span>
-                                    )}
-                                    {activeModel && <span aria-hidden>✓</span>}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                        </div>
-                      )}
-                      {onOpenModelSettings && (
-                        <>
-                          <div className="my-1 border-t border-edge/60" />
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setModelMenuOpen(false);
-                              onOpenModelSettings();
-                            }}
-                            className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-[12px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-                          >
-                            <span>管理模型与接口…</span>
-                            <span aria-hidden>→</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <ComposerModelPicker
+                  currentModel={currentModel}
+                  modelOptions={modelOptions}
+                  modelSwitching={modelSwitching}
+                  configured={configured}
+                  running={running}
+                  onSelectModel={onSelectModel}
+                  onOpenModelSettings={onOpenModelSettings}
+                />
               )}
 
               {(!running || !onStop || value.trim().length > 0) && (
