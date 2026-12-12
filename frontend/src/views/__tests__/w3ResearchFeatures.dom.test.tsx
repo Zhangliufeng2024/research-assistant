@@ -373,7 +373,7 @@ describe("W3 Task 4: ResearchView full CRUD, clickable anchor & Rebuttal matrix"
 });
 
 describe("W3 Task 5: CitationWorkbench & TaskLaunchSection options", () => {
-  it("filters citations by status and exposes output format & journal template pickers", () => {
+  it("filters citations by status and omits removed output format & journal template pickers", () => {
     const report = [
       "| Bib Key | Status | Detail |",
       "| --- | --- | --- |",
@@ -390,8 +390,6 @@ describe("W3 Task 5: CitationWorkbench & TaskLaunchSection options", () => {
 
     cleanup();
 
-    const onOutputFormatChange = vi.fn();
-    const onJournalTemplateChange = vi.fn();
     render(
       <TaskLaunchSection
         composerOpen
@@ -410,10 +408,6 @@ describe("W3 Task 5: CitationWorkbench & TaskLaunchSection options", () => {
         workflowsLoading={false}
         maxCost=""
         onMaxCostChange={vi.fn()}
-        outputFormat="both"
-        onOutputFormatChange={onOutputFormatChange}
-        journalTemplate="IEEE"
-        onJournalTemplateChange={onJournalTemplateChange}
         running={false}
         notice=""
         onLaunch={vi.fn()}
@@ -433,9 +427,7 @@ describe("W3 Task 5: CitationWorkbench & TaskLaunchSection options", () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("输出格式"), { target: { value: "tex" } });
-    expect(onOutputFormatChange).toHaveBeenCalledWith("tex");
-    fireEvent.change(screen.getByLabelText("期刊模板"), { target: { value: "GB/T 7714" } });
-    expect(onJournalTemplateChange).toHaveBeenCalledWith("GB/T 7714");
+    expect(screen.queryByLabelText("输出格式")).toBeNull();
+    expect(screen.queryByLabelText("期刊模板")).toBeNull();
   });
 });
