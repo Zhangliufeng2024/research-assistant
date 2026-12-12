@@ -84,10 +84,10 @@ class TestRoutesJsonDictAndSensitiveExport:
     @pytest.mark.parametrize(
         ("method", "path"),
         [
-            ("POST", "/api/threads"),
+            ("POST", "/api/research/items"),
             ("POST", "/api/research/claims"),
             ("POST", "/api/sources/upload"),
-            ("PATCH", "/api/scheduler/triggers/tr-1"),
+            ("PATCH", "/api/research/claims/c-1"),
             ("PUT", "/api/settings/verbosity"),
             ("PUT", "/api/project/instructions"),
         ],

@@ -290,6 +290,16 @@ async def lifespan(app: FastAPI):
     # remains portable.  The task hub owns execution; WebSockets only observe.
     platform_store = PlatformStore(cwd / ".ra" / "platform.sqlite3")
     platform_store.mark_orphaned_running_tasks()
+    try:
+        reconciled_state = platform_store.reconcile_startup_state()
+        if reconciled_state.get("analysis_runs") or reconciled_state.get("agent_approvals"):
+            LOG.info(
+                "启动状态核对：interrupted analysis_runs=%d, expired agent_approvals=%d",
+                reconciled_state.get("analysis_runs", 0),
+                reconciled_state.get("agent_approvals", 0),
+            )
+    except Exception:  # noqa: BLE001 — 启动路径绝不能因状态核对失败而中断
+        LOG.warning("启动状态核对失败（不影响启动）", exc_info=True)
     app.state.platform_store = platform_store
     app.state.project = platform_store.ensure_project(cwd)
     app.state.task_hub = BackgroundTaskHub(platform_store)

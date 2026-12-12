@@ -14,6 +14,7 @@ from typing import Any
 
 from .platform_schema import PROJECT_OS_VERSION, SCHEMA_VERSION
 from .store_base import StoreMixinBase
+from .store_tasks import _escape_like
 
 
 class ResearchMixin(StoreMixinBase):
@@ -23,6 +24,14 @@ class ResearchMixin(StoreMixinBase):
             rows = conn.execute(
                 "SELECT id, task_id, workflow_id, status, outputs_json, started_at, finished_at "
                 "FROM research_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT 1000",
+                (project_id,),
+            ).fetchall()
+            agent_rows = conn.execute(
+                "SELECT role, budget_json, started_at, finished_at FROM agent_runs WHERE project_id=? ORDER BY updated_at DESC LIMIT 2000",
+                (project_id,),
+            ).fetchall()
+            chat_rows = conn.execute(
+                "SELECT usage_json FROM session_meta WHERE project_id = ? AND usage_json != '{}'",
                 (project_id,),
             ).fetchall()
         total = {"cost_usd": 0.0, "total_tokens": 0, "turns": 0, "runs": 0, "failed_runs": 0, "seconds": 0.0}
@@ -49,11 +58,6 @@ class ResearchMixin(StoreMixinBase):
             bucket["cost_usd"] += cost
             bucket["total_tokens"] += tokens
             bucket["seconds"] += seconds
-        with self._lock, self._connect() as conn:
-            agent_rows = conn.execute(
-                "SELECT role, budget_json, started_at, finished_at FROM agent_runs WHERE project_id=? ORDER BY updated_at DESC LIMIT 2000",
-                (project_id,),
-            ).fetchall()
         for row in agent_rows:
             role = str(row["role"] or "unknown")
             usage = self._json_value(row["budget_json"])
@@ -63,16 +67,31 @@ class ResearchMixin(StoreMixinBase):
             bucket["total_tokens"] += int(usage.get("total_tokens") or 0)
             if row["started_at"] is not None:
                 bucket["seconds"] += max(0.0, float(row["finished_at"] or time.time()) - float(row["started_at"]))
-        if total["runs"] == 0 and agent_rows:
+        chat_turns = 0
+        for row in chat_rows:
+            usage = self._json_value(row["usage_json"])
+            if not isinstance(usage, dict) or not usage:
+                continue
+            bucket = by_role.setdefault("chat", {"role": "chat", "runs": 0, "cost_usd": 0.0, "total_tokens": 0, "seconds": 0.0})
+            bucket["runs"] += 1
+            bucket["cost_usd"] += float(usage.get("cost_usd") or 0.0)
+            bucket["total_tokens"] += int(usage.get("total_tokens") or 0)
+            bucket["seconds"] += float(usage.get("seconds") or 0.0)
+            chat_turns += int(usage.get("turns") or 0)
+        if total["runs"] == 0 and by_role:
             # 主执行链路目前不写 research_runs，导致项目总览费用恒为 $0.000；
-            # 无 research_runs 记录时回退聚合 agent_runs（真实消耗来源）。
-            role_cost = sum(float(b["cost_usd"]) for b in by_role.values())
-            role_tokens = sum(int(b["total_tokens"]) for b in by_role.values())
-            role_seconds = sum(float(b["seconds"]) for b in by_role.values())
-            total["cost_usd"] = role_cost
-            total["total_tokens"] = role_tokens
-            total["seconds"] = role_seconds
+            # 无 research_runs 记录时回退聚合 agent_runs + chat session_meta。
+            total["cost_usd"] = sum(float(b["cost_usd"]) for b in by_role.values())
+            total["total_tokens"] = sum(int(b["total_tokens"]) for b in by_role.values())
+            total["seconds"] = sum(float(b["seconds"]) for b in by_role.values())
             total["runs"] = sum(int(b["runs"]) for b in by_role.values())
+            total["turns"] += chat_turns
+        elif "chat" in by_role:
+            chat_b = by_role["chat"]
+            total["cost_usd"] += float(chat_b["cost_usd"])
+            total["total_tokens"] += int(chat_b["total_tokens"])
+            total["seconds"] += float(chat_b["seconds"])
+            total["turns"] += chat_turns
         total["cost_usd"] = round(total["cost_usd"], 4)
         total["seconds"] = round(total["seconds"], 3)
         for bucket in by_workflow.values():
@@ -615,12 +634,12 @@ class ResearchMixin(StoreMixinBase):
                     gate_report = decoded
             except (OSError, json.JSONDecodeError):
                 gate_report = {}
-        records: list[dict[str, Any]] = []
+        candidates: list[tuple[str, dict[str, Any]]] = []
         ignored = {".ra", ".git", "__pycache__"}
-        # 工程债：有界惰性遍历替代 sorted(rglob) 全量物化（上限由下方
-        # max_files 截断兜底；去掉排序只影响枚举顺序，不影响产物集合）。
+        capped = max(1, min(int(max_files), 1000))
+        # 工程债：有界惰性遍历替代 sorted(rglob) 全量物化；文件哈希在事务外完成。
         for path in target.rglob("*"):
-            if len(records) >= max(1, min(int(max_files), 1000)):
+            if len(candidates) >= capped:
                 break
             if not path.is_file() or any(part in ignored or part.startswith(".") for part in path.relative_to(root).parts):
                 continue
@@ -628,7 +647,7 @@ class ResearchMixin(StoreMixinBase):
             digest = self.file_sha256(path)
             if digest is None:
                 continue
-            metadata = {
+            metadata: dict[str, Any] = {
                 "sha256": digest,
                 "size": path.stat().st_size,
                 "artifact_type": path.suffix.lower().lstrip(".") or "file",
@@ -643,38 +662,43 @@ class ResearchMixin(StoreMixinBase):
                      "severity": result.get("severity"), "failures": result.get("failures") or []}
                     for result in gate_report["results"] if isinstance(result, dict)
                 ]
-            with self._lock, self._connect() as conn:
+            candidates.append((rel, metadata))
+        if not candidates:
+            return []
+        records: list[dict[str, Any]] = []
+        with self.transaction() as conn:
+            for rel, metadata in candidates:
                 previous = conn.execute(
                     "SELECT * FROM artifact_reviews WHERE project_id = ? AND artifact_path = ? ORDER BY version DESC LIMIT 1",
                     (project_id, rel),
                 ).fetchone()
-            if previous is not None:
-                prior_metadata = self._json_value(previous["metadata_json"])
-                if isinstance(prior_metadata, dict) and prior_metadata.get("sha256") == digest:
-                    continue
-                version = int(previous["version"] or 0) + 1
-            else:
-                version = 1
-            records.append(self.review_artifact(
-                project_id=project_id, artifact_path=rel, status="pending",
-                task_id=task_id, run_id=run_id, thread_id=thread_id,
-                version=version, metadata=metadata,
-            ))
-        for record in records:
-            if task_id and record.get("id"):
-                self.add_provenance_edge(
-                    project_id=project_id, from_type="task", from_id=task_id,
-                    to_type="artifact_review", to_id=str(record["id"]), relation="produced",
-                    metadata={"artifact_path": record.get("artifact_path"), "version": record.get("version")},
+                if previous is not None:
+                    prior_metadata = self._json_value(previous["metadata_json"])
+                    if isinstance(prior_metadata, dict) and prior_metadata.get("sha256") == metadata["sha256"]:
+                        continue
+                    version = int(previous["version"] or 0) + 1
+                else:
+                    version = 1
+                record = self.review_artifact(
+                    project_id=project_id, artifact_path=rel, status="pending",
+                    task_id=task_id, run_id=run_id, thread_id=thread_id,
+                    version=version, metadata=metadata,
                 )
-            for gate in (record.get("metadata") or {}).get("quality_gates", []):
-                if gate.get("passed") is False and record.get("id"):
-                    self.create_quality_item(
-                        project_id=project_id, object_type="artifact", object_id=str(record["id"]),
-                        gate=str(gate.get("name") or "quality"), severity="error" if gate.get("severity") == "blocking" else "warning",
-                        message="；".join(str(item) for item in (gate.get("failures") or [])) or "质量门禁未通过",
-                        details={"artifact_path": record.get("artifact_path"), "version": record.get("version")},
+                records.append(record)
+                if task_id and record.get("id"):
+                    self.add_provenance_edge(
+                        project_id=project_id, from_type="task", from_id=task_id,
+                        to_type="artifact_review", to_id=str(record["id"]), relation="produced",
+                        metadata={"artifact_path": record.get("artifact_path"), "version": record.get("version")},
                     )
+                for gate in (record.get("metadata") or {}).get("quality_gates", []):
+                    if gate.get("passed") is False and record.get("id"):
+                        self.create_quality_item(
+                            project_id=project_id, object_type="artifact", object_id=str(record["id"]),
+                            gate=str(gate.get("name") or "quality"), severity="error" if gate.get("severity") == "blocking" else "warning",
+                            message="；".join(str(item) for item in (gate.get("failures") or [])) or "质量门禁未通过",
+                            details={"artifact_path": record.get("artifact_path"), "version": record.get("version")},
+                        )
         return records
 
     def project_activity(self, project_id: str, *, after: float = 0.0,
@@ -752,27 +776,24 @@ class ResearchMixin(StoreMixinBase):
         return {"items": items, "next_cursor": next_cursor}
 
     def project_home(self, project_id: str) -> dict[str, Any]:
-        project = None
-        with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             if row is None:
                 return {}
             project = dict(row)
-        overview = self.research_overview(project_id)
-        quality = self.research_quality_report(project_id)
-        return {
-            "project": project,
-            "overview": overview,
-            "quality": quality,
-            "threads": self.list_threads(project_id, limit=8),
-            "tasks": self.list_tasks(project_id, limit=8),
-            "quality_items": self.list_quality_items(project_id, status="open", limit=8),
-            "artifacts": self.list_artifact_reviews(project_id, status="pending", limit=8),
-            "decisions": self.list_decisions(project_id, limit=8),
-            "usage": self.resource_usage(project_id),
-            "notifications": self.list_notifications(project_id, unread_only=True, limit=8),
-            "activity": self.project_activity(project_id, limit=20)["items"],
-        }
+            return {
+                "project": project,
+                "overview": self.research_overview(project_id),
+                "quality": self.research_quality_report(project_id),
+                "threads": self.list_threads(project_id, limit=8),
+                "tasks": self.list_tasks(project_id, limit=8),
+                "quality_items": self.list_quality_items(project_id, status="open", limit=8),
+                "artifacts": self.list_artifact_reviews(project_id, status="pending", limit=8),
+                "decisions": self.list_decisions(project_id, limit=8),
+                "usage": self.resource_usage(project_id),
+                "notifications": self.list_notifications(project_id, unread_only=True, limit=8),
+                "activity": self.project_activity(project_id, limit=20)["items"],
+            }
 
     def create_research_item(
         self, *, project_id: str, kind: str, title: str, body: str = "",
@@ -1110,9 +1131,10 @@ class ResearchMixin(StoreMixinBase):
 
     def search_project(self, project_id: str, query: str, *, limit: int = 30) -> list[dict[str, Any]]:
         """Search core project objects without requiring an external index."""
-        term = f"%{query.strip()}%"
-        if term == "%%":
+        escaped = _escape_like(query.strip())
+        if not escaped:
             return []
+        term = f"%{escaped}%"
         per_type = max(1, min(int(limit), 100))
         specs = (
             ("thread", "threads", "id", "title", "context_summary", "updated_at"),
@@ -1126,7 +1148,7 @@ class ResearchMixin(StoreMixinBase):
         with self._lock, self._connect() as conn:
             for kind, table, id_col, title_col, detail_col, ts_col in specs:
                 rows = conn.execute(
-                    f"SELECT {id_col} AS id, {title_col} AS title, {detail_col} AS detail, {ts_col} AS updated_at FROM {table} WHERE project_id = ? AND ({title_col} LIKE ? OR {detail_col} LIKE ?) ORDER BY {ts_col} DESC LIMIT ?",
+                    f"SELECT {id_col} AS id, {title_col} AS title, {detail_col} AS detail, {ts_col} AS updated_at FROM {table} WHERE project_id = ? AND ({title_col} LIKE ? ESCAPE '\\' OR {detail_col} LIKE ? ESCAPE '\\') ORDER BY {ts_col} DESC LIMIT ?",
                     (project_id, term, term, per_type),
                 ).fetchall()
                 results.extend({"kind": kind, **dict(row)} for row in rows)

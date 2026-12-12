@@ -26,16 +26,31 @@ def push_platform_approval(
     """
     handle.approval_request_id = request.request_id
     metadata = task_metadata or {}
-    store.create_agent_approval(
-        project_id=project_id, task_id=handle.task_id,
-        thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
-        agent_id=request.agent_id, role=request.agent_role,
-        tool_name=request.tool_name, arguments=request.arguments,
-        summary=request.summary(), approval_id=request.request_id,
-    )
-    asyncio.get_running_loop().create_task(hub.publish(handle.task_id, {
+    frame = {
         "type": "approval_request", "id": request.request_id or handle.task_id,
         "tool": request.tool_name, "summary": request.summary(),
         "agent_id": getattr(request, "agent_id", ""),
         "role": getattr(request, "agent_role", ""),
-    }))
+    }
+
+    async def _persist_and_publish() -> None:
+        await asyncio.to_thread(
+            store.create_agent_approval,
+            project_id=project_id, task_id=handle.task_id,
+            thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
+            agent_id=request.agent_id, role=request.agent_role,
+            tool_name=request.tool_name, arguments=request.arguments,
+            summary=request.summary(), approval_id=request.request_id,
+        )
+        await hub.publish(handle.task_id, frame)
+
+    try:
+        asyncio.get_running_loop().create_task(_persist_and_publish())
+    except RuntimeError:
+        store.create_agent_approval(
+            project_id=project_id, task_id=handle.task_id,
+            thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
+            agent_id=request.agent_id, role=request.agent_role,
+            tool_name=request.tool_name, arguments=request.arguments,
+            summary=request.summary(), approval_id=request.request_id,
+        )

@@ -32,6 +32,8 @@ LAST_MESSAGE_LIMIT = 80
 ZERO_TURN_TTL_S = 3600.0
 DELETE_SETTLE_TIMEOUT_S = 8.0
 FRAME_RING_CAP = 4000
+MAX_INACTIVE_SESSIONS = 64
+SESSION_RUNTIME_TTL_S = 3600.0
 
 class _TombstoneSet(set):
     """按工作区隔离的墓碑集合（BUG-WEB-6）。
@@ -88,23 +90,98 @@ class _ScopedSessionDict(dict):
 
     规范键为 ``(normcase(resolved_cwd), session_id)``，确保工作区 A 与 B 的
     同名会话互不串台；同时兼容已有单测直接以裸 ``session_id`` 字符串读写/清理。
+    支持可选的 ``max_inactive`` / ``ttl_seconds`` 对非活跃条目做 LRU+TTL 淘汰。
     """
+
+    def __init__(
+        self,
+        *args: Any,
+        max_inactive: int | None = None,
+        ttl_seconds: float | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._max_inactive = max_inactive
+        self._ttl_seconds = ttl_seconds
+        self._last_access: dict[Any, float] = {}
 
     @staticmethod
     def _scoped_key(ws_key: str | None, sid: str) -> tuple[str, str] | str:
         return (ws_key, sid) if ws_key else sid
 
+    def _touch(self, key: Any, now: float | None = None) -> None:
+        if self._max_inactive is not None or self._ttl_seconds is not None:
+            self._last_access[key] = time.monotonic() if now is None else now
+
+    @staticmethod
+    def _is_entry_active(key: Any, val: Any) -> bool:
+        if dict.__contains__(_LIVE, key) or dict.__contains__(_ACTIVE, key):
+            return True
+        if isinstance(val, dict):
+            last = val.get("last")
+            if last is not None:
+                if getattr(last, "status", None) == "running":
+                    return True
+                if int(getattr(last, "observers", 0) or 0) > 0:
+                    return True
+                task = getattr(last, "task", None)
+                if task is not None and not task.done():
+                    return True
+        return False
+
+    @staticmethod
+    def _release_entry(val: Any) -> None:
+        if isinstance(val, dict):
+            last = val.get("last")
+            frames = getattr(last, "frames", None)
+            if frames is not None and hasattr(frames, "clear"):
+                frames.clear()
+
+    def evict_inactive(self, *, now: float | None = None) -> int:
+        """Evict expired or excess inactive session runtime entries (LRU + TTL)."""
+        if self._max_inactive is None and self._ttl_seconds is None:
+            return 0
+        ts = time.monotonic() if now is None else now
+        evicted = 0
+        inactive: list[tuple[float, Any]] = []
+        for key in list(super().keys()):
+            val = super().__getitem__(key)
+            if self._is_entry_active(key, val):
+                continue
+            accessed = self._last_access.get(key, 0.0)
+            if self._ttl_seconds is not None and (ts - accessed) > self._ttl_seconds:
+                popped = super().pop(key, None)
+                self._last_access.pop(key, None)
+                self._release_entry(popped)
+                evicted += 1
+            else:
+                inactive.append((accessed, key))
+        if self._max_inactive is not None and len(inactive) > self._max_inactive:
+            inactive.sort(key=lambda item: item[0])
+            excess = len(inactive) - self._max_inactive
+            for _, key in inactive[:excess]:
+                popped = super().pop(key, None)
+                self._last_access.pop(key, None)
+                self._release_entry(popped)
+                evicted += 1
+        return evicted
+
     def get_scoped(self, ws_key: str | None, sid: str, default: Any = None) -> Any:
         key = self._scoped_key(ws_key, sid)
         if super().__contains__(key):
+            self._touch(key)
             return super().__getitem__(key)
         return default
 
     def set_scoped(self, ws_key: str | None, sid: str, value: Any) -> None:
-        super().__setitem__(self._scoped_key(ws_key, sid), value)
+        key = self._scoped_key(ws_key, sid)
+        super().__setitem__(key, value)
+        self._touch(key)
+        self.evict_inactive()
 
     def pop_scoped(self, ws_key: str | None, sid: str, *args: Any) -> Any:
         key = self._scoped_key(ws_key, sid)
+        self._last_access.pop(key, None)
         if super().__contains__(key):
             return super().pop(key)
         if args:
@@ -114,8 +191,11 @@ class _ScopedSessionDict(dict):
     def setdefault_scoped(self, ws_key: str | None, sid: str, default: Any = None) -> Any:
         key = self._scoped_key(ws_key, sid)
         if super().__contains__(key):
+            self._touch(key)
             return super().__getitem__(key)
         super().__setitem__(key, default)
+        self._touch(key)
+        self.evict_inactive()
         return default
 
     def has_scoped(self, ws_key: str | None, sid: str) -> bool:
@@ -135,8 +215,18 @@ class _ScopedSessionDict(dict):
             return found
         return False
 
+    def __setitem__(self, key: Any, value: Any) -> None:
+        super().__setitem__(key, value)
+        self._touch(key)
+        self.evict_inactive()
+
+    def clear(self) -> None:
+        self._last_access.clear()
+        super().clear()
+
     def __getitem__(self, item: Any) -> Any:
         if super().__contains__(item):
+            self._touch(item)
             return super().__getitem__(item)
         if isinstance(item, str):
             found, val = self._find_by_sid(item)
@@ -146,6 +236,7 @@ class _ScopedSessionDict(dict):
 
     def get(self, item: Any, default: Any = None) -> Any:
         if super().__contains__(item):
+            self._touch(item)
             return super().__getitem__(item)
         if isinstance(item, str):
             found, val = self._find_by_sid(item)
@@ -154,6 +245,7 @@ class _ScopedSessionDict(dict):
         return default
 
     def pop(self, item: Any, *args: Any) -> Any:
+        self._last_access.pop(item, None)
         if super().__contains__(item):
             return super().pop(item)
         if isinstance(item, str):
@@ -162,8 +254,10 @@ class _ScopedSessionDict(dict):
                 if isinstance(k, tuple) and len(k) == 2 and k[1] == item
             ]
             if matching:
+                self._last_access.pop(matching[0], None)
                 val = super().pop(matching[0])
                 for k in matching[1:]:
+                    self._last_access.pop(k, None)
                     super().pop(k, None)
                 return val
         if args:
@@ -174,7 +268,10 @@ class _ScopedSessionDict(dict):
 _TOMBSTONES: _TombstoneSet = _TombstoneSet()
 _LIVE: _ScopedSessionDict = _ScopedSessionDict()
 _SINKS: _ScopedSessionDict = _ScopedSessionDict()
-_SESSIONS: _ScopedSessionDict = _ScopedSessionDict()
+_SESSIONS: _ScopedSessionDict = _ScopedSessionDict(
+    max_inactive=MAX_INACTIVE_SESSIONS,
+    ttl_seconds=SESSION_RUNTIME_TTL_S,
+)
 _ACTIVE: _ScopedSessionDict = _ScopedSessionDict()
 
 _IMAGE_MIME_BY_EXT = {

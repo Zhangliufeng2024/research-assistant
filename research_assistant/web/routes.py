@@ -269,12 +269,6 @@ async def get_project_home(request: Request):
     return await asyncio.to_thread(store.project_home, request.app.state.project["id"])
 
 
-@router.get("/project/usage")
-async def get_project_usage(request: Request):
-    store = request.app.state.platform_store
-    return await asyncio.to_thread(store.resource_usage, request.app.state.project["id"])
-
-
 @router.get("/notifications")
 async def list_project_notifications(request: Request, unread_only: bool = False, limit: int = 100):
     store = request.app.state.platform_store
@@ -646,53 +640,6 @@ async def import_project(request: Request, overwrite: bool | None = None, confli
             tmp_path.unlink(missing_ok=True)
 
 
-@router.get("/threads")
-async def list_threads(request: Request, limit: int = 100, include_archived: bool = False):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_threads, project_id, limit=limit, include_archived=include_archived)
-
-
-@router.post("/threads")
-async def create_thread(request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.create_thread, project_id=project_id, title=str((body or {}).get("title") or "新研究线程"), kind=str((body or {}).get("kind") or "agent"), context_summary=str((body or {}).get("context_summary") or ""), metadata=body.get("metadata") if isinstance(body, dict) and isinstance(body.get("metadata"), dict) else {})
-
-
-@router.get("/threads/{thread_id}")
-async def get_thread(thread_id: str, request: Request):
-    store, project_id = _research_store(request)
-    thread = await asyncio.to_thread(store.get_thread, thread_id, project_id)
-    if thread is None:
-        raise HTTPException(status_code=404, detail="线程不存在")
-    thread["items"] = await asyncio.to_thread(store.list_thread_items, thread_id, limit=1000)
-    return thread
-
-
-@router.post("/threads/{thread_id}/fork")
-async def fork_thread(thread_id: str, request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    try:
-        return await asyncio.to_thread(store.fork_thread, thread_id, project_id=project_id, title=str((body or {}).get("title") or ""))
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.post("/threads/{thread_id}/archive")
-async def archive_thread(thread_id: str, request: Request):
-    store, project_id = _research_store(request)
-    if not await asyncio.to_thread(store.archive_thread, thread_id, project_id=project_id):
-        raise HTTPException(status_code=404, detail="线程不存在")
-    return {"ok": True}
-
-
-@router.get("/research/quality/items")
-async def list_research_quality_items(request: Request, status: str | None = None, limit: int = 200):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_quality_items, project_id, status=status, limit=limit)
-
-
 @router.get("/artifacts/reviews")
 async def list_artifact_reviews(request: Request, status: str | None = None, limit: int = 200):
     store, project_id = _research_store(request)
@@ -820,6 +767,40 @@ _ARTIFACT_REVISION_DOCX_SYSTEM_PROMPT = """你是科研产物修订 Agent。
 5. 完成后用一两句话总结改了哪些地方。"""
 
 
+def _build_revision_tools(
+    *,
+    root: Path,
+    target_parent: Path,
+    store: Any,
+    session_id: str,
+) -> Any:
+    """Build a scoped ToolRegistry for artifact revision (via tools.factory when available)."""
+    try:
+        from ..tools.factory import build_tool_registry
+
+        tools = build_tool_registry(
+            root,
+            output_dir=target_parent,
+            artifact_store=store,
+            enable_mcp=False,
+            enable_research_os=False,
+            enable_memory_tools=False,
+        )
+        if hasattr(tools, "_artifact_session"):
+            tools._artifact_session = session_id
+        return tools
+    except ImportError:
+        from ..tools.registry import ToolRegistry
+
+        return ToolRegistry(
+            work_dir=str(root),
+            write_anchor=str(target_parent),
+            exec_cwd=str(target_parent),
+            artifact_store=store,
+            artifact_session=session_id,
+        )
+
+
 def _artifact_revision_runner(
     *,
     artifact_path: str,
@@ -847,7 +828,6 @@ def _artifact_revision_runner(
     async def _runner(handle) -> AsyncIterator[dict[str, Any]]:
         from ..agent import RunConfig, run_agent
         from ..config import build_llm_client
-        from ..tools.registry import ToolRegistry
 
         yield {
             "type": "status", "stage": _ARTIFACT_REVISION_STEP_ID,
@@ -855,12 +835,8 @@ def _artifact_revision_runner(
             "message": f"开始按审阅意见修订 {artifact_path}",
         }
 
-        tools = ToolRegistry(
-            work_dir=str(root),
-            write_anchor=str(target.parent),
-            exec_cwd=str(target.parent),
-            artifact_store=store,
-            artifact_session=session_id,
+        tools = _build_revision_tools(
+            root=root, target_parent=target.parent, store=store, session_id=session_id,
         )
         chunks: list[str] = []
         tool_names: list[str] = []
@@ -1002,15 +978,6 @@ async def request_artifact_changes(review_id: str, request: Request):
         title="产物需要修改", message=f"{review['artifact_path']} v{review.get('version', 1)}：{comment}",
         object_type="artifact_review", object_id=review_id,
     )
-    thread_id = review.get("thread_id")
-    item = None
-    if thread_id:
-        item = await asyncio.to_thread(
-            store.append_agent_item, thread_id=str(thread_id), project_id=project_id,
-            item_type="approval", title="产物修改请求",
-            content={"review_id": review_id, "artifact_path": review["artifact_path"], "comment": comment},
-            status="pending",
-        )
     # RA-PROD-9：状态与通知已落库，修订任务只是尽力派发——失败也只降级不报 500。
     dispatched, task_id, reason = _dispatch_artifact_revision(
         request, store=store, review=review, review_id=review_id, comment=comment,
@@ -1018,7 +985,7 @@ async def request_artifact_changes(review_id: str, request: Request):
     return {
         "review": updated,
         "notification": note,
-        "agent_item": item,
+        "agent_item": None,
         "dispatched": dispatched,
         "task_id": task_id,
         "reason": reason,
@@ -1244,16 +1211,7 @@ async def _control_task_step(task_id: str, step_id: str, request: Request, *, st
         status=status,
         title=title,
     )
-    metadata = task.get("metadata") or {}
-    item = None
-    if metadata.get("thread_id"):
-        item = await asyncio.to_thread(
-            store.append_agent_item, thread_id=str(metadata["thread_id"]), project_id=project_id,
-            turn_id=str(metadata.get("turn_id") or "") or None, item_type="status", title=title,
-            content={"task_id": task_id, "step_id": step_id, "status": status, "human_controlled": True},
-            status="complete",
-        )
-    return {"ok": True, "task_id": task_id, "step_id": step_id, "status": status, "agent_item": item}
+    return {"ok": True, "task_id": task_id, "step_id": step_id, "status": status, "agent_item": None}
 
 
 @router.post("/tasks/{task_id}/steps/{step_id}/skip")
@@ -1315,16 +1273,6 @@ async def get_task_agents(task_id: str, request: Request):
     thread_id = metadata.get("thread_id")
     items = await asyncio.to_thread(store.list_thread_items, str(thread_id), limit=500) if thread_id else []
     return {"task_id": task_id, "workflow_id": workflow_id, "status": task.get("status"), "agents": agents, "items": items[-100:]}
-
-
-@router.get("/agent-runs")
-async def list_agent_runs(request: Request, task_id: str | None = None, limit: int = 200):
-    store, project_id = _research_store(request)
-    if task_id:
-        task = await asyncio.to_thread(store.get_task, task_id)
-        if task is None or task.get("project_id") != project_id:
-            raise HTTPException(status_code=404, detail="任务不存在")
-    return await asyncio.to_thread(store.list_agent_runs, project_id, task_id=task_id, limit=limit)
 
 
 @router.get("/project/instructions")
@@ -1482,28 +1430,6 @@ async def update_research_claim(claim_id: str, request: Request):
     return claim
 
 
-@router.get("/project/search")
-async def search_project(request: Request, q: str, limit: int = 30):
-    store, project_id = _research_store(request)
-    results = await asyncio.to_thread(store.search_project, project_id, q, limit=limit)
-    source_store = getattr(request.app.state, "source_store", None)
-    if source_store is not None and str(q).strip():
-        source_hits = await asyncio.to_thread(source_store.search, str(q), limit=max(1, min(int(limit), 30)), mode="hybrid")
-        results.extend({
-            "kind": "source", "id": hit.get("source_id") or hit.get("anchor", {}).get("source_id"),
-            "title": hit.get("file") or hit.get("anchor", {}).get("file") or "资料",
-            "detail": hit.get("snippet") or hit.get("text") or "", "updated_at": 0,
-        } for hit in source_hits if isinstance(hit, dict))
-    return sorted(results, key=lambda item: float(item.get("updated_at") or 0), reverse=True)[:max(1, min(int(limit), 100))]
-
-
-@router.get("/project/activity")
-async def project_activity(request: Request, after: float = 0.0,
-                           cursor: str | None = None, limit: int = 100):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.project_activity, project_id, after=after, cursor=cursor, limit=limit)
-
-
 @router.get("/research/items")
 async def list_research_items(request: Request, kind: str | None = None, limit: int = 200):
     store, project_id = _research_store(request)
@@ -1595,139 +1521,11 @@ async def create_research_decision(request: Request):
     return await asyncio.to_thread(store.create_decision, project_id=project_id, title=str(body["title"]), rationale=str(body.get("rationale") or ""), status=str(body.get("status") or "active"), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
 
 
-@router.get("/research/runs")
-async def list_research_runs(request: Request, limit: int = 100):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_research_runs, project_id, limit=limit)
-
-
-@router.post("/research/runs")
-async def create_research_run(request: Request):
-    body = await _json_dict(request)
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.create_research_run, project_id=project_id, task_id=body.get("task_id"), workflow_id=body.get("workflow_id"), inputs=body.get("inputs") if isinstance(body.get("inputs"), dict) else {}, environment=body.get("environment") if isinstance(body.get("environment"), dict) else {})
-
-
-@router.patch("/research/runs/{run_id}")
-async def finish_research_run(run_id: str, request: Request):
-    body = await _json_dict(request)
-    status = str((body or {}).get("status") or "complete")
-    if status not in {"complete", "failed", "cancelled", "interrupted"}:
-        raise HTTPException(status_code=422, detail="无效的运行状态")
-    store, project_id = _research_store(request)
-    runs = await asyncio.to_thread(store.list_research_runs, project_id, limit=1000)
-    if not any(str(item.get("id")) == run_id for item in runs):
-        raise HTTPException(status_code=404, detail="运行不存在")
-    return await asyncio.to_thread(store.finish_research_run, run_id, status=status, outputs=body.get("outputs") if isinstance(body.get("outputs"), dict) else {})
-
-
-@router.get("/research/provenance")
-async def list_research_provenance(request: Request, object_type: str | None = None, object_id: str | None = None, limit: int = 500):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_provenance, project_id, object_type=object_type, object_id=object_id, limit=limit)
-
-
 @router.get("/scheduler/jobs")
 async def list_scheduler_jobs(request: Request, status: str | None = None, limit: int = 100):
     store, project_id = _research_store(request)
     await asyncio.to_thread(store.recover_expired_jobs)
     return await asyncio.to_thread(store.list_jobs, project_id, status=status, limit=limit)
-
-
-@router.get("/scheduler/workflows")
-async def list_scheduler_workflows(request: Request, workflow_id: str | None = None, limit: int = 200):
-    store, project_id = _research_store(request)
-    persisted = await asyncio.to_thread(store.list_workflow_definitions, project_id, workflow_id=workflow_id, limit=limit)
-    if persisted:
-        return persisted
-    # Expose built-ins even before a project customizes them.
-    return get_workflow_registry().list_workflows()
-
-
-@router.post("/scheduler/workflows")
-async def save_scheduler_workflow(request: Request):
-    body = await _json_dict(request)
-    workflow_id = str((body or {}).get("id") or "").strip()
-    definition = body.get("definition") if isinstance(body, dict) else None
-    if not workflow_id or not isinstance(definition, dict):
-        raise HTTPException(status_code=422, detail="工作流 id/definition 不完整")
-    store, project_id = _research_store(request)
-    enabled = bool(body.get("enabled", True))
-    saved = await asyncio.to_thread(store.save_workflow_definition, project_id=project_id, workflow_id=workflow_id, definition=definition, enabled=enabled, version=body.get("version"))
-    scheduler = getattr(request.app.state, "scheduler", None)
-    scheduler_dispatch = getattr(request.app.state, "scheduler_dispatch", None)
-    if scheduler is not None and scheduler_dispatch is not None and workflow_id not in {"single", "paper", "research_sprint", "data_analysis", "rebuttal", "dynamic"}:
-        if enabled:
-            scheduler.register(workflow_id, scheduler_dispatch)
-        else:
-            scheduler.unregister(workflow_id)
-    return saved
-
-
-@router.get("/scheduler/triggers")
-async def list_scheduler_triggers(request: Request, limit: int = 100):
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.list_workflow_triggers, project_id, limit=limit)
-
-
-@router.post("/scheduler/triggers")
-async def create_scheduler_trigger(request: Request):
-    body = await _json_dict(request)
-    workflow_id = str((body or {}).get("workflow_id") or "").strip()
-    if not workflow_id:
-        raise HTTPException(status_code=422, detail="workflow_id 不能为空")
-    store, project_id = _research_store(request)
-    try:
-        return await asyncio.to_thread(store.create_workflow_trigger, project_id=project_id, workflow_id=workflow_id, interval_seconds=float(body.get("interval_seconds") or 0), payload=_safe_scheduler_payload(body.get("payload"), cwd=_workspace_root(request)), next_run=body.get("next_run"))
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.patch("/scheduler/triggers/{trigger_id}")
-async def set_scheduler_trigger_enabled(trigger_id: str, request: Request):
-    """R17：触发器启停（此前 enabled 只读、UI 无开关）。"""
-    body = await _json_dict(request)
-    if body.get("enabled") is None:
-        raise HTTPException(status_code=422, detail="需要 enabled 字段")
-    store, project_id = _research_store(request)
-    item = await asyncio.to_thread(
-        store.set_workflow_trigger_enabled, trigger_id, project_id,
-        enabled=bool(body.get("enabled")),
-    )
-    if item is None:
-        raise HTTPException(status_code=404, detail="触发器不存在")
-    return item
-
-
-@router.delete("/scheduler/triggers/{trigger_id}")
-async def delete_scheduler_trigger(trigger_id: str, request: Request):
-    """R17：删除触发器（此前 UI 无删除入口）。"""
-    store, project_id = _research_store(request)
-    ok = await asyncio.to_thread(store.delete_workflow_trigger, trigger_id, project_id)
-    if not ok:
-        raise HTTPException(status_code=404, detail="触发器不存在")
-    return {"ok": True}
-
-
-@router.get("/runs/search")
-async def search_runs(
-    request: Request,
-    q: str | None = None,
-    status: str | None = None,
-    limit: int = 50,
-    offset: int = 0,
-):
-    """R17：历史运行检索（标题子串 + 状态过滤 + 分页）。
-
-    替换前端运行历史 slice(0,20) 硬截断——total 随响应返回，
-    前端据此渲染分页器。
-    """
-    store = request.app.state.platform_store
-    project_id = (getattr(request.app.state, "project", None) or {}).get("id")
-    return await asyncio.to_thread(
-        store.search_runs, project_id, query=q, status=status,
-        limit=limit, offset=offset,
-    )
 
 
 @router.get("/settings/{key}")
@@ -1841,16 +1639,6 @@ async def retry_scheduler_job(job_id: str, request: Request):
     # Resetting a terminal job creates an auditable new attempt while keeping
     # the original row's history in ``last_error``.
     return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=str(job["workflow_id"]), payload=_safe_scheduler_payload(job.get("payload"), cwd=_workspace_root(request)), max_attempts=int(job.get("max_attempts") or 3))
-
-
-@router.post("/research/provenance")
-async def add_research_provenance(request: Request):
-    body = await _json_dict(request)
-    required = ("from_type", "from_id", "to_type", "to_id", "relation")
-    if not isinstance(body, dict) or any(not str(body.get(key) or "").strip() for key in required):
-        raise HTTPException(status_code=422, detail="provenance 边字段不完整")
-    store, project_id = _research_store(request)
-    return await asyncio.to_thread(store.add_provenance_edge, project_id=project_id, from_type=str(body["from_type"]), from_id=str(body["from_id"]), to_type=str(body["to_type"]), to_id=str(body["to_id"]), relation=str(body["relation"]), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
 
 
 @router.get("/tasks/{task_id}/events")

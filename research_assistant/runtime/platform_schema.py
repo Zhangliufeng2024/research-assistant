@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 PROJECT_OS_VERSION = 1
 
 
@@ -369,13 +369,16 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
             -- 替代原先 localStorage 归档（换浏览器即丢）。
             CREATE TABLE IF NOT EXISTS session_meta (
                 session_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL DEFAULT '',
                 pinned INTEGER NOT NULL DEFAULT 0,
                 archived INTEGER NOT NULL DEFAULT 0,
+                usage_json TEXT NOT NULL DEFAULT '{}',
                 updated_at REAL NOT NULL
             );
             -- 迭代2：产物清单索引（manifest 端点回填，artifacts 检索 scope 用）。
             CREATE TABLE IF NOT EXISTS artifacts (
                 session_id TEXT NOT NULL,
+                project_id TEXT NOT NULL DEFAULT '',
                 path TEXT NOT NULL,
                 name TEXT NOT NULL,
                 ext TEXT NOT NULL DEFAULT '',
@@ -413,6 +416,37 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
         task_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(tasks)")}
         if "source_session_id" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN source_session_id TEXT")
+        # v13: index tasks(source_session_id) & add project_id to session_meta/artifacts.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tasks_source_session "
+            "ON tasks(source_session_id)"
+        )
+        session_meta_columns = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(session_meta)")
+        }
+        if "project_id" not in session_meta_columns:
+            conn.execute(
+                "ALTER TABLE session_meta ADD COLUMN project_id TEXT NOT NULL DEFAULT ''"
+            )
+        if "usage_json" not in session_meta_columns:
+            conn.execute(
+                "ALTER TABLE session_meta ADD COLUMN usage_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_meta_project "
+            "ON session_meta(project_id)"
+        )
+        artifacts_columns = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(artifacts)")
+        }
+        if "project_id" not in artifacts_columns:
+            conn.execute(
+                "ALTER TABLE artifacts ADD COLUMN project_id TEXT NOT NULL DEFAULT ''"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_artifacts_project "
+            "ON artifacts(project_id)"
+        )
         conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
             (str(SCHEMA_VERSION),),

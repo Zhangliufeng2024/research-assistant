@@ -182,11 +182,38 @@ class BackgroundTaskHub:
         handle.task = asyncio.create_task(self._drive(handle, runner_factory))
         return handle
 
+    def _finalize_task_records(self, handle: TaskHandle) -> str | None:
+        """Persist final task status, notification, and terminal step states in one transaction."""
+        with self.store.transaction() as conn:
+            self.store.update_task(handle.task_id, status=handle.status)
+            task_record = self.store.get_task(handle.task_id) or {}
+            output_dir = task_record.get("output_dir")
+            self.store.create_notification(
+                project_id=handle.project_id,
+                kind="task_complete" if handle.status == "complete" else "task_failed" if handle.status == "failed" else "task_stopped",
+                title="研究任务已完成" if handle.status == "complete" else "研究任务需要关注",
+                message=f"{handle.query[:160]} · 状态：{handle.status}",
+                object_type="task", object_id=handle.task_id,
+            )
+            if handle.status == "complete":
+                for step in self.store._list_steps_conn(conn, handle.task_id):
+                    if step["status"] in {"pending", "running"}:
+                        self.store._update_step_conn(conn, handle.task_id, step["id"], status="done")
+            elif handle.status in {"failed", "cancelled"}:
+                for step in self.store._list_steps_conn(conn, handle.task_id):
+                    if step["status"] == "running":
+                        self.store._update_step_conn(conn, handle.task_id, step["id"], status=handle.status)
+            return str(output_dir) if output_dir else None
+
     async def _drive(self, handle: TaskHandle, runner_factory: RunnerFactory) -> None:
         handle.status = "running"
-        self.store.update_task(handle.task_id, status="running")
+        running_persist = asyncio.create_task(
+            asyncio.to_thread(self.store.update_task, handle.task_id, status="running")
+        )
         try:
             async for frame in runner_factory(handle):
+                if not running_persist.done():
+                    await running_persist
                 if frame.get("type") == "result" and frame.get("status") == "failed":
                     handle.status = "failed"
                     err_msg = str(
@@ -211,7 +238,7 @@ class BackgroundTaskHub:
             handle.status = "failed"
             logger.exception("后台任务 %s 执行失败", handle.task_id)
             try:
-                self.store.update_task(handle.task_id, error=str(exc))
+                await asyncio.to_thread(self.store.update_task, handle.task_id, error=str(exc))
             except Exception:
                 logger.warning("记录任务失败状态到 SQLite 失败: %s", handle.task_id, exc_info=True)
             try:
@@ -219,12 +246,15 @@ class BackgroundTaskHub:
             except Exception:
                 logger.warning("持久化或推送任务错误帧失败: %s", handle.task_id, exc_info=True)
         finally:
+            if not running_persist.done():
+                try:
+                    await running_persist
+                except Exception:
+                    logger.warning("记录任务运行状态到 SQLite 失败: %s", handle.task_id, exc_info=True)
             # 终态收尾：任何一步失败都不能吞掉下面的 done 帧——前端靠它
             # 结束等待（旧实现里 index_task_artifacts 抛错就会永远挂起）。
             try:
-                self.store.update_task(handle.task_id, status=handle.status)
-                task_record = self.store.get_task(handle.task_id) or {}
-                output_dir = task_record.get("output_dir")
+                output_dir = await asyncio.to_thread(self._finalize_task_records, handle)
                 if output_dir and handle.status in {"complete", "failed"}:
                     # Turn the filesystem result into reviewable, hash-addressed
                     # artifact rows without moving or copying user files.
@@ -235,7 +265,7 @@ class BackgroundTaskHub:
                         await asyncio.to_thread(
                             self.store.index_task_artifacts,
                             project_id=handle.project_id,
-                            output_dir=str(output_dir),
+                            output_dir=output_dir,
                             task_id=handle.task_id,
                         )
                     except Exception:
@@ -243,21 +273,6 @@ class BackgroundTaskHub:
                             "任务产物索引失败（终态通知仍会发出）: %s",
                             handle.task_id,
                         )
-                self.store.create_notification(
-                    project_id=handle.project_id,
-                    kind="task_complete" if handle.status == "complete" else "task_failed" if handle.status == "failed" else "task_stopped",
-                    title="研究任务已完成" if handle.status == "complete" else "研究任务需要关注",
-                    message=f"{handle.query[:160]} · 状态：{handle.status}",
-                    object_type="task", object_id=handle.task_id,
-                )
-                if handle.status == "complete":
-                    for step in self.store.list_steps(handle.task_id):
-                        if step["status"] in {"pending", "running"}:
-                            self.store.update_step(handle.task_id, step["id"], status="done")
-                if handle.status in {"failed", "cancelled"}:
-                    for step in self.store.list_steps(handle.task_id):
-                        if step["status"] == "running":
-                            self.store.update_step(handle.task_id, step["id"], status=handle.status)
             except Exception:
                 logger.exception("任务终态收尾失败: %s", handle.task_id)
             finally:

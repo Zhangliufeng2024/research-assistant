@@ -15,6 +15,11 @@ from typing import Any
 from .store_base import StoreMixinBase
 
 
+def _escape_like(text: str) -> str:
+    """Escape SQLite LIKE wildcards so literal %, _, and \\ match literally."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class TaskMixin(StoreMixinBase):
     def create_task(
         self,
@@ -43,12 +48,15 @@ class TaskMixin(StoreMixinBase):
 
     def create_steps(self, task_id: str, steps: list[dict[str, Any]]) -> None:
         """Persist a workflow DAG independently of the browser connection."""
-        task = self.get_task(task_id) or {}
-        metadata = task.get("metadata") or {}
-        thread_id = metadata.get("thread_id")
-        turn_id = metadata.get("turn_id")
-        now = time.time()
-        with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
+            task = self._decode_task(
+                conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            ) or {}
+            metadata = task.get("metadata") or {}
+            thread_id = metadata.get("thread_id")
+            turn_id = metadata.get("turn_id")
+            project_id = str(task.get("project_id") or "")
+            now = time.time()
             conn.executemany(
                 "INSERT OR REPLACE INTO task_steps(task_id, id, title, role, depends_on_json, status) VALUES(?, ?, ?, ?, ?, 'pending')",
                 [(task_id, str(s["id"]), str(s.get("title") or s["id"]), str(s.get("role") or ""), json.dumps(s.get("depends_on") or [], ensure_ascii=False)) for s in steps],
@@ -62,13 +70,13 @@ class TaskMixin(StoreMixinBase):
                     json.dumps({"depends_on": s.get("depends_on") or []}, ensure_ascii=False), now, now,
                 ) for s in steps],
             )
-        for step in steps:
-            agent_run_id = f"{task_id}:{str(step['id'])}"
-            self.add_provenance_edge(
-                project_id=str(task.get("project_id") or ""), from_type="task", from_id=task_id,
-                to_type="agent_run", to_id=agent_run_id, relation="delegated",
-                metadata={"agent_id": str(step["id"]), "role": str(step.get("role") or "")},
-            )
+            for step in steps:
+                agent_run_id = f"{task_id}:{str(step['id'])}"
+                self.add_provenance_edge(
+                    project_id=project_id, from_type="task", from_id=task_id,
+                    to_type="agent_run", to_id=agent_run_id, relation="delegated",
+                    metadata={"agent_id": str(step["id"]), "role": str(step.get("role") or "")},
+                )
 
     def _update_step_conn(
         self, conn: sqlite3.Connection, task_id: str, step_id: str, *,
@@ -403,8 +411,38 @@ class TaskMixin(StoreMixinBase):
             )
             return int(cursor.rowcount)
 
+    def reconcile_startup_state(
+        self, *, approval_ttl_seconds: float | None = None,
+    ) -> dict[str, int]:
+        """Reconcile stuck analysis_runs and expired pending agent_approvals on startup."""
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            ar_cursor = conn.execute(
+                "UPDATE analysis_runs SET status='interrupted', finished_at=? "
+                "WHERE status = 'running'",
+                (now,),
+            )
+            if approval_ttl_seconds is None:
+                ap_cursor = conn.execute(
+                    "UPDATE agent_approvals SET status='expired', resolved_at=? "
+                    "WHERE status = 'pending'",
+                    (now,),
+                )
+            else:
+                cutoff = now - max(0.0, float(approval_ttl_seconds))
+                ap_cursor = conn.execute(
+                    "UPDATE agent_approvals SET status='expired', resolved_at=? "
+                    "WHERE status = 'pending' AND created_at < ?",
+                    (now, cutoff),
+                )
+            return {
+                "analysis_runs": int(ar_cursor.rowcount),
+                "agent_approvals": int(ap_cursor.rowcount),
+            }
+
     def upsert_artifact(
         self, session_id: str, path: str | Path, *, workspace: str | Path,
+        project_id: str = "",
     ) -> bool:
         """A+ 阶段 2 / F-2：**推模式**回填单条产物索引。
 
@@ -428,27 +466,29 @@ class TaskMixin(StoreMixinBase):
             return False
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO artifacts(session_id, path, name, ext, size, mtime) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO artifacts(session_id, project_id, path, name, ext, size, mtime) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?)",
                 (
-                    session_id, rel, resolved.name, resolved.suffix.lower(),
+                    session_id, str(project_id or ""), rel, resolved.name, resolved.suffix.lower(),
                     int(stat.st_size), float(stat.st_mtime),
                 ),
             )
         return True
 
     def replace_artifacts(
-        self, session_id: str, entries: list[dict[str, Any]],
+        self, session_id: str, entries: list[dict[str, Any]], *, project_id: str = "",
     ) -> int:
         """整会话替换产物索引（manifest 重建时调用；幂等）。"""
+        pid = str(project_id or "")
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM artifacts WHERE session_id = ?", (session_id,))
             conn.executemany(
-                "INSERT OR REPLACE INTO artifacts(session_id, path, name, ext, size, mtime) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO artifacts(session_id, project_id, path, name, ext, size, mtime) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         session_id,
+                        pid,
                         str(e.get("path") or ""),
                         str(e.get("name") or ""),
                         str(e.get("ext") or ""),
@@ -467,12 +507,12 @@ class TaskMixin(StoreMixinBase):
 
     def search_artifacts(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         """产物文件名/路径子串检索（前端 Ctrl+K 与 /api/search 的 artifacts scope）。"""
-        needle = f"%{query.strip()}%"
+        needle = f"%{_escape_like(query.strip())}%"
         limit = max(1, min(int(limit), 100))
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT session_id, path, name, ext, size, mtime FROM artifacts "
-                "WHERE name LIKE ? OR path LIKE ? ORDER BY mtime DESC LIMIT ?",
+                "SELECT session_id, project_id, path, name, ext, size, mtime FROM artifacts "
+                "WHERE name LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' ORDER BY mtime DESC LIMIT ?",
                 (needle, needle, limit),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -523,6 +563,7 @@ class TaskMixin(StoreMixinBase):
         *,
         pinned: bool | None = None,
         archived: bool | None = None,
+        project_id: str = "",
     ) -> dict[str, Any]:
         """设置/清除会话的置顶、归档标志（跨端持久，替代 localStorage 归档）。"""
         now = time.time()
@@ -536,11 +577,55 @@ class TaskMixin(StoreMixinBase):
             new_pinned = cur_pinned if pinned is None else bool(pinned)
             new_archived = cur_archived if archived is None else bool(archived)
             conn.execute(
-                "INSERT OR REPLACE INTO session_meta(session_id, pinned, archived, updated_at) "
-                "VALUES(?, ?, ?, ?)",
-                (session_id, int(new_pinned), int(new_archived), now),
+                "INSERT INTO session_meta(session_id, project_id, pinned, archived, updated_at) "
+                "VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET "
+                "pinned = excluded.pinned, "
+                "archived = excluded.archived, "
+                "project_id = CASE WHEN excluded.project_id != '' THEN excluded.project_id ELSE session_meta.project_id END, "
+                "updated_at = excluded.updated_at",
+                (session_id, str(project_id or ""), int(new_pinned), int(new_archived), now),
             )
             return {"session_id": session_id, "pinned": new_pinned, "archived": new_archived}
+
+    def record_chat_usage(
+        self,
+        *,
+        project_id: str,
+        session_id: str,
+        cost_usd: float = 0.0,
+        total_tokens: int = 0,
+        turns: int = 1,
+        elapsed_seconds: float = 0.0,
+        model: str = "",
+    ) -> dict[str, Any]:
+        """Accumulate interactive chat turn token/USD usage into session_meta."""
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT usage_json FROM session_meta WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            prior = self._json_value(row["usage_json"]) if row is not None else {}
+            if not isinstance(prior, dict):
+                prior = {}
+            updated = {
+                "cost_usd": round(float(prior.get("cost_usd") or 0.0) + max(0.0, float(cost_usd)), 6),
+                "total_tokens": int(prior.get("total_tokens") or 0) + max(0, int(total_tokens)),
+                "turns": int(prior.get("turns") or 0) + max(0, int(turns)),
+                "seconds": round(float(prior.get("seconds") or 0.0) + max(0.0, float(elapsed_seconds)), 3),
+                "model": str(model or prior.get("model") or ""),
+            }
+            conn.execute(
+                "INSERT INTO session_meta(session_id, project_id, usage_json, updated_at) "
+                "VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET "
+                "project_id = CASE WHEN excluded.project_id != '' THEN excluded.project_id ELSE session_meta.project_id END, "
+                "usage_json = excluded.usage_json, "
+                "updated_at = excluded.updated_at",
+                (session_id, str(project_id or ""), json.dumps(updated, ensure_ascii=False), now),
+            )
+            return updated
 
     def get_session_flags_map(self, session_ids: list[str]) -> dict[str, dict[str, bool]]:
         """批量取会话标志；无记录的会话不出现（调用方按默认 False 处理）。"""
@@ -602,8 +687,8 @@ class TaskMixin(StoreMixinBase):
             where.append("project_id = ?")
             args.append(project_id)
         if query:
-            where.append("query LIKE ?")
-            args.append(f"%{query}%")
+            where.append("query LIKE ? ESCAPE '\\'")
+            args.append(f"%{_escape_like(query)}%")
         if status:
             where.append("status = ?")
             args.append(status)

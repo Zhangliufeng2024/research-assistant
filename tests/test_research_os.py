@@ -454,7 +454,8 @@ def test_artifact_inspector_preview_provenance_and_request_changes(tmp_path):
     requested = client.post(f"/api/artifacts/reviews/{review['id']}/request-changes", json={"comment": "补充限制"})
     assert requested.status_code == 200
     assert requested.json()["review"]["status"] == "needs_changes"
-    assert requested.json()["agent_item"]["content"]["comment"] == "补充限制"
+    assert requested.json()["agent_item"] is None
+    assert "补充限制" in requested.json()["notification"]["message"]
 
 
 def test_analysis_compare_rerun_and_project_package_roundtrip(tmp_path):
