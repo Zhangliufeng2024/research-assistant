@@ -11,6 +11,9 @@ import sys
 from ..constants import truncate_tool_output
 from .exec_provider import sanitized_exec_env
 
+#: 与 ``ToolRegistry._clamp_timeout`` 对齐的执行超时上限（秒）。
+BASH_TIMEOUT_MAX_S = 600
+
 #: 冻结态拦截的可执行名（小写、去 .exe；python* 前缀另行匹配）。
 _PY_INVOKABLE = frozenset({"python", "python3", "py", "pip", "pip3"})
 
@@ -20,6 +23,40 @@ _FROZEN_PY_GUARD_MSG = (
     "请改用：\n"
     "- Python 代码 / matplotlib 画图：run_python 工具（内置 numpy/pandas/matplotlib）\n"
     "- 运行 .py 脚本文件：run_python 内调用 run_script(绝对路径, argv=[...])"
+)
+
+_DOTENV_GUARD_MSG = (
+    "Error: 禁止通过 bash 读取 `.env` 配置文件（出于凭据与安全隔离要求，"
+    "模型不得读取 .env 中的密钥或代理配置）。"
+    "如需文献检索，请直接调用内置 `academic_search` 工具；"
+    "如需查看工作区文件，请使用 `glob_files` / `grep_search` / `read_file` / `read_document`。"
+)
+
+#: 直接读取/检索文件内容的命令（用于拦截 .env 读取）。
+_DOTENV_READ_CMDS = frozenset({
+    "type", "cat", "head", "tail", "more", "less", "nl", "od", "xxd", "strings",
+    "grep", "egrep", "fgrep", "rg", "findstr", "find",
+    "awk", "gawk", "sed", "cut", "sort", "uniq", "tr", "wc", "tee",
+    "get-content", "gc", "select-string", "sls",
+    "copy", "cp", "print", "source", ".",
+})
+_DOTENV_SAFE_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template"})
+
+#: Windows cmd.exe 下模型常误用的 POSIX 文件/文本命令。
+_WINDOWS_POSIX_CMDS = frozenset({"ls", "head", "tail", "pwd", "cat", "grep", "find", "wc"})
+_WIN_NOT_RECOGNIZED_RE = re.compile(
+    r"(?:is not recognized as an internal or external command|is not recognized|不是内部或外部命令)",
+    re.IGNORECASE,
+)
+_WINDOWS_POSIX_HINT = (
+    "\n\n[Windows 环境提示 / Windows Shell Hint] 当前环境运行的是 Windows cmd.exe"
+    "（不是 Linux/POSIX bash），请勿通过 bash 执行 ls/head/tail/pwd/cat/grep/find/wc"
+    " 等 POSIX 命令，也不要重复重试同类失败命令。\n"
+    "请改用内置工具 / Use built-in tools instead:\n"
+    "- 列目录与查找文件 (ls/find/pwd): `glob_files`\n"
+    "- 检索文件内容 (grep): `grep_search`\n"
+    "- 读取文本或文档 (cat/head/tail/wc): `read_file` 或 `read_document`（PDF/DOCX 优先 `read_document`）\n"
+    "- 运行脚本与数据处理: `run_python`"
 )
 
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -376,6 +413,129 @@ def _scan_all_tokens_for_python(tokens: list[str], *, _depth: int = 0) -> bool:
     return False
 
 
+def _is_dotenv_path(token: str) -> bool:
+    """Return True if *token* refers to a ``.env`` config file (excluding example/sample templates)."""
+    cleaned = _strip_quotes(token).strip()
+    if not cleaned:
+        return False
+    # 支持 -Path=.env / < .env / <.env 等写法
+    candidates = [cleaned]
+    if "=" in cleaned:
+        _, _, rhs = cleaned.partition("=")
+        if rhs:
+            candidates.append(rhs)
+    if "<" in cleaned:
+        for part in cleaned.split("<")[1:]:
+            if part:
+                candidates.append(part)
+    for cand in candidates:
+        stripped = cand.lstrip("<").strip().rstrip(";,)")
+        if not stripped:
+            continue
+        norm = stripped.replace("\\", "/")
+        basename = norm.rsplit("/", 1)[-1].lower()
+        if basename == ".env":
+            return True
+        if basename.startswith(".env.") and basename not in _DOTENV_SAFE_TEMPLATES:
+            return True
+    return False
+
+
+def _is_dotenv_read_segment(segment: str, *, _depth: int = 0) -> bool:
+    """Return True when a shell command segment attempts to read a ``.env`` file."""
+    tokens = _tokens(segment)
+    if not tokens:
+        return False
+
+    saw_reader = False
+    for idx, tok in enumerate(tokens):
+        stripped_tok = tok.strip()
+        if _depth < _PREFIX_MAX_DEPTH and not (
+            stripped_tok.startswith("'") and stripped_tok.endswith("'")
+        ):
+            for match in _CMD_SUBST_RE.finditer(stripped_tok):
+                inner = match.group(1) or match.group(2) or ""
+                if inner and any(
+                    _is_dotenv_read_segment(seg, _depth=_depth + 1)
+                    for seg in _segments(inner)
+                ):
+                    return True
+
+        # 输入重定向：< .env 或 cmd<.env
+        if stripped_tok == "<" and idx + 1 < len(tokens):
+            if _is_dotenv_path(tokens[idx + 1]):
+                return True
+        if "<" in stripped_tok:
+            _, _, after_redir = stripped_tok.partition("<")
+            if after_redir and _is_dotenv_path(after_redir):
+                return True
+
+        exe = _exe_basename(tok)
+        if exe in _SHELL_SUBCMD_TOOLS and _depth < _PREFIX_MAX_DEPTH:
+            subcmd_tok = _find_subcommand_arg(tokens, idx, exe)
+            if subcmd_tok is not None and (
+                (subcmd_tok.startswith('"') and subcmd_tok.endswith('"'))
+                or (subcmd_tok.startswith("'") and subcmd_tok.endswith("'"))
+            ):
+                subcmd = _unwrap_outer_quotes(subcmd_tok)
+                if any(
+                    _is_dotenv_read_segment(seg, _depth=_depth + 1)
+                    for seg in _segments(subcmd)
+                ):
+                    return True
+
+        if saw_reader and _is_dotenv_path(tok):
+            return True
+        if exe in _DOTENV_READ_CMDS:
+            saw_reader = True
+            # 处理无空格重定向，如 `type<.env`
+            if "<" in stripped_tok:
+                _, _, rhs = stripped_tok.partition("<")
+                if _is_dotenv_path(rhs):
+                    return True
+    return False
+
+
+def _is_dotenv_read(command: str) -> bool:
+    """Return True if any segment of *command* attempts to read ``.env``."""
+    return any(_is_dotenv_read_segment(seg) for seg in _segments(command))
+
+
+def _starts_with_windows_posix_cmd(command: str, *, _depth: int = 0) -> bool:
+    """Return True when any segment starts with a POSIX command unsupported in cmd.exe."""
+    for seg in _segments(command):
+        tokens = _tokens(seg)
+        i = 0
+        while i < len(tokens) and _ENV_ASSIGN_RE.match(tokens[i]):
+            i += 1
+        if i >= len(tokens):
+            continue
+        exe = _exe_basename(tokens[i])
+        if exe in _WINDOWS_POSIX_CMDS:
+            return True
+        if exe in _CMD_PREFIX_TOKENS and _depth < _PREFIX_MAX_DEPTH:
+            subcmd_tok = (
+                _find_subcommand_arg(tokens, i, "cmd")
+                if exe in {"cmd", "cmd.exe"}
+                else None
+            )
+            if subcmd_tok is not None and (
+                (subcmd_tok.startswith('"') and subcmd_tok.endswith('"'))
+                or (subcmd_tok.startswith("'") and subcmd_tok.endswith("'"))
+            ):
+                if _starts_with_windows_posix_cmd(
+                    _unwrap_outer_quotes(subcmd_tok), _depth=_depth + 1,
+                ):
+                    return True
+            else:
+                j = i + 1
+                while j < len(tokens) and tokens[j].startswith("/"):
+                    j += 1
+                if j < len(tokens) and _exe_basename(tokens[j]) in _WINDOWS_POSIX_CMDS:
+                    return True
+    return False
+
+
 def _windows_ansi_codec() -> str | None:
     """Windows ANSI 代码页对应的 Python 编码名；非 Windows 返回 None。
 
@@ -564,10 +724,14 @@ async def run_bash(
 
     Args:
         command: The shell command to execute.
-        timeout: Timeout in seconds (clamped to [1, 180]).
+        timeout: Timeout in seconds (clamped to [1, 600]).
         cwd: Working directory for the command.
     """
-    timeout = max(1, min(int(timeout), 180))
+    try:
+        timeout_val = int(timeout)
+    except (TypeError, ValueError):
+        timeout_val = 120
+    timeout = max(1, min(timeout_val, BASH_TIMEOUT_MAX_S))
     # R12 P1/A4：冻结态没有独立 Python——python/pip 调用只会把应用 exe
     # 再启动一遍（目标机「目录不存在」弹窗的直接成因）。逐段检查复合命令，
     # 命中即不 spawn、直接给出替代路径指引。
@@ -575,6 +739,9 @@ async def run_bash(
         _is_python_invocation(seg) for seg in _segments(command)
     ):
         return _FROZEN_PY_GUARD_MSG
+
+    if _is_dotenv_read(command):
+        return _DOTENV_GUARD_MSG
 
     if sys.platform == "win32" and ("\n" in command.strip() or "\r" in command.strip()):
         return (
@@ -621,6 +788,14 @@ async def run_bash(
     if returncode != 0:
         result = f"Exit code: {returncode}\n{result}"
 
+    needs_win_hint = sys.platform == "win32" and (
+        _starts_with_windows_posix_cmd(command)
+        or bool(_WIN_NOT_RECOGNIZED_RE.search(result))
+    )
+
     result = truncate_tool_output(result)
+    if needs_win_hint:
+        base = result or "(no output)"
+        return f"{base}{_WINDOWS_POSIX_HINT}"
 
     return result or "(no output)"

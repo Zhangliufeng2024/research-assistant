@@ -1193,3 +1193,177 @@ class TestToolRegistryApplyPatch:
             timeout=10,
         )
         assert "timed out after 1 seconds" in out
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: bash 超时一致性 / .env 拦截 / Windows POSIX 纠偏 / 工具描述
+# ---------------------------------------------------------------------------
+
+
+class TestBashGuardsAndRouting:
+    def test_timeout_upper_bound_aligned_between_registry_and_bash(self):
+        from research_assistant.tools.bash import BASH_TIMEOUT_MAX_S
+        from research_assistant.tools.registry import _EXEC_TIMEOUT_MAX_S, _clamp_timeout
+
+        assert BASH_TIMEOUT_MAX_S == _EXEC_TIMEOUT_MAX_S == 600
+        assert _clamp_timeout(300) == 300
+        assert _clamp_timeout(600) == 600
+        assert _clamp_timeout(9999) == 600
+        assert _clamp_timeout(0) == 5
+
+    @pytest.mark.asyncio
+    async def test_run_bash_does_not_silently_truncate_timeout_300_to_180(
+        self, tmp_path, monkeypatch,
+    ):
+        from research_assistant.tools import bash as bash_mod
+
+        seen_timeouts: list[int] = []
+
+        async def fake_run_process(args, *, cwd, timeout, env=None, restricted=False):
+            seen_timeouts.append(timeout)
+            return 0, b"ok", b""
+
+        monkeypatch.setattr(bash_mod, "_run_process", fake_run_process)
+        await bash_mod.run_bash("echo ok", timeout=300, cwd=str(tmp_path))
+        await bash_mod.run_bash("echo ok", timeout=900, cwd=str(tmp_path))
+        assert seen_timeouts == [300, 600]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cmd", [
+        "type .env",
+        'type ".\\.env"',
+        r"type C:\work\.env",
+        "cat .env",
+        "cat .env.local",
+        "Get-Content .env",
+        'powershell -NoProfile -Command "Get-Content .env"',
+        "findstr /i API_KEY .env",
+        "cmd /c type .env",
+        'cmd /c "type .env"',
+        "head -n 20 .env",
+        "more < .env",
+        "more<.env",
+        "echo ok && cat .env",
+    ])
+    async def test_dotenv_read_commands_blocked_without_spawning(
+        self, tmp_path, monkeypatch, cmd,
+    ):
+        from research_assistant.tools import bash as bash_mod
+
+        spawned = False
+
+        async def fail_if_spawned(*_a, **_kw):
+            nonlocal spawned
+            spawned = True
+            raise AssertionError("subprocess must not spawn when .env read is blocked")
+
+        monkeypatch.setattr(bash_mod, "_run_process", fail_if_spawned)
+        result = await bash_mod.run_bash(cmd, cwd=str(tmp_path))
+        assert result.startswith("Error:")
+        assert "禁止通过 bash 读取 `.env` 配置文件" in result
+        assert spawned is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cmd", [
+        "dir .venv",
+        "type .env.example",
+        "echo hello",
+        "git status",
+        r'".venv\Scripts\python.exe" -V',
+    ])
+    async def test_dotenv_guard_does_not_false_positive_on_safe_commands(
+        self, tmp_path, monkeypatch, cmd,
+    ):
+        from research_assistant.tools import bash as bash_mod
+
+        monkeypatch.setattr(sys, "frozen", False, raising=False)
+
+        async def fake_run_process(args, *, cwd, timeout, env=None, restricted=False):
+            return 0, b"safe-ok", b""
+
+        monkeypatch.setattr(bash_mod, "_run_process", fake_run_process)
+        result = await bash_mod.run_bash(cmd, cwd=str(tmp_path))
+        assert "禁止通过 bash 读取" not in result
+        assert "safe-ok" in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cmd", [
+        "ls -la",
+        "head -n 10 README.md",
+        "tail -n 5 app.log",
+        "pwd",
+        "cat notes.txt",
+        "grep foo notes.txt",
+        'find . -name "*.py"',
+        "wc -l notes.txt",
+        "cd sub && ls",
+    ])
+    async def test_windows_posix_cmd_appends_bilingual_hint(
+        self, tmp_path, monkeypatch, cmd,
+    ):
+        from research_assistant.tools import bash as bash_mod
+
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        async def fake_run_process(args, *, cwd, timeout, env=None, restricted=False):
+            return 1, b"", b"'cmd' is not recognized as an internal or external command"
+
+        monkeypatch.setattr(bash_mod, "_run_process", fake_run_process)
+        result = await bash_mod.run_bash(cmd, cwd=str(tmp_path))
+        assert "Windows Shell Hint" in result
+        assert "glob_files" in result
+        assert "grep_search" in result
+        assert "read_file" in result
+        assert "run_python" in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("err_bytes", [
+        b"'foobar' is not recognized as an internal or external command",
+        "'foobar' 不是内部或外部命令，也不是可运行的程序或批处理文件。".encode(),
+    ])
+    async def test_windows_not_recognized_output_appends_hint(
+        self, tmp_path, monkeypatch, err_bytes,
+    ):
+        from research_assistant.tools import bash as bash_mod
+
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        async def fake_run_process(args, *, cwd, timeout, env=None, restricted=False):
+            return 1, b"", err_bytes
+
+        monkeypatch.setattr(bash_mod, "_run_process", fake_run_process)
+        result = await bash_mod.run_bash("foobar --help", cwd=str(tmp_path))
+        assert "Windows Shell Hint" in result
+        assert "glob_files" in result
+
+    @pytest.mark.asyncio
+    async def test_non_windows_does_not_append_windows_posix_hint(
+        self, tmp_path, monkeypatch,
+    ):
+        from research_assistant.tools import bash as bash_mod
+
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        async def fake_run_process(args, *, cwd, timeout, env=None, restricted=False):
+            return 0, b"file1.txt\n", b""
+
+        monkeypatch.setattr(bash_mod, "_run_process", fake_run_process)
+        result = await bash_mod.run_bash("ls -la", cwd=str(tmp_path))
+        assert result == "file1.txt"
+        assert "Windows Shell Hint" not in result
+
+    def test_bash_and_apply_patch_schema_descriptions_guide_routing(self):
+        bash_td = next(t for t in TOOL_DEFINITIONS if t["name"] == "bash")
+        bash_desc = bash_td["description"]
+        assert "cmd.exe" in bash_desc
+        assert ".env" in bash_desc
+        assert "glob_files" in bash_desc
+        assert "grep_search" in bash_desc
+        assert "read_file" in bash_desc
+        assert "read_document" in bash_desc
+        assert "600" in bash_td["parameters"]["properties"]["timeout"]["description"]
+
+        patch_td = next(t for t in TOOL_DEFINITIONS if t["name"] == "apply_patch")
+        patch_desc = patch_td["description"]
+        assert "write_file" in patch_desc
+        assert "edit_file" in patch_desc

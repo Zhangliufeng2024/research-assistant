@@ -17,6 +17,7 @@ from ..core import safe_resolve
 from . import academic_search as _academic_search_mod
 from .academic_search import academic_search
 from .analysis_capture import execution_succeeded, persist_analysis_script, record_analysis_run
+from .bash import BASH_TIMEOUT_MAX_S
 from .browser_automation import BrowserAutomation
 from .citation_verify import verify_citations
 from .doc_reader import read_document
@@ -110,12 +111,26 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "bash",
-        "description": "Execute a bash command and return its output (stdout + stderr).",
+        "description": (
+            "Execute a shell command ONLY for necessary build/compilation tools or CLI utilities "
+            "(e.g. pdflatex, bibtex, git). STRICTLY FORBIDDEN for listing directories, reading "
+            "files, searching text, or reading .env files — always use glob_files, grep_search, "
+            "read_file, or read_document for file operations, and run_python for Python scripts. "
+            "On Windows this tool runs cmd.exe (NOT Linux/POSIX bash), so Unix commands like "
+            "ls/head/tail/pwd/cat/grep/find/wc will fail; use single-line commands on Windows."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "The bash command to execute."},
-                "timeout": {"type": "integer", "description": "Timeout in seconds. Default 120.", "default": 120},
+                "command": {
+                    "type": "string",
+                    "description": "The shell command to execute (cmd.exe single-line on Windows, bash/sh on POSIX).",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": f"Timeout in seconds (5-{BASH_TIMEOUT_MAX_S}). Default 120.",
+                    "default": 120,
+                },
             },
             "required": ["command"],
         },
@@ -191,12 +206,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "apply_patch",
         "description": (
-            "Apply a batch of exact-replacement edits across one or more files "
-            "atomically. Each element of 'patches' is {file_path, old_string, "
-            "new_string}; old_string must appear exactly once in its file. "
-            "If ANY patch fails, no file is modified (all-or-nothing). Use this "
-            "instead of repeated edit_file calls when several targeted changes "
-            "must land together."
+            "Advanced atomic batch editor for rare multi-file coordinated edits. "
+            "For normal research document writing, manuscript revisions, or single-file edits, "
+            "prefer write_file or edit_file instead. Each element of 'patches' is "
+            "{file_path, old_string, new_string}; old_string must appear exactly once in its "
+            "file. If ANY patch fails, no file is modified (all-or-nothing)."
         ),
         "parameters": {
             "type": "object",
@@ -221,12 +235,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "academic_search",
         "description": (
-            "Search Crossref, OpenAlex, and configured academic providers (Elsevier Scopus, "
-            "Springer Nature, Semantic Scholar, arXiv) concurrently for real, peer-reviewed "
-            "academic papers by query, with optional year filtering, DOI/title deduplication, "
-            "anti-429 rate limiting, and in-memory/disk caching. Returns titles, authors, "
-            "years, venues, DOIs, citation counts, OA PDF links, TLDRs, and abstracts. "
-            "Prefer this over web scraping or bash scripts for literature discovery."
+            "Search Crossref, OpenAlex, PubMed, DBLP, arXiv, Semantic Scholar, and configured "
+            "academic providers (Elsevier Scopus, Springer Nature) concurrently for real, "
+            "peer-reviewed academic papers by query, with optional year filtering, pagination "
+            "(offset), DOI/title deduplication, anti-429 rate limiting, and in-memory/disk "
+            "caching. Returns titles, authors, years, venues, DOIs, citation counts, OA PDF "
+            "links, TLDRs, and abstracts. Prefer this FIRST over web scraping, bash scripts, "
+            "or probing .env/external gateways for literature discovery."
         ),
         "parameters": {
             "type": "object",
@@ -253,20 +268,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "enum": [
                         "both",
                         "auto",
+                        "all",
                         "crossref",
                         "openalex",
                         "elsevier",
                         "springer",
                         "semantic_scholar",
                         "arxiv",
+                        "pubmed",
+                        "dblp",
                     ],
                     "description": (
                         "Which academic APIs to query. 'both'/'auto' (default 'both') queries "
                         "Crossref and OpenAlex plus any configured Elsevier/Springer/Semantic Scholar "
-                        "API keys; or target a single provider ('crossref', 'openalex', 'elsevier', "
-                        "'springer', 'semantic_scholar', 'arxiv')."
+                        "API keys; 'all' queries Crossref, OpenAlex, Semantic Scholar, arXiv, PubMed, "
+                        "and DBLP (plus configured Elsevier/Springer); or target a single provider "
+                        "('crossref', 'openalex', 'elsevier', 'springer', 'semantic_scholar', "
+                        "'arxiv', 'pubmed', 'dblp')."
                     ),
                     "default": "both",
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "Zero-based pagination offset for retrieving subsequent pages of results. Default 0.",
+                    "default": 0,
                 },
             },
             "required": ["query"],
@@ -541,7 +566,7 @@ _EXEC_SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024
 
 # 修复 F：执行超时钳位——0/负数会立即超时或永挂，无界值会长期占用执行槽。
 _EXEC_TIMEOUT_MIN_S = 5
-_EXEC_TIMEOUT_MAX_S = 600
+_EXEC_TIMEOUT_MAX_S = BASH_TIMEOUT_MAX_S
 
 
 def _clamp_timeout(raw: Any) -> int:
@@ -957,6 +982,7 @@ class ToolRegistry:
         if self.write_anchor is not None:
             arguments["write_anchor"] = self.write_anchor
         snapshot_roots = [Path(self.write_anchor)] if self.write_anchor else [Path(self.work_dir)]
+        patched_targets: list[Path] = []
         raw_patches = arguments.get("patches")
         if isinstance(raw_patches, list):
             root_path = Path(self.work_dir)
@@ -977,11 +1003,20 @@ class ToolRegistry:
                         target = cand_anchor if (cand_anchor.exists() or not cand_root.exists()) else cand_root
                     if target not in snapshot_roots:
                         snapshot_roots.append(target)
+                    if target not in patched_targets:
+                        patched_targets.append(target)
                 except (OSError, ValueError):
                     continue
         before, _before_stats = await asyncio.to_thread(
             _snapshot_exec_outputs, snapshot_roots, Path(self.work_dir),
         )
+        before_bytes: dict[Path, bytes] = {}
+        for target in patched_targets:
+            if target in before and target.is_file():
+                try:
+                    before_bytes[target] = await asyncio.to_thread(target.read_bytes)
+                except OSError:
+                    pass
         try:
             result = await apply_patch(
                 patches=raw_patches if isinstance(raw_patches, list) else [],
@@ -990,6 +1025,15 @@ class ToolRegistry:
             )
         except Exception as e:
             return f"Error executing apply_patch: {e}"
+        if not result.startswith("Error"):
+            # Windows coarse mtime ticks (~15.6ms) can leave (mtime_ns, size) unchanged
+            # for equal-length edits; invalidate snapshot entries whose bytes actually changed.
+            for target, prev in before_bytes.items():
+                try:
+                    if target.is_file() and await asyncio.to_thread(target.read_bytes) != prev:
+                        before[target] = (-1, -1)
+                except OSError:
+                    pass
         return await self._record_exec_changes(before, snapshot_roots, "apply_patch", result)
 
     async def _execute_handler(self, name: str, arguments: dict[str, Any]) -> str:
@@ -1013,11 +1057,11 @@ class ToolRegistry:
         if name in _RESEARCH_LEDGER_TOOLS:
             arguments["workspace"] = self.work_dir
         # write_anchor 只能由 registry 配置决定：模型传入的一律丢弃
-        if name in ("read_file", "edit_file", "write_file"):
+        if name in ("read_file", "read_document", "edit_file", "write_file"):
             arguments.pop("write_anchor", None)
-        # 修复 G：read/edit/write 同一 anchor 口径，双轨一致
+        # 修复 G：read/read_document/edit/write 同一 anchor 口径，双轨一致
         if self.write_anchor is not None and name in (
-            "read_file", "edit_file", "write_file",
+            "read_file", "read_document", "edit_file", "write_file",
         ):
             arguments["write_anchor"] = self.write_anchor
 

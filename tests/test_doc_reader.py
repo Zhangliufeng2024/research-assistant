@@ -144,3 +144,86 @@ def test_reviewer_role_allows_read_document():
 
     reviewer = get_workflow_registry().get_role("reviewer")
     assert "read_document" in reviewer.tool_allowlist
+
+
+async def test_read_document_write_anchor_prefers_anchor_and_falls_back_to_root(tmp_path):
+    anchor = tmp_path / "outputs" / "session1"
+    anchor.mkdir(parents=True)
+
+    # 1. File exists only in write_anchor
+    doc_anchor = Document()
+    doc_anchor.add_paragraph("仅存在于会话锚点目录的稿件正文。")
+    doc_anchor.save(str(anchor / "only_anchor.docx"))
+
+    res_only_anchor = await read_document(
+        "only_anchor.docx", sandbox=str(tmp_path), write_anchor=str(anchor),
+    )
+    assert "仅存在于会话锚点目录的稿件正文。" in res_only_anchor
+
+    # 2. Same relative filename exists in both root and anchor -> prefers anchor
+    doc_root = Document()
+    doc_root.add_paragraph("工作区根目录共享版本。")
+    doc_root.save(str(tmp_path / "shared.docx"))
+
+    doc_anchor_dup = Document()
+    doc_anchor_dup.add_paragraph("会话锚点覆盖版本。")
+    doc_anchor_dup.save(str(anchor / "shared.docx"))
+
+    res_dup = await read_document(
+        "shared.docx", sandbox=str(tmp_path), write_anchor=str(anchor),
+    )
+    assert "会话锚点覆盖版本。" in res_dup
+    assert "工作区根目录共享版本。" not in res_dup
+
+    # 3. File exists only in sandbox root -> falls back to root
+    doc_root_only = Document()
+    doc_root_only.add_paragraph("根目录独有资料。")
+    doc_root_only.save(str(tmp_path / "root_only.docx"))
+
+    res_root = await read_document(
+        "root_only.docx", sandbox=str(tmp_path), write_anchor=str(anchor),
+    )
+    assert "根目录独有资料。" in res_root
+
+
+async def test_read_document_write_anchor_prevents_sandbox_escape(tmp_path):
+    outside = _make_docx(tmp_path / "outside.docx")
+    workspace = tmp_path / "ws"
+    anchor = workspace / "outputs" / "s1"
+    anchor.mkdir(parents=True)
+
+    # Relative traversal escaping workspace via write_anchor
+    with pytest.raises(ValueError):
+        await read_document(
+            "../../../outside.docx", sandbox=str(workspace), write_anchor=str(anchor),
+        )
+
+    # write_anchor itself outside sandbox
+    with pytest.raises(ValueError):
+        await read_document(
+            "outside.docx", sandbox=str(workspace), write_anchor=str(outside.parent),
+        )
+
+
+async def test_registry_injects_and_protects_write_anchor_for_read_document(tmp_path):
+    from research_assistant.tools.registry import ToolRegistry
+
+    anchor = tmp_path / "outputs" / "s1"
+    anchor.mkdir(parents=True)
+    doc = Document()
+    doc.add_paragraph("来自注册表注入锚点的论文草稿。")
+    doc.save(str(anchor / "draft.docx"))
+
+    outside = tmp_path.parent / "forged_doc_anchor"
+    outside.mkdir(exist_ok=True)
+    forged_doc = Document()
+    forged_doc.add_paragraph("越界伪造内容。")
+    forged_doc.save(str(outside / "draft.docx"))
+
+    registry = ToolRegistry(work_dir=str(tmp_path), write_anchor=str(anchor))
+    result = await registry.execute(
+        "read_document",
+        {"file_path": "draft.docx", "write_anchor": str(outside)},
+    )
+    assert "来自注册表注入锚点的论文草稿。" in result
+    assert "越界伪造内容。" not in result

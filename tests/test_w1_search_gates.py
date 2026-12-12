@@ -394,3 +394,80 @@ async def test_eval_runner_pops_docx_text(tmp_path, monkeypatch):
     report = await run_task({"id": "t1", "query": "test"}, "fake-model", tmp_path)
     assert "_docx_text" not in report
     assert "_gates_raw" not in report
+
+
+def test_academic_search_schema_exposes_pubmed_dblp_all_and_offset():
+    from research_assistant.tools.registry import TOOL_DEFINITIONS
+
+    schema = next(td for td in TOOL_DEFINITIONS if td["name"] == "academic_search")
+    props = schema["parameters"]["properties"]
+
+    sources_enum = set(props["sources"]["enum"])
+    assert {"all", "pubmed", "dblp"}.issubset(sources_enum)
+    assert sources_enum == set(as_mod._VALID_SOURCES)
+
+    assert "offset" in props
+    assert props["offset"]["type"] == "integer"
+    assert props["offset"]["default"] == 0
+
+
+@pytest.mark.asyncio
+async def test_registry_academic_search_forwards_pubmed_dblp_and_offset(tmp_path, monkeypatch):
+    from research_assistant.tools.registry import ToolRegistry
+
+    seen_calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "eutils.ncbi.nlm.nih.gov":
+            if "esearch.fcgi" in request.url.path:
+                seen_calls.append(("pubmed", request.url.params.get("retstart", "")))
+                return httpx.Response(200, json={"esearchresult": {"idlist": ["12345"]}})
+            return httpx.Response(200, json={
+                "result": {
+                    "12345": {
+                        "title": "PubMed Paged Paper.",
+                        "authors": [{"name": "Jane Doe"}],
+                        "pubdate": "2024 Jan",
+                        "fulljournalname": "BMC Med",
+                        "articleids": [{"idtype": "doi", "value": "10.1000/pm1"}],
+                    },
+                },
+            })
+        if request.url.host == "dblp.org":
+            seen_calls.append(("dblp", request.url.params.get("f", "")))
+            return httpx.Response(200, json={
+                "result": {
+                    "hits": {
+                        "hit": [{
+                            "info": {
+                                "title": "DBLP Paged Paper.",
+                                "authors": {"author": [{"text": "Alan Turing"}]},
+                                "year": "2024",
+                                "venue": "ICML",
+                                "doi": "10.1000/dblp1",
+                            },
+                        }],
+                    },
+                },
+            })
+        return httpx.Response(200, json={})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(as_mod, "_shared_client", lambda: client)
+    try:
+        reg = ToolRegistry(work_dir=str(tmp_path))
+        pm_out = await reg.execute(
+            "academic_search",
+            {"query": "genomics", "sources": "pubmed", "offset": 10},
+        )
+        dblp_out = await reg.execute(
+            "academic_search",
+            {"query": "transformers", "sources": "dblp", "offset": 20},
+        )
+    finally:
+        await client.aclose()
+
+    assert "PubMed Paged Paper" in pm_out
+    assert "DBLP Paged Paper" in dblp_out
+    assert ("pubmed", "10") in seen_calls
+    assert ("dblp", "20") in seen_calls
