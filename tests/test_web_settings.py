@@ -1008,3 +1008,88 @@ class TestSiteModelsAndEnabledModels:
         assert "workbuddy/hunyuan-image-alpha" in pbody["image_models"]
 
 
+class TestP1LatencyAndCustomModelPrices:
+    def test_settings_test_returns_latency_ms(self, tmp_path, monkeypatch):
+        class _FakeClient:
+            def __init__(self, **kw):
+                pass
+
+            async def chat(self, messages, **kwargs):
+                from research_assistant.llm.base import LLMResponse
+
+                return LLMResponse(content="正常")
+
+            async def close(self):
+                pass
+
+        monkeypatch.setattr(
+            "research_assistant.llm.factory.create_llm_client", lambda **kw: _FakeClient(**kw)
+        )
+        c = _app(tmp_path)
+        body = c.post("/api/settings/test", json=_payload()).json()
+        assert body["ok"] is True
+        assert isinstance(body["latency_ms"], int)
+        assert body["latency_ms"] >= 0
+
+    def test_custom_model_prices_roundtrip_and_budget_enforcement(self, tmp_path):
+        import os
+
+        from research_assistant.kernel.budget import BudgetGuard, BudgetLimits, price_for
+
+        c = _app(tmp_path)
+        assert c.get("/api/settings").json()["custom_model_prices"] == {}
+
+        prices = {
+            "moonshot-v1-128k": {"input": 1.2, "output": 3.6},
+            "glm-5": {"input": 0.8, "output": 2.4},
+        }
+        r = c.put("/api/settings", json=_payload(custom_model_prices=prices))
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] is True
+
+        env_text = app_config_env_path().read_text(encoding="utf-8")
+        assert "RA_CUSTOM_MODEL_PRICES=" in env_text
+        assert os.environ.get("RA_CUSTOM_MODEL_PRICES")
+
+        fetched = c.get("/api/settings").json()
+        assert fetched["custom_model_prices"] == prices
+
+        assert price_for("moonshot-v1-128k")["input"] == 1.2
+        guard = BudgetGuard(limits=BudgetLimits(max_cost_usd=2.0), model="moonshot-v1-128k")
+        assert guard.cost_cap_enforceable is True
+
+        # Absent in later update -> preserved
+        c.put("/api/settings", json=_payload(llm_model="glm-5"))
+        assert c.get("/api/settings").json()["custom_model_prices"] == prices
+
+        # Explicit empty dict -> cleared
+        c.put("/api/settings", json=_payload(custom_model_prices={}))
+        assert c.get("/api/settings").json()["custom_model_prices"] == {}
+        assert "RA_CUSTOM_MODEL_PRICES" not in os.environ
+
+    @pytest.mark.parametrize(
+        "bad_prices",
+        [
+            {"m": {"input": -0.1, "output": 1.0}},
+            {"m": {"input": 1.0, "output": -5}},
+            {"m": {"input": True, "output": 1.0}},
+            {"m": {"input": "abc", "output": 1.0}},
+            {"m": {"input": 1.0}},
+            {"": {"input": 1.0, "output": 2.0}},
+            {"m": "not-a-dict"},
+            "not-json",
+        ],
+    )
+    def test_invalid_custom_model_prices_rejected_400(self, tmp_path, bad_prices):
+        gpath = app_config_env_path()
+        gpath.parent.mkdir(parents=True, exist_ok=True)
+        gpath.write_text("LLM_MODEL=keep-me\n", encoding="utf-8")
+        before = gpath.read_text(encoding="utf-8")
+
+        r = _app(tmp_path).put("/api/settings", json=_payload(custom_model_prices=bad_prices))
+        assert r.status_code == 400
+        detail = r.json()["detail"]
+        assert detail and any("\u4e00" <= ch <= "\u9fff" for ch in detail)
+        assert gpath.read_text(encoding="utf-8") == before
+
+

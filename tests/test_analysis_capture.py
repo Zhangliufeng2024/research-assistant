@@ -226,3 +226,81 @@ class TestRegistryCapture:
 
         assert "11" in result
         assert not result.startswith("Error")
+
+
+class TestAnalysisRunConfirmationGate:
+    """POST /api/analysis/runs/start 与 /rerun 必须要求显式确认门控。"""
+
+    def _make_app(self, tmp_path):
+        from fastapi import FastAPI
+
+        from research_assistant.web.routes import router as api_router
+
+        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+        project = store.ensure_project(tmp_path)
+        app = FastAPI()
+        app.include_router(api_router, prefix="/api")
+        app.state.platform_store = store
+        app.state.project = project
+        app.state.cwd = tmp_path
+        app.state.output_folder = tmp_path / "writing_outputs"
+        app.state.output_folder.mkdir(parents=True, exist_ok=True)
+        return app, store, project["id"]
+
+    def test_start_and_rerun_reject_unconfirmed_with_400(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        app, store, pid = self._make_app(tmp_path)
+        script = tmp_path / "calc.py"
+        script.write_text("print('hi')\n", encoding="utf-8")
+        existing = store.create_analysis_run(project_id=pid, script_path=str(script))
+
+        with TestClient(app) as client:
+            r_start = client.post("/api/analysis/runs/start", json={"script_path": "calc.py"})
+            assert r_start.status_code == 400
+            assert "确认" in r_start.json()["detail"]
+
+            r_start_false = client.post(
+                "/api/analysis/runs/start",
+                json={"script_path": "calc.py", "confirm": False},
+            )
+            assert r_start_false.status_code == 400
+
+            r_rerun = client.post(f"/api/analysis/runs/{existing['id']}/rerun")
+            assert r_rerun.status_code == 400
+            assert "确认" in r_rerun.json()["detail"]
+
+            # No new run rows created when rejected
+            assert len(store.list_analysis_runs(pid)) == 1
+
+    def test_start_and_rerun_accept_confirm_body_or_header(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from fastapi.testclient import TestClient
+
+        import research_assistant.web.routes as routes_mod
+
+        app, store, pid = self._make_app(tmp_path)
+        script = tmp_path / "calc.py"
+        script.write_text("print('ok')\n", encoding="utf-8")
+        existing = store.create_analysis_run(project_id=pid, script_path=str(script))
+
+        async def _fake_run(*, script, cwd, env, timeout):
+            return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+        monkeypatch.setattr(routes_mod, "_run_reproduce_script", _fake_run)
+
+        with TestClient(app) as client:
+            r1 = client.post(
+                "/api/analysis/runs/start",
+                json={"script_path": "calc.py", "confirm": True},
+            )
+            assert r1.status_code == 200, r1.text
+            assert r1.json()["status"] == "queued"
+
+            r2 = client.post(
+                f"/api/analysis/runs/{existing['id']}/rerun",
+                headers={"X-RA-Confirmed": "1"},
+            )
+            assert r2.status_code == 200, r2.text
+            assert r2.json()["status"] == "queued"

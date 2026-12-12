@@ -147,7 +147,10 @@ class TestReproduceAnalysisLocation:
         app.state.model = "test-model"
 
         with TestClient(app) as client:
-            resp = client.post(f"/api/analysis/runs/{original['id']}/rerun")
+            resp = client.post(
+                f"/api/analysis/runs/{original['id']}/rerun",
+                json={"confirm": True},
+            )
             assert resp.status_code == 200, resp.text
             fresh_id = resp.json()["run"]["id"]
             row = _wait_analysis_terminal(store, project["id"], fresh_id)

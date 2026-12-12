@@ -146,3 +146,84 @@ class TestCommonModelCoverage:
             limits=BudgetLimits(max_cost_usd=5.0), model="totally-unknown-model-xyz",
         )
         assert guard.cost_cap_enforceable is False
+
+
+class TestCustomModelPrices:
+    """RA_CUSTOM_MODEL_PRICES 动态解析、覆盖与兜底计费测试。"""
+
+    def test_custom_price_enables_cost_accounting_and_budget_cap(self, monkeypatch):
+        import json
+
+        from research_assistant.kernel.budget import (
+            BudgetExceededError,
+            BudgetGuard,
+            BudgetLimits,
+        )
+        from research_assistant.llm.base import LLMResponse, TokenUsage
+
+        monkeypatch.setenv(
+            "RA_CUSTOM_MODEL_PRICES",
+            json.dumps({"relay/glm-5-pro": {"input": 2.0, "output": 8.0}}),
+        )
+        price = price_for("openrouter/glm-5-pro-preview")
+        assert price["input"] == 2.0
+        assert price["output"] == 8.0
+        assert price["cache_write"] == 2.0
+        assert price["cache_read"] == 0.0
+
+        guard = BudgetGuard(
+            limits=BudgetLimits(max_cost_usd=0.05),
+            model="glm-5-pro",
+        )
+        assert guard.cost_cap_enforceable is True
+        guard.record(
+            LLMResponse(
+                content="ok",
+                usage=TokenUsage(input_tokens=10_000, output_tokens=5_000),
+            )
+        )
+        # 10k * $2/1M + 5k * $8/1M = $0.02 + $0.04 = $0.06 > $0.05
+        assert guard.state.cost_usd == pytest.approx(0.06)
+        with pytest.raises(BudgetExceededError):
+            guard.check()
+
+    def test_custom_price_overrides_builtin_entry(self, monkeypatch):
+        import json
+
+        monkeypatch.setenv(
+            "RA_CUSTOM_MODEL_PRICES",
+            json.dumps({"gpt-4o": {"input": 1.0, "output": 4.0}}),
+        )
+        price = price_for("gpt-4o")
+        assert price["input"] == 1.0
+        assert price["output"] == 4.0
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "{not valid json",
+            "[]",
+            '"just-a-string"',
+            '{"bad-neg": {"input": -1, "output": 2}}',
+            '{"bad-bool": {"input": true, "output": 2}}',
+            '{"missing-out": {"input": 1.0}}',
+        ],
+    )
+    def test_malformed_custom_prices_never_crash(self, monkeypatch, raw):
+        from research_assistant.kernel.model_registry import load_custom_model_prices
+
+        monkeypatch.setenv("RA_CUSTOM_MODEL_PRICES", raw)
+        assert load_custom_model_prices() == {}
+        assert price_for("gpt-4o")["input"] == 2.50
+
+    def test_partial_valid_custom_prices_keeps_good_entries(self, monkeypatch):
+        from research_assistant.kernel.model_registry import load_custom_model_prices
+
+        monkeypatch.setenv(
+            "RA_CUSTOM_MODEL_PRICES",
+            '{"good-cn": {"input": 0.5, "output": 1.5}, "bad": {"input": -2, "output": 1}}',
+        )
+        loaded = load_custom_model_prices()
+        assert "good-cn" in loaded
+        assert "bad" not in loaded
+        assert price_for("good-cn")["output"] == 1.5

@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import logging
 import mimetypes
+import os
 import shutil
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import TypeVar, cast
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from ..core import safe_resolve
 from ..session.store import load_run_state as _load_run_state
@@ -411,34 +413,60 @@ async def serve_file(paper_name: str, file_path: str, request: Request):
     )
 
 
-def _build_paper_export_bytes(paper_dir: Path) -> bytes:
-    """内存打包整个论文目录（同步重 IO，由端点经线程池调用）。
+def _unlink_quietly(path: Path) -> None:
+    """Remove a temporary export file after streaming completes."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        LOG.warning("清理临时导出文件失败: %s", path, exc_info=True)
+
+
+def _build_paper_export_zip(paper_dir: Path) -> Path:
+    """流式打包整个论文目录到临时 ZIP 文件（防大目录导出 OOM；同步重 IO 经线程池调用）。
 
     Internal ``.ra`` state, ``__pycache__``, symlinks, hidden sensitive
     directories, dotenv files, and private keys are excluded.
     """
     base = paper_dir.resolve()
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(base.rglob("*")):
-            if path.is_symlink():
-                continue
-            try:
-                resolved = safe_resolve(path, base)
-            except (ValueError, OSError):
-                continue
-            if not resolved.is_file():
-                continue
-            rel = path.relative_to(base)
-            if any(part in _EXPORT_SKIP_DIRS for part in rel.parts) or _is_sensitive_export_path(rel):
-                continue
-            zf.write(resolved, arcname=rel.as_posix())
-    return buf.getvalue()
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="ra_paper_export_", suffix=".zip", delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for path in sorted(base.rglob("*")):
+                if path.is_symlink():
+                    continue
+                try:
+                    resolved = safe_resolve(path, base)
+                except (ValueError, OSError):
+                    continue
+                if not resolved.is_file():
+                    continue
+                rel = path.relative_to(base)
+                if any(part in _EXPORT_SKIP_DIRS for part in rel.parts) or _is_sensitive_export_path(rel):
+                    continue
+                zf.write(resolved, arcname=rel.as_posix())
+        return tmp_path
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _build_paper_export_bytes(paper_dir: Path) -> bytes:
+    """向后兼容辅助函数：打包论文目录并返回字节（底层复用临时文件流式打包）。"""
+    tmp_path = _build_paper_export_zip(paper_dir)
+    try:
+        return tmp_path.read_bytes()
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 @router.get("/papers/{paper_name}/export")
 async def export_paper(paper_name: str, request: Request):
-    """Zip the entire paper directory for download (B6)."""
+    """Zip the entire paper directory for download (B6), streaming from a temp file."""
     output_folder = Path(request.app.state.output_folder)
     if not output_folder.is_dir():
         raise HTTPException(status_code=404, detail="输出目录不存在")
@@ -449,14 +477,77 @@ async def export_paper(paper_name: str, request: Request):
     if not paper_dir.is_dir():
         raise HTTPException(status_code=404, detail="文档不存在")
 
-    # rglob + zip 压缩是同步重 IO，放线程池避免卡死事件循环
-    payload = await asyncio.to_thread(_build_paper_export_bytes, paper_dir)
+    # rglob + zip 压缩是同步重 IO，放线程池写入临时文件并由 FileResponse 分块流式返回
+    tmp_zip = await asyncio.to_thread(_build_paper_export_zip, paper_dir)
     zip_name = f"{paper_dir.name}.zip"
-    return Response(
-        content=payload,
-        media_type="application/zip",
-        headers={"Content-Disposition": _content_disposition("attachment", zip_name)},
-    )
+    try:
+        return FileResponse(
+            path=str(tmp_zip),
+            media_type="application/zip",
+            headers={"Content-Disposition": _content_disposition("attachment", zip_name)},
+            background=BackgroundTask(_unlink_quietly, tmp_zip),
+        )
+    except BaseException:
+        _unlink_quietly(tmp_zip)
+        raise
+
+
+_ACTIVE_TASK_STATUSES = frozenset({"queued", "running", "stopping"})
+
+
+def _dir_matches_or_nested(candidate: object, target_dir: Path, cwd: Path | None) -> bool:
+    """Return True if *candidate* resolves to *target_dir* or a path inside it."""
+    raw = str(candidate or "").strip()
+    if not raw:
+        return False
+    cand_path = Path(raw)
+    if not cand_path.is_absolute() and cwd is not None:
+        cand_path = cwd / cand_path
+    try:
+        cand_resolved = cand_path.resolve()
+        target_resolved = target_dir.resolve()
+    except OSError:
+        return False
+    cand_norm = os.path.normcase(str(cand_resolved))
+    target_norm = os.path.normcase(str(target_resolved))
+    if cand_norm == target_norm:
+        return True
+    prefix = target_norm.rstrip("\\/") + os.sep
+    return cand_norm.startswith(prefix)
+
+
+def _has_active_task_for_dir(request: Request, paper_dir: Path) -> bool:
+    """Check whether any active background or legacy task is currently writing into *paper_dir*."""
+    raw_cwd = getattr(request.app.state, "cwd", None)
+    cwd = Path(str(raw_cwd)).resolve() if raw_cwd else None
+    store = getattr(request.app.state, "platform_store", None)
+
+    hub = getattr(request.app.state, "task_hub", None)
+    for handle in list((getattr(hub, "handles", None) or {}).values()):
+        if getattr(handle, "status", None) not in _ACTIVE_TASK_STATUSES:
+            continue
+        out_dir = getattr(handle, "output_dir", None)
+        if not out_dir and store is not None:
+            task_id = getattr(handle, "task_id", None)
+            if task_id:
+                try:
+                    rec = store.get_task(str(task_id))
+                    out_dir = rec.get("output_dir") if isinstance(rec, dict) else None
+                except Exception:  # noqa: BLE001 — 尽力而为查库兜底
+                    out_dir = None
+        if _dir_matches_or_nested(out_dir, paper_dir, cwd):
+            return True
+
+    active_tasks = getattr(request.app.state, "active_tasks", None) or {}
+    for info in list(active_tasks.values()):
+        if not isinstance(info, dict):
+            continue
+        if info.get("status") not in _ACTIVE_TASK_STATUSES:
+            continue
+        if _dir_matches_or_nested(info.get("output_dir"), paper_dir, cwd):
+            return True
+
+    return False
 
 
 @router.delete("/papers/{paper_name}")
@@ -470,6 +561,12 @@ async def delete_paper(paper_name: str, request: Request):
 
     if not paper_dir.is_dir():
         raise HTTPException(status_code=404, detail="文档不存在")
+
+    if await asyncio.to_thread(_has_active_task_for_dir, request, paper_dir):
+        raise HTTPException(
+            status_code=409,
+            detail="该论文目录正被活跃任务使用，请先停止任务后再删除",
+        )
 
     # 递归删除可能很慢（大量产物文件），放线程池避免卡死事件循环
     await asyncio.to_thread(shutil.rmtree, paper_dir)

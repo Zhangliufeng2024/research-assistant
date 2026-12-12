@@ -130,7 +130,10 @@ class TestAnalysisRerunFrozenDispatch:
         monkeypatch.setattr(routes_mod, "_run_reproduce_script_frozen", _must_not)
 
         with TestClient(app) as client:
-            resp = client.post(f"/api/analysis/runs/{original['id']}/rerun")
+            resp = client.post(
+                f"/api/analysis/runs/{original['id']}/rerun",
+                json={"confirm": True},
+            )
             assert resp.status_code == 200, resp.text
             fresh_id = resp.json()["run"]["id"]
             row = _wait_terminal(store, pid, fresh_id)
@@ -163,7 +166,10 @@ class TestAnalysisRerunFrozenDispatch:
         monkeypatch.setattr(routes_mod.subprocess, "run", _no_subprocess)
 
         with TestClient(app) as client:
-            resp = client.post(f"/api/analysis/runs/{original['id']}/rerun")
+            resp = client.post(
+                f"/api/analysis/runs/{original['id']}/rerun",
+                json={"confirm": True},
+            )
             assert resp.status_code == 200, resp.text
             fresh_id = resp.json()["run"]["id"]
             row = _wait_terminal(store, pid, fresh_id)
@@ -373,10 +379,87 @@ def test_reproduce_analysis_sanitizes_secret_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(routes_mod, "_run_reproduce_script", fake_run)
     with TestClient(app) as client:
-        resp = client.post(f"/api/analysis/runs/{original['id']}/rerun")
+        resp = client.post(
+            f"/api/analysis/runs/{original['id']}/rerun",
+            json={"confirm": True},
+        )
         assert resp.status_code == 200
         _wait_terminal(store, pid, resp.json()["run"]["id"])
 
     assert captured_envs
     assert "LLM_API_KEY" not in captured_envs[0]
     assert "RA_ANALYSIS_RUN_ID" in captured_envs[0]
+
+
+class TestP1HardeningAdditions:
+    def test_delete_paper_returns_409_when_active_task_uses_dir(self, tmp_path):
+        from research_assistant.runtime.task_hub import BackgroundTaskHub, TaskHandle
+
+        app, out, store, pid = _make_app(tmp_path)
+        paper_dir = out / "20260101_000000_busy_paper"
+        paper_dir.mkdir(parents=True)
+        (paper_dir / "draft.md").write_text("in progress", encoding="utf-8")
+
+        hub = BackgroundTaskHub(store)
+        handle = TaskHandle(
+            task_id="t-busy",
+            query="busy",
+            project_id=pid,
+            output_dir=str(paper_dir),
+            status="running",
+        )
+        hub.handles["t-busy"] = handle
+        app.state.task_hub = hub
+
+        client = TestClient(app)
+        conflict = client.delete("/api/papers/20260101_000000_busy_paper")
+        assert conflict.status_code == 409
+        assert paper_dir.exists()
+
+        # Once task finishes, deletion succeeds
+        handle.status = "complete"
+        ok = client.delete("/api/papers/20260101_000000_busy_paper")
+        assert ok.status_code == 200
+        assert not paper_dir.exists()
+
+    def test_streaming_zip_exports_clean_up_temp_files(self, tmp_path, monkeypatch):
+        import research_assistant.web.routes_papers as rp
+
+        app, out, _, _ = _make_app(tmp_path)
+        paper_dir = out / "stream_paper"
+        paper_dir.mkdir(parents=True)
+        (paper_dir / "body.md").write_text("hello", encoding="utf-8")
+        (tmp_path / "notes.md").write_text("workspace", encoding="utf-8")
+
+        created_paper_zips: list[Path] = []
+        orig_paper_zip = rp._build_paper_export_zip
+
+        def track_paper_zip(d: Path) -> Path:
+            p = orig_paper_zip(d)
+            created_paper_zips.append(p)
+            return p
+
+        created_proj_zips: list[Path] = []
+        orig_proj_zip = routes_mod._build_project_export_zip
+
+        def track_proj_zip(root: Path, manifest: dict, sources: list) -> Path:
+            p = orig_proj_zip(root, manifest, sources)
+            created_proj_zips.append(p)
+            return p
+
+        monkeypatch.setattr(rp, "_build_paper_export_zip", track_paper_zip)
+        monkeypatch.setattr(routes_mod, "_build_project_export_zip", track_proj_zip)
+
+        with TestClient(app) as client:
+            r1 = client.get("/api/papers/stream_paper/export")
+            assert r1.status_code == 200
+            with zipfile.ZipFile(io.BytesIO(r1.content)) as zf:
+                assert "body.md" in zf.namelist()
+
+            r2 = client.get("/api/project/export")
+            assert r2.status_code == 200
+            with zipfile.ZipFile(io.BytesIO(r2.content)) as zf:
+                assert "workspace/notes.md" in zf.namelist()
+
+        assert created_paper_zips and all(not p.exists() for p in created_paper_zips)
+        assert created_proj_zips and all(not p.exists() for p in created_proj_zips)

@@ -725,10 +725,35 @@ async def _reproduce_analysis(
 
 _ORIG_REPRODUCE_ANALYSIS = _reproduce_analysis
 
+_ANALYSIS_CONFIRM_DETAIL = (
+    "执行分析脚本需要显式确认：请在请求体传入 confirm=true 或设置请求头 X-RA-Confirmed: 1"
+)
+
+
+def _is_analysis_confirmed(request: Request, body: dict[str, Any] | None) -> bool:
+    """Require explicit user confirmation before launching local Python scripts."""
+    header = (request.headers.get("x-ra-confirmed") or "").strip().lower()
+    if header in {"1", "true"}:
+        return True
+    return isinstance(body, dict) and body.get("confirm") is True
+
 
 @router.post("/analysis/runs/{run_id}/rerun")
 async def rerun_analysis_run(run_id: str, request: Request):
     from . import routes as _routes
+
+    body: dict[str, Any] = {}
+    raw_body = await request.body()
+    if raw_body.strip():
+        try:
+            parsed = json.loads(raw_body)
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="请求体必须是合法的 JSON 对象") from exc
+        if not isinstance(parsed, dict):
+            raise HTTPException(status_code=400, detail="请求体必须是合法的 JSON 对象")
+        body = parsed
+    if not _is_analysis_confirmed(request, body):
+        raise HTTPException(status_code=400, detail=_ANALYSIS_CONFIRM_DETAIL)
 
     store, project_id = _routes._research_store(request)
     original = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
@@ -791,6 +816,8 @@ async def start_analysis_run(request: Request):
     from . import routes as _routes
 
     body = await _routes._json_dict(request)
+    if not _is_analysis_confirmed(request, body):
+        raise HTTPException(status_code=400, detail=_ANALYSIS_CONFIRM_DETAIL)
     raw_script = str(body.get("script_path") or "").strip()
     if not raw_script:
         raise HTTPException(status_code=422, detail="缺少脚本路径")

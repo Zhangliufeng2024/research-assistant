@@ -379,6 +379,7 @@ def test_routes_import_identifier_pages_and_exports(
     assert data["pdf_downloaded"] is True
     assert len(data["bib_keys"]) == 1
     assert len(data["imported"]) == 1
+    assert data["imported_count"] == 1
     source_id = data["imported"][0]["id"]
 
     # Page reader endpoint
@@ -411,6 +412,7 @@ def test_routes_import_identifier_pages_and_exports(
     ris_data = ris_resp.json()
     assert ris_data["ok"] is True
     assert ris_data["pdf_downloaded"] is False
+    assert ris_data["imported_count"] == len(ris_data["imported"]) == 1
     assert len(ris_data["bib_keys"]) == 1
 
     # Library exports
@@ -425,3 +427,85 @@ def test_routes_import_identifier_pages_and_exports(
     assert "10.1038/s41563-024-0001-x" in ris_export.text
     assert "10.1016/j.joule.2025.01.002" in ris_export.text
     assert source_store.get_source(source_id) is not None
+
+
+def test_batch_tabular_upload_paths_and_chunked_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import research_assistant.web.routes_sources as rs
+
+    app, _ = _make_app(tmp_path)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/sources/upload",
+        files=[
+            ("files", ("first.csv", b"a,b\n1,2\n", "text/csv")),
+            ("files", ("second.csv", b"x,y\n3,4\n", "text/csv")),
+        ],
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["path"] == "data/second.csv"
+    assert data["tabular_paths"]["first.csv"] == "data/first.csv"
+    assert data["tabular_paths"]["second.csv"] == "data/second.csv"
+    paths_by_name = {item["name"]: item["path"] for item in data["sources"]}
+    assert paths_by_name["first.csv"] == "data/first.csv"
+    assert paths_by_name["second.csv"] == "data/second.csv"
+
+    # Chunked streaming enforces max upload size without leaving stray temp files
+    monkeypatch.setattr(rs, "_UPLOAD_MAX_BYTES", 32)
+    oversized = client.post(
+        "/api/sources/upload",
+        files=[("files", ("big.txt", b"x" * 100, "text/plain"))],
+    )
+    assert oversized.status_code == 413
+    uploads_dir = tmp_path / "sources" / "uploads"
+    assert not list(uploads_dir.glob("*.tmp"))
+
+
+def test_source_file_blocks_svg_html_inline_and_delete_cleans_unreferenced_upload(
+    tmp_path: Path,
+) -> None:
+    app, source_store = _make_app(tmp_path)
+    uploads = tmp_path / "sources" / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+
+    # SVG and HTML must always be served as attachment (never inline)
+    svg_path = uploads / "xss.svg"
+    svg_path.write_text("<svg><script>alert(1)</script></svg>", encoding="utf-8")
+    svg_row = source_store.ingest_file(svg_path, name="xss.svg", file_rel_path="sources/uploads/xss.svg")
+
+    html_path = uploads / "page.html"
+    html_path.write_text("<html><script>alert(1)</script></html>", encoding="utf-8")
+    html_row = source_store.ingest_file(html_path, name="page.html", file_rel_path="sources/uploads/page.html")
+
+    client = TestClient(app)
+    r_svg = client.get(f"/api/sources/{svg_row['id']}/file")
+    assert r_svg.status_code == 200
+    assert r_svg.headers["content-disposition"].lower().startswith("attachment")
+    assert r_svg.headers.get("x-content-type-options") == "nosniff"
+
+    r_html = client.get(f"/api/sources/{html_row['id']}/file")
+    assert r_html.status_code == 200
+    assert r_html.headers["content-disposition"].lower().startswith("attachment")
+
+    # Shared upload file: deleting 1 of 2 references keeps file; deleting 2nd removes file
+    shared = uploads / "shared_note.md"
+    shared.write_text("# Shared\n", encoding="utf-8")
+    ref1 = source_store.ingest_file(shared, name="shared1.md", file_rel_path="sources/uploads/shared_note.md")
+    ref2 = source_store.ingest_file(shared, name="shared2.md", file_rel_path="sources/uploads/shared_note.md")
+
+    assert client.delete(f"/api/sources/{ref1['id']}").status_code == 200
+    assert shared.exists(), "still referenced by ref2"
+
+    assert client.delete(f"/api/sources/{ref2['id']}").status_code == 200
+    assert not shared.exists(), "unreferenced upload must be cleaned up"
+
+    # Non-uploads workspace file must NOT be deleted when source record is deleted
+    ws_note = tmp_path / "keep_me.md"
+    ws_note.write_text("# Keep\n", encoding="utf-8")
+    ws_row = source_store.ingest_file(ws_note, name="keep_me.md", file_rel_path="keep_me.md")
+    assert client.delete(f"/api/sources/{ws_row['id']}").status_code == 200
+    assert ws_note.exists()

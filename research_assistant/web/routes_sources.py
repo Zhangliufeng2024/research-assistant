@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import mimetypes
+import os
 import re
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -41,6 +43,119 @@ _ORIG_PROFILE_DATASET = profile_dataset
 
 _TABULAR_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx", ".xls", ".parquet"})
 _BIB_SYNC_LOCK = threading.Lock()
+_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 64 * 1024
+_UNSAFE_INLINE_MIMES = frozenset({
+    "image/svg+xml",
+    "text/html",
+    "application/xhtml+xml",
+})
+_UNSAFE_INLINE_EXTENSIONS = frozenset({".svg", ".svgz", ".html", ".htm", ".xhtml"})
+
+
+async def _stream_upload_to_file(
+    upload: Any,
+    dest: Path,
+    *,
+    max_bytes: int | None = None,
+) -> int:
+    """Stream an uploaded file to *dest* in bounded chunks to avoid loading 50MB+ into RAM."""
+    limit = _UPLOAD_MAX_BYTES if max_bytes is None else max_bytes
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    total = 0
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=dest.parent,
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            while True:
+                chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise HTTPException(status_code=413, detail="文件过大（>50MB）")
+                await asyncio.to_thread(tmp_file.write, chunk)
+        await asyncio.to_thread(os.replace, tmp_path, dest)
+        tmp_path = None
+        return total
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _is_source_path_referenced(
+    store: Any,
+    rel_path: str,
+    target: Path,
+    root: Path,
+) -> bool:
+    """Return True if any remaining source record in *store* still references *target*."""
+    target_norm = os.path.normcase(str(target.resolve()))
+    rel_norm = rel_path.replace("\\", "/").strip()
+
+    def _matches(raw_fp: Any) -> bool:
+        fp = str(raw_fp or "").strip()
+        if not fp:
+            return False
+        if fp.replace("\\", "/") == rel_norm:
+            return True
+        cand = Path(fp)
+        if cand.is_absolute():
+            return False
+        try:
+            resolved = safe_resolve(root / cand, root)
+        except (ValueError, OSError):
+            return False
+        return os.path.normcase(str(resolved)) == target_norm
+
+    connect_fn = getattr(store, "_connect", None)
+    lock = getattr(store, "_lock", None)
+    if callable(connect_fn):
+        def _query() -> bool:
+            with connect_fn() as conn:
+                rows = conn.execute(
+                    "SELECT file_path FROM sources WHERE file_path IS NOT NULL AND file_path != ''",
+                ).fetchall()
+            return any(_matches(row[0] if not isinstance(row, dict) else row.get("file_path")) for row in rows)
+
+        if lock is not None:
+            with lock:
+                return _query()
+        return _query()
+
+    rows = store.list_sources(limit=500) or []
+    return any(_matches(row.get("file_path")) for row in rows if isinstance(row, dict))
+
+
+def _cleanup_deleted_upload(store: Any, root: Path, rel_path: str) -> bool:
+    """Safely remove an unreferenced file inside ``sources/uploads/`` after DB deletion."""
+    cleaned = (rel_path or "").strip()
+    if not cleaned:
+        return False
+    cand = Path(cleaned)
+    if cand.is_absolute():
+        return False
+    uploads_dir = (root / "sources" / "uploads").resolve()
+    try:
+        target = safe_resolve(root / cand, uploads_dir)
+    except (ValueError, OSError):
+        return False
+    if target == uploads_dir or not target.is_file():
+        return False
+    if _is_source_path_referenced(store, cleaned, target, root):
+        return False
+    try:
+        target.unlink(missing_ok=True)
+        return True
+    except OSError:
+        LOG.warning("删除资料磁盘文件失败: %s", target, exc_info=True)
+        return False
 
 
 def _normalize_bib_title(title: str) -> str:
@@ -82,6 +197,7 @@ async def upload_source(request: Request):
     allowed = {".pdf", ".docx", ".md", ".txt", ".bib", *_TABULAR_EXTENSIONS}
     last_tabular_path: str | None = None
     last_tabular_profile: dict[str, Any] | None = None
+    tabular_paths: dict[str, str] = {}
     query_replace = _is_truthy(request.query_params.get("replace"))
 
     async def ingest_with_change_tracking(
@@ -148,48 +264,52 @@ async def upload_source(request: Request):
     if "multipart/form-data" in content_type:
         form = await request.form()
         replace = query_replace or _is_truthy(form.get("replace"))
-        # Starlette returns ``starlette.datastructures.UploadFile`` instances;
-        # checking the upload protocol keeps this compatible with FastAPI's
-        # subclass and with lightweight test clients.
-        uploads = [v for v in form.values() if hasattr(v, "filename") and hasattr(v, "read")]
+        # Starlette returns ``starlette.datastructures.FormData`` (a MultiDict):
+        # ``form.values()`` drops earlier entries when multiple files share the
+        # same field name (e.g. ``files``), so iterate ``multi_items()``.
+        form_items = form.multi_items() if hasattr(form, "multi_items") else [(k, v) for k, v in form.items()]
+        uploads = [v for _, v in form_items if hasattr(v, "filename") and hasattr(v, "read")]
         for up in uploads:
-            suffix = Path(up.filename or "").suffix.lower()
+            raw_filename = str(up.filename or "")
+            suffix = Path(raw_filename).suffix.lower()
             if suffix not in allowed:
                 raise HTTPException(
                     status_code=415,
                     detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib/csv/tsv/xlsx/xls/parquet）",
                 )
-            data = await up.read()
-            if len(data) > 50 * 1024 * 1024:
-                raise HTTPException(status_code=413, detail="文件过大（>50MB）")
             if suffix in _TABULAR_EXTENSIONS:
-                safe_name = _safe_upload_name(up.filename or f"dataset{suffix}")
+                safe_name = _safe_upload_name(raw_filename or f"dataset{suffix}")
                 data_dir = root / "data"
                 data_dir.mkdir(parents=True, exist_ok=True)
                 dest = safe_resolve(data_dir / safe_name, data_dir)
-                await asyncio.to_thread(dest.write_bytes, data)
+                size_bytes = await _stream_upload_to_file(up, dest)
                 enriched, last_tabular_path, last_tabular_profile = await ingest_tabular(
-                    dest, safe_name, len(data), replace=replace,
+                    dest, safe_name, size_bytes, replace=replace,
                 )
+                tabular_paths[safe_name] = last_tabular_path
+                if raw_filename:
+                    tabular_paths[raw_filename] = last_tabular_path
+                    base_raw = Path(raw_filename).name
+                    if base_raw:
+                        tabular_paths[base_raw] = last_tabular_path
                 saved.append(enriched)
             else:
                 source_id = uuid.uuid4().hex
-                safe_name = _safe_upload_name(up.filename or f"source{suffix}")
+                safe_name = _safe_upload_name(raw_filename or f"source{suffix}")
                 uploads_dir = root / "sources" / "uploads"
                 uploads_dir.mkdir(parents=True, exist_ok=True)
                 target = safe_resolve(uploads_dir / f"{source_id}_{safe_name}", uploads_dir)
-                await asyncio.to_thread(target.write_bytes, data)
+                await _stream_upload_to_file(up, target)
                 rel_path = target.relative_to(root).as_posix()
                 try:
-                    saved.append(
-                        await ingest_with_change_tracking(
-                            target,
-                            name=up.filename or safe_name,
-                            file_rel_path=rel_path,
-                            source_id=source_id,
-                            replace=replace,
-                        )
+                    source_row = await ingest_with_change_tracking(
+                        target,
+                        name=raw_filename or safe_name,
+                        file_rel_path=rel_path,
+                        source_id=source_id,
+                        replace=replace,
                     )
+                    saved.append({**source_row, "path": rel_path})
                 except Exception:
                     target.unlink(missing_ok=True)
                     raise
@@ -225,25 +345,28 @@ async def upload_source(request: Request):
             enriched, last_tabular_path, last_tabular_profile = await ingest_tabular(
                 dest, safe_name, size_bytes, replace=replace,
             )
+            tabular_paths[safe_name] = last_tabular_path
+            tabular_paths[resolved.name] = last_tabular_path
             saved.append(enriched)
         else:
             rel_path = resolved.relative_to(root).as_posix()
-            saved.append(
-                await ingest_with_change_tracking(
-                    resolved,
-                    name=resolved.name,
-                    file_rel_path=rel_path,
-                    replace=replace,
-                )
+            source_row = await ingest_with_change_tracking(
+                resolved,
+                name=resolved.name,
+                file_rel_path=rel_path,
+                replace=replace,
             )
+            saved.append({**source_row, "path": rel_path})
     response: dict[str, Any] = {
         "ok": True,
         "sources": saved,
+        "items": saved,
         "replaced_source_ids": replaced_source_ids,
     }
     if last_tabular_path is not None:
         response["path"] = last_tabular_path
         response["profile"] = last_tabular_profile
+        response["tabular_paths"] = tabular_paths
     return response
 
 
@@ -485,6 +608,7 @@ async def import_identifier_source(request: Request):
     return {
         "ok": True,
         "imported": imported,
+        "imported_count": len(imported),
         "bib_keys": [key for key, _ in sync_results],
         "pdf_downloaded": any_pdf_downloaded,
     }
@@ -634,17 +758,28 @@ async def get_source_file(source_id: str, request: Request, download: bool = Fal
         raise HTTPException(status_code=404, detail="原始文件不存在")
 
     mime, _ = mimetypes.guess_type(str(target))
+    filename = str(source.get("name") or target.name)
+    mime_base = (mime or "").split(";", 1)[0].strip().lower()
+    # 显式禁止 SVG / HTML 等含脚本载体 inline 渲染，防同源 XSS。
+    unsafe_inline = (
+        mime_base in _UNSAFE_INLINE_MIMES
+        or target.suffix.lower() in _UNSAFE_INLINE_EXTENSIONS
+        or Path(filename).suffix.lower() in _UNSAFE_INLINE_EXTENSIONS
+    )
     inline_ok = (
         not download
+        and not unsafe_inline
         and mime is not None
         and (mime.startswith("image/") or mime == "application/pdf" or mime.startswith("text/"))
     )
     disposition = "inline" if inline_ok else "attachment"
-    filename = str(source.get("name") or target.name)
     return FileResponse(
         path=str(target),
         media_type=mime or "application/octet-stream",
-        headers={"Content-Disposition": _content_disposition(disposition, filename)},
+        headers={
+            "Content-Disposition": _content_disposition(disposition, filename),
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -653,8 +788,15 @@ async def delete_source(source_id: str, request: Request):
     from . import routes as _routes
 
     store = getattr(request.app.state, "source_store", None)
-    if store is None or not await asyncio.to_thread(store.delete_source, source_id):
+    if store is None:
         raise HTTPException(status_code=404, detail="资料不存在")
+    existing = await asyncio.to_thread(store.get_source, source_id)
+    if existing is None or not await asyncio.to_thread(store.delete_source, source_id):
+        raise HTTPException(status_code=404, detail="资料不存在")
+    rel_path = str(existing.get("file_path") or "").strip()
+    if rel_path:
+        root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+        await asyncio.to_thread(_cleanup_deleted_upload, store, root, rel_path)
     platform_store, project_id = _routes._research_store(request)
     impact = await asyncio.to_thread(
         platform_store.mark_source_stale, project_id=project_id, source_id=source_id,

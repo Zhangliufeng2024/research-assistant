@@ -17,7 +17,14 @@ False——成本上限形同虚设。
 ``tests::test_model_registry_consistency`` 锁定。
 """
 
+import json
+import math
 import os
+from collections.abc import Iterator
+from typing import Any
+
+#: 环境变量名：用户自定义模型单价表（JSON 对象，单位 USD / 百万 tokens）。
+CUSTOM_MODEL_PRICES_ENV = "RA_CUSTOM_MODEL_PRICES"
 
 # ---------------------------------------------------------------------------
 # 上下文窗口（输入 token 口径）
@@ -112,7 +119,7 @@ def context_window_for(model: str) -> int:
 #
 # gpt-4.1（P2-5 补齐）：$2 / $8 / cache read $0.50（官方列表价）。此前缺失
 # 导致该模型成本恒为 0。若条目过期，宁高勿低。
-PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
+_BUILTIN_PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     "claude-fable-5": {"input": 10.0, "output": 50.0, "cache_write": 12.5, "cache_read": 1.00},
     "claude-opus-5": {"input": 5.0, "output": 25.0, "cache_write": 6.25, "cache_read": 0.50},
     "claude-mythos-5": {"input": 5.0, "output": 25.0, "cache_write": 6.25, "cache_read": 0.50},
@@ -153,3 +160,120 @@ PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     "deepseek-": {"input": 0.55, "output": 2.19, "cache_write": 0.55, "cache_read": 0.14},
     "qwen": {"input": 0.4, "output": 1.2, "cache_write": 0.4, "cache_read": 0.1},
 }
+
+
+def _coerce_non_negative_float(value: Any) -> float | None:
+    """Convert a JSON scalar to a finite non-negative float; reject bools/NaN/negatives."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
+    return num
+
+
+def parse_custom_model_prices(raw: object) -> dict[str, dict[str, float]]:
+    """Parse ``RA_CUSTOM_MODEL_PRICES`` JSON into normalized price entries.
+
+    Tolerates malformed JSON, wrong top-level types, and invalid per-model rows
+    without raising so bad environment config never crashes budget accounting.
+    """
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            data = json.loads(text)
+        except (ValueError, TypeError):
+            return {}
+    elif isinstance(raw, dict):
+        data = raw
+    else:
+        return {}
+
+    if not isinstance(data, dict):
+        return {}
+
+    parsed: dict[str, dict[str, float]] = {}
+    for raw_key, raw_entry in data.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_entry, dict):
+            continue
+        key = normalize_model_name(raw_key)
+        if not key:
+            continue
+        inp = _coerce_non_negative_float(raw_entry.get("input"))
+        out = _coerce_non_negative_float(raw_entry.get("output"))
+        if inp is None or out is None:
+            continue
+        cw = _coerce_non_negative_float(raw_entry.get("cache_write"))
+        cr = _coerce_non_negative_float(raw_entry.get("cache_read"))
+        parsed[key] = {
+            "input": inp,
+            "output": out,
+            "cache_write": inp if cw is None else cw,
+            "cache_read": 0.0 if cr is None else cr,
+        }
+    return parsed
+
+
+def load_custom_model_prices() -> dict[str, dict[str, float]]:
+    """Read custom model prices dynamically from ``RA_CUSTOM_MODEL_PRICES``."""
+    return parse_custom_model_prices(os.getenv(CUSTOM_MODEL_PRICES_ENV, ""))
+
+
+class _DynamicPriceTable(dict[str, dict[str, float]]):
+    """Live dict view merging built-in prices with ``RA_CUSTOM_MODEL_PRICES`` overrides."""
+
+    def __init__(self, builtins: dict[str, dict[str, float]]) -> None:
+        super().__init__(builtins)
+        self._builtins = builtins
+        self._cached_raw: str | None = None
+        self._cached_merged: dict[str, dict[str, float]] = dict(builtins)
+
+    def _merged(self) -> dict[str, dict[str, float]]:
+        raw = os.getenv(CUSTOM_MODEL_PRICES_ENV, "")
+        if raw != self._cached_raw:
+            custom = parse_custom_model_prices(raw)
+            merged = dict(self._builtins)
+            merged.update(custom)
+            self._cached_raw = raw
+            self._cached_merged = merged
+        return self._cached_merged
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._merged())
+
+    def __len__(self) -> int:
+        return len(self._merged())
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._merged()
+
+    def __getitem__(self, key: str) -> dict[str, float]:
+        return self._merged()[key]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._merged().get(key, default)
+
+    def keys(self) -> Any:
+        return self._merged().keys()
+
+    def values(self) -> Any:
+        return self._merged().values()
+
+    def items(self) -> Any:
+        return self._merged().items()
+
+    def copy(self) -> dict[str, dict[str, float]]:
+        return dict(self._merged())
+
+
+def get_model_prices() -> dict[str, dict[str, float]]:
+    """Return a fresh snapshot of built-in prices overlaid with ``RA_CUSTOM_MODEL_PRICES``."""
+    return PRICES_USD_PER_MTOK.copy()
+
+
+PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = _DynamicPriceTable(_BUILTIN_PRICES_USD_PER_MTOK)

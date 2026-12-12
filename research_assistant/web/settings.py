@@ -31,11 +31,14 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import math
 import os
 import socket
 import tempfile
+import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request
@@ -87,6 +90,11 @@ EXTENDED_KEYS: dict[str, dict] = {
     "RA_MAX_WALL_SECONDS": {
         "type": "number", "min_exclusive": 0,
         "error": "墙钟时长上限必须大于 0（单位：秒；留空 = 不限制）",
+    },
+    "RA_CUSTOM_MODEL_PRICES": {
+        "type": "custom_model_prices",
+        "field": "custom_model_prices",
+        "error": "自定义模型单价必须是模型名到 {input, output} 非负数字的映射",
     },
     "LLM_REQUEST_INTERVAL": {
         "type": "number", "min": 0,
@@ -203,6 +211,7 @@ class SettingsPayload(BaseModel):
     ra_max_tokens: float | str | None = None
     ra_max_turns: float | str | None = None
     ra_max_wall_seconds: float | str | None = None
+    custom_model_prices: dict[str, Any] | str | None = None
     llm_request_interval: float | str | None = None
     ra_llm_first_byte_timeout: float | str | None = None
     ra_approval_mode: str | None = None
@@ -257,9 +266,99 @@ def _validate_env_value(key: str, raw: object) -> str:
     return text.strip()
 
 
+def _parse_custom_model_prices_for_ui(raw: str) -> dict[str, dict[str, float]]:
+    """宽容解析 .env 中的 RA_CUSTOM_MODEL_PRICES，供 GET /api/settings 回显。"""
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for raw_key, raw_entry in data.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_entry, dict):
+            continue
+        name = raw_key.strip()
+        if not name:
+            continue
+        raw_in = raw_entry.get("input")
+        raw_out = raw_entry.get("output")
+        if isinstance(raw_in, bool) or isinstance(raw_out, bool) or raw_in is None or raw_out is None:
+            continue
+        try:
+            inp = float(raw_in)
+            outp = float(raw_out)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(inp) and math.isfinite(outp)) or inp < 0 or outp < 0:
+            continue
+        out[name] = {"input": inp, "output": outp}
+    return out
+
+
+def _normalize_custom_model_prices(key: str, raw: object) -> str:
+    """严格校验 custom_model_prices 并序列化为单行 JSON 写入 .env。"""
+    if isinstance(raw, str):
+        text = _validate_env_value(key, raw)
+        if not text:
+            return ""
+        try:
+            data = json.loads(text)
+        except (ValueError, TypeError):
+            raise ValueError("自定义模型单价必须是合法的 JSON 对象") from None
+    elif isinstance(raw, dict):
+        data = raw
+    else:
+        raise ValueError("自定义模型单价必须是模型名到 {input, output} 的映射对象")
+
+    if not isinstance(data, dict):
+        raise ValueError("自定义模型单价必须是模型名到 {input, output} 的映射对象")
+    if not data:
+        return ""
+    if len(data) > 200:
+        raise ValueError("自定义模型单价条目数量不能超过 200 条")
+
+    cleaned: dict[str, dict[str, float]] = {}
+    for raw_name, raw_entry in data.items():
+        if not isinstance(raw_name, str):
+            raise ValueError("自定义模型单价中的模型名称必须是字符串")
+        model_name = _validate_env_value(key, raw_name)
+        if not model_name:
+            raise ValueError("自定义模型单价中的模型名称不能为空")
+        if len(model_name) > 200:
+            raise ValueError(f"模型名称过长：{model_name[:40]}")
+        if not isinstance(raw_entry, dict):
+            raise ValueError(f"模型 {model_name} 的单价必须是包含 input 与 output 的对象")
+
+        parsed_pair: dict[str, float] = {}
+        for price_field, label in (("input", "输入"), ("output", "输出")):
+            if price_field not in raw_entry or raw_entry[price_field] is None:
+                raise ValueError(f"模型 {model_name} 缺少{label}单价（{price_field}）")
+            val = raw_entry[price_field]
+            if isinstance(val, bool):
+                raise ValueError(f"模型 {model_name} 的{label}单价必须是非负数字（美元/百万 tokens）")
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"模型 {model_name} 的{label}单价必须是非负数字（美元/百万 tokens）"
+                ) from None
+            if not math.isfinite(num) or num < 0:
+                raise ValueError(f"模型 {model_name} 的{label}单价必须是非负数字（美元/百万 tokens）")
+            parsed_pair[price_field] = num
+        cleaned[model_name] = parsed_pair
+
+    return json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
+
+
 def _normalize_extended(key: str, raw) -> str:
     """校验扩展键新值并归一化为 .env 存储串；非法值抛 ValueError（中文）。"""
     spec = EXTENDED_KEYS[key]
+    if spec["type"] == "custom_model_prices":
+        return _normalize_custom_model_prices(key, raw)
     if key == "RA_ENABLED_MODELS":
         items = raw if isinstance(raw, list) else str(raw or "").split(",")
         cleaned: list[str] = []
@@ -390,6 +489,8 @@ async def get_settings(request: Request):
         if _is_secret(key):
             return _mask(raw)
         spec = EXTENDED_KEYS.get(key)
+        if spec and spec["type"] == "custom_model_prices":
+            return _parse_custom_model_prices_for_ui(raw)
         if spec and spec["type"] == "number" and raw:
             try:
                 num = float(raw)
@@ -405,6 +506,9 @@ async def get_settings(request: Request):
 
 def _snake(env_key: str) -> str:
     """ENV_KEY → 响应字段名；掩码键追加 _masked 后缀（沿用 D2 命名惯例）。"""
+    spec = EXTENDED_KEYS.get(env_key)
+    if spec and spec.get("field"):
+        return str(spec["field"])
     name = env_key.lower()
     return f"{name}_masked" if _is_secret(env_key) else name
 
@@ -459,12 +563,13 @@ async def save_settings(payload: SettingsPayload, request: Request):
     # 先整体校验扩展键、全部通过后才动文件：一个非法值不应让前面已
     # 合法的键先落盘（半写状态比拒绝更难排查）。
     updates: dict[str, str] = {}
-    for field_name, env_key in ((k.lower(), k) for k in EXTENDED_KEYS):
+    for env_key, spec in EXTENDED_KEYS.items():
+        field_name = str(spec.get("field") or env_key.lower())
         raw = getattr(payload, field_name)
         if raw is None:  # 未携带 = 本次不动
             continue
         try:
-            if EXTENDED_KEYS[env_key]["type"] == "secret":
+            if spec["type"] == "secret":
                 updates[env_key] = _secret_or_keep(raw, env_key, allow_clear=True)
             else:
                 updates[env_key] = _normalize_extended(env_key, raw)
@@ -564,6 +669,7 @@ async def test_settings(payload: SettingsPayload, request: Request):
         if delta:
             chunks.append(delta)
 
+    started = time.monotonic()
     try:
         resp = await asyncio.wait_for(
             client.chat([{"role": "user", "content": "请只回复两个字：正常"}],
@@ -571,18 +677,22 @@ async def test_settings(payload: SettingsPayload, request: Request):
             timeout=TEST_TIMEOUT_S,
         )
     except asyncio.TimeoutError:
+        latency_ms = max(0, int(round((time.monotonic() - started) * 1000)))
         return {
             "ok": False,
             "error": f"连接超时（{TEST_TIMEOUT_S}s）——端点不可达或流式无响应；"
                     "请核对 Base URL 与网络连通性",
+            "latency_ms": latency_ms,
         }
     except Exception as exc:  # 网络/鉴权/模型名错误等，原文透传给前端
-        return {"ok": False, "error": str(exc)[:300]}
+        latency_ms = max(0, int(round((time.monotonic() - started) * 1000)))
+        return {"ok": False, "error": str(exc)[:300], "latency_ms": latency_ms}
     finally:
         await client.close()
 
+    latency_ms = max(0, int(round((time.monotonic() - started) * 1000)))
     reply = (resp.content or "") or "".join(chunks)
-    return {"ok": True, "model": model, "reply": reply[:60]}
+    return {"ok": True, "model": model, "reply": reply[:60], "latency_ms": latency_ms}
 
 
 def _extract_models_with_meta(
