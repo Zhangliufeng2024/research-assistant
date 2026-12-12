@@ -24,7 +24,7 @@ import re
 import shutil
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -41,7 +41,7 @@ from ..llm.factory import create_llm_client
 from ..models import IdeaSpec, ProgressStage, ProgressUpdate, TextUpdate
 from .artifacts import PIPELINE_STAGE_ORDER, ArtifactStore, normalize_pipeline_stage
 from .plan import OrchestrationPlan, SectionPlan, _parse_plan, _sanitize_filename
-from .prompts import _FIGURE_PROMPT, _PLANNER_PROMPT, _RESEARCH_PROMPT
+from .prompts import _ANALYSIS_PROMPT, _FIGURE_PROMPT, _PLANNER_PROMPT, _RESEARCH_PROMPT
 
 LOG = logging.getLogger(__name__)
 
@@ -150,6 +150,8 @@ def _stage_max_turns(stage_name: str) -> int:
     """Bounded per-stage tool-loop turn ceiling to prevent runaway sub-agents."""
     if stage_name == "plan":
         return 15
+    if stage_name == "analysis":
+        return 15
     if stage_name.startswith("research_"):
         return 18
     if stage_name.startswith("figure_"):
@@ -165,6 +167,8 @@ def _stage_max_turns(stage_name: str) -> int:
 
 def _stage_write_reminder_turn(stage_name: str) -> int | None:
     """Turn threshold to nudge sub-agents that haven't written any deliverable yet."""
+    if stage_name == "analysis":
+        return 7
     if stage_name.startswith("research_"):
         return 8
     if stage_name.startswith("figure_"):
@@ -195,6 +199,7 @@ async def _run_stage_agent(
     write_anchor: str | None = None,
     llm_client: LLMClient | None = None,
     source_store: Any | None = None,
+    pinned_context: str | list[str] = "",
 ) -> LoopResult:
     """One sub-agent run inside the pipeline, sharing budget/hooks/cancel."""
     owns_client = False
@@ -214,7 +219,11 @@ async def _run_stage_agent(
             )
             owns_client = True
     tools = _tools_for(
-        work_dir, write_anchor, source_store=source_store, stage_name=stage_name,
+        work_dir,
+        write_anchor,
+        source_store=source_store,
+        stage_name=stage_name,
+        model=model,
     )
     from ..mcp_client import attach_configured_mcp
 
@@ -249,6 +258,7 @@ async def _run_stage_agent(
                 approver=approver,
                 session_log=session_log,
                 write_reminder_turn=_stage_write_reminder_turn(stage_name),
+                pinned_context=pinned_context,
             ),
             steer_queue=steer_queue,  # B4: 中途转向注入当前子代理
         )
@@ -295,6 +305,8 @@ def _tools_for(
     write_anchor: str | None = None,
     source_store: Any | None = None,
     stage_name: str | None = None,
+    *,
+    model: str | None = None,
 ):
     """阶段工具集：sandbox 恒为工作区根；write_anchor 与 exec_cwd 均归巢论文目录。
 
@@ -309,6 +321,7 @@ def _tools_for(
         output_dir=write_anchor,
         source_store=source_store,
         enable_mcp=False,
+        model=model,
     )
     _sync_allowed_tools(registry, stage_name=stage_name)
     return registry
@@ -328,6 +341,77 @@ def _append_context_blocks(prompt: str, *blocks: str) -> str:
     if not extras:
         return prompt
     return prompt + "\n\n" + "\n\n".join(extras)
+
+
+def _discover_data_files(
+    work_dir: Path,
+    data_files: Sequence[str | Path] | None = None,
+) -> list[Path]:
+    """Discover empirical data files from *data_files* and ``work_dir / 'data'``."""
+    found: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(cand: Path) -> None:
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            return
+        if resolved in seen or not resolved.is_file():
+            return
+        seen.add(resolved)
+        found.append(resolved)
+
+    for raw in data_files or ():
+        p = Path(raw)
+        if not p.is_absolute():
+            p = work_dir / p
+        _add(p)
+
+    data_dir = work_dir / "data"
+    if data_dir.is_dir():
+        for p in sorted(data_dir.rglob("*")):
+            if not p.is_file():
+                continue
+            rel_parts = p.relative_to(data_dir).parts
+            if any(part.startswith(".") for part in rel_parts):
+                continue
+            _add(p)
+
+    return found
+
+
+def _build_analysis_context_block(metrics_file: Path, summary_file: Path) -> str:
+    """Build an upstream context block from ``metrics.json`` and ``analysis_summary.md``."""
+    parts = [
+        "## Empirical Analysis Results (Upstream Input)",
+        f"Metrics JSON: {metrics_file}",
+    ]
+    if summary_file.is_file():
+        parts.append(f"Analysis Summary: {summary_file}")
+
+    if metrics_file.is_file():
+        try:
+            raw_metrics = metrics_file.read_text(encoding="utf-8")
+            parsed = json.loads(raw_metrics)
+            if isinstance(parsed, dict):
+                core_payload = {
+                    k: parsed[k]
+                    for k in ("datasets", "metrics", "tables")
+                    if k in parsed
+                } or parsed
+                metrics_snippet = json.dumps(core_payload, indent=2, ensure_ascii=False)[:3500]
+            else:
+                metrics_snippet = raw_metrics[:3500]
+        except Exception:
+            metrics_snippet = metrics_file.read_text(encoding="utf-8", errors="replace")[:3500]
+        parts.append(f"### Core Metrics (`metrics.json`)\n```json\n{metrics_snippet}\n```")
+
+    if summary_file.is_file():
+        summary_text = summary_file.read_text(encoding="utf-8", errors="replace").strip()[:3500]
+        if summary_text:
+            parts.append(f"### Statistical & Table Summary\n{summary_text}")
+
+    return "\n\n".join(parts)
 
 
 def _format_stage_instructions(
@@ -561,6 +645,7 @@ async def run_pipeline(
     run_review: bool = True,
     source_store: Any | None = None,
     task_id: str | None = None,
+    data_files: Sequence[str | Path] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute the full generation pipeline, yielding progress updates.
 
@@ -602,6 +687,7 @@ async def run_pipeline(
             run_review=run_review,
             source_store=source_store,
             task_id=task_id,
+            data_files=data_files,
         ):
             yield frame
     finally:
@@ -644,6 +730,7 @@ async def _run_pipeline_impl(
     run_review: bool = True,
     source_store: Any | None = None,
     task_id: str | None = None,
+    data_files: Sequence[str | Path] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     from ..api import usage_ticks  # lazy: api 与本模块互相延迟导入避免循环
     from ..constants import OUTPUT_SUBDIRS
@@ -897,6 +984,78 @@ async def _run_pipeline_impl(
         sources_dir = output_dir / "sources"
         figures_dir = output_dir / "figures"
 
+        # ------------------------------------------------- ANALYSIS (empirical)
+        discovered_data = _discover_data_files(work_dir, data_files)
+        analysis_block = ""
+        analysis_dep_keys: list[str] = []
+        if discovered_data:
+            metrics_file = sources_dir / "metrics.json"
+            analysis_summary_file = sources_dir / "analysis_summary.md"
+            if store.all_valid("analysis_metrics", "analysis_summary") and metrics_file.exists():
+                analysis_block = _build_analysis_context_block(metrics_file, analysis_summary_file)
+                yield ProgressUpdate(
+                    message="[resume] Empirical analysis metrics loaded from artifacts.",
+                    stage="research",
+                    details={"step_id": "analysis", "status": "resumed"},
+                ).to_dict()
+            else:
+                yield ProgressUpdate(
+                    message=f"[Phase 2a] Running empirical data analysis ({len(discovered_data)} file(s))...",
+                    stage="research",
+                    details={"step_id": "analysis"},
+                ).to_dict()
+                analysis_box: list[LoopResult] = []
+                analysis_prompt = _append_context_blocks(
+                    _ANALYSIS_PROMPT.format(
+                        paper_title=plan.paper_title,
+                        venue=plan.venue,
+                        data_files="\n".join(f"- {p}" for p in discovered_data),
+                        sections_info="\n".join(
+                            f"- {s.title}: {s.description}" for s in plan.sections
+                        ),
+                        figures_info="\n".join(
+                            f"- {fg.name}: {fg.description}" for fg in plan.figures
+                        ) or "(none)",
+                        metrics_file=metrics_file,
+                        summary_file=analysis_summary_file,
+                    ),
+                    idea_block,
+                    data_text,
+                ) + _instructions_for("analysis")
+                try:
+                    async for frame in _agent(
+                        "analysis",
+                        analysis_prompt,
+                        "You are a quantitative data analysis agent. Compute real statistics from data files and write metrics.json.",
+                        analysis_box,
+                        auto_continue=False,
+                        max_continuations=5,
+                    ):
+                        yield frame
+                except Exception as exc:
+                    store.invalidate("analysis_metrics", "analysis_summary")
+                    yield _t(f"  [analysis] FAILED: {exc}")
+                else:
+                    if _cancelled():
+                        session.finish("cancelled", budget.snapshot())
+                        yield _t("Cancelled.")
+                        return
+                    analysis_res = analysis_box[0]
+                    if analysis_res.success and metrics_file.exists():
+                        store.register("analysis_metrics", metrics_file, stage="research_figures")
+                        if analysis_summary_file.exists():
+                            store.register("analysis_summary", analysis_summary_file, stage="research_figures")
+                        analysis_block = _build_analysis_context_block(metrics_file, analysis_summary_file)
+                        yield _t(f"  [analysis] OK: {metrics_file.name} ({analysis_res.duration_seconds:.1f}s)")
+                    else:
+                        store.invalidate("analysis_metrics", "analysis_summary")
+                        yield _t(f"  [analysis] FAILED: {analysis_res.error or 'metrics.json missing'}")
+
+            if store.is_valid("analysis_metrics"):
+                analysis_dep_keys.append("analysis_metrics")
+            if store.is_valid("analysis_summary"):
+                analysis_dep_keys.append("analysis_summary")
+
         # ------------------------------------------------- RESEARCH + FIGURES
         resumed_sections = sum(
             1
@@ -1054,6 +1213,7 @@ async def _run_pipeline_impl(
                 idea_block,
                 retrieval_text,
                 data_text,
+                analysis_block,
             ) + fig_inst
             r = await _run_stage(
                 f"figure_{fg.name}",
@@ -1238,14 +1398,22 @@ async def _run_pipeline_impl(
                     docx_file=docx_file, bib_file=bib_file,
                 ),
                 idea_block,
+                analysis_block,
             ) + _instructions_for("assemble")
             try:
+                assemble_agent_kw: dict[str, Any] = {
+                    "auto_continue": False,
+                    "max_continuations": 12,
+                }
+                if analysis_block:
+                    assemble_agent_kw["pinned_context"] = analysis_block
                 async for frame in _agent(
                     "assemble",
                     assemble_prompt,
                     "Write a complete paper using PaperBuilder via run_python. "
                     "Include all figures and references.",
-                    box, auto_continue=False, max_continuations=12,
+                    box,
+                    **assemble_agent_kw,
                 ):
                     yield frame
             except Exception as exc:
@@ -1306,6 +1474,7 @@ async def _run_pipeline_impl(
                 f"figure_{_sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
                 for fg in plan.figures
             ),
+            *analysis_dep_keys,
         ]
         assemble_inputs_hash, assemble_deps = _inputs_digest(store, assemble_dep_keys)
         if not assemble_resumed:

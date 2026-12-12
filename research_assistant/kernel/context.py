@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from ..llm.base import LLMClient
 
 SUMMARY_MARKER = "[CONTEXT SUMMARY"
+PINNED_CONTEXT_MARKER = "[PINNED RESEARCH CONTEXT]"
 EXTERNALIZE_THRESHOLD_CHARS = 4_000
 PREVIEW_CHARS = 800
 COMPACTION_TRIGGER_FRACTION = 0.7
@@ -287,6 +288,43 @@ async def summarize_span(
     return response.content.strip()
 
 
+def normalize_pinned_context(
+    pinned_context: str | list[str] | tuple[str, ...] | None,
+) -> str:
+    """Normalize *pinned_context* (string or list of strings) into one clean block."""
+    if pinned_context is None:
+        return ""
+    if isinstance(pinned_context, str):
+        return pinned_context.strip()
+    parts = [str(item).strip() for item in pinned_context if str(item).strip()]
+    return "\n\n".join(parts)
+
+
+def is_pinned_message(msg: dict[str, Any]) -> bool:
+    """Return True if *msg* is a protected pinned research context anchor."""
+    if msg.get("role") != "user":
+        return False
+    return PINNED_CONTEXT_MARKER in str(msg.get("content") or "")
+
+
+def make_pinned_message(
+    pinned_context: str | list[str] | tuple[str, ...] | None,
+) -> dict[str, str] | None:
+    """Build the protected user message carrying pinned research context, or None if empty."""
+    text = normalize_pinned_context(pinned_context)
+    if not text:
+        return None
+    return {
+        "role": "user",
+        "content": (
+            f"{PINNED_CONTEXT_MARKER} — protected research anchors "
+            "(verified BibTeX keys, dataset schemas, locked outline, core metrics). "
+            "Never ignore or contradict these anchors:\n\n"
+            f"{text}"
+        ),
+    }
+
+
 async def maybe_compact(
     messages: list[dict],
     *,
@@ -297,14 +335,16 @@ async def maybe_compact(
     trigger_fraction: float = COMPACTION_TRIGGER_FRACTION,
     budget: Any | None = None,
     supervised_chat: SupervisedChat | None = None,
+    pinned_context: str | list[str] | tuple[str, ...] | None = None,
 ) -> tuple[list[dict], bool, dict[str, int] | None]:
     """Compact *messages* in place when nearing the context window.
 
     Trigger: measured ``last_input_tokens`` when available, otherwise the
-    character-based estimate. Returns ``(messages, compacted)``.
+    character-based estimate. Returns ``(messages, compacted, info)``.
 
-    The original opening prompt (index 0) is preserved verbatim; any previous
-    summary block at index 1 is replaced so successive compactions stay
+    The original opening prompt (index 0) and any pinned research context
+    anchor are preserved verbatim and never compressed or dropped; any
+    previous summary block is replaced so successive compactions stay
     incremental rather than nested.
     """
     window = window_for(model)
@@ -317,7 +357,10 @@ async def maybe_compact(
     if not cut:
         return messages, False, None
 
-    span = messages[1:cut]
+    existing_pinned_msg = next((dict(m) for m in messages if is_pinned_message(m)), None)
+    span = [m for m in messages[1:cut] if not is_pinned_message(m)]
+    if not span:
+        return messages, False, None
     span_text = render_span_for_summary(span)
 
     async def _summarize_non_empty() -> str:
@@ -359,22 +402,28 @@ async def maybe_compact(
             f"{summary}"
         ),
     }
-    had_previous_summary = (
-        len(messages) > 1 and SUMMARY_MARKER in str(messages[1].get("content", ""))
+
+    pinned_msg = make_pinned_message(pinned_context) or existing_pinned_msg
+    had_pinned_in_head = any(is_pinned_message(m) for m in messages[:cut])
+    had_previous_summary = any(
+        SUMMARY_MARKER in str(m.get("content", "")) for m in messages[1:cut]
     )
-    if had_previous_summary:
-        # Replace in place: the old span occupied [1:cut); index 1 is now the
-        # refreshed summary, so drop [2:cut) (length net change: -(cut - 2)).
-        messages[1] = summary_msg
-        del messages[2:cut]
-        appended = 0
-        deleted = cut - 2
-    else:
-        # Fresh insert shifts everything up one: the span moved to [2:cut+1).
-        messages.insert(1, summary_msg)
-        del messages[2:cut + 1]
-        appended = 1
-        deleted = cut - 1
+
+    before_len = len(messages)
+    tail = [m for m in messages[cut:] if not (pinned_msg is not None and is_pinned_message(m))]
+
+    new_head: list[dict] = [messages[0]]
+    if pinned_msg is not None:
+        new_head.append(pinned_msg)
+    new_head.append(summary_msg)
+
+    messages[:] = new_head + tail
+    after_len = len(messages)
+
+    appended = 0 if had_previous_summary else 1
+    if pinned_msg is not None and not had_pinned_in_head:
+        appended += 1
+    deleted = before_len + appended - after_len
 
     info = {
         "appended": appended,
@@ -382,3 +431,56 @@ async def maybe_compact(
         "summary_chars": len(summary),
     }
     return messages, True, info
+
+
+class ContextManager:
+    """Manages incompressible pinned research context and history compaction."""
+
+    def __init__(
+        self,
+        pinned_context: str | list[str] | tuple[str, ...] | None = None,
+    ) -> None:
+        self.pinned_context: str = normalize_pinned_context(pinned_context)
+
+    def set_pinned_context(
+        self,
+        pinned_context: str | list[str] | tuple[str, ...] | None,
+    ) -> None:
+        self.pinned_context = normalize_pinned_context(pinned_context)
+
+    def inject_pinned(self, messages: list[dict]) -> list[dict]:
+        """Insert or refresh the pinned research context anchor right after messages[0]."""
+        pinned_msg = make_pinned_message(self.pinned_context)
+        if pinned_msg is None:
+            return messages
+        for idx, msg in enumerate(messages):
+            if is_pinned_message(msg):
+                messages[idx] = pinned_msg
+                return messages
+        insert_at = 1 if messages else 0
+        messages.insert(insert_at, pinned_msg)
+        return messages
+
+    async def maybe_compact(
+        self,
+        messages: list[dict],
+        *,
+        llm_client: LLMClient,
+        model: str,
+        last_input_tokens: int = 0,
+        keep_recent: int = KEEP_RECENT_MESSAGES,
+        trigger_fraction: float = COMPACTION_TRIGGER_FRACTION,
+        budget: Any | None = None,
+        supervised_chat: SupervisedChat | None = None,
+    ) -> tuple[list[dict], bool, dict[str, int] | None]:
+        return await maybe_compact(
+            messages,
+            llm_client=llm_client,
+            model=model,
+            last_input_tokens=last_input_tokens,
+            keep_recent=keep_recent,
+            trigger_fraction=trigger_fraction,
+            budget=budget,
+            supervised_chat=supervised_chat,
+            pinned_context=self.pinned_context or None,
+        )

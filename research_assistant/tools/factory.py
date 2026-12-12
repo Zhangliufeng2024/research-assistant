@@ -8,6 +8,7 @@ wiring, extension registration, and MCP attachment inline.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,7 +23,64 @@ if TYPE_CHECKING:
     from ..runtime.platform_store import PlatformStore
     from .exec_provider import ExecProvider
 
-__all__ = ["build_tool_registry", "build_tool_registry_async"]
+__all__ = [
+    "build_tool_registry",
+    "build_tool_registry_async",
+    "resolve_vision_tool_results",
+    "supports_vision_model",
+]
+
+VISION_TOOL_RESULTS_ENV = "RA_ENABLE_VISION_TOOL_RESULTS"
+_FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+_TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+_VISION_MODEL_PREFIXES: tuple[str, ...] = (
+    "claude-",
+    "gpt-4o",
+    "gpt-4.1",
+    "gpt-5",
+    "o3",
+    "o4-mini",
+    "gemini",
+    "qwen-vl",
+    "qwen2-vl",
+    "qwen2.5-vl",
+    "glm-4v",
+    "pixtral",
+    "llava",
+)
+
+
+def supports_vision_model(model: str | None) -> bool:
+    """Return True when *model* belongs to a known multimodal/vision-capable family."""
+    cleaned = (model or "").strip().lower()
+    if "/" in cleaned:
+        cleaned = cleaned.rsplit("/", 1)[-1]
+    if not cleaned:
+        return False
+    return any(cleaned.startswith(prefix) for prefix in _VISION_MODEL_PREFIXES)
+
+
+def resolve_vision_tool_results(
+    explicit: bool | None = None,
+    *,
+    model: str | None = None,
+) -> bool:
+    """Resolve whether multimodal image attachments on tool results are enabled.
+
+    Enabled by default whenever ``RA_ENABLE_VISION_TOOL_RESULTS`` is not
+    explicitly set to a falsy value (``0``/``false``/``no``/``off``), or when
+    *explicit* is passed directly.
+    """
+    if explicit is not None:
+        return bool(explicit)
+    raw = (os.getenv(VISION_TOOL_RESULTS_ENV) or "").strip().lower()
+    if raw in _FALSE_ENV_VALUES:
+        return False
+    if raw in _TRUE_ENV_VALUES:
+        return True
+    if model and supports_vision_model(model):
+        return True
+    return True
 
 
 def _resolve_allowed_tools(
@@ -67,7 +125,8 @@ def build_tool_registry(
     analysis_task_id: str | None = None,
     exec_provider: ExecProvider | None = None,
     stateful_python: bool | None = None,
-    enable_vision_tool_results: bool = False,
+    enable_vision_tool_results: bool | None = None,
+    model: str | None = None,
 ) -> ToolRegistry:
     """Build a :class:`ToolRegistry` synchronously with all local extensions.
 
@@ -95,7 +154,10 @@ def build_tool_registry(
         analysis_project_id=analysis_project_id,
         analysis_task_id=analysis_task_id,
         stateful_python=stateful_python,
-        enable_vision_tool_results=enable_vision_tool_results,
+        enable_vision_tool_results=resolve_vision_tool_results(
+            enable_vision_tool_results,
+            model=model,
+        ),
     )
 
     if source_store is not None:
@@ -140,7 +202,8 @@ async def build_tool_registry_async(
     analysis_task_id: str | None = None,
     exec_provider: ExecProvider | None = None,
     stateful_python: bool | None = None,
-    enable_vision_tool_results: bool = False,
+    enable_vision_tool_results: bool | None = None,
+    model: str | None = None,
 ) -> ToolRegistry:
     """Async counterpart to :func:`build_tool_registry` that also attaches MCP."""
     registry = build_tool_registry(
@@ -163,6 +226,7 @@ async def build_tool_registry_async(
         exec_provider=exec_provider,
         stateful_python=stateful_python,
         enable_vision_tool_results=enable_vision_tool_results,
+        model=model,
     )
     if enable_mcp:
         from ..mcp_client import attach_configured_mcp
