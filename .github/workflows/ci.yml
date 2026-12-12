@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,27 +21,28 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[web]" pytest pytest-asyncio pytest-cov ruff mypy
-      # Lint 范围扩到全部自有代码（2026-08-25 本地全量试跑 `ruff check
-      # research_assistant tests scripts build.py` 通过）。
-      # 扩展前置条件：若 research_assistant/tests 再积累大量存量违规且短期
-      # 无法清理，先回退为 `ruff check research_assistant`，勿让 lint 挡合并。
+          pip install -e ".[web]" pytest pytest-asyncio pytest-cov pytest-timeout ruff mypy
+      # Lint 范围覆盖全部自有代码与 .claude/skills 脚本。
       - name: Lint
-        run: ruff check research_assistant tests scripts build.py
+        run: ruff check research_assistant tests scripts build.py .claude/skills
       - name: Typecheck
         run: mypy research_assistant
-      # A+ 阶段 2 / F-7 守卫：.claude/skills 字节级重复检查（零重复门禁）。
+      # A+ 阶段 2 / F-7 守卫：.claude/skills 字节级重复 + 严格引用/run_script 审计（零违规门禁）。
       - name: Skills duplication guard
-        run: python scripts/audit_skills_duplication.py
+        run: python scripts/audit_skills_duplication.py --strict
+      # 版本四源一致性与源码树密钥泄漏前置检查。
+      - name: Packaging preflight check
+        run: python build.py --check-only
       - name: Test
         if: matrix.os != 'ubuntu-latest' || matrix.python-version != '3.12'
-        run: pytest -q
+        run: pytest -q --timeout=120
       # 覆盖率只在 ubuntu + 3.12 这一个组合上跑（测量有额外开销，全矩阵跑不划算）。
       # 已实测覆盖率 ~80.14%，施加 --cov-fail-under=78 阻断门禁（超越 A+ 75% 基准线）。
+      # 全量 pytest 自动纳入 tests/test_p1_web_contracts.py 与 tests/test_eval.py。
       - name: Coverage
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: |
-          pytest -q --cov=research_assistant --cov-report=term-missing --cov-report=xml --cov-fail-under=78
+          pytest -q --timeout=120 --cov=research_assistant --cov-report=term-missing --cov-report=xml --cov-fail-under=78
       - name: Upload coverage report
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         uses: actions/upload-artifact@v4
@@ -50,7 +51,7 @@ jobs:
           path: coverage.xml
           if-no-files-found: warn
 
-  # 前端线：tsc 类型检查 + vitest（显式一次性运行，防 watch 挂死）+ vite 构建。
+  # 前端线：tsc 类型检查 + vitest 单遍覆盖率测试 + vite 构建 + 静态产物新鲜度校验。
   # package.json 的 build = "tsc -b && vite build"，产物直出后端静态目录。
   frontend:
     runs-on: ubuntu-latest
@@ -68,10 +69,8 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npx tsc -b
-      - name: Test
-        run: npx vitest run
-      # 阶段 0 只报告、不阻断；A+ 阈值（整体 ≥70%、纯函数层 ≥90%）随阶段推进施加。
-      - name: Coverage
+      # 单遍 vitest 覆盖率测试（显式一次性运行，防 watch 挂死；不重复执行无覆盖率测试）。
+      - name: Test & Coverage
         run: npx vitest run --coverage
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
@@ -81,3 +80,8 @@ jobs:
           if-no-files-found: warn
       - name: Build
         run: npm run build
+      - name: Verify static bundle freshness
+        working-directory: .
+        run: |
+          git diff --exit-code research_assistant/web/static/
+          test -z "$(git status --porcelain research_assistant/web/static/)"

@@ -1,4 +1,5 @@
 id: fem_short_paper
+workflow_id: paper
 description: "Short FEM research paper — smoke-level golden task (cheap, fast)"
 query: >
   Write a short research paper (about 1200 words) on finite element mesh

@@ -1,4 +1,5 @@
 id: clinical_prisma_review
+workflow_id: paper
 description: "Clinical/biomedicine systematic review — PRISMA 2020, RoB 2, and GRADE synthesis"
 query: >
   Write a PRISMA 2020 systematic review and meta-analysis protocol and synthesis

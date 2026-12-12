@@ -84,12 +84,41 @@ def test_smoke_live_main_returns_1_on_failure_and_stops_server(
 
 @pytest.mark.parametrize(
     "script_path",
-    [SCRIPTS_DIR / "smoke_live.py", *E2E_SCRIPTS],
+    [SCRIPTS_DIR / "smoke_live.py", SCRIPTS_DIR / "e2e_common.py", *E2E_SCRIPTS],
     ids=lambda p: p.name,
 )
 def test_scripts_valid_python_ast(script_path: Path) -> None:
     source = script_path.read_text(encoding="utf-8")
     ast.parse(source, filename=str(script_path))
+
+
+def test_e2e_common_exposes_shared_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    common_path = SCRIPTS_DIR / "e2e_common.py"
+    text = common_path.read_text(encoding="utf-8")
+    assert 'os.environ.get("EDGE_EXE")' in text
+    assert "def find_browser_executable" in text
+    assert "def extract_api_token" in text
+
+    spec = importlib.util.spec_from_file_location("e2e_common_test_import", common_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    fake_edge = tmp_path / "msedge.exe"
+    fake_edge.write_bytes(b"")
+    monkeypatch.setenv("EDGE_EXE", str(fake_edge))
+    assert mod.find_browser_executable() == str(fake_edge)
+
+    class _FakeResp:
+        ok = True
+
+        def text(self) -> str:
+            return '<script>window.__RA_API_TOKEN__ = "tok-123";</script>'
+
+    class _FakePage:
+        request = SimpleNamespace(get=lambda *_a, **_kw: _FakeResp())
+
+    assert mod.extract_api_token(_FakePage(), "http://127.0.0.1:8000") == "tok-123"
 
 
 @pytest.mark.parametrize("script_path", E2E_SCRIPTS, ids=lambda p: p.name)
@@ -98,7 +127,9 @@ def test_e2e_scripts_have_no_stale_phase5_selectors_or_env(script_path: Path) ->
     assert "div.w-60.bg-canvas" not in text
     assert "RA_RESEARCH_OS" not in text
     assert "ProjectHomeView" not in text
-    assert 'os.environ.get("EDGE_EXE")' in text
+    assert "e2e_common" in text
+    assert "def _find_browser_executable" not in text
+    assert "def _extract_api_token" not in text
     assert "aside nav a, aside nav button" in text
 
 
@@ -106,6 +137,7 @@ def test_e2e_research_os_routes_export_to_library() -> None:
     text = (SCRIPTS_DIR / "e2e_research_os.py").read_text(encoding="utf-8")
     assert "/#/library" in text
     assert "导出研究归档包" in text
+    assert "确认执行" in text
     assert 'get_by_role("link", name="导出研究包"' not in text
 
 

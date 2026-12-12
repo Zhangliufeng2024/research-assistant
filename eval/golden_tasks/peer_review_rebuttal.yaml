@@ -1,4 +1,5 @@
 id: peer_review_rebuttal
+workflow_id: rebuttal
 description: "Peer-review rebuttal package — editor cover letter, triage matrix, and point-by-point response"
 query: >
   Draft a complete major-revision rebuttal package (about 1300 words) for a

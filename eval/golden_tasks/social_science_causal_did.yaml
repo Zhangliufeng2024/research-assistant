@@ -1,4 +1,5 @@
 id: social_science_causal_did
+workflow_id: paper
 description: "Social science causal inference — difference-in-differences, parallel trends, and robustness"
 query: >
   Write an empirical social science research paper (about 1500 words) analyzing

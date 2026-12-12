@@ -1,10 +1,11 @@
 id: lca_literature_review
+workflow_id: paper
 description: "LCA literature review — engineering domain routing + citation quality"
 query: >
   Write a literature review (about 2000 words) on life cycle assessment of
   building retrofit measures, covering embodied carbon accounting methods,
   ISO 14040/14044 framework applications, and recent case studies. Include a
-  PRISMA-style search strategy description and a comparison table.
+  PRISMA-style search strategy description and a comparison table. Word .docx output.
 expect_sections: ["Introduction", "Methods", "Results", "Discussion", "Conclusion"]
 min_words: 1500
 min_citations: 10
