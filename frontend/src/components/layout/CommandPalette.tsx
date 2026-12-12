@@ -1,8 +1,8 @@
 /* 命令面板（阶段 4，设计文档 §4）：Ctrl/Cmd+K 打开。
  *
  * 数据源三合一（文档口径）：命令注册表（useHotkeys.buildCommands）+
- * 会话列表（chatStore）+ 项目对象/产物检索（沿用 WorkspaceSearch 的
- * /api/project/search 与 /api/search 管线，180ms 防抖）。
+ * 会话列表（chatStore）+ 项目对象/产物检索（统一走
+ * /api/search?scope=all 管线，180ms 防抖）。
  * 模糊匹配走 paletteModel（fuse.js）；↑↓ 选择、Enter 执行、Esc 关闭。
  * 开关状态在 uiStore.paletteOpen —— 全局 Ctrl+K 由 useHotkeys 统一分发。
  */

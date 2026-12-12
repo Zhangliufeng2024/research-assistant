@@ -5,7 +5,6 @@ import inspect
 import json
 import logging
 import os
-import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -937,7 +936,6 @@ class ToolRegistry:
                 )
             if (
                 self.stateful_python
-                and not getattr(sys, "frozen", False)
                 and not isinstance(self.exec_provider, DockerExecProvider)
             ):
                 if self._py_kernel is None:

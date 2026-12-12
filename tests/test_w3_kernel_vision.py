@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ from research_assistant.llm.openai_compat import _build_openai_messages
 from research_assistant.models import TokenUsage
 from research_assistant.runtime import BackgroundTaskHub, PlatformStore
 from research_assistant.tools import academic_search as acad_mod
+from research_assistant.tools import registry as registry_mod
+from research_assistant.tools.exec_provider import DockerExecProvider
 from research_assistant.tools.factory import build_tool_registry
 from research_assistant.tools.py_kernel import PersistentPythonKernel
 from research_assistant.web import routes, routes_analysis, workspace
@@ -219,6 +222,73 @@ async def test_registry_stateful_python_and_vision_preview_cap(tmp_path: Path) -
         assert all(img["media_type"] == "image/png" for img in out2.images)
     finally:
         await reg.close()
+
+
+@pytest.mark.asyncio
+async def test_registry_stateful_python_frozen_and_docker_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Frozen desktop builds allow PersistentPythonKernel; DockerExecProvider still disables it."""
+    kernel_calls: list[str] = []
+
+    class _StubKernel:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+            self.closed = False
+
+        async def execute(self, code: str, timeout: int = 120, cwd: str | None = None) -> dict[str, Any]:
+            kernel_calls.append(code)
+            return {
+                "stdout": "frozen-kernel-ok\n",
+                "stderr": "",
+                "exit_code": 0,
+                "duration_ms": 1,
+                "seed": 42,
+                "variables": {},
+                "new_images": [],
+            }
+
+        async def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(registry_mod, "PersistentPythonKernel", _StubKernel)
+
+    reg = build_tool_registry(tmp_path, stateful_python=True)
+    try:
+        out = await reg.execute("run_python", {"code": "print(1)"})
+        assert isinstance(out, str)
+        assert "frozen-kernel-ok" in out
+        assert reg._py_kernel is not None
+        assert kernel_calls == ["print(1)"]
+    finally:
+        await reg.close()
+
+    docker_calls: list[str] = []
+    docker_provider = DockerExecProvider(tmp_path)
+
+    async def _fake_docker_run_python(
+        *, code: str, timeout: int, cwd: str, workspace_root: str | None = None,
+    ) -> str:
+        docker_calls.append(code)
+        return "docker-exec-ok"
+
+    monkeypatch.setattr(docker_provider, "run_python", _fake_docker_run_python)
+
+    reg_docker = build_tool_registry(
+        tmp_path,
+        stateful_python=True,
+        exec_provider=docker_provider,
+    )
+    try:
+        out_docker = await reg_docker.execute("run_python", {"code": "print(2)"})
+        assert isinstance(out_docker, str)
+        assert "docker-exec-ok" in out_docker
+        assert reg_docker._py_kernel is None
+        assert docker_calls == ["print(2)"]
+        assert kernel_calls == ["print(1)"]
+    finally:
+        await reg_docker.close()
 
 
 @pytest.mark.asyncio

@@ -256,7 +256,7 @@ Understanding the different funding mechanisms available helps you choose the ri
 ### NSFC (National Natural Science Foundation of China)
 
 **Programs**:
-- **General Program** (面上项目): 3 years, ~600-800K RMB
+- **General Program** (面上项目): 4 years, ~600-800K RMB
 - **Young Scientists Fund** (青年基金): 3 years, ~200-300K RMB
 - **Key Program** (重点项目): 4-5 years, ~3-5M RMB
 - **Major Program** (重大项目): 5 years, ~10-20M RMB
