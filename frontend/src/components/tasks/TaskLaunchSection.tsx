@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import { SourceSessionLink } from "@/components/tasks/taskPieces";
-import { RUN_BADGE, type StatusFilter } from "@/components/tasks/tasksViewModel";
+import { RUN_BADGE, runNameFromOutputDir, type StatusFilter } from "@/components/tasks/tasksViewModel";
 import { formatRelative, sessionTitle } from "@/lib/format";
-import { RUN_STATUS_LABEL } from "@/lib/protocolTask";
+import { isCompleteStatus, RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import { gateReason, type TaskGateCtx } from "@/lib/taskGate";
 import type { DurableTask, RunSummary, WorkflowSummary } from "@/stores/taskStore";
 
@@ -44,6 +44,7 @@ export interface TaskLaunchSectionProps {
   onSelectRun: (run: RunSummary) => void;
   onObserveTask: (taskId: string) => void;
   onRestartTask: (task: DurableTask) => void;
+  onDeleteTask?: (task: DurableTask) => void;
 }
 
 export function TaskLaunchSection({
@@ -84,6 +85,7 @@ export function TaskLaunchSection({
   onSelectRun,
   onObserveTask,
   onRestartTask,
+  onDeleteTask,
 }: TaskLaunchSectionProps) {
   const [filePathInput, setFilePathInput] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -92,6 +94,22 @@ export function TaskLaunchSection({
     (workflowId === "data_analysis" ||
       workflowId === "rebuttal" ||
       workflowId === "quick_zh_paper");
+
+  const runNameSet = new Set(runs.map((r) => r.name));
+  const bgIds = new Set(bgRunning.map((t) => t.id));
+  const recIds = new Set(recoverable.map((t) => t.id));
+  const qLower = listFilter.trim().toLowerCase();
+  const extraDurableTasks = durableTasks.filter((t) => {
+    if (bgIds.has(t.id) || recIds.has(t.id)) return false;
+    if (["queued", "running", "stopping", "pending"].includes(t.status)) return false;
+    const rn = runNameFromOutputDir(t.output_dir);
+    if (rn && runNameSet.has(rn)) return false;
+    if (qLower && !t.query.toLowerCase().includes(qLower)) return false;
+    if (statusFilter === "active") return false;
+    if (statusFilter === "done") return isCompleteStatus(t.status);
+    if (statusFilter === "failed") return ["failed", "interrupted", "cancelled"].includes(t.status);
+    return true;
+  });
 
   function submitFilePath() {
     const trimmed = filePathInput.trim();
@@ -331,17 +349,30 @@ export function TaskLaunchSection({
                       </span>
                       <span>{formatRelative(t.updated_at)}</span>
                       <SourceSessionLink sessionId={t.source_session_id} />
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onObserveTask(t.id);
-                        }}
-                        disabled={!!reason}
-                        className="ml-auto rounded border border-edge px-1.5 py-0.5 text-[11px] hover:border-accent/50 hover:text-accent disabled:opacity-50"
-                      >
-                        观察
-                      </button>
+                      <div className="ml-auto flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onObserveTask(t.id);
+                          }}
+                          disabled={!!reason}
+                          className="rounded border border-edge px-1.5 py-0.5 text-[11px] hover:border-accent/50 hover:text-accent disabled:opacity-50"
+                        >
+                          观察
+                        </button>
+                        {onDeleteTask && (
+                          <button
+                            type="button"
+                            disabled
+                            title="任务正在运行中，请先停止后再删除"
+                            aria-label={`删除任务 ${t.query}`}
+                            className="cursor-not-allowed rounded border border-edge px-1.5 py-0.5 text-[11px] text-ink-3 opacity-45"
+                          >
+                            删除
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -351,7 +382,7 @@ export function TaskLaunchSection({
 
           <div className="space-y-1.5">
             <div className="px-1 text-[11px] font-semibold text-ink-2">
-              历史任务 ({recoverable.length + filteredRuns.length})
+              历史任务 ({recoverable.length + extraDurableTasks.length + filteredRuns.length})
             </div>
             {recoverable.slice(0, 6).map((t) => {
               const selected = effectiveTaskId === t.id;
@@ -379,17 +410,74 @@ export function TaskLaunchSection({
                       {RUN_STATUS_LABEL[t.status] || t.status}
                     </span>
                     <span>{formatRelative(t.updated_at)}</span>
-                    <button
-                      type="button"
-                      disabled={!!reason}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRestartTask(t);
-                      }}
-                      className="ml-auto rounded border border-edge px-1.5 py-0.5 text-[11px] hover:border-accent/50 hover:text-accent disabled:opacity-50"
-                    >
-                      重跑
-                    </button>
+                    <div className="ml-auto flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={!!reason}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRestartTask(t);
+                        }}
+                        className="rounded border border-edge px-1.5 py-0.5 text-[11px] hover:border-accent/50 hover:text-accent disabled:opacity-50"
+                      >
+                        重跑
+                      </button>
+                      {onDeleteTask && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteTask(t);
+                          }}
+                          aria-label={`删除任务 ${t.query}`}
+                          className="rounded border border-edge px-1.5 py-0.5 text-[11px] text-danger transition-colors hover:border-danger/50 hover:bg-danger/5"
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {extraDurableTasks.slice(0, 20).map((t) => {
+              const selected = effectiveTaskId === t.id;
+              return (
+                <div
+                  key={t.id}
+                  className={`rounded-xl border px-3 py-2 transition-colors ${
+                    selected
+                      ? "border-accent bg-accent-tint/40"
+                      : "border-edge bg-surface hover:border-accent/35"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectDurableTask(t)}
+                    aria-pressed={selected}
+                    className="block w-full truncate text-left text-[12px] font-medium text-ink"
+                  >
+                    {t.query}
+                  </button>
+                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-3">
+                    <span className={`rounded px-1.5 py-0.5 ${RUN_BADGE[t.status] || "bg-surface-2"}`}>
+                      {RUN_STATUS_LABEL[t.status] || t.status}
+                    </span>
+                    <span>{formatRelative(t.updated_at)}</span>
+                    <SourceSessionLink sessionId={t.source_session_id} />
+                    {onDeleteTask && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteTask(t);
+                        }}
+                        aria-label={`删除任务 ${t.query}`}
+                        className="ml-auto rounded border border-edge px-1.5 py-0.5 text-[11px] text-danger transition-colors hover:border-danger/50 hover:bg-danger/5"
+                      >
+                        删除
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -404,46 +492,71 @@ export function TaskLaunchSection({
                 ))}
               </div>
             )}
-            {!runsLoading && recoverable.length === 0 && filteredRuns.length === 0 && (
+            {!runsLoading && recoverable.length === 0 && extraDurableTasks.length === 0 && filteredRuns.length === 0 && (
               <div className="px-1 py-4 text-center text-[12px] text-ink-3">暂无历史任务</div>
             )}
             {filteredRuns.slice(0, 30).map((r) => {
               const selected = effectiveRunName === r.name;
               const title = r.paper?.title || sessionTitle(r.query || null, r.name);
+              const matchedTask = durableTasks.find(
+                (t) => runNameFromOutputDir(t.output_dir) === r.name,
+              );
+              const isMatchedActive = matchedTask
+                ? ["queued", "running", "stopping", "pending"].includes(matchedTask.status)
+                : false;
               return (
-                <button
+                <div
                   key={r.name}
-                  type="button"
-                  onClick={() => onSelectRun(r)}
-                  aria-pressed={selected}
-                  className={`w-full rounded-xl border px-3 py-2 text-left transition-colors ${
+                  className={`w-full rounded-xl border px-3 py-2 transition-colors ${
                     selected
                       ? "border-accent/60 bg-accent-tint/40"
                       : "border-edge bg-surface hover:border-accent/30"
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`min-w-0 flex-1 truncate text-[13px] font-medium ${
-                        selected ? "text-accent-hover dark:text-accent" : "text-ink"
-                      }`}
-                    >
-                      {title}
-                    </span>
-                    <span
-                      className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                        RUN_BADGE[r.status] || RUN_BADGE.interrupted
-                      }`}
-                    >
-                      {RUN_STATUS_LABEL[r.status] || r.status}
-                    </span>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectRun(r)}
+                    aria-pressed={selected}
+                    className="block w-full text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`min-w-0 flex-1 truncate text-[13px] font-medium ${
+                          selected ? "text-accent-hover dark:text-accent" : "text-ink"
+                        }`}
+                      >
+                        {title}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                          RUN_BADGE[r.status] || RUN_BADGE.interrupted
+                        }`}
+                      >
+                        {RUN_STATUS_LABEL[r.status] || r.status}
+                      </span>
+                    </div>
+                  </button>
                   <div className="mt-1 flex items-center gap-2 text-[11px] text-ink-3">
                     <span>{formatRelative(r.updated_at)}</span>
                     {r.paper?.figures_count ? <span>· {r.paper.figures_count} 图</span> : null}
                     {r.paper?.word_count ? <span>· {r.paper.word_count.toLocaleString()} 字</span> : null}
+                    {matchedTask && onDeleteTask && (
+                      <button
+                        type="button"
+                        disabled={isMatchedActive}
+                        title={isMatchedActive ? "任务正在运行中，请先停止后再删除" : "删除任务"}
+                        aria-label={`删除任务 ${title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteTask(matchedTask);
+                        }}
+                        className="ml-auto shrink-0 rounded border border-edge px-1.5 py-0.5 text-[11px] text-danger transition-colors hover:border-danger/50 hover:bg-danger/5 disabled:cursor-not-allowed disabled:text-ink-3 disabled:opacity-45"
+                      >
+                        删除
+                      </button>
+                    )}
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

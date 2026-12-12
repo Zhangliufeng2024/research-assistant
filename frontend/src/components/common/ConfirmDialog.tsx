@@ -18,6 +18,7 @@ export interface ConfirmDialogProps {
   danger?: boolean;
   /** 执行中：禁用两个按钮并忽略 Esc / 背景关闭。 */
   busy?: boolean;
+  children?: React.ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -30,6 +31,7 @@ export function ConfirmDialog({
   cancelLabel = "取消",
   danger = false,
   busy = false,
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -62,6 +64,7 @@ export function ConfirmDialog({
             {description && (
               <p className="mt-1.5 text-[13px] leading-5 text-ink-2">{description}</p>
             )}
+            {children}
             <div className="mt-4 flex justify-end gap-2.5">
               <button
                 type="button"

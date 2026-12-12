@@ -30,7 +30,7 @@ import { api } from "@/lib/api";
 import { RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import type { TaskGateCtx } from "@/lib/taskGate";
 import type { PipelineStageKey } from "@/lib/types";
-import { useTaskStore } from "@/stores/taskStore";
+import { type DurableTask, useTaskStore } from "@/stores/taskStore";
 import { toast } from "@/stores/toastStore";
 import { useUiStore } from "@/stores/uiStore";
 
@@ -50,6 +50,7 @@ export function TasksView() {
     respondApproval,
     steer,
     stop,
+    deleteTask,
     refreshRuns,
     durableTasks,
     refreshDurableTasks,
@@ -71,6 +72,7 @@ export function TasksView() {
       respondApproval: s.respondApproval,
       steer: s.steer,
       stop: s.stop,
+      deleteTask: s.deleteTask,
       refreshRuns: s.refreshRuns,
       durableTasks: s.durableTasks,
       refreshDurableTasks: s.refreshDurableTasks,
@@ -100,6 +102,9 @@ export function TasksView() {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DurableTask | null>(null);
+  const [deleteOutput, setDeleteOutput] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const [searchParams] = useSearchParams();
   const deepId = searchParams.get("id");
@@ -225,6 +230,34 @@ export function TasksView() {
     }
   }
 
+  function openDeleteConfirm(target: DurableTask) {
+    setDeleteTarget(target);
+    setDeleteOutput(false);
+  }
+
+  async function performDelete() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    const targetId = deleteTarget.id;
+    try {
+      const res = await deleteTask(targetId, { deleteOutput });
+      if (effectiveTaskId === targetId) {
+        setSelection({ taskId: null, runName: null });
+      }
+      if (res.output_deleted) {
+        toast.success("已删除历史任务及输出目录");
+      } else {
+        toast.success("已删除历史任务");
+      }
+      setDeleteTarget(null);
+      setDeleteOutput(false);
+    } catch (e) {
+      toast.error(`删除失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   function addDataFile(path: string) {
     const clean = path.trim();
     if (!clean) return;
@@ -331,6 +364,7 @@ export function TasksView() {
           if (res === "offline") setNotice("无法建立与服务端的连接");
         });
       }}
+      onDeleteTask={openDeleteConfirm}
     />
   );
 
@@ -452,6 +486,34 @@ export function TasksView() {
                   className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-danger transition-colors hover:bg-surface-2 disabled:opacity-60"
                 >
                   {isStopping ? "正在停止…" : "停止"}
+                </button>
+              )}
+
+              {effectiveTaskId && (
+                <button
+                  type="button"
+                  disabled={isSelectedRunning || isStopping}
+                  title={
+                    isSelectedRunning || isStopping
+                      ? "任务正在运行中，请先停止后再删除"
+                      : "删除当前任务"
+                  }
+                  onClick={() =>
+                    openDeleteConfirm(
+                      selectedDurableTask ?? {
+                        id: effectiveTaskId,
+                        query: selectedTitle,
+                        mode: task.mode || "pipeline",
+                        status: selectedStatus,
+                        created_at: 0,
+                        updated_at: 0,
+                        output_dir: dockRoot,
+                      },
+                    )
+                  }
+                  className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-danger transition-colors hover:border-danger/50 hover:bg-danger/5 disabled:cursor-not-allowed disabled:text-ink-3 disabled:opacity-45"
+                >
+                  删除
                 </button>
               )}
 
@@ -608,6 +670,35 @@ export function TasksView() {
         onCancel={() => setConfirmStop(false)}
         onConfirm={() => void performStop()}
       />
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="删除历史任务？"
+        description={
+          deleteTarget
+            ? `确定要删除任务「${deleteTarget.query}」的历史记录吗？删除后将无法恢复任务日志与步骤记录。`
+            : undefined
+        }
+        confirmLabel="确认删除"
+        danger
+        busy={deleteBusy}
+        onCancel={() => {
+          setDeleteTarget(null);
+          setDeleteOutput(false);
+        }}
+        onConfirm={() => void performDelete()}
+      >
+        <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg border border-edge bg-canvas px-3 py-2 text-[12px] text-ink-2 select-none">
+          <input
+            type="checkbox"
+            checked={deleteOutput}
+            disabled={deleteBusy}
+            onChange={(e) => setDeleteOutput(e.target.checked)}
+            className="accent-[var(--ra-accent)]"
+          />
+          <span>同时删除该任务的输出目录文件</span>
+        </label>
+      </ConfirmDialog>
     </div>
   );
 }

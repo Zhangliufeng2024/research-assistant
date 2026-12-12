@@ -34,7 +34,7 @@ from ..core import atomic_write_text, get_api_key, safe_resolve
 from ..llm.factory import detect_provider
 from ..runtime.analysis import profile_dataset  # noqa: F401
 from ..runtime.stage_rerun import parse_rerun_options, start_paper_stage_rerun
-from ..runtime.task_hub import BackgroundTaskHub
+from ..runtime.task_hub import BackgroundTaskHub, UnsafeOutputPathError
 from ..workflows import get_workflow_registry
 from .chat_protocol import _fence_data_files
 from .chat_state import _valid_session_id
@@ -653,6 +653,69 @@ async def get_platform_task(task_id: str, request: Request):
     if task is None or task["project_id"] != request.app.state.project["id"]:
         raise HTTPException(status_code=404, detail="任务不存在")
     return task
+
+
+@router.delete("/tasks/{task_id}")
+async def delete_platform_task(
+    task_id: str,
+    request: Request,
+    delete_output: bool = False,
+):
+    """Delete a historical task and optionally remove its fenced output directory."""
+    store = request.app.state.platform_store
+    project = request.app.state.project
+    project_id = project["id"]
+    task = await asyncio.to_thread(store.get_task, task_id)
+    if task is None or task.get("project_id") != project_id:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    legacy_tasks = getattr(request.app.state, "active_tasks", None)
+    if isinstance(legacy_tasks, dict):
+        legacy = legacy_tasks.get(task_id)
+        if isinstance(legacy, dict) and str(legacy.get("status") or "").lower() in {
+            "queued", "running", "stopping", "pending",
+        }:
+            raise HTTPException(status_code=409, detail="任务正在运行中，请先停止后再删除")
+
+    hub = getattr(request.app.state, "task_hub", None)
+    if hub is None:
+        hub = BackgroundTaskHub(store)
+        request.app.state.task_hub = hub
+
+    cwd_raw = getattr(request.app.state, "cwd", None)
+    workspace: Path | None = None
+    if cwd_raw is not None:
+        workspace = Path(str(cwd_raw)).resolve()
+    elif project.get("root"):
+        workspace = Path(str(project["root"])).resolve()
+    else:
+        output_folder = getattr(request.app.state, "output_folder", None)
+        if output_folder is not None:
+            workspace = Path(str(output_folder)).resolve().parent
+
+    try:
+        result = await asyncio.to_thread(
+            hub.delete_task,
+            task_id,
+            delete_output=delete_output,
+            workspace=workspace,
+        )
+    except UnsafeOutputPathError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if result is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+    if isinstance(legacy_tasks, dict):
+        legacy_tasks.pop(task_id, None)
+
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "output_deleted": bool(result.get("output_deleted")),
+    }
 
 
 @router.get("/scheduler/jobs")

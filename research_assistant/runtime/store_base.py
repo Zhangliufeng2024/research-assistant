@@ -115,6 +115,11 @@ class StoreBase:
                 row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             return dict(row)
 
+    def get_project(self, project_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            return dict(row) if row is not None else None
+
     def update_project_instructions(
         self, project_id: str, *, instructions: str,
     ) -> dict[str, Any] | None:

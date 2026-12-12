@@ -5,15 +5,31 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core import safe_resolve
 from ..pipeline.artifacts import normalize_pipeline_stage
 from ..workflows.registry import get_workflow_registry
 from .platform_store import PlatformStore
+
+_ACTIVE_TASK_STATUSES = frozenset({"queued", "running", "stopping", "pending"})
+
+
+class UnsafeOutputPathError(ValueError):
+    """Raised when delete_output targets a path outside allowed output directories."""
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if *path* is a symlink or Windows directory junction."""
+    if path.is_symlink():
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    return bool(callable(is_junc) and is_junc())
 
 RunnerFactory = Callable[["TaskHandle"], AsyncIterator[dict[str, Any]]]
 
@@ -533,3 +549,131 @@ class BackgroundTaskHub:
                 except OSError:
                     continue
         return None
+
+    def _validate_deletable_output_dir(
+        self,
+        task_id: str,
+        raw_output_dir: object,
+        *,
+        project_id: str,
+        workspace: str | Path | None,
+    ) -> tuple[Path, Path] | None:
+        """Resolve and fence-check a task output directory before deletion.
+
+        Returns ``(resolved_target, ws_root)`` when safe to delete, or ``None``
+        when no output directory is configured. Raises ``UnsafeOutputPathError``
+        if the path escapes ``<workspace>/outputs`` or
+        ``<workspace>/writing_outputs``, and ``ValueError`` if occupied.
+        """
+        raw_text = str(raw_output_dir or "").strip()
+        if not raw_text:
+            return None
+
+        ws_raw: str | Path | None = workspace
+        if ws_raw is None and project_id:
+            project = self.store.get_project(project_id)
+            if project and project.get("root"):
+                ws_raw = str(project["root"])
+        if ws_raw is None:
+            raise UnsafeOutputPathError("无法确定任务工作区，拒绝删除输出目录")
+
+        ws_root = Path(ws_raw).resolve()
+        cand = Path(raw_text)
+        if not cand.is_absolute():
+            cand = ws_root / cand
+
+        if _is_link_or_junction(cand):
+            raise UnsafeOutputPathError("输出目录为符号链接或挂载点，拒绝删除")
+
+        allowed_roots = (
+            (ws_root / "outputs").resolve(),
+            (ws_root / "writing_outputs").resolve(),
+        )
+        resolved_target: Path | None = None
+        for allowed in allowed_roots:
+            try:
+                resolved = safe_resolve(cand, allowed)
+            except (ValueError, OSError):
+                continue
+            if resolved == allowed or resolved == ws_root:
+                continue
+            resolved_target = resolved
+            break
+
+        if resolved_target is None:
+            raise UnsafeOutputPathError(
+                "输出目录越界或不在工作区 outputs/writing_outputs 子目录内，拒绝删除"
+            )
+
+        occupant = self.has_active_output_dir(resolved_target)
+        if occupant and occupant != task_id:
+            raise ValueError("该输出目录正被其他活跃任务占用，无法删除")
+
+        return resolved_target, ws_root
+
+    def delete_task(
+        self,
+        task_id: str,
+        *,
+        delete_output: bool = False,
+        workspace: str | Path | None = None,
+    ) -> dict[str, Any] | None:
+        """Delete a non-active task from memory, PlatformStore, and optionally disk."""
+        handle = self.handles.get(task_id)
+        if handle is not None:
+            task_obj = getattr(handle, "task", None)
+            if str(getattr(handle, "status", "")).lower() in _ACTIVE_TASK_STATUSES or (
+                task_obj is not None and not task_obj.done()
+            ):
+                raise ValueError("任务正在运行中，请先停止后再删除")
+
+        task_record = self.store.get_task(task_id)
+        if task_record is None:
+            self.handles.pop(task_id, None)
+            return None
+
+        if str(task_record.get("status") or "").lower() in _ACTIVE_TASK_STATUSES:
+            raise ValueError("任务正在运行中，请先停止后再删除")
+
+        target_info: tuple[Path, Path] | None = None
+        if delete_output:
+            target_info = self._validate_deletable_output_dir(
+                task_id,
+                task_record.get("output_dir"),
+                project_id=str(task_record.get("project_id") or ""),
+                workspace=workspace,
+            )
+
+        output_deleted = False
+        if target_info is not None:
+            resolved_target, ws_root = target_info
+            if resolved_target.exists():
+                if not resolved_target.is_dir():
+                    raise UnsafeOutputPathError("输出目录路径不是目录，拒绝删除")
+                shutil.rmtree(resolved_target, ignore_errors=False)
+                output_deleted = True
+            try:
+                rel_prefix = resolved_target.relative_to(ws_root).as_posix()
+            except ValueError:
+                rel_prefix = ""
+            if rel_prefix and task_record.get("project_id"):
+                self.store.purge_artifacts_under_prefix(
+                    str(task_record["project_id"]), rel_prefix,
+                )
+
+        popped = self.handles.pop(task_id, None)
+        if popped is not None:
+            popped.subscribers.clear()
+            popped.subscriber_watermarks.clear()
+            popped.pending_approvals.clear()
+
+        deleted = self.store.delete_task(task_id)
+        if deleted is None:
+            return None
+
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "output_deleted": output_deleted,
+            "task": deleted,
+        }

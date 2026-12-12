@@ -70,6 +70,17 @@ export function useChatDerivedTasks(params: {
     void refreshDerived(sessionId);
   }, [sessionId, refreshDerived]);
 
+  useEffect(() => {
+    const onTaskDeleted = (ev: Event) => {
+      const taskId = (ev as CustomEvent<{ taskId?: string }>).detail?.taskId;
+      if (!taskId) return;
+      setDerivedTasks((prev) => prev.filter((t) => t.id !== taskId));
+      setDerivedJobs((prev) => prev.filter((j) => j.id !== taskId));
+    };
+    window.addEventListener("ra:task-deleted", onTaskDeleted);
+    return () => window.removeEventListener("ra:task-deleted", onTaskDeleted);
+  }, []);
+
   const prevTaskPhaseRef = useRef(liveTask.phase);
   const prevTaskIdRef = useRef(liveTask.taskId);
   useEffect(() => {

@@ -367,6 +367,63 @@ class TaskMixin(StoreMixinBase):
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             return self._decode_task(row)
 
+    def delete_task(self, task_id: str) -> dict[str, Any] | None:
+        """Delete a task and clean all referencing/child rows inside a single write transaction."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT t.*, p.root AS project_root "
+                "FROM tasks t LEFT JOIN projects p ON p.id = t.project_id "
+                "WHERE t.id = ?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            workspace = str(row["project_root"] or "")
+            summary = self._decode_task(row) or {}
+            summary.pop("project_root", None)
+            summary["workspace"] = workspace
+
+            conn.execute("DELETE FROM task_events WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM task_steps WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM agent_runs WHERE task_id = ?", (task_id,))
+            conn.execute("DELETE FROM agent_approvals WHERE task_id = ?", (task_id,))
+            conn.execute(
+                "DELETE FROM resource_leases WHERE job_id IN "
+                "(SELECT id FROM job_queue WHERE task_id = ?)",
+                (task_id,),
+            )
+            conn.execute("DELETE FROM job_queue WHERE task_id = ?", (task_id,))
+            conn.execute(
+                "DELETE FROM notifications WHERE object_type = 'task' AND object_id = ?",
+                (task_id,),
+            )
+            conn.execute(
+                "DELETE FROM provenance_edges "
+                "WHERE (from_type = 'task' AND from_id = ?) "
+                "OR (to_type = 'task' AND to_id = ?)",
+                (task_id, task_id),
+            )
+            conn.execute("UPDATE research_runs SET task_id = NULL WHERE task_id = ?", (task_id,))
+            conn.execute("UPDATE analysis_runs SET task_id = NULL WHERE task_id = ?", (task_id,))
+            conn.execute("UPDATE artifact_reviews SET task_id = NULL WHERE task_id = ?", (task_id,))
+            conn.execute("UPDATE threads SET source_task_id = NULL WHERE source_task_id = ?", (task_id,))
+            conn.execute("DELETE FROM artifacts WHERE session_id = ?", (task_id,))
+            conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            return summary
+
+    def purge_artifacts_under_prefix(self, project_id: str, rel_prefix: str) -> int:
+        """Remove derived artifact index rows under a deleted workspace-relative directory."""
+        clean = rel_prefix.strip("/").replace("\\", "/")
+        if not clean:
+            return 0
+        pattern = f"{_escape_like(clean)}/%"
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM artifacts WHERE project_id = ? AND (path = ? OR path LIKE ? ESCAPE '\\')",
+                (str(project_id or ""), clean, pattern),
+            )
+            return int(cursor.rowcount)
+
     def list_tasks(self, project_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 500))
         with self._lock, self._connect() as conn:

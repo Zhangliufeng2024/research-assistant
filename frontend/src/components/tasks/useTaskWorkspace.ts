@@ -203,7 +203,15 @@ export function useTaskWorkspace(params: {
 
   useEffect(() => {
     setSelection((cur) => {
-      if (cur.runName && runs.some((r) => r.name === cur.runName)) return cur;
+      if (cur.runName && runs.some((r) => r.name === cur.runName)) {
+        if (cur.taskId && !durableTasks.some((t) => t.id === cur.taskId) && cur.taskId !== task.taskId) {
+          const matchedTask = durableTasks.find(
+            (t) => runNameFromOutputDir(t.output_dir) === cur.runName,
+          );
+          return { runName: cur.runName, taskId: matchedTask?.id ?? null };
+        }
+        return cur;
+      }
       if (cur.taskId && durableTasks.some((t) => t.id === cur.taskId)) {
         const matched = durableTasks.find((t) => t.id === cur.taskId);
         const nextRun = runNameFromOutputDir(matched?.output_dir);
@@ -231,7 +239,7 @@ export function useTaskWorkspace(params: {
           runName: runNameFromOutputDir(durableTasks[0].output_dir),
         };
       }
-      return cur;
+      return { runName: null, taskId: null };
     });
   }, [runs, durableTasks, liveDurableTask, task.taskId]);
 

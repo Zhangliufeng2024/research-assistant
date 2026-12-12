@@ -53,6 +53,16 @@ export interface RerunFromStageOptions {
   instructions?: string | null;
 }
 
+export interface DeleteTaskOptions {
+  deleteOutput?: boolean;
+}
+
+export interface DeleteTaskResponse {
+  ok: boolean;
+  task_id: string;
+  output_deleted: boolean;
+}
+
 export interface RunSummary {
   name: string;
   query: string;
@@ -313,6 +323,8 @@ interface TaskStore {
   steer(text: string): void;
   /** 停止当前运行（REST，服务端协作取消）。 */
   stop(): Promise<void>;
+  /** 删除历史任务（可选同时删除工作区输出目录）。 */
+  deleteTask(taskId: string, options?: DeleteTaskOptions): Promise<DeleteTaskResponse>;
   refreshRuns(): Promise<void>;
   refreshDurableTasks(): Promise<void>;
   refreshWorkflows(): Promise<void>;
@@ -511,6 +523,47 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     } catch {
       /* 已结束等场景忽略 */
     }
+  },
+
+  deleteTask: async (taskId, options) => {
+    const qs = options?.deleteOutput ? "?delete_output=true" : "";
+    const res = await api.del<DeleteTaskResponse>(
+      `/api/tasks/${encodeURIComponent(taskId)}${qs}`,
+    );
+    const matched = get().durableTasks.find((t) => t.id === taskId);
+    const deletedRunName = matched?.output_dir
+      ? matched.output_dir.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() || null
+      : null;
+
+    if (get().task.taskId === taskId) {
+      taskToken += 1;
+      cancelReconnect();
+      wsClose("task");
+      saveActive(null, 0, true);
+    }
+
+    set((s) => ({
+      durableTasks: s.durableTasks.filter((t) => t.id !== taskId),
+      runs:
+        res.output_deleted && deletedRunName
+          ? s.runs.filter((r) => r.name !== deletedRunName)
+          : s.runs,
+      ...(s.task.taskId === taskId
+        ? {
+            conn: "idle" as const,
+            reconnectGaveUp: false,
+            task: emptyTask(),
+            lastSeq: 0,
+          }
+        : {}),
+    }));
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("ra:task-deleted", { detail: { taskId, outputDeleted: res.output_deleted } }),
+      );
+    }
+    return res;
   },
 
   refreshRuns: async () => {
