@@ -103,7 +103,7 @@ class TestTier1AuthorConflictDowngrade:
         assert "author mismatch" in author_only.note
 
         assert both is not None
-        assert both.status == "uncertain"
+        assert both.status == "unverified"
         assert both.confidence <= 0.60
         assert "author mismatch" in both.note
         assert "year mismatch" in both.note
@@ -274,7 +274,7 @@ class TestTitleTiersConflictChecks:
             res = await cv_mod._verify_one(ref, client, "", "")
 
         assert res.source == "semantic_scholar"
-        assert res.status == "uncertain"
+        assert res.status == "unverified"
         assert res.confidence <= 0.60
         assert "year mismatch" in res.note
         assert "author mismatch" in res.note

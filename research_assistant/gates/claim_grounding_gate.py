@@ -8,22 +8,66 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..docgen.bibtex import Reference, parse_bibtex
+from ..docgen.bibtex import (
+    Reference,
+    _clean_bibtex_text,
+    _parse_author_name,
+    _scan_braced_value,
+    _scan_quoted_value,
+    _split_author_names,
+    parse_bibtex,
+)
 from .base import Gate, GateResult
 
 _LATEX_CITE_RE = re.compile(r"\\cite[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)*\{([^}]+)\}")
 _BRACKET_CITE_RE = re.compile(r"\[([^\[\]\n]{1,200})\]")
+_NUMBERED_CITE_BRACKET_RE = re.compile(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]")
+_NUMBERED_REF_LINE_RE = re.compile(r"^\s*\[(\d+)\]\s*(.+)$", re.MULTILINE)
+_DOT_NUMBERED_REF_LINE_RE = re.compile(r"^\s*(\d+)\.\s+(.+)$", re.MULTILINE)
 _LOOKS_LIKE_BIB_KEY_RE = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9_:-]*\d{2,4}[A-Za-z0-9_:-]*|[A-Za-z]+_[A-Za-z0-9_]+)$"
 )
+_PAREN_GROUP_RE = re.compile(r"[\(（]([^()（）\n]{4,180})[\)）]")
+_EN_PAREN_AUTHOR_YEAR_RE = re.compile(
+    r"^([A-Z][A-Za-z'’.-]{1,30}"
+    r"(?:\s+(?:et\s+al\.?|(?:and|&)\s+[A-Z][A-Za-z'’.-]{1,30}))?)"
+    r"\s*,?\s*((?:19|20)\d{2})[a-z]?$"
+)
+_ZH_PAREN_AUTHOR_YEAR_RE = re.compile(
+    r"^([\u4e00-\u9fff]{2,5}(?:\s*等|\s*[、与和及&]\s*[\u4e00-\u9fff]{2,5})?)"
+    r"\s*[,，]\s*((?:19|20)\d{2})[a-z]?$"
+)
+_EN_NARRATIVE_CITE_RE = re.compile(
+    r"\b([A-Z][A-Za-z'’.-]{1,30}(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]{1,30}))?)"
+    r"\s*[\(（]\s*((?:19|20)\d{2})[a-z]?\s*[\)）]"
+)
+_ZH_NARRATIVE_CITE_RE = re.compile(
+    r"([\u4e00-\u9fff]{2,5}(?:\s*等)?)\s*[\(（]\s*((?:19|20)\d{2})[a-z]?\s*[\)）]"
+)
+_NON_AUTHOR_WORDS: frozenset[str] = frozenset({
+    "figure", "fig", "table", "tab", "section", "sec", "eq", "equation",
+    "chapter", "appendix", "case", "phase", "stage", "model", "step", "run",
+    "test", "version", "ver", "january", "february", "march", "april", "may",
+    "june", "july", "august", "september", "october", "november", "december",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
+    "nov", "dec", "spring", "summer", "fall", "autumn", "winter", "copyright",
+    "circa", "since", "from", "until", "before", "after", "year", "years",
+    "gb", "iso", "astm", "aci", "aashto", "asce", "jgj", "cjj", "jtg", "en",
+})
+_REFERENCES_HEADINGS: frozenset[str] = frozenset({
+    "references",
+    "bibliography",
+    "参考文献",
+    "works cited",
+    "literature cited",
+})
+_DOI_IN_TEXT_RE = re.compile(r"10\.\d{4,9}/[^\s,;\]\"'>]+", re.IGNORECASE)
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+|\n+")
 _WORD_RE = re.compile(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]{2,}")
 _NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?%?\b")
 _BIB_ENTRY_START_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
-_BIB_ABSTRACT_RE = re.compile(
-    r"\babstract\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|\"([^\"]*)\")",
-    re.IGNORECASE | re.DOTALL,
-)
+_BIB_ABSTRACT_ASSIGN_RE = re.compile(r"\babstract\s*=\s*", re.IGNORECASE)
 
 _STOPWORDS: frozenset[str] = frozenset({
     "the", "of", "and", "for", "in", "on", "to", "a", "an", "with", "by",
@@ -42,7 +86,13 @@ _NEGATION_TERMS: frozenset[str] = frozenset({
     "won't", "isn't", "aren't", "wasn't", "weren't", "lack", "lacks",
     "lacking", "absent",
 })
-_CJK_NEGATION_TERMS: tuple[str, ...] = ("未能", "没有", "无法", "并非", "无效", "未", "不")
+_CJK_NEGATION_RE = re.compile(
+    r"(?:"
+    r"未能|没有|无法|并非|无效|不能|不会|不再|并不|并未|毫不|从未|尚未|绝不|难以|无助于|达不到"
+    r"|不(?:显著|明显|支持|成立|适用|具备|存在|准确|可行|可靠|可用|提高|提升|增加|改善|增强|优于|降低|减少)"
+    r"|未(?:发现|观察到|观察|证明|验证|提高|提升|增加|改善|增强|达到|满足|显著|降低|减少|见)"
+    r")"
+)
 _POS_DIRECTION_TERMS: frozenset[str] = frozenset({
     "increase", "increases", "increased", "increasing", "improve", "improves",
     "improved", "improving", "enhance", "enhances", "enhanced", "outperform",
@@ -60,28 +110,87 @@ _NEG_DIRECTION_TERMS: frozenset[str] = frozenset({
 _CJK_NEG_TERMS: tuple[str, ...] = ("降低", "下降", "减少", "劣于", "低于", "减弱")
 
 
-def _read_document_text(doc_path: Path) -> str:
+def _normalize_heading_text(text: str) -> str:
+    cleaned = re.sub(r"^#+\s*", "", (text or "").strip())
+    cleaned = re.sub(r"^(?:\d+(?:\.\d+)*\.?|[IVXLCDM]+\.)\s+", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _normalize_text(text: str) -> str:
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff ]|_", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _read_document_sections(doc_path: Path) -> tuple[str, str]:
+    """Return ``(body_text, refs_text)`` separated at the References heading when present."""
     suffix = doc_path.suffix.lower()
     if suffix == ".docx":
         from docx import Document
 
         doc = Document(str(doc_path))
-        parts: list[str] = []
+        body_parts: list[str] = []
+        refs_parts: list[str] = []
+        in_references = False
         for p in doc.paragraphs:
-            if p.text and p.text.strip():
-                parts.append(p.text)
+            raw = (p.text or "").strip()
+            if not raw:
+                continue
+            style_name = str(getattr(getattr(p, "style", None), "name", "") or "").lower()
+            is_heading_style = (
+                style_name.startswith("heading")
+                or style_name.startswith("标题")
+                or style_name in ("title", "subtitle")
+            )
+            norm_h = _normalize_heading_text(raw)
+            if is_heading_style:
+                if norm_h in _REFERENCES_HEADINGS:
+                    in_references = True
+                    continue
+                if in_references and style_name in ("heading 1", "title", "标题 1"):
+                    in_references = False
+            elif len(raw) <= 120 and "\n" not in raw and norm_h in _REFERENCES_HEADINGS:
+                in_references = True
+                continue
+
+            if in_references:
+                refs_parts.append(p.text)
+            else:
+                body_parts.append(p.text)
+
         for table in doc.tables:
             for row in table.rows:
                 for cell in row.cells:
                     if cell.text and cell.text.strip():
-                        parts.append(cell.text)
-        return "\n".join(parts)
+                        body_parts.append(cell.text)
+        return "\n".join(body_parts), "\n".join(refs_parts)
 
     text = doc_path.read_text(encoding="utf-8", errors="replace")
     if suffix == ".tex":
         # Strip LaTeX % comments while preserving escaped \%.
         text = re.sub(r"(?<!\\)%.*$", "", text, flags=re.MULTILINE)
-    return text
+
+    body_lines: list[str] = []
+    refs_lines: list[str] = []
+    in_refs = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped:
+            norm_h = _normalize_heading_text(stripped)
+            if (stripped.startswith("#") or len(stripped) <= 60) and norm_h in _REFERENCES_HEADINGS:
+                in_refs = True
+                continue
+            if in_refs and stripped.startswith("# "):
+                in_refs = False
+        if in_refs:
+            refs_lines.append(line)
+        else:
+            body_lines.append(line)
+    return "\n".join(body_lines), "\n".join(refs_lines)
+
+
+def _read_document_text(doc_path: Path) -> str:
+    body, refs = _read_document_sections(doc_path)
+    return f"{body}\n{refs}".strip() if refs else body
 
 
 def _extract_bib_abstracts(bib_path: Path) -> dict[str, str]:
@@ -97,22 +206,187 @@ def _extract_bib_abstracts(bib_path: Path) -> dict[str, str]:
         start = m.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(raw)
         chunk = raw[start:end]
-        abs_m = _BIB_ABSTRACT_RE.search(chunk)
-        if abs_m:
-            val = (abs_m.group(1) or abs_m.group(2) or "").strip()
-            val = re.sub(r"\s+", " ", val)
-            if val:
-                abstracts[key] = val
+        abs_assign = _BIB_ABSTRACT_ASSIGN_RE.search(chunk)
+        if not abs_assign:
+            continue
+        pos = abs_assign.end()
+        while pos < len(chunk) and chunk[pos].isspace():
+            pos += 1
+        if pos >= len(chunk):
+            continue
+        val = ""
+        if chunk[pos] == "{":
+            scanned = _scan_braced_value(chunk, pos)
+            if scanned:
+                val = scanned[0]
+        elif chunk[pos] == '"':
+            scanned = _scan_quoted_value(chunk, pos)
+            if scanned:
+                val = scanned[0]
+        if val:
+            cleaned = re.sub(r"\s+", " ", _clean_bibtex_text(val)).strip()
+            if cleaned:
+                abstracts[key] = cleaned
     return abstracts
+
+
+def _parse_numbered_references(refs_text: str) -> dict[int, str]:
+    """Extract ``{index: reference_line}`` from rendered References section text."""
+    out: dict[int, str] = {}
+    if not refs_text:
+        return out
+    for m in _NUMBERED_REF_LINE_RE.finditer(refs_text):
+        out[int(m.group(1))] = m.group(2).strip()
+    if not out:
+        for m in _DOT_NUMBERED_REF_LINE_RE.finditer(refs_text):
+            out[int(m.group(1))] = m.group(2).strip()
+    return out
+
+
+def _first_author_surname(ref: Reference) -> str:
+    names, _ = _split_author_names(getattr(ref, "authors", "") or "")
+    if not names:
+        return ""
+    family, given = _parse_author_name(names[0])
+    return (family or given).strip()
+
+
+def _match_ref_line_to_bib(ref_line: str, bib_map: dict[str, Reference]) -> str | None:
+    """Match a rendered reference string (e.g. ``Smith, A. Title. 2024.``) to a BibTeX key."""
+    if not ref_line or not bib_map:
+        return None
+    line_lower = ref_line.lower()
+    doi_m = _DOI_IN_TEXT_RE.search(ref_line)
+    if doi_m:
+        cand_doi = doi_m.group(0).rstrip(".,;:)").lower()
+        for key, ref in bib_map.items():
+            ref_doi = (getattr(ref, "doi", "") or "").strip().lower()
+            if ref_doi and ref_doi == cand_doi:
+                return key
+
+    norm_line = _normalize_text(ref_line)
+    line_tokens = _content_tokens(ref_line)
+    best_key: str | None = None
+    best_score = 0.0
+    for key, ref in bib_map.items():
+        norm_title = _normalize_text(_clean_bibtex_text(getattr(ref, "title", "") or ""))
+        if norm_title and len(norm_title) >= 6 and norm_title in norm_line:
+            return key
+        score = 0.0
+        title_tokens = _content_tokens(getattr(ref, "title", "") or "")
+        if title_tokens and line_tokens:
+            overlap = len(title_tokens & line_tokens) / len(title_tokens)
+            if overlap >= 0.60:
+                score += overlap
+        surname = _first_author_surname(ref).lower()
+        year_str = str(getattr(ref, "year", 0) or "")
+        if surname and year_str and surname in line_lower and year_str in line_lower:
+            score += 0.55
+        if score > best_score and score >= 0.55:
+            best_score = score
+            best_key = key
+    return best_key
+
+
+def _match_author_year_to_bib(
+    author_part: str,
+    year_int: int,
+    sentence: str,
+    bib_map: dict[str, Reference],
+) -> str | None:
+    """Match rendered ``(Author, Year)`` / ``Author (Year)`` citation to a BibTeX key."""
+    if not author_part or not year_int or not bib_map:
+        return None
+    raw_author = re.sub(r"\s+et\s+al\.?$", "", author_part.strip(), flags=re.IGNORECASE)
+    raw_author = re.sub(r"\s*等$", "", raw_author).strip()
+    first_chunk = re.split(r"\s+(?:and|&)\s+|[、与和及&]", raw_author, maxsplit=1)[0].strip()
+    if not first_chunk:
+        return None
+    low_first = first_chunk.lower()
+    if low_first in _NON_AUTHOR_WORDS:
+        return None
+
+    candidates: list[tuple[float, str]] = []
+    sent_tokens = _content_tokens(sentence)
+    for key, ref in bib_map.items():
+        if (getattr(ref, "year", 0) or 0) != year_int:
+            continue
+        surname = _first_author_surname(ref)
+        if not surname:
+            continue
+        sur_low = surname.lower()
+        matched = False
+        if _CJK_RE.search(first_chunk) and _CJK_RE.search(surname):
+            matched = (first_chunk == surname) or (
+                len(first_chunk) >= 2 and len(surname) >= 2
+                and first_chunk[0] == surname[0]
+                and (first_chunk.startswith(surname) or surname.startswith(first_chunk))
+            )
+        else:
+            matched = sur_low == low_first or re.search(rf"\b{re.escape(sur_low)}\b", low_first) is not None
+        if matched:
+            title_toks = _content_tokens(getattr(ref, "title", "") or "")
+            overlap = len(sent_tokens & title_toks) / max(len(title_toks), 1) if title_toks else 0.0
+            candidates.append((overlap, key))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _match_author_year_in_refs_text(author_part: str, year_int: int, refs_text: str) -> str | None:
+    """Find a matching APA/author-year reference line in rendered *refs_text*."""
+    if not refs_text or not author_part or not year_int:
+        return None
+    raw_author = re.sub(r"\s+et\s+al\.?$", "", author_part.strip(), flags=re.IGNORECASE)
+    raw_author = re.sub(r"\s*等$", "", raw_author).strip()
+    first_chunk = re.split(r"\s+(?:and|&)\s+|[、与和及&]", raw_author, maxsplit=1)[0].strip()
+    if not first_chunk or first_chunk.lower() in _NON_AUTHOR_WORDS:
+        return None
+    year_str = str(year_int)
+    for line in refs_text.splitlines():
+        stripped = line.strip()
+        if not stripped or year_str not in stripped:
+            continue
+        if first_chunk.lower() in stripped.lower():
+            return stripped
+    return None
+
+
+def _expand_numbered_bracket(inner: str) -> list[int]:
+    """Expand ``'1, 3-5'`` into ``[1, 3, 4, 5]``; returns empty if out of citation bounds."""
+    nums: list[int] = []
+    for part in inner.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        rng = re.split(r"\s*[-–]\s*", tok)
+        if len(rng) == 2 and rng[0].isdigit() and rng[1].isdigit():
+            lo, hi = int(rng[0]), int(rng[1])
+            if 1 <= lo <= hi <= 500 and (hi - lo) <= 50:
+                nums.extend(range(lo, hi + 1))
+        elif tok.isdigit():
+            val = int(tok)
+            if 1 <= val <= 500:
+                nums.append(val)
+    return nums
 
 
 def _extract_citation_keys_from_sentence(
     sentence: str,
     known_keys: set[str],
     retracted_keys: set[str],
+    *,
+    bib_map: dict[str, Reference] | None = None,
+    numbered_refs: dict[int, str] | None = None,
+    refs_text: str = "",
+    rendered_evidence: dict[str, str] | None = None,
 ) -> list[str]:
     keys: list[str] = []
     seen: set[str] = set()
+    bib_map = bib_map or {}
+    numbered_refs = numbered_refs or {}
 
     def _add(k: str) -> None:
         cleaned = k.strip()
@@ -128,12 +402,79 @@ def _extract_citation_keys_from_sentence(
         inner = m.group(1).strip()
         if not inner:
             continue
+        if _NUMBERED_CITE_BRACKET_RE.fullmatch(m.group(0)) and (numbered_refs or bib_map):
+            for num in _expand_numbered_bracket(inner):
+                ref_line = numbered_refs.get(num, "")
+                if ref_line:
+                    matched_key = _match_ref_line_to_bib(ref_line, bib_map)
+                    if matched_key:
+                        _add(matched_key)
+                    elif not bib_map:
+                        syn_key = f"[{num}]"
+                        if rendered_evidence is not None:
+                            rendered_evidence[syn_key] = ref_line
+                        _add(syn_key)
+                    else:
+                        _add(f"[{num}]")
+                elif numbered_refs:
+                    _add(f"[{num}]")
+            continue
+
         for part in re.split(r"[,;]", inner):
             token = part.strip()
             if not token:
                 continue
             if token in known_keys or token in retracted_keys or _LOOKS_LIKE_BIB_KEY_RE.match(token):
                 _add(token)
+
+    if bib_map or refs_text:
+        for pm in _PAREN_GROUP_RE.finditer(sentence):
+            group_inner = pm.group(1).strip()
+            for item in re.split(r"[;；]", group_inner):
+                part = item.strip()
+                if not part:
+                    continue
+                em = _EN_PAREN_AUTHOR_YEAR_RE.match(part)
+                zm = _ZH_PAREN_AUTHOR_YEAR_RE.match(part) if em is None else None
+                match_obj = em or zm
+                if match_obj is None:
+                    continue
+                author_part = match_obj.group(1).strip()
+                first_tok = re.split(r"\s+", author_part)[0].lower()
+                if first_tok in _NON_AUTHOR_WORDS:
+                    continue
+                year_int = int(match_obj.group(2))
+                matched_key = _match_author_year_to_bib(author_part, year_int, sentence, bib_map)
+                if matched_key:
+                    _add(matched_key)
+                else:
+                    apa_ref_line = _match_author_year_in_refs_text(author_part, year_int, refs_text)
+                    if apa_ref_line and not bib_map:
+                        syn_key = f"{author_part} ({year_int})"
+                        if rendered_evidence is not None:
+                            rendered_evidence[syn_key] = apa_ref_line
+                        _add(syn_key)
+                    elif bib_map:
+                        _add(f"{author_part} ({year_int})")
+
+        for nm in list(_EN_NARRATIVE_CITE_RE.finditer(sentence)) + list(_ZH_NARRATIVE_CITE_RE.finditer(sentence)):
+            author_part = nm.group(1).strip()
+            first_tok = re.split(r"\s+", author_part)[0].lower()
+            if first_tok in _NON_AUTHOR_WORDS:
+                continue
+            year_int = int(nm.group(2))
+            matched_key = _match_author_year_to_bib(author_part, year_int, sentence, bib_map)
+            if matched_key:
+                _add(matched_key)
+            else:
+                apa_ref_line = _match_author_year_in_refs_text(author_part, year_int, refs_text)
+                if apa_ref_line and not bib_map:
+                    syn_key = f"{author_part} ({year_int})"
+                    if rendered_evidence is not None:
+                        rendered_evidence[syn_key] = apa_ref_line
+                    _add(syn_key)
+                elif bib_map:
+                    _add(f"{author_part} ({year_int})")
 
     return keys
 
@@ -142,6 +483,11 @@ def _extract_claim_citations(
     text: str,
     known_keys: set[str],
     retracted_keys: set[str],
+    *,
+    bib_map: dict[str, Reference] | None = None,
+    numbered_refs: dict[int, str] | None = None,
+    refs_text: str = "",
+    rendered_evidence: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """Return ``(sentence, bib_key)`` pairs extracted from document text."""
     pairs: list[tuple[str, str]] = []
@@ -149,10 +495,51 @@ def _extract_claim_citations(
         sent = re.sub(r"\s+", " ", raw_sent).strip()
         if not sent:
             continue
-        keys = _extract_citation_keys_from_sentence(sent, known_keys, retracted_keys)
+        keys = _extract_citation_keys_from_sentence(
+            sent,
+            known_keys,
+            retracted_keys,
+            bib_map=bib_map,
+            numbered_refs=numbered_refs,
+            refs_text=refs_text,
+            rendered_evidence=rendered_evidence,
+        )
         for key in keys:
             pairs.append((sent, key))
     return pairs
+
+
+def _has_author_year_marker(text: str) -> bool:
+    for pm in _PAREN_GROUP_RE.finditer(text):
+        for item in re.split(r"[;；]", pm.group(1)):
+            part = item.strip()
+            em = _EN_PAREN_AUTHOR_YEAR_RE.match(part) or _ZH_PAREN_AUTHOR_YEAR_RE.match(part)
+            if em and re.split(r"\s+", em.group(1).strip())[0].lower() not in _NON_AUTHOR_WORDS:
+                return True
+    for nm in list(_EN_NARRATIVE_CITE_RE.finditer(text)) + list(_ZH_NARRATIVE_CITE_RE.finditer(text)):
+        if re.split(r"\s+", nm.group(1).strip())[0].lower() not in _NON_AUTHOR_WORDS:
+            return True
+    return False
+
+
+def _document_has_citation_markers(
+    body_text: str,
+    refs_text: str,
+    bib_map: dict[str, Reference],
+) -> bool:
+    """True when the document or workspace clearly contains references/citations."""
+    if refs_text.strip() or bib_map:
+        return True
+    if _LATEX_CITE_RE.search(body_text):
+        return True
+    if _NUMBERED_CITE_BRACKET_RE.search(body_text):
+        return True
+    if _has_author_year_marker(body_text):
+        return True
+    for bm in _BRACKET_CITE_RE.finditer(body_text):
+        if any(_LOOKS_LIKE_BIB_KEY_RE.match(t.strip()) for t in re.split(r"[,;]", bm.group(1))):
+            return True
+    return False
 
 
 def _content_tokens(text: str) -> set[str]:
@@ -160,6 +547,13 @@ def _content_tokens(text: str) -> set[str]:
     cleaned = _BRACKET_CITE_RE.sub(" ", cleaned)
     tokens: set[str] = set()
     for tok in _WORD_RE.findall(cleaned.lower()):
+        if _CJK_RE.fullmatch(tok):
+            if len(tok) == 1:
+                tokens.add(tok)
+            else:
+                for i in range(len(tok) - 1):
+                    tokens.add(tok[i : i + 2])
+            continue
         if len(tok) <= 2 and tok.isascii():
             continue
         if tok in _STOPWORDS:
@@ -171,6 +565,9 @@ def _content_tokens(text: str) -> set[str]:
 def _numeric_tokens(text: str, *, exclude_year: int = 0) -> set[str]:
     cleaned = _LATEX_CITE_RE.sub(" ", text)
     cleaned = _BRACKET_CITE_RE.sub(" ", cleaned)
+    # Strip rendered author-year citations so multi-citation years don't cause false numeric mismatches.
+    cleaned = _EN_NARRATIVE_CITE_RE.sub(" ", cleaned)
+    cleaned = _ZH_NARRATIVE_CITE_RE.sub(" ", cleaned)
     nums: set[str] = set()
     for n in _NUMBER_RE.findall(cleaned):
         if exclude_year and n == str(exclude_year):
@@ -184,7 +581,7 @@ def _extract_polarity_signals(text: str) -> tuple[bool, bool, bool]:
     cleaned = _LATEX_CITE_RE.sub(" ", text)
     cleaned = _BRACKET_CITE_RE.sub(" ", cleaned)
     words = set(_RAW_WORD_RE.findall(cleaned.lower()))
-    has_neg = bool(words & _NEGATION_TERMS) or any(t in cleaned for t in _CJK_NEGATION_TERMS)
+    has_neg = bool(words & _NEGATION_TERMS) or bool(_CJK_NEGATION_RE.search(cleaned))
     has_pos = bool(words & _POS_DIRECTION_TERMS) or any(t in cleaned for t in _CJK_POS_TERMS)
     has_neg_dir = bool(words & _NEG_DIRECTION_TERMS) or any(t in cleaned for t in _CJK_NEG_TERMS)
     return has_neg, has_pos, has_neg_dir
@@ -273,6 +670,133 @@ def _heuristic_classify(
     )
 
 
+def _source_store_search_safe(source_store: Any, query: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Call ``source_store.search`` compatibly with both real and minimal mock stores."""
+    if not query or source_store is None or not hasattr(source_store, "search"):
+        return []
+    try:
+        return list(source_store.search(query, limit=limit) or [])
+    except Exception:
+        return []
+
+
+def _text_matches_ref_title(text: str, ref_title: str) -> bool:
+    norm_title = _normalize_text(_clean_bibtex_text(ref_title or ""))
+    norm_text = _normalize_text(text)
+    if not norm_title or not norm_text:
+        return False
+    if len(norm_title) >= 6 and norm_title in norm_text:
+        return True
+    title_toks = _content_tokens(ref_title)
+    text_toks = _content_tokens(text)
+    if len(title_toks) >= 2 and text_toks:
+        return (len(title_toks & text_toks) / len(title_toks)) >= 0.70
+    return False
+
+
+def _resolve_matching_sources_for_ref(
+    ref: Reference,
+    source_store: Any,
+) -> tuple[set[str], set[str]]:
+    """Identify ``(matching_source_ids, matching_filenames)`` belonging to *ref*."""
+    matching_sids: set[str] = set()
+    matching_files: set[str] = set()
+    ref_key_low = (getattr(ref, "key", "") or "").strip().lower()
+    ref_doi = (getattr(ref, "doi", "") or "").strip().lower()
+    ref_title = str(getattr(ref, "title", "") or "").strip()
+
+    if hasattr(source_store, "list_sources"):
+        try:
+            sources = source_store.list_sources(limit=500) or []
+        except Exception:
+            sources = []
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            sid = str(src.get("id") or "").strip()
+            fname = str(src.get("name") or "").strip()
+            if not fname:
+                continue
+            stem = Path(fname).stem.lower()
+            matched = False
+            if ref_key_low and (stem == ref_key_low or re.search(rf"(?<![a-z0-9]){re.escape(ref_key_low)}(?![a-z0-9])", stem)):
+                matched = True
+            elif ref_doi and ref_doi in fname.lower():
+                matched = True
+            elif ref_title and _text_matches_ref_title(Path(fname).stem, ref_title):
+                matched = True
+            if matched:
+                if sid:
+                    matching_sids.add(sid)
+                matching_files.add(fname.lower())
+
+    probe_queries: list[str] = []
+    if ref_doi:
+        probe_queries.append(ref_doi)
+    if ref_title and len(_normalize_text(ref_title)) >= 4:
+        probe_queries.append(ref_title)
+    for pq in probe_queries:
+        for hit in _source_store_search_safe(source_store, pq, limit=6):
+            if not isinstance(hit, dict):
+                continue
+            snip = str(hit.get("snippet") or "")
+            raw_anchor = hit.get("anchor")
+            anchor: dict[str, Any] = raw_anchor if isinstance(raw_anchor, dict) else {}
+            sid = str(anchor.get("source_id") or "").strip()
+            fname = str(anchor.get("file") or "").strip()
+            hit_ok = False
+            if ref_doi and (ref_doi in snip.lower() or ref_doi in fname.lower()):
+                hit_ok = True
+            elif ref_title and (_text_matches_ref_title(snip, ref_title) or _text_matches_ref_title(Path(fname).stem if fname else "", ref_title)):
+                hit_ok = True
+            if hit_ok:
+                if sid:
+                    matching_sids.add(sid)
+                if fname:
+                    matching_files.add(fname.lower())
+
+    return matching_sids, matching_files
+
+
+def _hit_matches_ref(
+    hit: dict[str, Any],
+    ref: Reference,
+    matching_sids: set[str],
+    matching_files: set[str],
+) -> bool:
+    """Return True only when *hit* belongs to *ref* (never another paper)."""
+    raw_anchor = hit.get("anchor")
+    anchor: dict[str, Any] = raw_anchor if isinstance(raw_anchor, dict) else {}
+    sid = str(anchor.get("source_id") or "").strip()
+    fname = str(anchor.get("file") or "").strip()
+    fname_low = fname.lower()
+    snip = str(hit.get("snippet") or "")
+
+    if sid and matching_sids:
+        if sid in matching_sids:
+            return True
+    if fname_low and fname_low in matching_files:
+        return True
+
+    ref_key_low = (getattr(ref, "key", "") or "").strip().lower()
+    if ref_key_low and fname_low:
+        stem = Path(fname_low).stem
+        if stem == ref_key_low or re.search(rf"(?<![a-z0-9]){re.escape(ref_key_low)}(?![a-z0-9])", stem):
+            return True
+
+    ref_doi = (getattr(ref, "doi", "") or "").strip().lower()
+    if ref_doi and (ref_doi in snip.lower() or ref_doi in fname_low):
+        return True
+
+    ref_title = str(getattr(ref, "title", "") or "").strip()
+    if ref_title and not (sid and matching_sids):
+        if _text_matches_ref_title(snip, ref_title) or (
+            fname and _text_matches_ref_title(Path(fname).stem, ref_title)
+        ):
+            return True
+    return False
+
+
 class ClaimGroundingGate(Gate):
     """Verify that in-text citation claims are grounded in their cited references.
 
@@ -326,8 +850,18 @@ class ClaimGroundingGate(Gate):
                 return self._result(False, [f"Failed to parse {bib_path}: {exc}"])
             bib_abstracts = _extract_bib_abstracts(bib_path)
 
-        text = _read_document_text(doc_path)
-        pairs = _extract_claim_citations(text, set(bib_map), retracted_keys)
+        body_text, refs_text = _read_document_sections(doc_path)
+        numbered_refs = _parse_numbered_references(refs_text)
+        rendered_evidence: dict[str, str] = {}
+        pairs = _extract_claim_citations(
+            body_text,
+            set(bib_map),
+            retracted_keys,
+            bib_map=bib_map,
+            numbered_refs=numbered_refs,
+            refs_text=refs_text,
+            rendered_evidence=rendered_evidence,
+        )
 
         counts: dict[str, int] = {
             "supported": 0,
@@ -338,31 +872,46 @@ class ClaimGroundingGate(Gate):
         }
         links: list[dict[str, Any]] = []
         failures: list[str] = []
+        ref_source_cache: dict[str, tuple[set[str], set[str]]] = {}
 
         for sentence, key in pairs:
+            source_chunks: list[dict[str, Any]] = []
             if key in retracted_keys:
                 status = "retracted"
                 score = 0.0
                 reason = f"Citation [{key}] is retracted"
                 failures.append(f"RETRACTED [{key}] in claim: {sentence[:100]}")
-            elif key not in bib_map:
+            elif key not in bib_map and key not in rendered_evidence:
                 status = "undefined_key"
                 score = 0.0
                 reason = f"Citation key [{key}] not found in BibTeX"
                 failures.append(f"UNDEFINED [{key}] in claim: {sentence[:100]}")
             else:
-                ref = bib_map[key]
-                source_chunks: list[dict[str, Any]] = []
+                if key in bib_map:
+                    ref = bib_map[key]
+                else:
+                    ref_line = rendered_evidence[key]
+                    ref = Reference(
+                        key=key,
+                        authors="",
+                        title=ref_line,
+                        year=0,
+                    )
                 source_snippets: list[str] = []
                 if source_store is not None and hasattr(source_store, "search"):
                     try:
+                        if key not in ref_source_cache:
+                            ref_source_cache[key] = _resolve_matching_sources_for_ref(ref, source_store)
+                        matching_sids, matching_files = ref_source_cache[key]
                         query = f"{ref.title} {sentence}".strip()
-                        hits = source_store.search(query, limit=5)
-                        for hit in hits or []:
+                        hits = _source_store_search_safe(source_store, query, limit=10)
+                        for hit in hits:
                             if not isinstance(hit, dict):
                                 continue
                             snip = str(hit.get("snippet") or "").strip()
                             if not snip:
+                                continue
+                            if not _hit_matches_ref(hit, ref, matching_sids, matching_files):
                                 continue
                             raw_anchor = hit.get("anchor")
                             anchor: dict[str, Any] = raw_anchor if isinstance(raw_anchor, dict) else {}
@@ -416,19 +965,30 @@ class ClaimGroundingGate(Gate):
                 "overlap_score": score,
                 "reason": reason,
             }
-            if key in bib_map and source_chunks:
+            if (key in bib_map or key in rendered_evidence) and source_chunks:
                 link_entry["evidence_sources"] = source_chunks
             links.append(link_entry)
+
+        unresolved_warning = ""
+        if not links and _document_has_citation_markers(body_text, refs_text, bib_map):
+            unresolved_warning = (
+                "UNRESOLVED_CITATIONS: Document contains references or citation markers, "
+                "but 0 claim-citation anchors could be resolved."
+            )
+            failures.append(unresolved_warning)
 
         passed = (
             counts["retracted"] == 0
             and counts["undefined_key"] == 0
             and counts["mismatched"] == 0
+            and not unresolved_warning
         )
-        details = {
+        details: dict[str, Any] = {
             "doc_path": str(doc_path),
             "total_links": len(links),
             "counts": counts,
             "links": links,
         }
+        if unresolved_warning:
+            details["unresolved_citations_warning"] = unresolved_warning
         return self._result(passed, failures or None, details)

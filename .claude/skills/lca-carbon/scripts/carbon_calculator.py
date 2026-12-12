@@ -68,7 +68,7 @@ def calculate_material_emissions(
     mat_key = material.lower().replace(" ", "_").replace("-", "_")
     if mat_key not in materials:
         available = ", ".join(materials.keys())
-        return {"error": f"Unknown material '{material}'. Available: {available}"}
+        raise ValueError(f"Unknown material '{material}'. Available: {available}")
 
     factor_data = materials[mat_key]
     emissions_kg = quantity_kg * factor_data["factor"]
@@ -109,10 +109,10 @@ def calculate_energy_emissions(
             factor_data = energy_map["electricity_global"]
         else:
             available = ", ".join(energy_map.keys())
-            return {"error": f"Unknown electricity region '{region}'. Available: {available}"}
+            raise ValueError(f"Unknown electricity region '{region}'. Available: {available}")
     else:
         available = ", ".join(energy_map.keys())
-        return {"error": f"Unknown energy type '{energy_type}'. Available: {available}"}
+        raise ValueError(f"Unknown energy type '{energy_type}'. Available: {available}")
 
     emissions_kg = quantity * factor_data["factor"]
 
@@ -145,7 +145,7 @@ def calculate_transport_emissions(
     mode_key = transport_mode.lower().replace(" ", "_").replace("-", "_")
     if mode_key not in transport_map:
         available = ", ".join(transport_map.keys())
-        return {"error": f"Unknown transport mode '{transport_mode}'. Available: {available}"}
+        raise ValueError(f"Unknown transport mode '{transport_mode}'. Available: {available}")
 
     factor_data = transport_map[mode_key]
     tonne_km = mass_tonnes * distance_km
@@ -172,39 +172,65 @@ def calculate_transport_emissions(
 def calculate_project_emissions(
     project_data: dict[str, Any],
     factors: dict[str, Any] | None = None,
+    strict: bool = True,
 ) -> dict[str, Any]:
-    """Calculate total project emissions from JSON input."""
+    """Calculate total project emissions from JSON input.
+
+    Raises ValueError when unknown emission factors are encountered unless strict=False.
+    """
     results: dict[str, Any] = {
         "project_name": project_data.get("name", "Unnamed Project"),
         "categories": [],
         "total_emissions_kg_CO2eq": 0.0,
         "total_emissions_t_CO2eq": 0.0,
     }
+    unknown_factors: list[dict[str, str]] = []
 
-    for mat in project_data.get("materials", []):
-        result = calculate_material_emissions(mat["name"], mat["quantity_kg"], factors=factors)
-        if "error" not in result:
-            result["category"] = "materials"
+    specs = [
+        (
+            "materials",
+            project_data.get("materials", []),
+            lambda item: item["name"],
+            lambda item: calculate_material_emissions(
+                item["name"], item["quantity_kg"], factors=factors
+            ),
+        ),
+        (
+            "energy",
+            project_data.get("energy", []),
+            lambda item: item["type"],
+            lambda item: calculate_energy_emissions(
+                item["type"], item["quantity"], item.get("region", "china"), factors=factors
+            ),
+        ),
+        (
+            "transport",
+            project_data.get("transport", []),
+            lambda item: item["mode"],
+            lambda item: calculate_transport_emissions(
+                item["mode"], item["mass_tonnes"], item["distance_km"], factors=factors
+            ),
+        ),
+    ]
+
+    for category, items, get_name, calc_fn in specs:
+        for item in items:
+            try:
+                result = calc_fn(item)
+            except ValueError as exc:
+                unknown_factors.append(
+                    {"category": category, "name": str(get_name(item)), "error": str(exc)}
+                )
+                continue
+            result["category"] = category
             results["categories"].append(result)
             results["total_emissions_kg_CO2eq"] += result["emissions_kg_CO2eq"]
 
-    for en in project_data.get("energy", []):
-        result = calculate_energy_emissions(
-            en["type"], en["quantity"], en.get("region", "china"), factors=factors
-        )
-        if "error" not in result:
-            result["category"] = "energy"
-            results["categories"].append(result)
-            results["total_emissions_kg_CO2eq"] += result["emissions_kg_CO2eq"]
-
-    for tr in project_data.get("transport", []):
-        result = calculate_transport_emissions(
-            tr["mode"], tr["mass_tonnes"], tr["distance_km"], factors=factors
-        )
-        if "error" not in result:
-            result["category"] = "transport"
-            results["categories"].append(result)
-            results["total_emissions_kg_CO2eq"] += result["emissions_kg_CO2eq"]
+    if unknown_factors:
+        if strict:
+            unknown_names = ", ".join(f"{u['category']}:{u['name']}" for u in unknown_factors)
+            raise ValueError(f"Unknown emission factor(s) in project: {unknown_names}")
+        results["unknown_factors"] = unknown_factors
 
     results["total_emissions_kg_CO2eq"] = round(results["total_emissions_kg_CO2eq"], 2)
     results["total_emissions_t_CO2eq"] = round(results["total_emissions_kg_CO2eq"] / 1000, 4)
@@ -272,20 +298,27 @@ def calculate_energy_balance(
     ventilation_losses: float,
     dhw: float,
 ) -> dict[str, Any]:
-    """Calculate building energy balance.
+    """Calculate building thermal energy balance.
 
-    Returns dict with all components and net storage.
+    Heat gains/inputs (solar, internal, heating) enter the thermal zone;
+    heat losses and cooling extraction (cooling_input) leave the thermal zone.
     """
-    total_input = solar_gains + internal_gains + heating_input + cooling_input
-    total_output = transmission_losses + infiltration_losses + ventilation_losses + dhw
+    total_input = solar_gains + internal_gains + heating_input
+    total_output = (
+        transmission_losses
+        + infiltration_losses
+        + ventilation_losses
+        + dhw
+        + cooling_input
+    )
     storage = total_input - total_output
+    scale = max(abs(total_input), abs(total_output))
 
     return {
         "inputs": {
             "solar_gains": solar_gains,
             "internal_gains": internal_gains,
             "heating_input": heating_input,
-            "cooling_input": cooling_input,
             "total": total_input,
         },
         "outputs": {
@@ -293,10 +326,11 @@ def calculate_energy_balance(
             "infiltration_losses": infiltration_losses,
             "ventilation_losses": ventilation_losses,
             "dhw": dhw,
+            "cooling_input": cooling_input,
             "total": total_output,
         },
         "net_storage": storage,
-        "balance_check": abs(storage) < total_input * 0.01,  # 1% tolerance
+        "balance_check": abs(storage) <= scale * 0.01 if scale > 0 else storage == 0,
     }
 
 
@@ -347,6 +381,13 @@ Examples:
         help="Path to custom emission factors JSON file (defaults to assets/emission_factors.json)",
     )
     parser.add_argument("--list", action="store_true", help="List all emission factors")
+    parser.add_argument(
+        "--non-strict",
+        "--allow-unknown",
+        dest="non_strict",
+        action="store_true",
+        help="Warn and record unknown_factors instead of failing on unknown factors in --input mode",
+    )
 
     args = parser.parse_args()
 
@@ -363,7 +404,16 @@ Examples:
     if args.input:
         with open(args.input, encoding="utf-8") as f:
             project_data = json.load(f)
-        results = calculate_project_emissions(project_data, factors=factors)
+        try:
+            results = calculate_project_emissions(
+                project_data, factors=factors, strict=not args.non_strict
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if results.get("unknown_factors"):
+            unknown_list = ", ".join(u["name"] for u in results["unknown_factors"])
+            print(f"WARNING: Unknown emission factors skipped: {unknown_list}", file=sys.stderr)
         if args.output:
             with open(args.output, "w", encoding="utf-8") as f:
                 json.dump(results, f, indent=2)
@@ -386,21 +436,33 @@ Examples:
         elif args.unit == "t":
             quantity = args.quantity * 1000
 
-        result = calculate_material_emissions(args.material, quantity, factors=factors)
+        try:
+            result = calculate_material_emissions(args.material, quantity, factors=factors)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
         print(json.dumps(result, indent=2))
 
     elif args.energy:
         if args.quantity is None:
             print("Error: --quantity required for energy calculation", file=sys.stderr)
             sys.exit(1)
-        result = calculate_energy_emissions(args.energy, args.quantity, args.region, factors=factors)
+        try:
+            result = calculate_energy_emissions(args.energy, args.quantity, args.region, factors=factors)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
         print(json.dumps(result, indent=2))
 
     elif args.transport:
         if args.mass is None or args.distance is None:
             print("Error: --mass (tonnes) and --distance (km) required for transport calculation", file=sys.stderr)
             sys.exit(1)
-        result = calculate_transport_emissions(args.transport, args.mass, args.distance, factors=factors)
+        try:
+            result = calculate_transport_emissions(args.transport, args.mass, args.distance, factors=factors)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
         print(json.dumps(result, indent=2))
 
     else:

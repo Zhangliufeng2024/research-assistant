@@ -112,7 +112,7 @@ class TestCrossrefDoiHardening:
         assert ok.confidence >= 0.80
 
         assert conflict is not None
-        assert conflict.status == "uncertain"
+        assert conflict.status == "unverified"
         assert "year mismatch" in conflict.note
         assert "author mismatch" in conflict.note
 
@@ -250,9 +250,12 @@ class TestNoNegativeCachePoisoning:
         finally:
             await failing_client.aclose()
 
-        assert report1.unverified == 1
+        assert report1.network_errors == 1
+        assert report1.unverified == 0
         assert report1.verified == 0
-        # Unverified result must NOT be written to persistent cache
+        assert report1.results[0].status == "network_error"
+        assert report1.results[0].network_error is True
+        # Network-error result must NOT be written to persistent cache
         if cache_path.exists():
             cached_data = json.loads(cache_path.read_text(encoding="utf-8"))
             assert cached_data == {}

@@ -185,13 +185,14 @@ class CitationResult:
     doi: str
     year: int
     authors: str
-    status: str = "unverified"      # "verified" | "uncertain" | "unverified"
+    status: str = "unverified"      # "verified" | "verified_standard" | "verified_local_source" | "uncertain" | "unverified" | "network_error"
     confidence: float = 0.0         # 0.0 - 1.0
     matched_title: str | None = None
     matched_doi: str | None = None
     source: str = ""                 # which API resolved it
     note: str = ""
     retracted: bool = False
+    network_error: bool = False
     published_version_doi: str | None = None
     preprint_upgrade_note: str = ""
     matched_journal: str = ""
@@ -199,6 +200,13 @@ class CitationResult:
     matched_issue: str = ""
     matched_pages: str = ""
     matched_year: int = 0
+
+
+_VERIFIED_STATUSES: frozenset[str] = frozenset({
+    "verified",
+    "verified_standard",
+    "verified_local_source",
+})
 
 
 @dataclass
@@ -209,6 +217,7 @@ class VerificationReport:
     verified: int = 0
     uncertain: int = 0
     unverified: int = 0
+    network_errors: int = 0
     retracted: int = 0
     results: list = field(default_factory=list)
 
@@ -245,6 +254,7 @@ class VerificationReport:
             "verified": self.verified,
             "uncertain": self.uncertain,
             "unverified": self.unverified,
+            "network_errors": self.network_errors,
             "retracted": self.retracted,
             "verification_rate": round(self.verification_rate, 4),
             "pass_rate": round(self.pass_rate, 4),
@@ -455,7 +465,10 @@ def _safe_int_year(val: object) -> int:
 def _extract_candidate_author_name(author: dict) -> tuple[str, bool]:
     """Return ``(raw_name, is_family_only)`` from a Crossref/S2/OpenAlex author dict."""
     family = str(author.get("family") or "").strip()
+    given = str(author.get("given") or "").strip()
     if family:
+        if given and _CJK_RUN_RE.search(family) and _CJK_RUN_RE.search(given):
+            return f"{family}{given}", False
         return family, True
     nested = author.get("author")
     if isinstance(nested, dict):
@@ -497,7 +510,9 @@ def _candidate_surname_token(raw: str) -> str:
     return tokens[-1] if tokens else ""
 
 
-_SKIP_AUTHOR_MARKERS: frozenset[str] = frozenset({"others", "et al", "et al."})
+_SKIP_AUTHOR_MARKERS: frozenset[str] = frozenset({
+    "others", "et al", "et al.", "等", "anon", "anon.", "unknown", "n/a", "佚名",
+})
 
 
 def _parse_expected_author_tokens(expected_authors: str) -> list[tuple[str, str]]:
@@ -545,26 +560,30 @@ def _author_token_matches(a: tuple[str, str], b: tuple[str, str]) -> bool:
     if cjk_a and cjk_b:
         if cjk_a == cjk_b:
             return True
-        return (
-            len(cjk_a) >= 2
-            and len(cjk_b) >= 2
-            and any(cjk_a[i : i + 2] in cjk_b for i in range(len(cjk_a) - 1))
-        )
+        if len(cjk_a) >= 2 and len(cjk_b) >= 2:
+            # Chinese names must share the surname (first character) and one must
+            # prefix-match the other (e.g. "张三丰" vs "张三"), preventing
+            # "张伟明" vs "李伟明" or "张小平" vs "张小军" from matching on shared given bigrams.
+            return cjk_a[0] == cjk_b[0] and (
+                cjk_a.startswith(cjk_b) or cjk_b.startswith(cjk_a)
+            )
+        return False
     if sur_a and sur_b:
         return sur_a == sur_b
     return False
 
 
 def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
-    """Return True when both sides have authors and first author or overlap fails."""
-    norm_expected = _normalize_author_text(expected_authors)
-    if not norm_expected or not isinstance(candidate_authors, list) or not candidate_authors:
-        return False
+    """Return True when authors are missing/et-al-only or first author/overlap fails."""
+    exp_list = _parse_expected_author_tokens(expected_authors or "")
+    if not exp_list:
+        return True
+    if not isinstance(candidate_authors, list) or not candidate_authors:
+        return True
 
-    exp_list = _parse_expected_author_tokens(expected_authors)
     cand_list = _parse_candidate_author_tokens(candidate_authors)
-    if not exp_list or not cand_list:
-        return False
+    if not cand_list:
+        return True
 
     # First author must match when both sides provide authors.
     if not _author_token_matches(exp_list[0], cand_list[0]):
@@ -668,7 +687,7 @@ def _biblio_conflict(
 
 
 def _metadata_discrepancies(
-    expected_authors: str,
+    expected_authors: str | None,
     candidate_authors: list,
     expected_year: int,
     found_year: int,
@@ -684,7 +703,12 @@ def _metadata_discrepancies(
 ) -> tuple[bool, bool, bool, str]:
     """Return ``(year_conflict, author_conflict, venue_or_biblio_conflict, discrepancy_suffix)``."""
     year_conflict = _year_conflict(expected_year, found_year)
-    author_conflict = _authors_conflict(expected_authors, candidate_authors)
+    if expected_authors is None:
+        author_conflict = False
+        author_missing_only = False
+    else:
+        author_conflict = _authors_conflict(expected_authors, candidate_authors)
+        author_missing_only = author_conflict and not _parse_expected_author_tokens(expected_authors)
     venue_conflict = _venue_conflict(expected_venue, found_venue)
     biblio_conflicts = _biblio_conflict(
         expected_volume, expected_issue, expected_pages,
@@ -694,7 +718,10 @@ def _metadata_discrepancies(
     if year_conflict:
         discrepancies.append(f"year mismatch: expected {expected_year}, found {found_year}")
     if author_conflict:
-        discrepancies.append("author mismatch")
+        if author_missing_only:
+            discrepancies.append("author mismatch (missing or et al. only)")
+        else:
+            discrepancies.append("author mismatch")
     if venue_conflict:
         discrepancies.append(f"venue mismatch: expected '{expected_venue}', found '{found_venue}'")
     discrepancies.extend(biblio_conflicts)
@@ -705,7 +732,7 @@ def _metadata_discrepancies(
 def _apply_title_match_conflicts(
     base_confidence: float,
     base_note: str,
-    expected_authors: str,
+    expected_authors: str | None,
     candidate_authors: list,
     expected_year: int,
     found_year: int,
@@ -740,16 +767,19 @@ def _apply_title_match_conflicts(
     if title_conflict:
         suffix = f"; {title_conflict}{suffix}"
     if year_conflict or author_conflict or bib_conflict or title_conflict:
-        if status == "verified":
-            status = "uncertain"
         if author_conflict and year_conflict:
-            confidence = min(confidence, 0.60)
-        elif author_conflict or title_conflict:
-            confidence = min(confidence, 0.72)
-        elif bib_conflict:
-            confidence = min(confidence, 0.74)
-        elif year_conflict:
-            confidence = min(confidence, 0.75)
+            # Dual author+year conflict indicates stitched hallucination — reject outright.
+            status = "unverified"
+            confidence = min(confidence, 0.40)
+        else:
+            if status == "verified":
+                status = "uncertain"
+            if author_conflict or title_conflict:
+                confidence = min(confidence, 0.72)
+            elif bib_conflict:
+                confidence = min(confidence, 0.74)
+            elif year_conflict:
+                confidence = min(confidence, 0.75)
     return status, round(confidence, 3), f"{base_note}{suffix}"
 
 
@@ -862,16 +892,27 @@ async def _check_preprint_upgrade_openalex(
     return None, ""
 
 
+def _log_attempt(
+    attempt_log: list[tuple[str, str]] | None,
+    provider: str,
+    outcome: str,
+) -> None:
+    if attempt_log is not None:
+        attempt_log.append((provider, outcome))
+
+
 async def _crossref_doi(
     doi: str,
     expected_title: str,
     client: httpx.AsyncClient,
-    expected_authors: str = "",
+    expected_authors: str | None = None,
     expected_year: int = 0,
     expected_venue: str = "",
     expected_volume: str = "",
     expected_issue: str = "",
     expected_pages: str = "",
+    *,
+    attempt_log: list[tuple[str, str]] | None = None,
 ) -> CitationResult | None:
     """Verify a DOI via Crossref /works/{doi}."""
     doi = normalize_doi(doi)
@@ -890,16 +931,20 @@ async def _crossref_doi(
             client, url, provider="crossref", headers=headers, timeout=_HTTP_TIMEOUT,
         )
         if resp is None:
+            _log_attempt(attempt_log, "crossref_doi", "error")
             return None
         if resp.status_code == 200:
             try:
                 payload = resp.json()
             except ValueError:
                 # 200 + 非 JSON（代理错误页）：本层降级为无结果，继续标题层验证
+                _log_attempt(attempt_log, "crossref_doi", "error")
                 return None
             msg = payload.get("message") if isinstance(payload, dict) else None
             if not isinstance(msg, dict):
+                _log_attempt(attempt_log, "crossref_doi", "error")
                 return None
+            _log_attempt(attempt_log, "crossref_doi", "ok")
             found_title = (msg.get("title") or [""])[0]
             found_year = _extract_crossref_year(msg)
             found_venue = (msg.get("container-title") or [""])[0]
@@ -936,7 +981,7 @@ async def _crossref_doi(
                 if not found_title:
                     return CitationResult(
                         key="", title=expected_title, doi=doi, year=expected_year,
-                        authors=expected_authors, status="uncertain", confidence=0.60,
+                        authors=expected_authors or "", status="uncertain", confidence=0.60,
                         matched_title=found_title, matched_doi=doi,
                         source="crossref_doi",
                         note=f"DOI resolved on Crossref (no title returned){discrepancy_suffix}{retracted_suffix}",
@@ -946,7 +991,7 @@ async def _crossref_doi(
                 if raw_j < _DOI_TITLE_MISMATCH_THRESHOLD:
                     return CitationResult(
                         key="", title=expected_title, doi=doi, year=expected_year,
-                        authors=expected_authors, status="unverified",
+                        authors=expected_authors or "", status="unverified",
                         confidence=round(raw_j, 3),
                         matched_title=found_title, matched_doi=doi,
                         source="crossref_doi",
@@ -969,15 +1014,17 @@ async def _crossref_doi(
                     else:
                         confidence = round(0.55 + (sim - 0.45), 3)
                     if author_conflict and year_conflict:
-                        confidence = min(confidence, 0.60)
-                    elif author_conflict or title_conflict:
-                        confidence = min(confidence, 0.72)
-                    elif bib_conflict:
-                        confidence = min(confidence, 0.74)
-                    status = "uncertain"
+                        confidence = round(min(confidence, 0.40), 3)
+                        status = "unverified"
+                    else:
+                        if author_conflict or title_conflict:
+                            confidence = round(min(confidence, 0.72), 3)
+                        elif bib_conflict:
+                            confidence = round(min(confidence, 0.74), 3)
+                        status = "uncertain"
                 return CitationResult(
                     key="", title=expected_title, doi=doi, year=expected_year,
-                    authors=expected_authors, status=status, confidence=confidence,
+                    authors=expected_authors or "", status=status, confidence=confidence,
                     matched_title=found_title, matched_doi=doi,
                     source="crossref_doi",
                     note=f"DOI resolved on Crossref (title similarity {sim:.2f}){title_conflict_suffix}{discrepancy_suffix}{retracted_suffix}",
@@ -994,28 +1041,252 @@ async def _crossref_doi(
             # Empty expected_title: DOI resolved, but without a title to compare
             # we cannot rule out a mismatched citation — never return "verified".
             if author_conflict and year_conflict:
-                confidence = 0.55
+                confidence = 0.40
+                status = "unverified"
             elif author_conflict or year_conflict:
                 confidence = 0.60
+                status = "uncertain"
             else:
                 confidence = 0.65
+                status = "uncertain"
             return CitationResult(
                 key="", title=expected_title, doi=doi, year=expected_year,
-                authors=expected_authors, status="uncertain", confidence=confidence,
+                authors=expected_authors or "", status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=doi,
                 source="crossref_doi",
                 note=f"DOI resolved on Crossref (no expected title){discrepancy_suffix}{retracted_suffix}",
                 retracted=retracted,
             )
         if resp.status_code == 404:
+            _log_attempt(attempt_log, "crossref_doi", "ok")
             return CitationResult(
                 key="", title=expected_title, doi=doi, year=expected_year,
-                authors=expected_authors, status="unverified", confidence=0.0,
+                authors=expected_authors or "", status="unverified", confidence=0.0,
                 source="crossref_doi",
                 note="DOI not found on Crossref (HTTP 404) -- likely fabricated",
             )
+        _log_attempt(attempt_log, "crossref_doi", "error")
     except (httpx.TimeoutException, httpx.RequestError):
-        pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
+        _log_attempt(attempt_log, "crossref_doi", "error")
+    return None
+
+
+def _extract_datacite_authors(creators: Any) -> list[dict[str, str]]:
+    """Normalize DataCite ``creators`` list into Crossref-style author dicts."""
+    if not isinstance(creators, list):
+        return []
+    out: list[dict[str, str]] = []
+    for creator in creators:
+        if not isinstance(creator, dict):
+            continue
+        family = str(creator.get("familyName") or "").strip()
+        given = str(creator.get("givenName") or "").strip()
+        if family:
+            entry: dict[str, str] = {"family": family}
+            if given:
+                entry["given"] = given
+            out.append(entry)
+        else:
+            name = str(creator.get("name") or "").strip()
+            if name:
+                out.append({"name": name})
+    return out
+
+
+async def _datacite_doi(
+    doi: str,
+    expected_title: str,
+    client: httpx.AsyncClient,
+    expected_authors: str | None = None,
+    expected_year: int = 0,
+    expected_venue: str = "",
+    expected_volume: str = "",
+    expected_issue: str = "",
+    expected_pages: str = "",
+    *,
+    attempt_log: list[tuple[str, str]] | None = None,
+) -> CitationResult | None:
+    """Fallback DOI lookup via DataCite REST API (handles arXiv, Zenodo, Figshare DOIs)."""
+    doi = normalize_doi(doi)
+    if not doi:
+        return None
+    encoded_doi = urllib.parse.quote(doi, safe="/")
+    url = f"https://api.datacite.org/dois/{encoded_doi}"
+    headers = {
+        "User-Agent": _polite_user_agent(),
+        "Accept": "application/json",
+    }
+    try:
+        resp = await _get_with_429_retry(
+            client, url, provider="datacite", headers=headers, timeout=_HTTP_TIMEOUT,
+        )
+        if resp is None:
+            _log_attempt(attempt_log, "datacite_doi", "error")
+            return None
+        if resp.status_code == 200:
+            try:
+                payload = resp.json()
+            except ValueError:
+                _log_attempt(attempt_log, "datacite_doi", "error")
+                return None
+            data = payload.get("data") if isinstance(payload, dict) else None
+            attrs = data.get("attributes") if isinstance(data, dict) else None
+            if not isinstance(attrs, dict):
+                _log_attempt(attempt_log, "datacite_doi", "error")
+                return None
+            _log_attempt(attempt_log, "datacite_doi", "ok")
+
+            found_title = ""
+            raw_titles = attrs.get("titles") or []
+            if isinstance(raw_titles, list):
+                for item in raw_titles:
+                    if isinstance(item, dict) and str(item.get("title") or "").strip():
+                        found_title = str(item.get("title") or "").strip()
+                        break
+                    if isinstance(item, str) and item.strip():
+                        found_title = item.strip()
+                        break
+
+            found_year = _safe_int_year(attrs.get("publicationYear"))
+            raw_container = attrs.get("container")
+            container: dict[str, Any] = raw_container if isinstance(raw_container, dict) else {}
+            found_venue = str(container.get("title") or attrs.get("publisher") or "").strip()
+            found_volume = str(container.get("volume") or "").strip()
+            found_issue = str(container.get("issue") or "").strip()
+            fp = str(container.get("firstPage") or "").strip()
+            lp = str(container.get("lastPage") or "").strip()
+            found_pages = f"{fp}-{lp}" if fp and lp and fp != lp else fp
+
+            retracted = bool(found_title and _RETRACTED_TITLE_RE.match(found_title))
+            published_version_doi: str | None = None
+            for rel in attrs.get("relatedIdentifiers") or []:
+                if not isinstance(rel, dict):
+                    continue
+                rel_type = str(rel.get("relationType") or "").strip()
+                id_type = str(rel.get("relatedIdentifierType") or "").strip().upper()
+                if rel_type == "IsRetractedBy":
+                    retracted = True
+                if (
+                    not published_version_doi
+                    and rel_type in ("IsPreprintOf", "IsPublishedIn")
+                    and id_type == "DOI"
+                ):
+                    cand = normalize_doi(str(rel.get("relatedIdentifier") or ""))
+                    if cand and not _is_preprint_doi(cand):
+                        published_version_doi = cand
+
+            preprint_upgrade_note = (
+                f"Published version available: {published_version_doi}"
+                if published_version_doi
+                else ""
+            )
+            retracted_suffix = "; RETRACTED" if retracted else ""
+            candidate_authors = _extract_datacite_authors(attrs.get("creators"))
+            year_conflict, author_conflict, bib_conflict, discrepancy_suffix = _metadata_discrepancies(
+                expected_authors,
+                candidate_authors,
+                expected_year,
+                found_year,
+                expected_venue=expected_venue,
+                found_venue=found_venue,
+                expected_volume=expected_volume,
+                found_volume=found_volume,
+                expected_issue=expected_issue,
+                found_issue=found_issue,
+                expected_pages=expected_pages,
+                found_pages=found_pages,
+            )
+
+            expected_title_clean = (expected_title or "").strip()
+            if expected_title_clean:
+                if not found_title:
+                    return CitationResult(
+                        key="", title=expected_title, doi=doi, year=expected_year,
+                        authors=expected_authors or "", status="uncertain", confidence=0.60,
+                        matched_title=found_title, matched_doi=doi,
+                        source="datacite_doi",
+                        note=f"DOI resolved on DataCite (no title returned){discrepancy_suffix}{retracted_suffix}",
+                        retracted=retracted,
+                    )
+                sim, raw_j, title_conflict = _title_similarity(expected_title_clean, found_title)
+                if raw_j < _DOI_TITLE_MISMATCH_THRESHOLD:
+                    return CitationResult(
+                        key="", title=expected_title, doi=doi, year=expected_year,
+                        authors=expected_authors or "", status="unverified",
+                        confidence=round(raw_j, 3),
+                        matched_title=found_title, matched_doi=doi,
+                        source="datacite_doi",
+                        note=f"DOI_MISMATCH: DOI resolves on DataCite to '{found_title}' (sim={raw_j:.2f}){retracted_suffix}",
+                        retracted=retracted,
+                    )
+                title_conflict_suffix = f"; {title_conflict}" if title_conflict else ""
+                if (
+                    sim >= _DOI_TITLE_VERIFIED_THRESHOLD
+                    and not year_conflict
+                    and not author_conflict
+                    and not bib_conflict
+                    and not title_conflict
+                ):
+                    confidence = round(min(1.0, 0.80 + (sim - 0.65) * (0.20 / 0.35)), 3)
+                    status = "verified"
+                else:
+                    if sim >= _DOI_TITLE_VERIFIED_THRESHOLD:
+                        confidence = round(min(0.75, 0.55 + sim * 0.20), 3)
+                    else:
+                        confidence = round(0.55 + (sim - 0.45), 3)
+                    if author_conflict and year_conflict:
+                        confidence = round(min(confidence, 0.40), 3)
+                        status = "unverified"
+                    else:
+                        if author_conflict or title_conflict:
+                            confidence = round(min(confidence, 0.72), 3)
+                        elif bib_conflict:
+                            confidence = round(min(confidence, 0.74), 3)
+                        status = "uncertain"
+                return CitationResult(
+                    key="", title=expected_title, doi=doi, year=expected_year,
+                    authors=expected_authors or "", status=status, confidence=confidence,
+                    matched_title=found_title, matched_doi=doi,
+                    source="datacite_doi",
+                    note=f"DOI resolved on DataCite (title similarity {sim:.2f}){title_conflict_suffix}{discrepancy_suffix}{retracted_suffix}",
+                    retracted=retracted,
+                    published_version_doi=published_version_doi,
+                    preprint_upgrade_note=preprint_upgrade_note,
+                    matched_journal=found_venue,
+                    matched_volume=found_volume,
+                    matched_issue=found_issue,
+                    matched_pages=found_pages,
+                    matched_year=found_year,
+                )
+
+            if author_conflict and year_conflict:
+                confidence = 0.40
+                status = "unverified"
+            elif author_conflict or year_conflict:
+                confidence = 0.60
+                status = "uncertain"
+            else:
+                confidence = 0.65
+                status = "uncertain"
+            return CitationResult(
+                key="", title=expected_title, doi=doi, year=expected_year,
+                authors=expected_authors or "", status=status, confidence=confidence,
+                matched_title=found_title, matched_doi=doi,
+                source="datacite_doi",
+                note=f"DOI resolved on DataCite (no expected title){discrepancy_suffix}{retracted_suffix}",
+                retracted=retracted,
+            )
+        if resp.status_code == 404:
+            _log_attempt(attempt_log, "datacite_doi", "ok")
+            return CitationResult(
+                key="", title=expected_title, doi=doi, year=expected_year,
+                authors=expected_authors or "", status="unverified", confidence=0.0,
+                source="datacite_doi",
+                note="DOI not found on DataCite (HTTP 404)",
+            )
+        _log_attempt(attempt_log, "datacite_doi", "error")
+    except (httpx.TimeoutException, httpx.RequestError):
+        _log_attempt(attempt_log, "datacite_doi", "error")
     return None
 
 
@@ -1025,13 +1296,15 @@ async def _crossref_doi(
 
 async def _crossref_title(
     title: str,
-    authors: str,
+    authors: str | None,
     client: httpx.AsyncClient,
     expected_year: int = 0,
     expected_venue: str = "",
     expected_volume: str = "",
     expected_issue: str = "",
     expected_pages: str = "",
+    *,
+    attempt_log: list[tuple[str, str]] | None = None,
 ) -> CitationResult | None:
     """Search Crossref by bibliographic query."""
     if not title:
@@ -1064,11 +1337,14 @@ async def _crossref_title(
             timeout=_HTTP_TIMEOUT,
         )
         if resp is None or resp.status_code != 200:
+            _log_attempt(attempt_log, "crossref_title", "error")
             return None
         try:
             payload = resp.json()
         except ValueError:
+            _log_attempt(attempt_log, "crossref_title", "error")
             return None
+        _log_attempt(attempt_log, "crossref_title", "ok")
         message = payload.get("message") if isinstance(payload, dict) else None
         items = message.get("items", []) if isinstance(message, dict) else []
         best_sim, best_item, best_conflict = 0.0, None, ""
@@ -1108,7 +1384,7 @@ async def _crossref_title(
             if retracted:
                 note = f"{note}; RETRACTED"
             return CitationResult(
-                key="", title=title, doi="", year=expected_year, authors=authors,
+                key="", title=title, doi="", year=expected_year, authors=authors or "",
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
                 source="crossref_title", note=note, retracted=retracted,
@@ -1119,7 +1395,7 @@ async def _crossref_title(
                 matched_year=found_year,
             )
     except (httpx.TimeoutException, httpx.RequestError):
-        pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
+        _log_attempt(attempt_log, "crossref_title", "error")
     return None
 
 
@@ -1131,12 +1407,14 @@ async def _semantic_scholar_title(
     title: str,
     ss_api_key: str,
     client: httpx.AsyncClient,
-    expected_authors: str = "",
+    expected_authors: str | None = None,
     expected_year: int = 0,
     expected_venue: str = "",
     expected_volume: str = "",
     expected_issue: str = "",
     expected_pages: str = "",
+    *,
+    attempt_log: list[tuple[str, str]] | None = None,
 ) -> CitationResult | None:
     """Search Semantic Scholar by title."""
     if not title:
@@ -1162,6 +1440,7 @@ async def _semantic_scholar_title(
             timeout=_HTTP_TIMEOUT,
         )
         if resp is None:
+            _log_attempt(attempt_log, "semantic_scholar", "error")
             return None
         if resp.status_code == 403:
             _COOLDOWN_UNTIL["semantic_scholar"] = time.monotonic() + _403_COOLDOWN_SECONDS
@@ -1172,13 +1451,17 @@ async def _semantic_scholar_title(
                     "with API key" if ss_api_key else "anonymous",
                     _403_COOLDOWN_SECONDS,
                 )
+            _log_attempt(attempt_log, "semantic_scholar", "error")
             return None
         if resp.status_code != 200:
+            _log_attempt(attempt_log, "semantic_scholar", "error")
             return None
         try:
             payload = resp.json()
         except ValueError:
+            _log_attempt(attempt_log, "semantic_scholar", "error")
             return None
+        _log_attempt(attempt_log, "semantic_scholar", "ok")
         items = payload.get("data", []) if isinstance(payload, dict) else []
         best_sim, best_item, best_conflict = 0.0, None, ""
         for item in items:
@@ -1216,13 +1499,13 @@ async def _semantic_scholar_title(
             if retracted:
                 note = f"{note}; RETRACTED"
             return CitationResult(
-                key="", title=title, doi="", year=expected_year, authors=expected_authors,
+                key="", title=title, doi="", year=expected_year, authors=expected_authors or "",
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
                 source="semantic_scholar", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
-        pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
+        _log_attempt(attempt_log, "semantic_scholar", "error")
     return None
 
 
@@ -1234,12 +1517,14 @@ async def _openalex_title(
     title: str,
     email: str,
     client: httpx.AsyncClient,
-    expected_authors: str = "",
+    expected_authors: str | None = None,
     expected_year: int = 0,
     expected_venue: str = "",
     expected_volume: str = "",
     expected_issue: str = "",
     expected_pages: str = "",
+    *,
+    attempt_log: list[tuple[str, str]] | None = None,
 ) -> CitationResult | None:
     """Search OpenAlex by title."""
     if not title:
@@ -1260,11 +1545,14 @@ async def _openalex_title(
             timeout=_HTTP_TIMEOUT,
         )
         if resp is None or resp.status_code != 200:
+            _log_attempt(attempt_log, "openalex", "error")
             return None
         try:
             payload = resp.json()
         except ValueError:
+            _log_attempt(attempt_log, "openalex", "error")
             return None
+        _log_attempt(attempt_log, "openalex", "ok")
         items = payload.get("results", []) if isinstance(payload, dict) else []
         best_sim, best_item, best_conflict = 0.0, None, ""
         for item in items:
@@ -1307,7 +1595,7 @@ async def _openalex_title(
             if retracted:
                 note = f"{note}; RETRACTED"
             return CitationResult(
-                key="", title=title, doi="", year=expected_year, authors=expected_authors,
+                key="", title=title, doi="", year=expected_year, authors=expected_authors or "",
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
                 source="openalex", note=note, retracted=retracted,
@@ -1318,7 +1606,7 @@ async def _openalex_title(
                 matched_year=found_year,
             )
     except (httpx.TimeoutException, httpx.RequestError):
-        pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
+        _log_attempt(attempt_log, "openalex", "error")
     return None
 
 
@@ -1360,12 +1648,14 @@ async def _elsevier_title(
     title: str,
     elsevier_key: str,
     client: httpx.AsyncClient,
-    expected_authors: str = "",
+    expected_authors: str | None = None,
     expected_year: int = 0,
     expected_venue: str = "",
     expected_volume: str = "",
     expected_issue: str = "",
     expected_pages: str = "",
+    *,
+    attempt_log: list[tuple[str, str]] | None = None,
 ) -> CitationResult | None:
     """Search Elsevier Scopus by title."""
     if not title or not elsevier_key:
@@ -1399,11 +1689,14 @@ async def _elsevier_title(
             timeout=_HTTP_TIMEOUT,
         )
         if resp is None or resp.status_code != 200:
+            _log_attempt(attempt_log, "elsevier", "error")
             return None
         try:
             payload = resp.json()
         except ValueError:
+            _log_attempt(attempt_log, "elsevier", "error")
             return None
+        _log_attempt(attempt_log, "elsevier", "ok")
         search_results = payload.get("search-results") if isinstance(payload, dict) else None
         entries = search_results.get("entry", []) if isinstance(search_results, dict) else []
         if not isinstance(entries, list):
@@ -1452,13 +1745,13 @@ async def _elsevier_title(
             if retracted:
                 note = f"{note}; RETRACTED"
             return CitationResult(
-                key="", title=title, doi="", year=expected_year, authors=expected_authors,
+                key="", title=title, doi="", year=expected_year, authors=expected_authors or "",
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
                 source="elsevier", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
-        pass  # 合理降级：来源链最后一层，失败即按 unverified 处理
+        _log_attempt(attempt_log, "elsevier", "error")
     return None
 
 
@@ -1467,12 +1760,198 @@ async def _elsevier_title(
 # ---------------------------------------------------------------------------
 
 def _is_doi_404(result: CitationResult | None) -> bool:
-    """True when Crossref answered 404 for the DOI itself."""
+    """True when Crossref or DataCite answered 404 for the DOI itself."""
     return bool(
         result
-        and result.source == "crossref_doi"
+        and result.source in ("crossref_doi", "datacite_doi")
         and result.status == "unverified"
         and "404" in (result.note or "")
+    )
+
+
+_STANDARD_CODE_RE = re.compile(
+    r"(?:"
+    r"(?:GB/[TZJ]|GBJ|GB)\s*[-]?\s*\d{2,6}"
+    r"|(?:JGJ(?:/T)?|CJJ(?:/T)?|JG(?:/T)?|DL(?:/T)?|JTG(?:/T)?|JTJ|JT(?:/T)?|SL(?:/T)?|TB(?:/T)?|CECS|YB/T|SY/T|HG/T|SH/T|HJ|DBJ(?:/T)?)\s*[A-Z]?\s*\d{1,6}"
+    r"|T/[A-Z]{2,10}\s*\d{1,5}"
+    r"|AASHTO\s+(?:LRFD(?:\s+Bridge)?|[A-Z]{1,4}\s*[-]?\s*\d+|\d+)"
+    r"|ACI\s+\d{3,4}(?:\.\d+)?(?:R|M)?"
+    r"|ASCE(?:/SEI)?\s+\d{1,4}"
+    r"|ASTM\s+[A-Z]\s*\d{1,5}"
+    r"|ISO(?:/IEC)?\s+\d{3,6}"
+    r"|(?:BS\s+|DIN\s+|NF\s+)?EN\s+\d{3,5}(?:-\d+)*"
+    r"|Eurocode\s*\d+(?:\s*[-–]\s*\d+)*"
+    r"|fib\s+(?:Model\s+Code(?:\s+\d{4})?|Bulletin(?:\s+\d+)?)"
+    r")",
+    re.IGNORECASE,
+)
+_STANDARD_INDICATOR_RE = re.compile(
+    r"(?:规范|规程|标准|指南|导则|code|standard|specifications?|guidelines?|manual|"
+    r"eurocode|bulletin|出版社|aashto|aci|asce|astm|iso|cen|fib|"
+    r"住房和城乡建设部|交通运输部|水利部|铁道部|国家市场监督管理总局)",
+    re.IGNORECASE,
+)
+
+
+def _is_standard_reference(ref) -> tuple[bool, str]:
+    """Return ``(is_standard, matched_code_or_label)`` for engineering standards ``[S]``."""
+    ref_type = str(getattr(ref, "ref_type", "") or "").strip().lower()
+    std_num = str(getattr(ref, "standard_number", "") or "").strip()
+    title = str(getattr(ref, "title", "") or "").strip()
+    journal = str(getattr(ref, "journal", "") or "").strip()
+    booktitle = str(getattr(ref, "booktitle", "") or "").strip()
+    publisher = str(getattr(ref, "publisher", "") or "").strip()
+    key = str(getattr(ref, "key", "") or "").strip()
+
+    if ref_type == "standard" and (title or std_num):
+        m = _STANDARD_CODE_RE.search(f"{std_num} {title}")
+        return True, std_num or (m.group(0) if m else "@standard")
+    if std_num:
+        return True, std_num
+
+    combined = " ".join(p for p in (title, journal, booktitle, publisher, key) if p)
+    m = _STANDARD_CODE_RE.search(combined)
+    if not m:
+        return False, ""
+
+    if ref_type in ("book", "misc", "manual", "techreport"):
+        return True, m.group(0)
+    if _STANDARD_INDICATOR_RE.search(f"{title} {journal} {booktitle} {publisher}"):
+        return True, m.group(0)
+    return False, ""
+
+
+def _discover_source_store(
+    bib_path: Path,
+    sandbox: str | Path | None = None,
+) -> Any | None:
+    """Open an existing workspace ``.ra/sources.sqlite3`` without creating new files."""
+    candidates: list[Path] = []
+    if sandbox:
+        candidates.append(Path(sandbox) / ".ra" / "sources.sqlite3")
+    cur = bib_path.parent
+    for _ in range(5):
+        candidates.append(cur / ".ra" / "sources.sqlite3")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+    seen: set[Path] = set()
+    for db_path in candidates:
+        resolved = db_path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if resolved.is_file():
+            try:
+                from ..context.sources import SourceStore
+                return SourceStore(resolved)
+            except Exception:
+                return None
+    return None
+
+
+def _source_store_search_compat(source_store: Any, query: str, limit: int = 5) -> list[dict[str, Any]]:
+    """Invoke ``source_store.search`` cleanly across real and mock stores."""
+    if not query or source_store is None or not hasattr(source_store, "search"):
+        return []
+    try:
+        return list(source_store.search(query, limit=limit, mode="keyword") or [])
+    except TypeError:
+        try:
+            return list(source_store.search(query, limit=limit) or [])
+        except Exception:
+            return []
+    except Exception:
+        return []
+
+
+def _match_local_source_store(ref, source_store: Any) -> CitationResult | None:
+    """Check whether *ref* matches an ingested paper/standard in *source_store*."""
+    if source_store is None:
+        return None
+    title = str(getattr(ref, "title", "") or "").strip()
+    doi = normalize_doi(getattr(ref, "doi", "") or "")
+    authors = str(getattr(ref, "authors", "") or "").strip()
+    year = _safe_int_year(getattr(ref, "year", 0))
+    norm_title = _normalize(title)
+
+    matched_name = ""
+    if hasattr(source_store, "list_sources"):
+        try:
+            sources = source_store.list_sources(limit=500) or []
+        except Exception:
+            sources = []
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            name = str(src.get("name") or "").strip()
+            if not name:
+                continue
+            if doi and doi.lower() in name.lower():
+                matched_name = name
+                break
+            stem = Path(name).stem if Path(name).suffix.lower() in {".pdf", ".docx", ".doc", ".md", ".txt", ".bib"} else name
+            norm_stem = _normalize(stem)
+            if norm_title and norm_stem:
+                if (len(norm_title) >= 6 and (norm_title in norm_stem or (len(norm_stem) >= 6 and norm_stem in norm_title))):
+                    matched_name = name
+                    break
+                sim, _, conflict = _title_similarity(title, stem)
+                if sim >= 0.80 and not conflict:
+                    matched_name = name
+                    break
+
+    if not matched_name and doi:
+        for hit in _source_store_search_compat(source_store, doi, limit=5):
+            if not isinstance(hit, dict):
+                continue
+            snip = str(hit.get("snippet") or "")
+            raw_anchor = hit.get("anchor")
+            anchor: dict[str, Any] = raw_anchor if isinstance(raw_anchor, dict) else {}
+            fname = str(anchor.get("file") or "")
+            if doi.lower() in snip.lower() or doi.lower() in fname.lower():
+                matched_name = fname or "workspace_source"
+                break
+
+    if not matched_name and title and len(norm_title) >= 4:
+        title_tokens = _tokenize_for_jaccard(title)
+        for hit in _source_store_search_compat(source_store, title, limit=8):
+            if not isinstance(hit, dict):
+                continue
+            snip = str(hit.get("snippet") or "")
+            raw_anchor = hit.get("anchor")
+            anchor = raw_anchor if isinstance(raw_anchor, dict) else {}
+            fname = str(anchor.get("file") or "")
+            norm_snip = _normalize(snip)
+            stem = Path(fname).stem if fname else ""
+            norm_stem = _normalize(stem)
+            if norm_title in norm_snip or (
+                norm_stem and len(norm_stem) >= 6 and (norm_title in norm_stem or norm_stem in norm_title)
+            ):
+                matched_name = fname or "workspace_source"
+                break
+            if len(title_tokens) >= 2:
+                snip_tokens = _tokenize_for_jaccard(f"{snip} {stem}")
+                if len(title_tokens & snip_tokens) / len(title_tokens) >= 0.80:
+                    matched_name = fname or "workspace_source"
+                    break
+
+    if not matched_name:
+        return None
+
+    return CitationResult(
+        key=getattr(ref, "key", ""),
+        title=title,
+        doi=doi,
+        year=year,
+        authors=authors,
+        status="verified_local_source",
+        confidence=0.92,
+        matched_title=title or matched_name,
+        matched_doi=doi or None,
+        source="local_source_store",
+        note=f"Verified against workspace SourceStore: {matched_name}",
     )
 
 
@@ -1502,6 +1981,8 @@ async def _verify_one(
     ss_api_key: str,
     openalex_email: str,
     elsevier_api_key: str = "",
+    *,
+    source_store: Any | None = None,
 ) -> CitationResult:
     """Multi-tier verification for a single BibTeX reference."""
     base = CitationResult(
@@ -1521,6 +2002,21 @@ async def _verify_one(
     pages_str = str(getattr(ref, "pages", "") or "")
     url_str = str(getattr(ref, "url", "") or "")
 
+    is_standard, std_label = _is_standard_reference(ref)
+    if is_standard and not base.doi:
+        return CitationResult(
+            key=base.key,
+            title=base.title,
+            doi=base.doi,
+            year=base.year,
+            authors=base.authors,
+            status="verified_standard",
+            confidence=0.95,
+            matched_title=base.title or std_label,
+            source="standard_whitelist",
+            note=f"Verified engineering standard ({std_label})",
+        )
+
     async def _attach_preprint_upgrade(res: CitationResult) -> CitationResult:
         if (
             res.status in ("verified", "uncertain")
@@ -1538,8 +2034,10 @@ async def _verify_one(
                 res.preprint_upgrade_note = upgrade_note
         return res
 
-    # A 404 on the DOI must not short-circuit the title tiers: the paper may
-    # be real while the DOI field is malformed or stale (see _merge_doi_404).
+    attempt_log: list[tuple[str, str]] = []
+
+    # A 404 on the DOI must not short-circuit DataCite or the title tiers:
+    # preprints/Zenodo DOIs live in DataCite, and stale DOIs may still resolve by title.
     doi_404: CitationResult | None = None
     if base.doi:
         result = await _crossref_doi(
@@ -1552,13 +2050,54 @@ async def _verify_one(
             expected_volume=vol_str,
             expected_issue=issue_str,
             expected_pages=pages_str,
+            attempt_log=attempt_log,
         )
-        if result:
+        if result and not _is_doi_404(result):
             result.key, result.year, result.authors = base.key, base.year, base.authors
-            if not _is_doi_404(result):
-                return await _attach_preprint_upgrade(result)
+            return await _attach_preprint_upgrade(result)
+
+        dc_result = await _datacite_doi(
+            base.doi,
+            base.title,
+            client,
+            expected_authors=base.authors,
+            expected_year=base.year,
+            expected_venue=venue_str,
+            expected_volume=vol_str,
+            expected_issue=issue_str,
+            expected_pages=pages_str,
+            attempt_log=attempt_log,
+        )
+        if dc_result and not _is_doi_404(dc_result):
+            dc_result.key, dc_result.year, dc_result.authors = base.key, base.year, base.authors
+            return await _attach_preprint_upgrade(dc_result)
+
+        if _is_doi_404(result):
+            assert result is not None
+            if _is_doi_404(dc_result):
+                result.note = "DOI not found on Crossref or DataCite (HTTP 404) -- likely fabricated"
             doi_404 = result
 
+    if is_standard:
+        return CitationResult(
+            key=base.key,
+            title=base.title,
+            doi=base.doi,
+            year=base.year,
+            authors=base.authors,
+            status="verified_standard",
+            confidence=0.95,
+            matched_title=base.title or std_label,
+            source="standard_whitelist",
+            note=f"Verified engineering standard ({std_label})",
+        )
+
+    if not base.doi and source_store is not None:
+        local_res = _match_local_source_store(ref, source_store)
+        if local_res is not None:
+            return local_res
+
+    best_conflict_result: CitationResult | None = None
     if base.title:
         tiers = [
             lambda: _crossref_title(
@@ -1570,6 +2109,7 @@ async def _verify_one(
                 expected_volume=vol_str,
                 expected_issue=issue_str,
                 expected_pages=pages_str,
+                attempt_log=attempt_log,
             ),
         ]
         # Without a Semantic Scholar API key, prefer OpenAlex (10 req/s Polite
@@ -1586,6 +2126,7 @@ async def _verify_one(
                     expected_volume=vol_str,
                     expected_issue=issue_str,
                     expected_pages=pages_str,
+                    attempt_log=attempt_log,
                 ),
                 lambda: _openalex_title(
                     base.title,
@@ -1597,6 +2138,7 @@ async def _verify_one(
                     expected_volume=vol_str,
                     expected_issue=issue_str,
                     expected_pages=pages_str,
+                    attempt_log=attempt_log,
                 ),
             ])
         else:
@@ -1611,6 +2153,7 @@ async def _verify_one(
                     expected_volume=vol_str,
                     expected_issue=issue_str,
                     expected_pages=pages_str,
+                    attempt_log=attempt_log,
                 ),
                 lambda: _semantic_scholar_title(
                     base.title,
@@ -1622,6 +2165,7 @@ async def _verify_one(
                     expected_volume=vol_str,
                     expected_issue=issue_str,
                     expected_pages=pages_str,
+                    attempt_log=attempt_log,
                 ),
             ])
         if resolved_elsevier_key:
@@ -1636,16 +2180,48 @@ async def _verify_one(
                     expected_volume=vol_str,
                     expected_issue=issue_str,
                     expected_pages=pages_str,
+                    attempt_log=attempt_log,
                 )
             )
         for run_tier in tiers:
             result = await run_tier()
-            if result and result.confidence >= _UNCERTAIN_THRESHOLD:
+            if not result:
+                continue
+            if result.confidence >= _UNCERTAIN_THRESHOLD:
                 result.key, result.year, result.authors = base.key, base.year, base.authors
                 return await _attach_preprint_upgrade(_merge_doi_404(result, doi_404))
+            if (
+                result.status == "unverified"
+                and "author mismatch" in (result.note or "")
+                and "year mismatch" in (result.note or "")
+            ):
+                if best_conflict_result is None or result.confidence > best_conflict_result.confidence:
+                    best_conflict_result = result
+
+    if best_conflict_result is not None:
+        best_conflict_result.key, best_conflict_result.year, best_conflict_result.authors = (
+            base.key, base.year, base.authors
+        )
+        return _merge_doi_404(best_conflict_result, doi_404)
+
+    if source_store is not None:
+        local_res = _match_local_source_store(ref, source_store)
+        if local_res is not None:
+            return local_res
 
     if doi_404 is not None:
         return doi_404
+
+    if attempt_log and all(outcome == "error" for _, outcome in attempt_log):
+        failed_sources = ", ".join(dict.fromkeys(src for src, _ in attempt_log))
+        base.status = "network_error"
+        base.network_error = True
+        base.confidence = 0.0
+        base.note = (
+            "Verification temporarily unavailable: all external sources failed "
+            f"or timed out ({failed_sources})"
+        )
+        return base
 
     base.status = "unverified"
     base.note = (
@@ -1661,6 +2237,8 @@ async def _verify_batch(
     ss_api_key: str,
     openalex_email: str,
     elsevier_api_key: str = "",
+    *,
+    source_store: Any | None = None,
 ) -> list:
     """Verify all refs with bounded concurrency and polite rate limiting."""
     semaphore = _shared_semaphore()
@@ -1672,6 +2250,15 @@ async def _verify_batch(
             # bounds load without turning the batch into a staircase.
             if idx:
                 await asyncio.sleep(_REQUEST_DELAY)
+            if source_store is not None:
+                return await _verify_one(
+                    ref,
+                    client,
+                    ss_api_key,
+                    openalex_email,
+                    elsevier_api_key=elsevier_api_key,
+                    source_store=source_store,
+                )
             return await _verify_one(
                 ref,
                 client,
@@ -1721,6 +2308,7 @@ def _format_report(report: VerificationReport) -> str:
         f"| Verified (high confidence) | **{report.verified}** |",
         f"| Uncertain (partial match) | **{report.uncertain}** |",
         f"| Unverified (not found) | **{report.unverified}** |",
+        f"| Network error (unavailable) | **{getattr(report, 'network_errors', 0)}** |",
         f"| Retracted | **{report.retracted}** |",
         f"| Preprint upgrades available | **{len(report.preprint_upgrades)}** |",
         f"| Verification rate | **{report.verification_rate:.0%}** |",
@@ -1749,18 +2337,33 @@ def _format_report(report: VerificationReport) -> str:
             "> These must be manually checked -- they may be fabricated.",
             "",
         ]
-    elif report.uncertain > 0:
+    if getattr(report, "network_errors", 0) > 0:
         lines += [
             "> [!WARNING]",
-            f"> **{report.uncertain} citation(s) are uncertain** (partial title match).",
-            "> Please review and confirm they are correct.",
+            f"> **{report.network_errors} citation(s) could not be checked due to network/API unavailability.**",
+            "> Retry verification when external academic APIs are reachable.",
             "",
         ]
-    else:
-        lines += ["> [!NOTE]", "> All citations verified successfully.", ""]
+    if report.unverified == 0 and getattr(report, "network_errors", 0) == 0:
+        if report.uncertain > 0:
+            lines += [
+                "> [!WARNING]",
+                f"> **{report.uncertain} citation(s) are uncertain** (partial title match).",
+                "> Please review and confirm they are correct.",
+                "",
+            ]
+        else:
+            lines += ["> [!NOTE]", "> All citations verified successfully.", ""]
 
     lines += ["## Detailed Results", ""]
-    status_tag_map = {"verified": "VERIFIED", "uncertain": "UNCERTAIN", "unverified": "UNVERIFIED"}
+    status_tag_map = {
+        "verified": "VERIFIED",
+        "verified_standard": "VERIFIED (STANDARD)",
+        "verified_local_source": "VERIFIED (LOCAL)",
+        "uncertain": "UNCERTAIN",
+        "unverified": "UNVERIFIED",
+        "network_error": "NETWORK_ERROR",
+    }
     for r in report.results:
         tag = status_tag_map.get(r.status, "UNKNOWN")
         retracted_tag = " [RETRACTED]" if getattr(r, "retracted", False) else ""
@@ -1873,12 +2476,17 @@ def _update_cache_entries(path: Path, updates: dict[str, dict]) -> None:
 
 
 async def verify_bibtex_file(
-    bib_file, *, cache_path: str | Path | None = None,
+    bib_file,
+    *,
+    cache_path: str | Path | None = None,
+    source_store: Any | None = None,
+    sandbox: str | Path | None = None,
 ) -> VerificationReport:
     """Programmatic citation verification for one .bib file.
 
-    Parses *bib_file*, checks every entry against Crossref / Semantic
-    Scholar / OpenAlex, and returns a populated :class:`VerificationReport`.
+    Parses *bib_file*, checks every entry against Crossref / DataCite /
+    Semantic Scholar / OpenAlex / standard & local SourceStore whitelists,
+    and returns a populated :class:`VerificationReport`.
     This is the entry point used by quality gates; ``verify_citations`` is
     the tool-facing wrapper around it.
 
@@ -1899,6 +2507,7 @@ async def verify_bibtex_file(
     if not refs:
         raise ValueError(f"No citations found in {bib_file}.")
 
+    resolved_store = source_store if source_store is not None else _discover_source_store(bib_path, sandbox=sandbox)
     ss_api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY", "").strip()
     openalex_email = os.getenv("OPENALEX_EMAIL", "").strip()
     elsevier_api_key = os.getenv("ELSEVIER_API_KEY", "").strip()
@@ -1916,7 +2525,7 @@ async def verify_bibtex_file(
         if isinstance(cached, dict) and _cache_entry_fresh(cached, now):
             try:
                 result_data = dict(cached.get("result") or {})
-                if result_data.get("status") == "unverified":
+                if result_data.get("status") in ("unverified", "network_error"):
                     missing.append((idx, ref))
                     continue
                 result_data.update({
@@ -1936,15 +2545,16 @@ async def verify_bibtex_file(
             ss_api_key,
             openalex_email,
             elsevier_api_key=elsevier_api_key,
+            source_store=resolved_store,
         )
         if missing else []
     )
     cache_updates: dict[str, dict] = {}
     for (idx, ref), result in zip(missing, fresh, strict=False):
         results[idx] = result
-        # Do not persist negative (unverified) results so transient network
-        # failures or timeouts cannot poison the cache.
-        if result.status != "unverified":
+        # Do not persist negative (unverified) or network_error results so transient
+        # network failures or timeouts cannot poison the cache.
+        if result.status not in ("unverified", "network_error"):
             cache_updates[_cache_key(ref)] = {
                 "schema_version": _CACHE_SCHEMA_VERSION,
                 "cached_at": now,
@@ -1970,10 +2580,12 @@ async def verify_bibtex_file(
         report.results.append(r)
         if getattr(r, "retracted", False):
             report.retracted += 1
-        if r.status == "verified":
+        if r.status in _VERIFIED_STATUSES:
             report.verified += 1
         elif r.status == "uncertain":
             report.uncertain += 1
+        elif r.status == "network_error" or getattr(r, "network_error", False):
+            report.network_errors += 1
         else:
             report.unverified += 1
     return report
@@ -2030,10 +2642,12 @@ async def verify_citations(
         out_path.write_text(report_md, encoding="utf-8")
         saved_to = str(out_path)
 
+    net_err_count = getattr(report, "network_errors", 0)
     summary_lines = [
         f"Citation Verification Complete: {bib_path.name}",
         f"  Total: {report.total} | Verified: {report.verified} | "
-        f"Uncertain: {report.uncertain} | Unverified: {report.unverified}",
+        f"Uncertain: {report.uncertain} | Unverified: {report.unverified}"
+        + (f" | Network errors: {net_err_count}" if net_err_count else ""),
         f"  Verification rate: {report.verification_rate:.0%} | "
         f"Pass rate: {report.pass_rate:.0%}",
     ]
@@ -2047,17 +2661,25 @@ async def verify_citations(
         summary_lines.append(
             "\nThese citations MUST be replaced with real, verifiable papers."
         )
-    elif report.uncertain > 0:
+    if net_err_count > 0:
         summary_lines.append(
-            f"\n{report.uncertain} uncertain citation(s) need manual review:"
+            f"\nNETWORK ERROR: {net_err_count} citation(s) could not be checked due to external API timeouts/failures:"
         )
         for r in report.results:
-            if r.status == "uncertain":
-                summary_lines.append(
-                    f"  WARN [{r.key}] {r.title[:60]} (confidence: {r.confidence:.0%})"
-                )
-    else:
-        summary_lines.append("\nAll citations verified successfully.")
+            if r.status == "network_error":
+                summary_lines.append(f"  RETRY [{r.key}] {r.title[:70]}")
+    if report.unverified == 0 and net_err_count == 0:
+        if report.uncertain > 0:
+            summary_lines.append(
+                f"\n{report.uncertain} uncertain citation(s) need manual review:"
+            )
+            for r in report.results:
+                if r.status == "uncertain":
+                    summary_lines.append(
+                        f"  WARN [{r.key}] {r.title[:60]} (confidence: {r.confidence:.0%})"
+                    )
+        else:
+            summary_lines.append("\nAll citations verified successfully.")
 
     if saved_to:
         summary_lines.append(f"\nFull report saved to: {saved_to}")
@@ -2174,6 +2796,15 @@ def _replace_or_add_bib_field(entry_text: str, field_name: str, value: str) -> s
     return header + stripped + addition + trailing_ws + closing
 
 
+_BIBTEX_FIELD_ESCAPE_RE = re.compile(r"(?<!\\)([%&#_])")
+
+
+def _escape_bibtex_field_value(value: str) -> str:
+    """Safely escape unescaped ``%``, ``&``, ``#``, ``_`` before writing BibTeX fields."""
+    cleaned = re.sub(r"\s+", " ", str(value or "")).strip()
+    return _BIBTEX_FIELD_ESCAPE_RE.sub(r"\\\1", cleaned)
+
+
 def _apply_bib_updates_to_text(
     raw_text: str,
     updates_by_key: dict[str, tuple[str | None, dict[str, str]]],
@@ -2198,7 +2829,8 @@ def _apply_bib_updates_to_text(
                 )
             for fname, fval in fields.items():
                 if fval:
-                    entry_text = _replace_or_add_bib_field(entry_text, fname, fval)
+                    escaped_val = _escape_bibtex_field_value(fval)
+                    entry_text = _replace_or_add_bib_field(entry_text, fname, escaped_val)
         out_parts.append(entry_text)
         cursor = end
     out_parts.append(raw_text[cursor:])
@@ -2288,18 +2920,20 @@ async def fix_bibtex(
                 client,
                 expected_authors=res.authors,
             )
+            if pub_res is None or _is_doi_404(pub_res) or pub_res.status == "unverified":
+                # Do not overwrite a valid preprint DOI when remote lookup 404s or fails.
+                continue
             field_updates: dict[str, str] = {"doi": pub_doi}
-            if pub_res is not None and not _is_doi_404(pub_res) and pub_res.status != "unverified":
-                if pub_res.matched_journal:
-                    field_updates["journal"] = pub_res.matched_journal
-                if pub_res.matched_volume:
-                    field_updates["volume"] = pub_res.matched_volume
-                if pub_res.matched_issue:
-                    field_updates["issue"] = pub_res.matched_issue
-                if pub_res.matched_pages:
-                    field_updates["pages"] = pub_res.matched_pages
-                if pub_res.matched_year:
-                    field_updates["year"] = str(pub_res.matched_year)
+            if pub_res.matched_journal:
+                field_updates["journal"] = pub_res.matched_journal
+            if pub_res.matched_volume:
+                field_updates["volume"] = pub_res.matched_volume
+            if pub_res.matched_issue:
+                field_updates["issue"] = pub_res.matched_issue
+            if pub_res.matched_pages:
+                field_updates["pages"] = pub_res.matched_pages
+            if pub_res.matched_year:
+                field_updates["year"] = str(pub_res.matched_year)
             new_type = (
                 "article"
                 if ref.ref_type.lower() in ("misc", "unpublished") and "journal" in field_updates

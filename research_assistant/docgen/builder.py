@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,6 @@ from .bibtex import (
     Reference,
     _clean_bibtex_text,
     _format_apa_intext,
-    _reference_style_for,
     parse_bibtex,
 )
 from .csl import (
@@ -35,16 +35,21 @@ from .omml import (
     _split_math_and_text,
     latex_to_omml_element,
 )
+from .omml_split import sanitize_xml_text
 from .templates import (
     CrossReferenceManager,
     DocumentTemplate,
+    _apply_three_line_borders,
+    _strip_caption_prefix,
+    apply_explicit_fonts,
+    convert_svg_to_png_bytes,
     get_template,
     list_templates,
+    resolve_page_size,
+    strip_theme_fonts,
 )
 
 _INLINE_MD_RE = re.compile(r"(\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|`[^`\n]+?`)")
-_FIG_CAP_PREFIX_RE = re.compile(r"^(?:Figure|Fig\.?|图)\s*\d+(?:\.\d+)?\s*[\.:：、]?\s*", re.IGNORECASE)
-_TAB_CAP_PREFIX_RE = re.compile(r"^(?:Table|Tab\.?|表)\s*\d+(?:\.\d+)?\s*[\.:：、]?\s*", re.IGNORECASE)
 _ANGLE_CITE_RE = re.compile(r"<<([^>\n]{1,200})>>")
 _BRACKET_CITE_RE = re.compile(r"\[([^\]\n]{1,200})\]")
 _LATEX_CITE_RE = re.compile(r"\\cite[pt]?(?:author|year)?\{([^}\n]{1,200})\}")
@@ -58,65 +63,22 @@ def _is_cjk(text: str) -> bool:
     return len(_CJK_TITLE_RE.findall(text or "")) >= 4
 
 
-def _strip_caption_prefix(caption: str, kind: str) -> str:
-    text = (caption or "").strip()
-    pat = _FIG_CAP_PREFIX_RE if kind == "figure" else _TAB_CAP_PREFIX_RE
-    # Strip twice in case an input already carries "Table 1. 表1 ..."
-    for _ in range(2):
-        stripped = pat.sub("", text).strip()
-        if stripped == text:
-            break
-        text = stripped
-    return text or (caption or "").strip()
-
-
 def _set_east_asia_font(target, ea_font: str) -> None:
     """Attach an East-Asian font face (`w:eastAsia`) on a style or run."""
     rpr = target._element.get_or_add_rPr()
-    rfonts = rpr.find(qn("w:rFonts"))
-    if rfonts is None:
-        rfonts = rpr.makeelement(qn("w:rFonts"), {})
-        rpr.insert(0, rfonts)
-    rfonts.set(qn("w:eastAsia"), ea_font)
+    apply_explicit_fonts(rpr, east_asia_font=ea_font)
 
 
-def _apply_three_line_borders(table) -> None:
-    """Apply clean academic three-line borders (top, header-bottom, table-bottom)."""
-    tbl_pr = table._tbl.tblPr
-    existing = tbl_pr.find(qn("w:tblBorders"))
-    if existing is not None:
-        tbl_pr.remove(existing)
-    borders = tbl_pr.makeelement(qn("w:tblBorders"), {})
-    for side, attrs in (
-        ("top", {"val": "single", "sz": "12", "space": "0", "color": "000000"}),
-        ("bottom", {"val": "single", "sz": "12", "space": "0", "color": "000000"}),
-        ("left", {"val": "none"}),
-        ("right", {"val": "none"}),
-        ("insideH", {"val": "none"}),
-        ("insideV", {"val": "none"}),
-    ):
-        el = borders.makeelement(qn(f"w:{side}"), {qn(f"w:{k}"): v for k, v in attrs.items()})
-        borders.append(el)
-    tbl_pr.append(borders)
-
-    if table.rows:
-        for cell in table.rows[0].cells:
-            tc_pr = cell._element.get_or_add_tcPr()
-            old_b = tc_pr.find(qn("w:tcBorders"))
-            if old_b is not None:
-                tc_pr.remove(old_b)
-            tc_b = tc_pr.makeelement(qn("w:tcBorders"), {})
-            bot = tc_b.makeelement(
-                qn("w:bottom"),
-                {
-                    qn("w:val"): "single",
-                    qn("w:sz"): "6",
-                    qn("w:space"): "0",
-                    qn("w:color"): "000000",
-                },
-            )
-            tc_b.append(bot)
-            tc_pr.append(tc_b)
+def _resolve_initial_csl_style(template_key: str, lang: str, csl_style: str | None) -> str:
+    if csl_style is not None and csl_style.strip():
+        return normalize_csl_style(csl_style)
+    tname = (template_key or "").strip().lower()
+    if any(
+        tok in tname
+        for tok in ("apa", "gbt", "gb7714", "gb/t", "nature", "springer", "lncs", "ieee")
+    ) or _CJK_TITLE_RE.search(tname):
+        return normalize_csl_style(template_key)
+    return "gbt7714" if lang == "zh" else "ieee"
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +117,8 @@ class PaperBuilder:
         template: str | DocumentTemplate = "default",
         keywords: list[str] | None = None,
         language: str = "auto",
+        csl_style: str | None = None,
+        page_size: str | None = None,
     ):
         if isinstance(template, str):
             # Keep the requested name: unknown keys (e.g. "gb7714") still fall
@@ -165,21 +129,27 @@ class PaperBuilder:
             self._template_key = template.name
             self._template = template
 
+        clean_title = sanitize_xml_text(title)
         if language in ("zh", "en"):
             self._lang = language
         else:
-            self._lang = "zh" if _is_cjk(title) else "en"
+            self._lang = "zh" if _is_cjk(clean_title) else "en"
+
+        self._csl_style = _resolve_initial_csl_style(self._template_key, self._lang, csl_style)
+        self._page_width, self._page_height = resolve_page_size(
+            page_size, self._template, self._lang,
+        )
 
         self.doc = Document()
         self._figure_count = 0
         self._table_count = 0
         self._equation_count = 0
         self._section_counters: list[int] = [0, 0, 0]  # level 1, 2, 3
-        self._refs = CrossReferenceManager()
+        self._refs = CrossReferenceManager(language=self._lang)
         self._cite_key_to_num: dict[str, int] = {}
         self._cite_key_to_apa: dict[str, str] = {}
         self._setup_styles()
-        self._add_title_block(title, authors, affiliation)
+        self._add_title_block(clean_title, authors, affiliation)
         if abstract:
             self._add_abstract(abstract, keywords=keywords)
         if self._template.columns > 1:
@@ -216,10 +186,10 @@ class PaperBuilder:
         east_asia_font: str | None = None,
     ) -> None:
         t = self._template
-        run.font.name = latin_font or t.body_font
+        latin = latin_font or t.body_font
+        run.font.name = latin
         ea = east_asia_font or ("宋体" if self._lang == "zh" else None)
-        if ea:
-            _set_east_asia_font(run, ea)
+        apply_explicit_fonts(run._element.get_or_add_rPr(), latin, east_asia_font=ea)
 
     def _add_formatted_runs(
         self,
@@ -264,7 +234,7 @@ class PaperBuilder:
             italic: bool,
             font: str | None = None,
         ) -> None:
-            r = paragraph.add_run(chunk)
+            r = paragraph.add_run(sanitize_xml_text(chunk))
             r.bold = bold
             r.italic = italic
             if font_size is not None:
@@ -305,8 +275,8 @@ class PaperBuilder:
     def _configure_section_layout(self, section, *, columns: int = 1) -> None:
         """Apply page dimensions, margins, and column count to a Word section."""
         t = self._template
-        section.page_width = Inches(t.page_width)
-        section.page_height = Inches(t.page_height)
+        section.page_width = Inches(self._page_width)
+        section.page_height = Inches(self._page_height)
         section.top_margin = Inches(t.margin_top)
         section.bottom_margin = Inches(t.margin_bottom)
         section.left_margin = Inches(t.margin_left)
@@ -326,19 +296,24 @@ class PaperBuilder:
         """Configure page layout and text styles from the active template."""
         t = self._template
 
-        # Initial section stays single-column so Title/Authors/Abstract span
-        # full page width; multi-column templates switch via a continuous break
-        # immediately after the front matter.
         for section in self.doc.sections:
             self._configure_section_layout(section, columns=1)
+
+        ea_body = "宋体" if self._lang == "zh" else None
+        ea_head = "黑体" if self._lang == "zh" else None
+
+        rpr_default = self.doc.styles.element.find(".//" + qn("w:rPrDefault"))
+        if rpr_default is not None:
+            def_rpr = rpr_default.find(qn("w:rPr"))
+            if def_rpr is not None:
+                apply_explicit_fonts(def_rpr, t.body_font, east_asia_font=ea_body)
 
         style = self.doc.styles["Normal"]
         style.font.size = Pt(t.body_font_size)
         style.font.name = t.body_font
         style.paragraph_format.line_spacing = t.line_spacing
         style.paragraph_format.space_after = Pt(t.space_after_paragraph)
-        if self._lang == "zh":
-            _set_east_asia_font(style, "宋体")
+        apply_explicit_fonts(style._element.get_or_add_rPr(), t.body_font, east_asia_font=ea_body)
 
         for level in range(1, 4):
             name = f"Heading {level}"
@@ -346,8 +321,7 @@ class PaperBuilder:
                 h = self.doc.styles[name]
                 h.font.name = t.heading_font
                 h.font.color.rgb = RGBColor(*t.heading_color)
-                if self._lang == "zh":
-                    _set_east_asia_font(h, "黑体")
+                apply_explicit_fonts(h._element.get_or_add_rPr(), t.heading_font, east_asia_font=ea_head)
                 if level == 1:
                     h.font.size = Pt(t.heading1_size)
                     h.font.bold = True
@@ -358,6 +332,15 @@ class PaperBuilder:
                     h.font.size = Pt(t.heading3_size)
                     h.font.bold = True
                     h.font.italic = self._lang != "zh"
+
+        for extra_name in ("Title", "Subtitle"):
+            if extra_name in self.doc.styles:
+                es = self.doc.styles[extra_name]
+                es.font.name = t.heading_font
+                apply_explicit_fonts(es._element.get_or_add_rPr(), t.heading_font, east_asia_font=ea_head)
+
+        for rfonts in self.doc.styles.element.iter(qn("w:rFonts")):
+            strip_theme_fonts(rfonts)
 
     # -- title block --
 
@@ -380,7 +363,7 @@ class PaperBuilder:
         if authors:
             p = self.doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = p.add_run(", ".join(authors))
+            run = p.add_run(sanitize_xml_text(", ".join(authors)))
             run.font.size = Pt(t.author_font_size)
             self._apply_run_font(run, t.body_font)
             p.paragraph_format.space_after = Pt(2)
@@ -388,7 +371,7 @@ class PaperBuilder:
         if affiliation:
             p = self.doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = p.add_run(affiliation)
+            run = p.add_run(sanitize_xml_text(affiliation))
             run.font.size = Pt(10)
             run.font.italic = self._lang != "zh"
             self._apply_run_font(run, t.body_font)
@@ -412,7 +395,7 @@ class PaperBuilder:
         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
         self._add_formatted_runs(
             p,
-            text,
+            sanitize_xml_text(text),
             font_size=t.abstract_font_size,
             base_italic=False if self._lang == "zh" else t.abstract_italic,
             latin_font=t.body_font,
@@ -424,7 +407,7 @@ class PaperBuilder:
         pf.space_after = Pt(6 if keywords else 12)
 
         if keywords:
-            kw_clean = [k.strip() for k in keywords if k and k.strip()]
+            kw_clean = [sanitize_xml_text(k.strip()) for k in keywords if k and k.strip()]
             if kw_clean:
                 kp = self.doc.add_paragraph()
                 kp.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
@@ -457,6 +440,7 @@ class PaperBuilder:
         ``$50.5``.
         """
         t = self._template
+        text = sanitize_xml_text(text)
         stripped = text.strip()
         if (
             stripped.startswith("$$")
@@ -501,7 +485,7 @@ class PaperBuilder:
         p.paragraph_format.space_after = Pt(6)
         p._element.append(_make_omath_para(expr))
 
-        clean_label = label.strip()
+        clean_label = sanitize_xml_text(label.strip())
         if clean_label:
             if ":" in clean_label:
                 self._refs.register(clean_label, "Equation", self._equation_count)
@@ -546,14 +530,15 @@ class PaperBuilder:
             str(self._section_counters[i]) for i in range(level)
         )
 
+        clean_title = sanitize_xml_text(title)
         if label:
-            self._refs.register(label, "Section", sec_number, title=title)
+            self._refs.register(label, "Section", sec_number, title=clean_title)
 
-        heading_text = f"{sec_number}. {title}" if t.heading_numbered else title
+        heading_text = f"{sec_number}. {clean_title}" if t.heading_numbered else clean_title
         self.doc.add_heading(heading_text, level=level)
 
         for para_text in content.split("\n\n"):
-            para_text = para_text.strip()
+            para_text = sanitize_xml_text(para_text.strip())
             if not para_text:
                 continue
             self.add_paragraph(para_text)
@@ -579,7 +564,7 @@ class PaperBuilder:
         if not path.exists():
             p = self.doc.add_paragraph()
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            run = p.add_run(f"[Missing figure: {image_path}]")
+            run = p.add_run(sanitize_xml_text(f"[Missing figure: {image_path}]"))
             run.italic = True
             return
 
@@ -594,9 +579,18 @@ class PaperBuilder:
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.space_before = Pt(12)
         run = p.add_run()
-        run.add_picture(str(path), width=Inches(width))
+        if path.suffix.lower() == ".svg":
+            png_bytes = convert_svg_to_png_bytes(path, dpi=300)
+            if png_bytes is not None:
+                run.add_picture(io.BytesIO(png_bytes), width=Inches(width))
+            else:
+                run.text = sanitize_xml_text(f"[SVG figure: {path.name}]")
+                run.italic = True
+                self._apply_run_font(run, t.body_font)
+        else:
+            run.add_picture(str(path), width=Inches(width))
 
-        clean_cap = _strip_caption_prefix(caption, "figure")
+        clean_cap = sanitize_xml_text(_strip_caption_prefix(caption, "figure"))
         cap = self.doc.add_paragraph()
         cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if self._lang == "zh":
@@ -636,7 +630,7 @@ class PaperBuilder:
             self._refs.register(label, "Table", self._table_count)
 
         if caption:
-            clean_cap = _strip_caption_prefix(caption, "table")
+            clean_cap = sanitize_xml_text(_strip_caption_prefix(caption, "table"))
             cap = self.doc.add_paragraph()
             cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
             cap.paragraph_format.space_before = Pt(12)
@@ -749,7 +743,9 @@ class PaperBuilder:
             style: Optional explicit CSL style override.
         """
         t = self._template
-        csl_style = normalize_csl_style(style or self._template_key)
+        if style is not None and style.strip():
+            self._csl_style = normalize_csl_style(style)
+        csl_style = self._csl_style
         formatter = CSLFormatter(csl_style)
         known_keys = {r.key.lower() for r in references}
         cited_keys = self._collect_cited_keys(known_keys, alias_map=_alias_map)
@@ -780,7 +776,7 @@ class PaperBuilder:
             for span in entry.spans:
                 if not span.text:
                     continue
-                run = p.add_run(span.text)
+                run = p.add_run(sanitize_xml_text(span.text))
                 run.italic = span.italic
                 run.bold = span.bold
                 run.font.size = Pt(t.reference_font_size)
@@ -879,7 +875,7 @@ class PaperBuilder:
         return labels
 
     def _resolve_citations_in_text(self, text: str) -> str:
-        is_apa = _reference_style_for(self._template_key) == "apa" and bool(self._cite_key_to_apa)
+        is_apa = self._csl_style == "apa" and bool(self._cite_key_to_apa)
         if not self._cite_key_to_num and not is_apa:
             return text
         resolved_any = False
@@ -960,7 +956,7 @@ class PaperBuilder:
                 if has_cites and ("[" in txt or "<<" in txt or "\\cite" in txt):
                     txt = self._resolve_citations_in_text(txt)
                 if txt != run.text:
-                    run.text = txt
+                    run.text = sanitize_xml_text(txt)
 
             # Fallback if a marker/citation was split across adjacent runs within
             # the same contiguous <w:r> group (split at non-run elements such as

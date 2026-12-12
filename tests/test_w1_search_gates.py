@@ -92,7 +92,7 @@ async def test_springer_and_arxiv_year_filters_and_arxiv_multiword_syntax(tmp_pa
     assert "Valid Springer" in spr_out
     assert "Old Springer" not in spr_out
 
-    assert seen_arxiv_q[0].startswith("all:graph+AND+all:neural+AND+submittedDate:[202001010000+TO+202412312359]")
+    assert seen_arxiv_q[0].startswith("all:graph AND all:neural AND submittedDate:[202001010000 TO 202412312359]")
     assert "Valid arXiv" in arx_out
     assert "Old arXiv" not in arx_out
 

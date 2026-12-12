@@ -13,6 +13,7 @@ Phase 5 模块化拆分：各学术源拉取/解析器位于 ``academic_search_p
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -450,6 +451,47 @@ def _coerce_authors(raw_authors: Any) -> list[str]:
     return []
 
 
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]+")
+_CJK_COMPOUND_SURNAMES: dict[str, str] = {
+    "欧阳": "ouyang", "司马": "sima", "上官": "shangguan", "诸葛": "zhuge",
+    "东方": "dongfang", "令狐": "linghu", "皇甫": "huangfu", "司徒": "situ",
+    "慕容": "murong", "夏侯": "xiahou", "公孙": "gongsun", "宇文": "yuwen",
+    "长孙": "zhangsun", "尉迟": "yuchi", "端木": "duanmu", "钟离": "zhongli",
+    "闻人": "wenren", "太史": "taishi", "赫连": "helian", "申屠": "shentu",
+}
+_CJK_SURNAMES: dict[str, str] = {
+    "王": "wang", "李": "li", "张": "zhang", "刘": "liu", "陈": "chen",
+    "杨": "yang", "黄": "huang", "赵": "zhao", "周": "zhou", "吴": "wu",
+    "徐": "xu", "孙": "sun", "马": "ma", "朱": "zhu", "胡": "hu",
+    "郭": "guo", "何": "he", "林": "lin", "高": "gao", "罗": "luo",
+    "郑": "zheng", "梁": "liang", "谢": "xie", "宋": "song", "唐": "tang",
+    "许": "xu", "邓": "deng", "冯": "feng", "韩": "han", "曹": "cao",
+    "曾": "zeng", "彭": "peng", "萧": "xiao", "肖": "xiao", "蔡": "cai",
+    "潘": "pan", "田": "tian", "董": "dong", "袁": "yuan", "于": "yu",
+    "余": "yu", "叶": "ye", "蒋": "jiang", "杜": "du", "苏": "su",
+    "魏": "wei", "程": "cheng", "吕": "lv", "丁": "ding", "沈": "shen",
+    "任": "ren", "姚": "yao", "卢": "lu", "傅": "fu", "钟": "zhong",
+    "姜": "jiang", "崔": "cui", "谭": "tan", "廖": "liao", "范": "fan",
+    "汪": "wang", "陆": "lu", "金": "jin", "石": "shi", "戴": "dai",
+    "贾": "jia", "韦": "wei", "夏": "xia", "邱": "qiu", "方": "fang",
+    "侯": "hou", "邹": "zou", "熊": "xiong", "孟": "meng", "秦": "qin",
+    "白": "bai", "江": "jiang", "阎": "yan", "闫": "yan", "薛": "xue",
+    "尹": "yin", "段": "duan", "雷": "lei", "黎": "li", "史": "shi",
+    "龙": "long", "陶": "tao", "贺": "he", "顾": "gu", "毛": "mao",
+    "郝": "hao", "龚": "gong", "邵": "shao", "万": "wan", "钱": "qian",
+    "严": "yan", "赖": "lai", "覃": "qin", "洪": "hong", "武": "wu",
+    "莫": "mo", "孔": "kong", "向": "xiang", "汤": "tang", "康": "kang",
+    "易": "yi", "乔": "qiao", "常": "chang", "文": "wen",
+    "施": "shi", "兰": "lan", "温": "wen", "牛": "niu", "齐": "qi",
+    "倪": "ni", "祝": "zhu", "毕": "bi", "俞": "yu", "安": "an",
+    "庞": "pang", "樊": "fan", "殷": "yin", "耿": "geng", "穆": "mu",
+    "季": "ji", "童": "tong", "鲁": "lu", "辛": "xin", "申": "shen",
+    "聂": "nie", "葛": "ge", "岳": "yue", "霍": "huo", "焦": "jiao",
+    "柳": "liu", "章": "zhang", "裴": "pei", "鲍": "bao", "盛": "sheng",
+}
+_ABSTRACT_BIBTEX_MAX_CHARS: int = 2000
+
+
 def _extract_first_surname(author: str) -> str:
     text = (author or "").strip()
     if not text:
@@ -459,6 +501,15 @@ def _extract_first_surname(author: str) -> str:
     parts = re.findall(r"[a-zA-Z]+", target)
     if parts:
         return parts[-1].lower()
+    cjk_runs = _CJK_CHAR_RE.findall(target)
+    if cjk_runs:
+        cjk = "".join(cjk_runs)
+        if len(cjk) >= 2 and cjk[:2] in _CJK_COMPOUND_SURNAMES:
+            return _CJK_COMPOUND_SURNAMES[cjk[:2]]
+        if len(cjk) <= 4 and cjk[0] in _CJK_SURNAMES:
+            return _CJK_SURNAMES[cjk[0]]
+        digest = hashlib.sha1(cjk.encode("utf-8")).hexdigest()[:4]
+        return f"zh{digest}"
     return "anon"
 
 
@@ -468,11 +519,17 @@ def _suggest_bib_key(item: dict[str, Any]) -> str:
     raw_year = item.get("year")
     year_digits = re.sub(r"[^0-9]", "", str(raw_year or ""))
     year = year_digits if year_digits and year_digits != "0" else "nd"
-    title_text = (item.get("title") or "").lower()
+    raw_title = str(item.get("title") or "")
+    title_text = raw_title.lower()
     words = [w for w in re.findall(r"[a-zA-Z]+", title_text) if len(w) > 3]
     if not words:
         words = re.findall(r"[a-zA-Z0-9]+", title_text)
-    kw = words[0] if words else "paper"
+    if _CJK_CHAR_RE.search(raw_title):
+        norm_title = _normalize_title(raw_title) or raw_title.strip()
+        digest = hashlib.sha1(norm_title.encode("utf-8")).hexdigest()
+        kw = f"{words[0]}{digest[:4]}" if words else f"zh{digest[:6]}"
+    else:
+        kw = words[0] if words else "paper"
     return f"{surname}{year}{kw}"
 
 
@@ -526,6 +583,15 @@ def format_result_as_bibtex(item: dict[str, Any]) -> str:
             fields.append((field_name, _escape_bibtex_value(raw_val)))
     if doi:
         fields.append(("doi", _escape_bibtex_value(doi)))
+    raw_abstract = str(item.get("abstract") or item.get("tldr") or "").strip()
+    if raw_abstract:
+        clean_abs = re.sub(r"\s+", " ", raw_abstract).strip()
+        clean_abs = clean_abs.replace("{", "").replace("}", "")
+        if len(clean_abs) > _ABSTRACT_BIBTEX_MAX_CHARS:
+            clean_abs = clean_abs[:_ABSTRACT_BIBTEX_MAX_CHARS].rstrip()
+        clean_abs = _escape_bibtex_value(clean_abs)
+        if clean_abs:
+            fields.append(("abstract", clean_abs))
 
     body = ",\n".join(f"  {name} = {{{val}}}" for name, val in fields)
     return f"@article{{{key},\n{body}\n}}"

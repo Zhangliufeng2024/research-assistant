@@ -9,220 +9,31 @@ from typing import Any
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from .omml_split import (  # noqa: F401
+    _ACCENT_CHARS,
+    _BLACKBOARD_BOLD,
+    _LATEX_ESCAPED_SYMBOLS,
+    _LATEX_GREEK_MAP,
+    _LATEX_OPERATOR_MAP,
+    _LATEX_SYMBOL_MAP,
+    _MATH_FUNCTIONS,
+    _MD_TOKEN_SPLIT_RE,
+    _NARY_COMMANDS,
+    _SPACE_OP_CHARS,
+    _SPACE_OP_COMMANDS,
+    _find_closing_delim,
+    _has_unmatched_open_paren,
+    _is_currency_span,
+    _is_infix_space_delim,
+    _split_math_and_text,
+    sanitize_xml_text,
+)
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # LaTeX to Word OMML converter
 # ---------------------------------------------------------------------------
-
-_LATEX_GREEK_MAP: dict[str, str] = {
-    "alpha": "\u03b1",
-    "beta": "\u03b2",
-    "gamma": "\u03b3",
-    "delta": "\u03b4",
-    "epsilon": "\u03f5",
-    "varepsilon": "\u03b5",
-    "zeta": "\u03b6",
-    "eta": "\u03b7",
-    "theta": "\u03b8",
-    "vartheta": "\u03d1",
-    "iota": "\u03b9",
-    "kappa": "\u03ba",
-    "lambda": "\u03bb",
-    "mu": "\u03bc",
-    "nu": "\u03bd",
-    "xi": "\u03be",
-    "omicron": "\u03bf",
-    "pi": "\u03c0",
-    "varpi": "\u03d6",
-    "rho": "\u03c1",
-    "varrho": "\u03f1",
-    "sigma": "\u03c3",
-    "varsigma": "\u03c2",
-    "tau": "\u03c4",
-    "upsilon": "\u03c5",
-    "phi": "\u03d5",
-    "varphi": "\u03c6",
-    "chi": "\u03c7",
-    "psi": "\u03c8",
-    "omega": "\u03c9",
-    "Alpha": "\u0391",
-    "Beta": "\u0392",
-    "Gamma": "\u0393",
-    "Delta": "\u0394",
-    "Epsilon": "\u0395",
-    "Zeta": "\u0396",
-    "Eta": "\u0397",
-    "Theta": "\u0398",
-    "Iota": "\u0399",
-    "Kappa": "\u039a",
-    "Lambda": "\u039b",
-    "Mu": "\u039c",
-    "Nu": "\u039d",
-    "Xi": "\u039e",
-    "Omicron": "\u039f",
-    "Pi": "\u03a0",
-    "Rho": "\u03a1",
-    "Sigma": "\u03a3",
-    "Tau": "\u03a4",
-    "Upsilon": "\u03a5",
-    "Phi": "\u03a6",
-    "Chi": "\u03a7",
-    "Psi": "\u03a8",
-    "Omega": "\u03a9",
-}
-
-_LATEX_OPERATOR_MAP: dict[str, str] = {
-    "pm": "\u00b1",
-    "mp": "\u2213",
-    "times": "\u00d7",
-    "div": "\u00f7",
-    "cdot": "\u00b7",
-    "ast": "\u2217",
-    "star": "\u22c6",
-    "circ": "\u2218",
-    "bullet": "\u2022",
-    "leq": "\u2264",
-    "le": "\u2264",
-    "geq": "\u2265",
-    "ge": "\u2265",
-    "neq": "\u2260",
-    "ne": "\u2260",
-    "approx": "\u2248",
-    "equiv": "\u2261",
-    "sim": "\u223c",
-    "simeq": "\u2243",
-    "cong": "\u2245",
-    "propto": "\u221d",
-    "ll": "\u226a",
-    "gg": "\u226b",
-    "infty": "\u221e",
-    "sum": "\u2211",
-    "prod": "\u220f",
-    "int": "\u222b",
-    "iint": "\u222c",
-    "iiint": "\u222d",
-    "oint": "\u222e",
-    "partial": "\u2202",
-    "nabla": "\u2207",
-    "in": "\u2208",
-    "notin": "\u2209",
-    "ni": "\u220b",
-    "subset": "\u2282",
-    "subseteq": "\u2286",
-    "supset": "\u2283",
-    "supseteq": "\u2287",
-    "cup": "\u222a",
-    "cap": "\u2229",
-    "emptyset": "\u2205",
-    "varnothing": "\u2205",
-    "forall": "\u2200",
-    "exists": "\u2203",
-    "neg": "\u00ac",
-    "lnot": "\u00ac",
-    "land": "\u2227",
-    "wedge": "\u2227",
-    "lor": "\u2228",
-    "vee": "\u2228",
-    "to": "\u2192",
-    "rightarrow": "\u2192",
-    "leftarrow": "\u2190",
-    "leftrightarrow": "\u2194",
-    "Rightarrow": "\u21d2",
-    "Leftarrow": "\u21d0",
-    "Leftrightarrow": "\u21d4",
-    "mapsto": "\u21a6",
-    "implies": "\u27f9",
-    "iff": "\u27fa",
-    "dots": "\u2026",
-    "ldots": "\u2026",
-    "cdots": "\u22ef",
-    "vdots": "\u22ee",
-    "ddots": "\u22f1",
-    "prime": "\u2032",
-    "angle": "\u2220",
-    "perp": "\u22a5",
-    "parallel": "\u2225",
-    "triangle": "\u25b3",
-    "degree": "\u00b0",
-    "langle": "\u27e8",
-    "rangle": "\u27e9",
-    "lceil": "\u2308",
-    "rceil": "\u2309",
-    "lfloor": "\u230a",
-    "rfloor": "\u230b",
-    "hbar": "\u210f",
-    "ell": "\u2113",
-    "Re": "\u211c",
-    "Im": "\u2111",
-    "wp": "\u2118",
-    "aleph": "\u2135",
-}
-
-_LATEX_SYMBOL_MAP: dict[str, str] = {**_LATEX_GREEK_MAP, **_LATEX_OPERATOR_MAP}
-
-_LATEX_ESCAPED_SYMBOLS: dict[str, str] = {
-    "{": "{",
-    "}": "}",
-    "%": "%",
-    "&": "&",
-    "_": "_",
-    "$": "$",
-    "#": "#",
-    "|": "\u2016",
-    ",": " ",
-    ";": " ",
-    ":": " ",
-    " ": " ",
-    "!": "",
-    "\\": " ",
-}
-
-_MATH_FUNCTIONS: frozenset[str] = frozenset({
-    "sin", "cos", "tan", "cot", "sec", "csc",
-    "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
-    "log", "ln", "exp", "lim", "max", "min", "sup", "inf",
-    "arg", "det", "dim", "gcd", "Pr", "mod", "bmod", "pmod",
-})
-
-_BLACKBOARD_BOLD: dict[str, str] = {
-    **{chr(c): chr(0x1D538 + (c - ord("A"))) for c in range(ord("A"), ord("Z") + 1)},
-    "C": "\u2102", "H": "\u210d", "N": "\u2115", "P": "\u2119",
-    "Q": "\u211a", "R": "\u211d", "Z": "\u2124",
-}
-
-_NARY_COMMANDS: dict[str, tuple[str, str]] = {
-    "sum": ("\u2211", "undOvr"),
-    "prod": ("\u220f", "undOvr"),
-    "int": ("\u222b", "subSup"),
-    "iint": ("\u222c", "subSup"),
-    "iiint": ("\u222d", "subSup"),
-    "oint": ("\u222e", "subSup"),
-}
-
-_ACCENT_CHARS: dict[str, str] = {
-    "hat": "\u0302",
-    "widehat": "\u0302",
-    "tilde": "\u0303",
-    "widetilde": "\u0303",
-    "vec": "\u20d7",
-    "dot": "\u0307",
-    "ddot": "\u0308",
-    "check": "\u030c",
-    "breve": "\u0306",
-    "acute": "\u0301",
-    "grave": "\u0300",
-}
-
-_SPACE_OP_CHARS: frozenset[str] = frozenset("=+-<>,;")
-_SPACE_OP_COMMANDS: frozenset[str] = frozenset({
-    "pm", "mp", "times", "div", "cdot", "leq", "le", "geq", "ge",
-    "neq", "ne", "approx", "equiv", "sim", "simeq", "cong", "propto",
-    "ll", "gg", "in", "notin", "ni", "subset", "subseteq", "supset",
-    "supseteq", "cup", "cap", "to", "rightarrow", "leftarrow",
-    "leftrightarrow", "Rightarrow", "Leftarrow", "Leftrightarrow",
-    "mapsto", "implies", "iff", "land", "wedge", "lor", "vee",
-})
 
 _OMML_R_TAG = qn("m:r")
 _OMML_RPR_TAG = qn("m:rPr")
@@ -235,6 +46,7 @@ _XML_SPACE_ATTR = qn("xml:space")
 
 def _make_m_run(text: str, style: str | None = None, *, script: str | None = None) -> Any:
     """Build an OMML ``<m:r>`` run element containing ``<m:t>text</m:t>``."""
+    clean = sanitize_xml_text(text)
     r = OxmlElement("m:r")
     if style is not None or script is not None:
         rpr = OxmlElement("m:rPr")
@@ -248,8 +60,8 @@ def _make_m_run(text: str, style: str | None = None, *, script: str | None = Non
             rpr.append(sty)
         r.append(rpr)
     t = OxmlElement("m:t")
-    t.text = text
-    if text and (text[0].isspace() or text[-1].isspace()):
+    t.text = clean
+    if clean and (clean[0].isspace() or clean[-1].isspace()):
         t.set(_XML_SPACE_ATTR, "preserve")
     r.append(t)
     return r
@@ -294,21 +106,49 @@ def _append_omml_children(parent: Any, nodes: list[Any]) -> None:
         parent.append(child)
 
 
+def _set_run_style_if_unset(
+    r_el: Any,
+    style: str | None = None,
+    *,
+    script: str | None = None,
+) -> None:
+    if _run_style(r_el) != (None, None):
+        return
+    if style is None and script is None:
+        return
+    rpr = r_el.find(_OMML_RPR_TAG)
+    if rpr is None:
+        rpr = OxmlElement("m:rPr")
+        r_el.insert(0, rpr)
+    if script is not None:
+        scr = OxmlElement("m:scr")
+        scr.set(_OMML_VAL_ATTR, script)
+        rpr.append(scr)
+    if style is not None:
+        sty = OxmlElement("m:sty")
+        sty.set(_OMML_VAL_ATTR, style)
+        rpr.append(sty)
+
+
 def _apply_style_to_nodes(
     nodes: list[Any],
     style: str | None = None,
     *,
     script: str | None = None,
 ) -> list[Any]:
-    out: list[Any] = []
+    """Recursively apply *style*/*script* to unstyled ``<m:r>`` leaves."""
+    def _walk(node: Any) -> None:
+        if node.tag == _OMML_R_TAG:
+            _set_run_style_if_unset(node, style=style, script=script)
+            return
+        if node.tag.endswith("Pr"):
+            return
+        for child in node:
+            _walk(child)
+
     for node in nodes:
-        if node.tag == _OMML_R_TAG and _run_style(node) == (None, None):
-            t_el = node.find(_OMML_T_TAG)
-            txt = (t_el.text or "") if t_el is not None else ""
-            out.append(_make_m_run(txt, style=style, script=script))
-        else:
-            out.append(node)
-    return out
+        _walk(node)
+    return nodes
 
 
 def _build_script_element(
@@ -395,12 +235,42 @@ def _split_env_rows(body: str) -> list[list[str]]:
     return rows
 
 
+def _build_limit_element(
+    base: list[Any],
+    sub: list[Any] | None,
+    sup: list[Any] | None,
+) -> Any:
+    """Build ``<m:limLow>`` / ``<m:limUpp>`` for ``\\lim\\limits_{...}`` constructs."""
+    cur = base
+    if sub is not None:
+        low = OxmlElement("m:limLow")
+        e_el = OxmlElement("m:e")
+        _append_omml_children(e_el, cur)
+        lim_el = OxmlElement("m:lim")
+        _append_omml_children(lim_el, sub)
+        low.append(e_el)
+        low.append(lim_el)
+        cur = [low]
+    if sup is not None:
+        upp = OxmlElement("m:limUpp")
+        e_el = OxmlElement("m:e")
+        _append_omml_children(e_el, cur)
+        lim_el = OxmlElement("m:lim")
+        _append_omml_children(lim_el, sup)
+        upp.append(e_el)
+        upp.append(lim_el)
+        cur = [upp]
+    return cur[0]
+
+
 def _build_delimited_matrix(
     rows: list[list[str]],
     beg_chr: str,
     end_chr: str,
+    *,
+    col_jc: str = "center",
 ) -> Any:
-    """Build ``<m:d><m:e><m:m>...</m:m></m:e></m:d>`` for pmatrix/bmatrix/cases."""
+    """Build ``<m:d><m:e><m:m>...</m:m></m:e></m:d>`` with ``<m:mcs>`` and uniform columns."""
     d = OxmlElement("m:d")
     d_pr = OxmlElement("m:dPr")
     beg = OxmlElement("m:begChr")
@@ -411,11 +281,25 @@ def _build_delimited_matrix(
     d_pr.append(end)
     d.append(d_pr)
 
+    max_cols = max(1, max((len(r) for r in rows), default=1))
     e_outer = OxmlElement("m:e")
     m_el = OxmlElement("m:m")
-    for row in rows:
+    m_pr = OxmlElement("m:mPr")
+    mcs = OxmlElement("m:mcs")
+    mc = OxmlElement("m:mc")
+    mc_pr = OxmlElement("m:mcPr")
+    mc_pr.append(_omml_val("m:count", str(max_cols)))
+    mc_pr.append(_omml_val("m:mcJc", col_jc))
+    mc.append(mc_pr)
+    mcs.append(mc)
+    m_pr.append(mcs)
+    m_el.append(m_pr)
+
+    effective_rows = rows if rows else [[""]]
+    for row in effective_rows:
         mr = OxmlElement("m:mr")
-        for cell in row:
+        for idx in range(max_cols):
+            cell = row[idx] if idx < len(row) else ""
             cell_e = OxmlElement("m:e")
             if cell:
                 _append_omml_children(cell_e, _LatexOmmlParser(cell).parse())
@@ -441,13 +325,24 @@ def _build_eq_array(rows: list[list[str]]) -> Any:
 class _LatexOmmlParser:
     """Minimal recursive-descent parser converting LaTeX math into OMML XML nodes."""
 
-    def __init__(self, src: str) -> None:
+    def __init__(self, src: str, *, preserve_spaces: bool = False) -> None:
         self.src = src
         self.n = len(src)
         self.pos = 0
+        self.preserve_spaces = preserve_spaces
 
     def parse(self) -> list[Any]:
         return _coalesce_omml_runs(self._parse_sequence(stop_at=None))
+
+    def _consume_limits_modifier(self) -> str | None:
+        """Consume ``\\limits`` or ``\\nolimits`` if immediately ahead; return limLoc or None."""
+        for cmd, loc in (("\\nolimits", "subSup"), ("\\limits", "undOvr")):
+            if self.src.startswith(cmd, self.pos):
+                end = self.pos + len(cmd)
+                if end >= self.n or not self.src[end].isalpha():
+                    self.pos = end
+                    return loc
+        return None
 
     def _skip_ws(self) -> bool:
         skipped = False
@@ -561,7 +456,9 @@ class _LatexOmmlParser:
                 break
             if ch.isspace():
                 self._skip_ws()
-                if items:
+                if self.preserve_spaces:
+                    items.append(_make_m_run(" "))
+                elif items:
                     pending_space = True
                 continue
             if ch == "}" and stop_at is None:
@@ -588,6 +485,13 @@ class _LatexOmmlParser:
 
     def _parse_atom_with_scripts(self) -> tuple[list[Any], bool, bool]:
         base, was_alpha_cmd, is_op = self._parse_atom()
+
+        # Consume optional \limits / \nolimits between base atom and its scripts.
+        saved_lim = self.pos
+        self._skip_ws()
+        lim_mod = self._consume_limits_modifier()
+        if lim_mod is None:
+            self.pos = saved_lim
 
         # Handle attached _sub and ^sup (in either order, plus chained scripts).
         while True:
@@ -616,7 +520,11 @@ class _LatexOmmlParser:
 
             if not consumed_script:
                 break
-            base = [_build_script_element(base, sub_nodes, sup_nodes)]
+            if lim_mod == "undOvr":
+                base = [_build_limit_element(base, sub_nodes, sup_nodes)]
+                lim_mod = None
+            else:
+                base = [_build_script_element(base, sub_nodes, sup_nodes)]
             was_alpha_cmd = False
             is_op = False
 
@@ -752,7 +660,10 @@ class _LatexOmmlParser:
 
             if cmd in ("text", "textrm", "mbox"):
                 txt = self._read_braced_literal()
-                return ([_make_m_run(txt, style="p")] if txt else []), False, False
+                if not txt:
+                    return [], False, False
+                inner = _LatexOmmlParser(txt, preserve_spaces=True).parse()
+                return _apply_style_to_nodes(inner, "p"), False, False
 
             if cmd in ("mathrm", "operatorname", "mathsf", "mathtt"):
                 inner = self._parse_arg()
@@ -772,13 +683,14 @@ class _LatexOmmlParser:
                 return _apply_style_to_nodes(inner, script="script"), False, False
 
             if cmd in ("mathit", "emph", "textit"):
-                return self._parse_arg(), False, False
+                inner = self._parse_arg()
+                return _apply_style_to_nodes(inner, "i"), False, False
 
             if cmd in ("left", "right"):
                 delim = self._parse_delimiter_token()
                 return ([_make_m_run(delim)] if delim else []), False, False
 
-            if cmd in ("big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr"):
+            if cmd in ("big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "limits", "nolimits"):
                 return [], False, False
 
             if cmd in _ACCENT_CHARS:
@@ -879,23 +791,39 @@ class _LatexOmmlParser:
                     return [_build_delimited_matrix(rows, "(", ")")], False, False
                 if env_name == "bmatrix":
                     return [_build_delimited_matrix(rows, "[", "]")], False, False
+                if env_name == "Bmatrix":
+                    return [_build_delimited_matrix(rows, "{", "}")], False, False
+                if env_name == "vmatrix":
+                    return [_build_delimited_matrix(rows, "|", "|")], False, False
+                if env_name == "Vmatrix":
+                    return [_build_delimited_matrix(rows, "\u2016", "\u2016")], False, False
+                if env_name == "matrix":
+                    return [_build_delimited_matrix(rows, "", "")], False, False
                 if env_name == "cases":
-                    return [_build_delimited_matrix(rows, "{", "")], False, False
+                    return [_build_delimited_matrix(rows, "{", "", col_jc="left")], False, False
                 if env_name in ("align", "align*", "aligned", "gather", "gather*", "eqnarray"):
                     return [_build_eq_array(rows)], False, False
                 return _LatexOmmlParser(body).parse(), False, False
 
-            if cmd in _NARY_COMMANDS and self._peek_has_script():
+            if cmd in _NARY_COMMANDS:
                 chr_val, lim_loc = _NARY_COMMANDS[cmd]
-                sub_nodes, sup_nodes = self._parse_optional_scripts()
                 saved = self.pos
                 self._skip_ws()
-                expr_nodes: list[Any] = []
-                if self.pos < self.n and self.src[self.pos] not in ("}", "]", "&"):
-                    expr_nodes, _, _ = self._parse_atom_with_scripts()
-                else:
+                override_lim = self._consume_limits_modifier()
+                if override_lim is not None:
+                    lim_loc = override_lim
+                if self._peek_has_script():
+                    sub_nodes, sup_nodes = self._parse_optional_scripts()
+                    saved_expr = self.pos
+                    self._skip_ws()
+                    expr_nodes: list[Any] = []
+                    if self.pos < self.n and self.src[self.pos] not in ("}", "]", "&"):
+                        expr_nodes, _, _ = self._parse_atom_with_scripts()
+                    else:
+                        self.pos = saved_expr
+                    return [_build_nary_element(chr_val, lim_loc, sub_nodes, sup_nodes, expr_nodes)], False, False
+                if override_lim is None:
                     self.pos = saved
-                return [_build_nary_element(chr_val, lim_loc, sub_nodes, sup_nodes, expr_nodes)], False, False
 
             if cmd in ("quad", "qquad"):
                 return [_make_m_run("  " if cmd == "quad" else "    ")], False, False
@@ -948,11 +876,4 @@ def _make_omath_para(latex: str) -> Any:
     return omath_para
 
 
-from .omml_split import (  # noqa: E402, F401
-    _MD_TOKEN_SPLIT_RE,
-    _find_closing_delim,
-    _has_unmatched_open_paren,
-    _is_currency_span,
-    _is_infix_space_delim,
-    _split_math_and_text,
-)
+# Re-exported for backwards compatibility (imported at top from .omml_split).

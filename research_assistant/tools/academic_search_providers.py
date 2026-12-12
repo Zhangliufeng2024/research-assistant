@@ -9,6 +9,7 @@ PubMed / DBLP 的异步查询与解析器，以及 OpenAlex 摘要回填逻辑�
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import sys
@@ -34,6 +35,8 @@ def _core() -> ModuleType:
 
 def _strip_tags(text: str) -> str:
     cleaned = re.sub(r"<[^>]+>", " ", text or "")
+    cleaned = html.unescape(cleaned)
+    cleaned = re.sub(r"</?[A-Za-z][A-Za-z0-9:_-]*(?:\s[^>]*)?>", " ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
@@ -598,11 +601,11 @@ async def _search_arxiv(
 ) -> tuple[list[dict[str, Any]], str | None]:
     core = _core()
     words = [w for w in query.split() if w]
-    arxiv_q = "+AND+".join(f"all:{w}" for w in words) if words else f"all:{query}"
+    arxiv_q = " AND ".join(f"all:{w}" for w in words) if words else f"all:{query}"
     if year_from is not None or year_to is not None:
         start_date = f"{year_from}01010000" if year_from is not None else "190001010000"
         end_date = f"{year_to}12312359" if year_to is not None else "209912312359"
-        arxiv_q += f"+AND+submittedDate:[{start_date}+TO+{end_date}]"
+        arxiv_q += f" AND submittedDate:[{start_date} TO {end_date}]"
     params: dict[str, str] = {
         "search_query": arxiv_q,
         "start": str(max(0, offset)),
@@ -624,7 +627,7 @@ async def _search_arxiv(
     records: list[dict[str, Any]] = []
     for rank, entry in enumerate(root.findall(f"{_ATOM_NS}entry")):
         title_el = entry.find(f"{_ATOM_NS}title")
-        title = re.sub(r"\s+", " ", (title_el.text or "")).strip() if title_el is not None else ""
+        title = _strip_tags(title_el.text or "") if title_el is not None else ""
         if not title:
             continue
 
@@ -645,7 +648,7 @@ async def _search_arxiv(
                 continue
 
         sum_el = entry.find(f"{_ATOM_NS}summary")
-        summary = re.sub(r"\s+", " ", (sum_el.text or "")).strip()[:2000] if sum_el is not None else ""
+        summary = _strip_tags(sum_el.text or "")[:2000] if sum_el is not None else ""
 
         doi_el = entry.find(f"{_ARXIV_NS}doi")
         if doi_el is None:

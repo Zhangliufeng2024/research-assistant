@@ -145,6 +145,158 @@ def _normalize_page_range(pages: str, dash: str = "–") -> str:
     return _PAGE_RANGE_RE.sub(lambda m: f"{m.group(1)}{dash}{m.group(2)}", pages)
 
 
+def _is_fully_braced(chunk: str) -> bool:
+    """True when *chunk* is wrapped in a single outer ``{...}`` (corporate/unitary name)."""
+    s = chunk.strip()
+    if len(s) < 2 or not (s.startswith("{") and s.endswith("}")):
+        return False
+    if s.startswith("{\\"):
+        return False
+    depth = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i == n - 1
+        i += 1
+    return False
+
+
+def _split_top_level(text: str, delimiter: str) -> list[str]:
+    """Split *text* on *delimiter* only at brace depth 0."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    i = 0
+    n = len(text)
+    dlen = len(delimiter)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+        elif depth == 0 and text.startswith(delimiter, i):
+            parts.append(text[start:i])
+            i += dlen
+            start = i
+            continue
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _split_top_level_and(text: str) -> list[str]:
+    """Split *text* on BibTeX ``and`` keyword at brace depth 0."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+        elif depth == 0:
+            m = _AUTHOR_AND_RE.match(text, i)
+            if m:
+                parts.append(text[start:i])
+                i = m.end()
+                start = i
+                continue
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _split_author_entries(authors: str) -> tuple[list[tuple[str, bool]], bool]:
+    """Split a BibTeX author field into ``(clean_name, is_corporate)`` entries.
+
+    Preserves brace-wrapped corporate/institutional authors (e.g.
+    ``{中华人民共和国住房和城乡建设部}`` or ``{{American Concrete Institute}}``)
+    so downstream formatters do not invert or abbreviate them.
+    """
+    raw = (authors or "").strip()
+    if not raw:
+        return [], False
+
+    # Normalize `and others` -> `et al.` at top level before et-al stripping.
+    has_et_al = False
+    if _ET_AL_RE.search(raw) and not _is_fully_braced(raw):
+        has_et_al = True
+        raw = _ET_AL_RE.sub("", raw).strip(" ,;&")
+        if not raw:
+            return [], True
+
+    if len(_split_top_level_and(raw)) > 1:
+        raw_chunks = _split_top_level_and(raw)
+    elif len(_split_top_level(raw, ";")) > 1:
+        raw_chunks = _split_top_level(raw, ";")
+    elif len(_split_top_level(raw, "、")) > 1:
+        raw_chunks = _split_top_level(raw, "、")
+    else:
+        comma_parts = [p.strip() for p in _split_top_level(raw, ",") if p.strip()]
+        if len(comma_parts) <= 1:
+            raw_chunks = comma_parts
+        elif len(comma_parts) == 2:
+            if (
+                not _is_fully_braced(comma_parts[0])
+                and not _is_fully_braced(comma_parts[1])
+                and _is_single_last_first(
+                    _clean_bibtex_text(comma_parts[0], is_authors=True),
+                    _clean_bibtex_text(comma_parts[1], is_authors=True),
+                )
+            ):
+                raw_chunks = [raw]
+            else:
+                raw_chunks = comma_parts
+        elif (
+            len(comma_parts) % 2 == 0
+            and not any(_is_fully_braced(p) for p in comma_parts)
+            and not any(_CJK_TITLE_RE.search(p) for p in comma_parts)
+            and all(
+                _is_single_last_first(
+                    _clean_bibtex_text(comma_parts[i], is_authors=True),
+                    _clean_bibtex_text(comma_parts[i + 1], is_authors=True),
+                )
+                for i in range(0, len(comma_parts), 2)
+            )
+        ):
+            raw_chunks = [
+                f"{comma_parts[i]}, {comma_parts[i + 1]}"
+                for i in range(0, len(comma_parts), 2)
+            ]
+        else:
+            raw_chunks = comma_parts
+
+    entries: list[tuple[str, bool]] = []
+    for chunk in raw_chunks:
+        c = chunk.strip()
+        if not c:
+            continue
+        is_corp = _is_fully_braced(c)
+        cleaned = _clean_bibtex_text(c, is_authors=True)
+        if cleaned:
+            entries.append((cleaned, is_corp))
+    return entries, has_et_al
+
+
 def _split_author_names(authors: str) -> tuple[list[str], bool]:
     """Split a BibTeX author field into individual names.
 
@@ -156,40 +308,8 @@ def _split_author_names(authors: str) -> tuple[list[str], bool]:
     Returns:
         ``(names, has_et_al)`` where *names* are raw name strings.
     """
-    text = _clean_bibtex_text(authors, is_authors=True).strip()
-    if not text:
-        return [], False
-
-    has_et_al = bool(_ET_AL_RE.search(text))
-    if has_et_al:
-        text = _ET_AL_RE.sub("", text).strip(" ,;&")
-        if not text:
-            return [], True
-
-    if _AUTHOR_AND_RE.search(text):
-        chunks = _AUTHOR_AND_RE.split(text)
-    elif ";" in text:
-        chunks = text.split(";")
-    elif "," not in text:
-        chunks = [text]
-    else:
-        parts = [p.strip() for p in text.split(",") if p.strip()]
-        if len(parts) == 1:
-            chunks = parts
-        elif len(parts) == 2:
-            chunks = [text] if _is_single_last_first(parts[0], parts[1]) else parts
-        elif (
-            len(parts) % 2 == 0
-            and not any(_CJK_TITLE_RE.search(p) for p in parts)
-            and all(
-                _is_single_last_first(parts[i], parts[i + 1])
-                for i in range(0, len(parts), 2)
-            )
-        ):
-            chunks = [f"{parts[i]}, {parts[i + 1]}" for i in range(0, len(parts), 2)]
-        else:
-            chunks = parts
-    return [c.strip() for c in chunks if c.strip()], has_et_al
+    entries, has_et_al = _split_author_entries(authors)
+    return [name for name, _ in entries], has_et_al
 
 
 def _is_single_last_first(family: str, given: str) -> bool:
@@ -225,6 +345,10 @@ def _parse_author_name(raw: str) -> tuple[str, str]:
         family, _, given = name.partition(",")
         family, given = family.strip(), given.strip()
         return (family, given) if (family or given) else (name, "")
+    # Pure CJK personal name with internal spaces (e.g. "张 三", "王 小 明"):
+    # surname comes first, so collapse spaces rather than inverting last token.
+    if _CJK_TITLE_RE.search(name) and not re.search(r"[A-Za-z]", name):
+        return re.sub(r"\s+", "", name), ""
     tokens = name.split()
     if len(tokens) == 1:
         return tokens[0], ""
@@ -249,14 +373,20 @@ def _initials(given: str) -> str:
 
 def _apa_author_list(authors: str) -> str:
     """Author segment in APA 7 order: ``Last, I. I., & Last, I. I.``"""
-    names, has_et_al = _split_author_names(authors)
+    entries, has_et_al = _split_author_entries(authors)
     rendered: list[str] = []
-    for raw in names:
+    for raw, is_corp in entries:
+        if is_corp:
+            rendered.append(raw)
+            continue
         family, given = _parse_author_name(raw)
         if not family and not given:
             continue
         if not family:
             rendered.append(given)
+            continue
+        if _CJK_TITLE_RE.search(family) and (not given or _CJK_TITLE_RE.search(given)):
+            rendered.append(f"{family}{given}")
             continue
         ini = _initials(given)
         rendered.append(f"{family}, {ini}" if ini else family)
@@ -271,23 +401,35 @@ def _apa_author_list(authors: str) -> str:
 
 def _gbt_author_list(authors: str) -> str:
     """Author segment in GB/T 7714 order: ``Smith J, Doe A``."""
-    names, has_et_al = _split_author_names(authors)
+    entries, has_et_al = _split_author_entries(authors)
     rendered: list[str] = []
-    for raw in names:
+    has_cjk = False
+    for raw, is_corp in entries:
+        if _CJK_TITLE_RE.search(raw):
+            has_cjk = True
+        if is_corp:
+            rendered.append(raw)
+            continue
         family, given = _parse_author_name(raw)
         if not family and not given:
             continue
         if not family:
             rendered.append(given)
             continue
-        if not given or _CJK_TITLE_RE.search(family):
+        if _CJK_TITLE_RE.search(family):
+            cjk_name = f"{family}{given}" if (given and _CJK_TITLE_RE.search(given)) else family
+            rendered.append(cjk_name)
+            continue
+        if not given:
             rendered.append(family)
             continue
         rendered.append(f"{family} {_initials(given).replace('.', '')}".strip())
     if not rendered:
         return ""
     out = ", ".join(rendered)
-    return f"{out}, et al" if has_et_al else out
+    if has_et_al:
+        return f"{out}, {'等' if has_cjk else 'et al.'}"
+    return out
 
 
 def _reference_style_for(template_name: str) -> str:
@@ -316,6 +458,10 @@ class Reference:
     publisher: str = ""
     ref_type: str = "article"
     issue: str = ""
+    address: str = ""
+    school: str = ""
+    standard_number: str = ""
+    urldate: str = ""
 
     def format_numbered(self, number: int) -> str:
         """Format as a numbered reference string (IEEE-like)."""
@@ -400,47 +546,7 @@ class Reference:
 
     def format_gbt7714(self, number: int) -> str:
         """Format as ``[1] 作者. 题名[J]. 刊名, 2020, 12(3): 45-67.``"""
-        authors = _gbt_author_list(self.authors)
-        title = _clean_bibtex_text(self.title)
-        journal = _clean_bibtex_text(self.journal)
-        booktitle = _clean_bibtex_text(self.booktitle)
-        publisher = _clean_bibtex_text(self.publisher)
-        volume = _clean_bibtex_text(self.volume)
-        issue = _clean_bibtex_text(self.issue)
-        pages = _normalize_page_range(_clean_bibtex_text(self.pages), "-")
-        code = _GBT_TYPE_CODES.get(self.ref_type.lower(), "Z")
-        year = str(self.year) if self.year else "n.d."
-        year_sep = "" if year.endswith(".") else "."
-
-        out = f"[{number}]"
-        if authors:
-            out += f" {authors}."
-        else:
-            out += " 佚名." if _CJK_TITLE_RE.search(title) else " Anon."
-        if title:
-            out += f" {title}[{code}]."
-
-        if journal:
-            segment = f"{journal}, {year}"
-            if volume:
-                segment += f", {volume}"
-                if issue:
-                    segment += f"({issue})"
-            if pages:
-                segment += f": {pages}"
-            out += f" {segment}."
-        elif booktitle:
-            segment = f"//{booktitle}, {year}"
-            if pages:
-                segment += f": {pages}"
-            out += f" {segment}."
-        elif publisher:
-            out += f" {publisher}, {year}{year_sep}"
-        else:
-            out += f" {year}{year_sep}"
-        if self.doi:
-            out += f" DOI: {self.doi}."
-        return out
+        return format_gbt7714_entry(self, number, _gbt_author_list(self.authors))
 
     def format_for_template(self, template_name: str, number: int) -> str:
         """Render this reference with the style implied by *template_name*."""
@@ -452,13 +558,115 @@ class Reference:
         return self.format_ieee(number)
 
 
+def _append_period(text: str) -> str:
+    return text if text.endswith(".") else f"{text}."
+
+
+def format_gbt7714_entry(ref: Reference, number: int, authors_formatted: str) -> str:
+    """Format *ref* per GB/T 7714-2015 using pre-formatted *authors_formatted*."""
+    title = _clean_bibtex_text(ref.title)
+    journal = _clean_bibtex_text(ref.journal)
+    booktitle = _clean_bibtex_text(ref.booktitle).lstrip("/").strip()
+    publisher = _clean_bibtex_text(ref.publisher)
+    address = _clean_bibtex_text(ref.address)
+    school = _clean_bibtex_text(ref.school)
+    standard_number = _clean_bibtex_text(ref.standard_number)
+    urldate = _clean_bibtex_text(ref.urldate)
+    url = _clean_bibtex_text(ref.url)
+    volume = _clean_bibtex_text(ref.volume)
+    issue = _clean_bibtex_text(ref.issue)
+    pages = _normalize_page_range(_clean_bibtex_text(ref.pages), "-")
+    code = _GBT_TYPE_CODES.get(ref.ref_type.lower(), "Z")
+    year = str(ref.year) if ref.year else "n.d."
+
+    out = f"[{number}]"
+    if authors_formatted:
+        out += f" {_append_period(authors_formatted)}"
+    else:
+        out += " 佚名." if _CJK_TITLE_RE.search(title) else " Anon."
+
+    if code == "S" and standard_number and standard_number not in title:
+        title_seg = f"{title}: {standard_number}" if title else standard_number
+    else:
+        title_seg = title
+
+    if not journal and booktitle:
+        if title_seg:
+            out += f" {title_seg}[{code}]//{booktitle}"
+        else:
+            out += f" [{code}]//{booktitle}"
+        pub_seg = f"{address}: {publisher}" if (address and publisher) else (publisher or address)
+        if pub_seg:
+            out += f". {pub_seg}, {year}"
+        else:
+            out += f", {year}"
+        if pages:
+            out += f": {pages}"
+        out = _append_period(out)
+    else:
+        if title_seg:
+            out += f" {title_seg}[{code}]."
+        if journal:
+            segment = f"{journal}, {year}"
+            if volume:
+                segment += f", {volume}"
+                if issue:
+                    segment += f"({issue})"
+            elif issue:
+                segment += f"({issue})"
+            if pages:
+                segment += f": {pages}"
+            out += f" {_append_period(segment)}"
+        elif code == "D":
+            unit = school or publisher
+            pub_seg = f"{address}: {unit}" if (address and unit) else (unit or address)
+            seg = f"{pub_seg}, {year}" if pub_seg else year
+            if pages:
+                seg += f": {pages}"
+            out += f" {_append_period(seg)}"
+        elif code == "EB/OL":
+            pub_seg = f"{address}: {publisher}" if (address and publisher) else (publisher or address)
+            eb_parts: list[str] = []
+            if pub_seg:
+                eb_parts.append(pub_seg)
+            date_str = f"({year})" if year and year != "n.d." else ""
+            if urldate:
+                date_str += f"[{urldate}]"
+            if date_str:
+                eb_parts.append(date_str)
+            if eb_parts:
+                out += " " + _append_period(" ".join(eb_parts))
+            if url:
+                out += f" {_append_period(url)}"
+        else:
+            pub_seg = f"{address}: {publisher}" if (address and publisher) else (publisher or address)
+            seg = f"{pub_seg}, {year}" if pub_seg else year
+            if pages:
+                seg += f": {pages}"
+            if urldate:
+                seg += f"[{urldate}]"
+            out += f" {_append_period(seg)}"
+            if url and not ref.doi:
+                out += f" {_append_period(url)}"
+
+    if ref.doi:
+        out += f" DOI: {_append_period(ref.doi)}"
+    return out
+
+
 def _format_apa_intext(ref: Reference) -> str:
     """Render an APA 7 in-text citation label such as ``'Smith, 2024'``."""
-    names, has_et_al = _split_author_names(ref.authors)
+    entries, has_et_al = _split_author_entries(ref.authors)
     surnames: list[str] = []
-    for raw in names:
+    for raw, is_corp in entries:
+        if is_corp:
+            surnames.append(raw)
+            continue
         family, given = _parse_author_name(raw)
-        surname = family or given
+        if family and _CJK_TITLE_RE.search(family) and given and _CJK_TITLE_RE.search(given):
+            surname = f"{family}{given}"
+        else:
+            surname = family or given
         if surname:
             surnames.append(surname)
 
@@ -695,9 +903,25 @@ def parse_bibtex(bib_path: str) -> list[Reference]:
         except ValueError:
             year = 0
 
+        is_std = ref_type == "standard"
+        raw_authors = fields.get("author", "") or (
+            fields.get("organization", "") if is_std else ""
+        )
+        raw_std_num = fields.get("standard_number", "") or (
+            fields.get("number", "") if is_std else ""
+        )
+        raw_issue = (
+            fields.get("issue", "")
+            if is_std
+            else (fields.get("number", "") or fields.get("issue", ""))
+        )
+        raw_publisher = fields.get("publisher", "") or (
+            fields.get("organization", "") if not is_std else ""
+        )
+
         refs.append(Reference(
             key=key,
-            authors=fields.get("author", ""),
+            authors=raw_authors,
             title=fields.get("title", ""),
             year=year,
             journal=fields.get("journal", ""),
@@ -706,9 +930,13 @@ def parse_bibtex(bib_path: str) -> list[Reference]:
             doi=fields.get("doi", ""),
             url=fields.get("url", ""),
             booktitle=fields.get("booktitle", ""),
-            publisher=fields.get("publisher", ""),
+            publisher=raw_publisher,
             ref_type=ref_type,
-            issue=fields.get("number", "") or fields.get("issue", ""),
+            issue=raw_issue,
+            address=fields.get("address", "") or fields.get("location", ""),
+            school=fields.get("school", "") or fields.get("institution", ""),
+            standard_number=raw_std_num,
+            urldate=fields.get("urldate", "") or fields.get("accessdate", ""),
         ))
 
     return refs

@@ -434,7 +434,8 @@ async def test_academic_search_arxiv_atom_xml(tmp_path, monkeypatch):
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "export.arxiv.org"
-        assert request.url.params.get("search_query") == "all:pinn+AND+all:damage"
+        assert request.url.params.get("search_query") == "all:pinn AND all:damage"
+        assert "%2B" not in str(request.url)
         return httpx.Response(200, text=atom_xml)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))

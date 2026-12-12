@@ -16,14 +16,14 @@ from dataclasses import dataclass
 
 from .bibtex import (
     _CJK_TITLE_RE,
-    _GBT_TYPE_CODES,
     Reference,
     _clean_bibtex_text,
     _format_apa_intext,
     _initials,
     _normalize_page_range,
     _parse_author_name,
-    _split_author_names,
+    _split_author_entries,
+    format_gbt7714_entry,
 )
 
 SUPPORTED_CSL_STYLES: tuple[str, ...] = ("ieee", "apa", "gbt7714", "nature", "springer")
@@ -147,14 +147,20 @@ def format_gbt7714_authors(authors: str) -> str:
     """Format authors per GB/T 7714-2015.
 
     - Latin surnames are uppercased with dotless initials: ``SMITH J A, DOE B B``.
-    - CJK names are preserved verbatim: ``张三, 李四``.
+    - CJK names and brace-protected corporate authors are preserved verbatim:
+      ``张三, 李四`` / ``中华人民共和国住房和城乡建设部`` / ``American Concrete Institute``.
     - More than 3 authors are truncated to the first 3 followed by ``等`` (CJK)
       or ``et al.`` (Latin).
     """
-    names, has_et_al = _split_author_names(authors)
+    entries, has_et_al = _split_author_entries(authors)
     rendered: list[str] = []
     has_cjk = False
-    for raw in names:
+    for raw, is_corp in entries:
+        if _CJK_TITLE_RE.search(raw):
+            has_cjk = True
+        if is_corp:
+            rendered.append(raw)
+            continue
         family, given = _parse_author_name(raw)
         if not family and not given:
             continue
@@ -163,7 +169,11 @@ def format_gbt7714_authors(authors: str) -> str:
         if not family:
             rendered.append(given)
             continue
-        if not given or _CJK_TITLE_RE.search(family):
+        if _CJK_TITLE_RE.search(family):
+            cjk_name = f"{family}{given}" if (given and _CJK_TITLE_RE.search(given)) else family
+            rendered.append(cjk_name)
+            continue
+        if not given:
             rendered.append(family)
             continue
         ini = _initials(given).replace(".", "")
@@ -181,14 +191,20 @@ def format_gbt7714_authors(authors: str) -> str:
 
 def format_apa7_authors(authors: str) -> str:
     """Format authors per APA 7th edition (up to 20 authors; ellipsis for 21+)."""
-    names, has_et_al = _split_author_names(authors)
+    entries, has_et_al = _split_author_entries(authors)
     rendered: list[str] = []
-    for raw in names:
+    for raw, is_corp in entries:
+        if is_corp:
+            rendered.append(raw)
+            continue
         family, given = _parse_author_name(raw)
         if not family and not given:
             continue
         if not family:
             rendered.append(given)
+            continue
+        if _CJK_TITLE_RE.search(family) and (not given or _CJK_TITLE_RE.search(given)):
+            rendered.append(f"{family}{given}")
             continue
         ini = _initials(given)
         rendered.append(f"{family}, {ini}" if ini else family)
@@ -205,14 +221,20 @@ def format_apa7_authors(authors: str) -> str:
 
 def format_nature_authors(authors: str) -> str:
     """Format authors in Nature style (``Last, F. M.``, ``et al.`` after 5)."""
-    names, has_et_al = _split_author_names(authors)
+    entries, has_et_al = _split_author_entries(authors)
     rendered: list[str] = []
-    for raw in names:
+    for raw, is_corp in entries:
+        if is_corp:
+            rendered.append(raw)
+            continue
         family, given = _parse_author_name(raw)
         if not family and not given:
             continue
         if not family:
             rendered.append(given)
+            continue
+        if _CJK_TITLE_RE.search(family) and (not given or _CJK_TITLE_RE.search(given)):
+            rendered.append(f"{family}{given}")
             continue
         ini = _initials(given)
         rendered.append(f"{family}, {ini}" if ini else family)
@@ -227,14 +249,20 @@ def format_nature_authors(authors: str) -> str:
 
 def format_springer_authors(authors: str) -> str:
     """Format authors in Springer LNCS style (``Last, F.M., Last2, F.M.``)."""
-    names, has_et_al = _split_author_names(authors)
+    entries, has_et_al = _split_author_entries(authors)
     rendered: list[str] = []
-    for raw in names:
+    for raw, is_corp in entries:
+        if is_corp:
+            rendered.append(raw)
+            continue
         family, given = _parse_author_name(raw)
         if not family and not given:
             continue
         if not family:
             rendered.append(given)
+            continue
+        if _CJK_TITLE_RE.search(family) and (not given or _CJK_TITLE_RE.search(given)):
+            rendered.append(f"{family}{given}")
             continue
         ini = _initials(given).replace(" ", "")
         rendered.append(f"{family}, {ini}" if ini else family)
@@ -251,11 +279,15 @@ def format_springer_authors(authors: str) -> str:
 
 
 def _first_author_sort_key(ref: Reference) -> tuple[str, int, str]:
-    names, _ = _split_author_names(ref.authors)
+    entries, _ = _split_author_entries(ref.authors)
     surname = ""
-    if names:
-        family, given = _parse_author_name(names[0])
-        surname = (family or given).lower()
+    if entries:
+        raw, is_corp = entries[0]
+        if is_corp:
+            surname = raw.lower()
+        else:
+            family, given = _parse_author_name(raw)
+            surname = (family or given).lower()
     title = _clean_bibtex_text(ref.title).lower()
     return (surname, ref.year or 0, title)
 
@@ -457,46 +489,7 @@ class CSLFormatter:
 
     def _format_gbt7714(self, ref: Reference, number: int) -> FormattedReference:
         authors = format_gbt7714_authors(ref.authors)
-        title = _clean_bibtex_text(ref.title)
-        journal = _clean_bibtex_text(ref.journal)
-        booktitle = _clean_bibtex_text(ref.booktitle)
-        publisher = _clean_bibtex_text(ref.publisher)
-        volume = _clean_bibtex_text(ref.volume)
-        issue = _clean_bibtex_text(ref.issue)
-        pages = _normalize_page_range(_clean_bibtex_text(ref.pages), "-")
-        code = _GBT_TYPE_CODES.get(ref.ref_type.lower(), "Z")
-        year = str(ref.year) if ref.year else "n.d."
-        year_sep = "" if year.endswith(".") else "."
-
-        out = f"[{number}]"
-        if authors:
-            out += f" {authors}."
-        else:
-            out += " 佚名." if _CJK_TITLE_RE.search(title) else " Anon."
-        if title:
-            out += f" {title}[{code}]."
-
-        if journal:
-            segment = f"{journal}, {year}"
-            if volume:
-                segment += f", {volume}"
-                if issue:
-                    segment += f"({issue})"
-            if pages:
-                segment += f": {pages}"
-            out += f" {segment}."
-        elif booktitle:
-            segment = f"//{booktitle}, {year}"
-            if pages:
-                segment += f": {pages}"
-            out += f" {segment}."
-        elif publisher:
-            out += f" {publisher}, {year}{year_sep}"
-        else:
-            out += f" {year}{year_sep}"
-        if ref.doi:
-            out += f" DOI: {ref.doi}."
-
+        out = format_gbt7714_entry(ref, number, authors)
         return FormattedReference(
             key=ref.key,
             number=number,

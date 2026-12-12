@@ -18,8 +18,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
+from typing import Any
 
 # Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
@@ -212,6 +214,62 @@ def plot_bar(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
     ax.set_ylabel(y_col)
 
 
+def compute_linear_regression_ci(
+    x: np.ndarray,
+    y: np.ndarray,
+    num_points: int = 100,
+    confidence: float = 0.95,
+) -> dict[str, Any] | None:
+    """Fit OLS regression and compute Student-t confidence band for the mean response.
+
+    Returns None when n <= 2, S_xx == 0, scipy.stats is unavailable, or fit is non-finite.
+    """
+    if sp_stats is None:
+        return None
+    x_arr = np.asarray(x, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    finite = np.isfinite(x_arr) & np.isfinite(y_arr)
+    x_arr = x_arr[finite]
+    y_arr = y_arr[finite]
+
+    n = len(x_arr)
+    if n <= 2:
+        return None
+
+    x_mean = float(np.mean(x_arr))
+    s_xx = float(np.sum((x_arr - x_mean) ** 2))
+    if not np.isfinite(s_xx) or s_xx <= 0.0:
+        return None
+
+    slope, intercept, r_value, p_value, _std_err = sp_stats.linregress(x_arr, y_arr)
+    if not (np.isfinite(slope) and np.isfinite(intercept)):
+        return None
+
+    y_hat = slope * x_arr + intercept
+    residuals = y_arr - y_hat
+    s_e = float(np.sqrt(np.sum(residuals ** 2) / (n - 2)))
+
+    x_line = np.linspace(float(x_arr.min()), float(x_arr.max()), num_points)
+    y_line = slope * x_line + intercept
+    se_line = s_e * np.sqrt(1.0 / n + ((x_line - x_mean) ** 2) / s_xx)
+    alpha = 1.0 - confidence
+    t_crit = float(sp_stats.t.ppf(1.0 - alpha / 2.0, df=n - 2))
+    ci_half = t_crit * se_line
+
+    return {
+        "slope": float(slope),
+        "intercept": float(intercept),
+        "r_squared": float(r_value ** 2),
+        "p_value": float(p_value),
+        "s_e": s_e,
+        "t_crit": t_crit,
+        "x_line": x_line,
+        "y_line": y_line,
+        "ci_low": y_line - ci_half,
+        "ci_high": y_line + ci_half,
+    }
+
+
 def plot_scatter(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
     """Scatter plot with optional regression line and CI."""
     x_col = _get_col(df, args.x, "--x")
@@ -235,24 +293,14 @@ def plot_scatter(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> No
     else:
         ax.scatter(x, y, s=20, alpha=0.7, edgecolors="white", linewidth=0.3)
 
-    # Regression line
-    if len(x) > 2:
-        try:
-            slope, intercept, r_value, p_value, std_err = sp_stats.linregress(x, y) if sp_stats else (None,)*5
-            if slope is not None:
-                x_line = np.linspace(x.min(), x.max(), 100)
-                y_line = slope * x_line + intercept
-                ax.plot(x_line, y_line, color=_OKABE_ITO[-2], linewidth=1, linestyle="--", alpha=0.8)
-                # 95% CI band
-                n = len(x)
-                x_mean = x.mean()
-                se_line = std_err * np.sqrt(1/n + (x_line - x_mean)**2 / ((x - x_mean)**2).sum())
-                ax.fill_between(x_line, y_line - 1.96*se_line, y_line + 1.96*se_line,
-                                alpha=0.15, color=_OKABE_ITO[-2])
-                ax.text(0.05, 0.95, f"R² = {r_value**2:.3f}", transform=ax.transAxes,
-                        fontsize=7, va="top")
-        except Exception:
-            pass
+    # Regression line with Student-t 95% CI band
+    reg = compute_linear_regression_ci(x.to_numpy(), y.to_numpy())
+    if reg is not None:
+        ax.plot(reg["x_line"], reg["y_line"], color=_OKABE_ITO[-2], linewidth=1, linestyle="--", alpha=0.8)
+        ax.fill_between(reg["x_line"], reg["ci_low"], reg["ci_high"],
+                        alpha=0.15, color=_OKABE_ITO[-2])
+        ax.text(0.05, 0.95, f"R² = {reg['r_squared']:.3f}", transform=ax.transAxes,
+                fontsize=7, va="top")
 
 
 def plot_line(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
@@ -449,6 +497,16 @@ def plot_errorbar(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> N
                     fmt="o-", color=_OKABE_ITO[0], markersize=5, linewidth=1, capsize=3, capthick=0.5)
 
 
+_trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz", None)
+
+
+def _compute_roc_auc(fpr: np.ndarray, tpr: np.ndarray) -> float:
+    """Compute ROC AUC using trapezoidal integration (NumPy 1.x and 2.x compatible)."""
+    if len(fpr) <= 1 or _trapezoid is None:
+        return 0.0
+    return float(_trapezoid(tpr, fpr))
+
+
 def plot_roc(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
     """ROC curve with AUC annotation."""
     fpr_col = _get_col(df, args.x or "fpr", "fpr")
@@ -462,18 +520,17 @@ def plot_roc(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
     if group_col:
         for i, (name, grp) in enumerate(df.groupby(group_col)):
             color = _OKABE_ITO[i % len(_OKABE_ITO)]
-            grp_sorted = grp.sort_values(fpr_col)
-            fpr = grp_sorted[fpr_col].values
-            tpr = grp_sorted[tpr_col].values
-            # Compute AUC via trapezoidal rule
-            auc_val = np.trapz(tpr, fpr) if len(fpr) > 1 else 0.0
+            grp_sorted = grp.sort_values([fpr_col, tpr_col])
+            fpr = grp_sorted[fpr_col].to_numpy(dtype=float)
+            tpr = grp_sorted[tpr_col].to_numpy(dtype=float)
+            auc_val = _compute_roc_auc(fpr, tpr)
             ax.plot(fpr, tpr, color=color, label=f"{name} (AUC = {auc_val:.3f})")
         ax.legend(loc="lower right")
     else:
-        df_sorted = df.sort_values(fpr_col)
-        fpr = df_sorted[fpr_col].values
-        tpr = df_sorted[tpr_col].values
-        auc_val = np.trapz(tpr, fpr) if len(fpr) > 1 else 0.0
+        df_sorted = df.sort_values([fpr_col, tpr_col])
+        fpr = df_sorted[fpr_col].to_numpy(dtype=float)
+        tpr = df_sorted[tpr_col].to_numpy(dtype=float)
+        auc_val = _compute_roc_auc(fpr, tpr)
         ax.plot(fpr, tpr, color=_OKABE_ITO[4], label=f"AUC = {auc_val:.3f}")
         ax.legend(loc="lower right")
 
@@ -486,7 +543,52 @@ def plot_roc(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
     ax.set_ylabel("True Positive Rate")
 
 
-def plot_forest(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
+def _infer_forest_null_value(
+    df: pd.DataFrame,
+    args: argparse.Namespace,
+    null_value: float | None = None,
+) -> float:
+    """Determine null reference value for forest plot (1.0 for ratios, 0.0 for differences)."""
+    if null_value is not None:
+        return float(null_value)
+    arg_null = getattr(args, "null_value", None)
+    if arg_null is not None:
+        return float(arg_null)
+
+    hints: list[str] = []
+    for attr in ("metric", "xlabel", "title"):
+        val = getattr(args, attr, None)
+        if isinstance(val, str) and val.strip():
+            hints.append(val)
+    for col in ("metric", "measure", "effect_type"):
+        if col in df.columns:
+            hints.extend(str(v) for v in df[col].dropna().unique())
+
+    hint_text = " ".join(hints).lower()
+    if hint_text:
+        if re.search(r"\b(?:log|ln)\s*\(?\s*(?:or|hr|rr|irr|pr)\b", hint_text):
+            return 0.0
+        if re.search(r"\b(?:md|smd|wmd|rd|beta)\b|mean\s+difference|risk\s+difference", hint_text):
+            return 0.0
+        if re.search(
+            r"\b(?:or|hr|rr|irr|pr)\b|odds\s+ratio|hazard\s+ratio|risk\s+ratio|relative\s+risk|rate\s+ratio",
+            hint_text,
+        ):
+            return 1.0
+
+    effects = pd.to_numeric(df["effect"], errors="coerce").dropna().to_numpy(dtype=float)
+    ci_low = pd.to_numeric(df["ci_low"], errors="coerce").dropna().to_numpy(dtype=float)
+    if np.any(effects <= 0) or np.any(ci_low <= 0):
+        return 0.0
+    return 1.0
+
+
+def plot_forest(
+    ax: plt.Axes,
+    df: pd.DataFrame,
+    args: argparse.Namespace,
+    null_value: float | None = None,
+) -> None:
     """Forest plot for effect sizes with confidence intervals."""
     # Expected columns: label, effect, ci_low, ci_high
     required = ["label", "effect", "ci_low", "ci_high"]
@@ -497,17 +599,20 @@ def plot_forest(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> Non
         sys.exit(1)
 
     n = len(df)
+    if n == 0:
+        return
     y_pos = np.arange(n)
 
-    effects = df["effect"].values
-    ci_low = df["ci_low"].values
-    ci_high = df["ci_high"].values
+    effects = df["effect"].to_numpy(dtype=float)
+    ci_low = df["ci_low"].to_numpy(dtype=float)
+    ci_high = df["ci_high"].to_numpy(dtype=float)
     labels = df["label"].values
 
     # Point sizes (proportional to weight if available)
     if "weight" in df.columns:
-        weights = df["weight"].values
-        sizes = 20 + 80 * (weights / weights.max())
+        weights = df["weight"].to_numpy(dtype=float)
+        max_w = float(weights.max()) if len(weights) > 0 else 0.0
+        sizes = 20 + 80 * (weights / max_w) if max_w > 0 else np.full(n, 40)
     else:
         sizes = np.full(n, 40)
 
@@ -518,20 +623,28 @@ def plot_forest(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> Non
     # Draw effect points
     ax.scatter(effects, y_pos, s=sizes, color=_OKABE_ITO[4], zorder=5, edgecolors="white", linewidth=0.3)
 
-    # Null reference line (0 for mean differences, 1 for odds ratios)
-    null_val = 0 if effects.min() >= -5 else 1  # heuristic
+    # Null reference line (0.0 for MD/SMD, 1.0 for OR/HR, or explicit null_value)
+    null_val = _infer_forest_null_value(df, args, null_value=null_value)
     ax.axvline(null_val, color="gray", linestyle="--", linewidth=0.5, alpha=0.5)
 
     ax.set_yticks(y_pos)
     ax.set_yticklabels(labels)
     ax.invert_yaxis()
     ax.set_xlabel("Effect Size (95% CI)")
+    ax.margins(x=0.05)
 
-    # Add CI text on right side
+    # Add CI text on right side using blended yaxis transform (x in axes fraction, y in data coords)
     for i in range(n):
-        ax.text(ax.get_xlim()[1] if ax.get_xlim()[1] != 1 else ci_high.max() * 1.1,
-                i, f" {effects[i]:.2f} [{ci_low[i]:.2f}, {ci_high[i]:.2f}]",
-                va="center", fontsize=6, transform=ax.get_yaxis_transform())
+        ax.text(
+            1.02,
+            i,
+            f" {effects[i]:.2f} [{ci_low[i]:.2f}, {ci_high[i]:.2f}]",
+            va="center",
+            ha="left",
+            fontsize=6,
+            clip_on=False,
+            transform=ax.get_yaxis_transform(),
+        )
 
 
 def plot_contour(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
@@ -809,6 +922,10 @@ Examples:
     p.add_argument("--title", help="Plot title")
     p.add_argument("--xlabel", help="X-axis label")
     p.add_argument("--ylabel", help="Y-axis label")
+    p.add_argument("--null-value", type=float, default=None,
+                   help="Null reference line for forest plot (e.g., 0 for MD/SMD, 1 for OR/HR)")
+    p.add_argument("--metric", default=None,
+                   help="Effect size metric name for forest plot null line (e.g., OR, HR, MD, SMD)")
     p.add_argument("-o", "--output", default="figures/plot.pdf",
                    help="Output file path (default: figures/plot.pdf)")
     return p

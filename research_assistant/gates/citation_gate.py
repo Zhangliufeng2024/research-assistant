@@ -7,13 +7,24 @@ from typing import Any
 
 from .base import Gate, GateResult
 
+_VERIFIED_STATUSES: frozenset[str] = frozenset({
+    "verified",
+    "verified_standard",
+    "verified_local_source",
+})
+
 
 class CitationGate(Gate):
     """Verify every BibTeX entry is a real publication.
 
     Blocking conditions:
-      - any ``unverified`` citation, or
+      - any ``unverified`` citation,
+      - any ``network_error`` citation (verification sources unavailable), or
       - verification rate (verified/total) below *min_pass_rate*.
+
+    ``verified_standard`` (engineering standards ``[S]``) and
+    ``verified_local_source`` (entries matched in workspace ``SourceStore``)
+    count as verified citations.
 
     ``pass_rate`` counts ``uncertain`` as passing and is reported for display
     only; the threshold is applied to ``verification_rate`` so that
@@ -33,47 +44,81 @@ class CitationGate(Gate):
         min_pass_rate: float = 0.90,
         report_output: str | Path | None = None,
         verify_fn=None,
+        *,
+        source_store: Any | None = None,
     ) -> None:
         self.bib_path = Path(bib_path)
         self.min_pass_rate = min_pass_rate
         self.report_output = report_output
         self._verify_fn = verify_fn
+        self.source_store = source_store
 
     async def run(self, context: dict[str, Any]) -> GateResult:
         if not self.bib_path.exists():
             return self._result(False, [f"references.bib not found: {self.bib_path}"])
 
+        source_store = context.get("source_store", self.source_store)
         if self._verify_fn is not None:
             outcome = self._verify_fn(self.bib_path)
             report = await outcome if hasattr(outcome, "__await__") else outcome
         else:
             from ..tools.citation_verify import verify_bibtex_file
             try:
-                report = await verify_bibtex_file(self.bib_path)
+                if source_store is not None:
+                    report = await verify_bibtex_file(self.bib_path, source_store=source_store)
+                else:
+                    report = await verify_bibtex_file(self.bib_path)
             except (FileNotFoundError, ValueError) as e:
                 return self._result(False, [str(e)])
 
         failures: list[str] = []
         retracted_count = 0
+        network_error_count = 0
+        std_count = 0
+        local_count = 0
+        verified_from_results = 0
         for r in report.results:
+            if r.status in _VERIFIED_STATUSES:
+                verified_from_results += 1
+            if r.status == "verified_standard":
+                std_count += 1
+            elif r.status == "verified_local_source":
+                local_count += 1
+
             if getattr(r, "retracted", False):
                 retracted_count += 1
                 failures.append(
                     f"RETRACTED [{r.key}] {r.title[:80]!r} — paper has been retracted"
+                )
+            elif r.status == "network_error" or getattr(r, "network_error", False):
+                network_error_count += 1
+                failures.append(
+                    f"NETWORK_ERROR [{r.key}] {r.title[:80]!r} — external verification sources unavailable or timed out"
                 )
             elif r.status == "unverified":
                 failures.append(
                     f"UNVERIFIED [{r.key}] {r.title[:80]!r} — replace with a real paper"
                 )
 
+        if not report.results:
+            network_error_count = int(getattr(report, "network_errors", 0) or 0)
+        effective_verified = max(report.verified, verified_from_results) if report.results else report.verified
+        effective_rate = (effective_verified / report.total) if report.total else report.verification_rate
+
         passed = (
             report.unverified == 0
+            and network_error_count == 0
             and retracted_count == 0
-            and report.verification_rate >= self.min_pass_rate
+            and effective_rate >= self.min_pass_rate
         )
-        if report.unverified == 0 and retracted_count == 0 and report.verification_rate < self.min_pass_rate:
+        if (
+            report.unverified == 0
+            and network_error_count == 0
+            and retracted_count == 0
+            and effective_rate < self.min_pass_rate
+        ):
             failures.append(
-                f"verification rate {report.verification_rate:.0%} below required "
+                f"verification rate {effective_rate:.0%} below required "
                 f"{self.min_pass_rate:.0%}"
             )
 
@@ -92,6 +137,7 @@ class CitationGate(Gate):
                 "status": r.status,
                 "confidence": r.confidence,
                 "retracted": bool(getattr(r, "retracted", False)),
+                "network_error": bool(getattr(r, "network_error", False) or r.status == "network_error"),
                 "preprint_upgrade": (
                     {
                         "published_version_doi": pub_doi,
@@ -105,12 +151,15 @@ class CitationGate(Gate):
 
         details = {
             "total": report.total,
-            "verified": report.verified,
+            "verified": effective_verified,
+            "verified_standard": std_count,
+            "verified_local_source": local_count,
             "uncertain": report.uncertain,
             "unverified": report.unverified,
+            "network_errors": network_error_count,
             "retracted": retracted_count,
             "preprint_upgrades": preprint_upgrade_count,
-            "verification_rate": round(report.verification_rate, 4),
+            "verification_rate": round(effective_rate, 4),
             "pass_rate": round(report.pass_rate, 4),
             "min_pass_rate": self.min_pass_rate,
             "entries": entries,
