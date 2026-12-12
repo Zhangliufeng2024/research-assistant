@@ -1,6 +1,6 @@
 # Docker 部署指南（离线镜像 · 适配内网/受限网络服务器）
 
-> **适用版本**：v3.9.0
+> **适用版本**：v3.10.1
 > **流程**：本地 Windows 构建镜像并导出 tar → 上传目标服务器 → `docker load` + 一键脚本部署。
 > 受限网络服务器无法访问 Docker Hub / PyPI / GitHub，因此**不在服务器上构建**，镜像与依赖全部离线携带。
 
@@ -17,7 +17,7 @@
 | 构建上下文 | 仓库 `.deploy/` | `Dockerfile.offline` + `requirements.txt` + `wheels/`（生成）+ `research_assistant/`、`.claude/`（源码副本） |
 | 镜像构建 | 本地 Windows（Docker Desktop） | 基础镜像走 daocloud 镜像源；`--provenance=false --sbom=false` 兼容 Docker 20.10 |
 | 本地验证 | 容器回环测试 | 4 断言：静态页 200 / API 200 / RA_EXTRA_ORIGINS 放行 200 / 恶意 Origin 403 |
-| 交付物 | `dist-deploy/research-assistant-docker-3.9.0.tar.gz` | 镜像 tar（含 manifest.json）+ `deploy-tumu.sh` + `README-部署说明.md` |
+| 交付物 | `dist-deploy/research-assistant-docker-3.10.1.tar.gz` | 镜像 tar（含 manifest.json）+ `deploy-tumu.sh` + `README-部署说明.md` |
 | 服务器部署 | 目标服务器，全部 **user** 身份 | `bash deploy-tumu.sh` 一键完成 |
 
 ## 二、本地构建步骤（Windows）
@@ -66,7 +66,8 @@ find .deploy/research_assistant .deploy/.claude -name "__pycache__" -type d -exe
 
 ```bash
 docker build --provenance=false --sbom=false \
-    -f .deploy/Dockerfile.offline -t research-assistant:3.9.0 .deploy
+    --build-arg APP_VERSION=3.10.1 \
+    -f .deploy/Dockerfile.offline -t research-assistant:3.10.1 .deploy
 ```
 
 `--provenance=false --sbom=false`：新版构建器默认附加 attestation manifest，
@@ -75,11 +76,11 @@ docker build --provenance=false --sbom=false \
 ### 5. 导出镜像并本地回环验证
 
 ```bash
-docker save research-assistant:3.9.0 -o .deploy/research-assistant-3.9.0-image.tar
+docker save research-assistant:3.10.1 -o .deploy/research-assistant-3.10.1-image.tar
 
 # 启动验证容器（RA_EXTRA_ORIGINS 模拟局域网访问场景）
 docker run -d --name ra-verify -p 18000:8000 \
-    -e RA_EXTRA_ORIGINS=192.0.2.10 research-assistant:3.9.0
+    -e RA_EXTRA_ORIGINS=192.0.2.10 research-assistant:3.10.1
 
 # 4 断言（git-bash 下 curl 用 -o <文件>，不要用 -o /dev/null——后者退出码恒 23）
 curl -s -o /tmp/a.html -w "%{http_code}" http://127.0.0.1:18000/                  # 200
@@ -95,16 +96,16 @@ curl -s -o /tmp/d.json -w "%{http_code}" \
 ### 6. 打包交付物
 
 ```bash
-mkdir -p dist-deploy/research-assistant-docker-3.9.0
-cp .deploy/research-assistant-3.9.0-image.tar .deploy/deploy-tumu.sh \
-   ".deploy/README-部署说明.md" dist-deploy/research-assistant-docker-3.9.0/
-tar czf dist-deploy/research-assistant-docker-3.9.0.tar.gz \
-    -C dist-deploy research-assistant-docker-3.9.0
+mkdir -p dist-deploy/research-assistant-docker-3.10.1
+cp .deploy/research-assistant-3.10.1-image.tar .deploy/deploy-tumu.sh \
+   ".deploy/README-部署说明.md" dist-deploy/research-assistant-docker-3.10.1/
+tar czf dist-deploy/research-assistant-docker-3.10.1.tar.gz \
+    -C dist-deploy research-assistant-docker-3.10.1
 ```
 
 ## 三、目标服务器部署（3 步，全部 **user** 身份）
 
-1. 上传 `dist-deploy/research-assistant-docker-3.9.0.tar.gz` 到服务器 `~/` 后解压；
+1. 上传 `dist-deploy/research-assistant-docker-3.10.1.tar.gz` 到服务器 `~/` 后解压；
 2. （可选）`nano .env` 预填 `LLM_API_KEY`（模板默认 DeepSeek）；
 3. `bash deploy-tumu.sh` —— 自动：端口预检 → 导入镜像 → 建 `~/research-assistant/workspace` →
    生成 `.env` 模板 → 清旧容器 → `docker run`（注入 `RA_EXTRA_ORIGINS=${HOST_IP}`）→ 健康检查。
@@ -127,8 +128,10 @@ tar czf dist-deploy/research-assistant-docker-3.9.0.tar.gz \
 - **RA_EXTRA_ORIGINS**：`web/app.py` Origin 守卫的白名单扩展（默认不设置时仅回环，行为不变）；
   浏览器经服务器 IP 访问时 Origin 非回环，不放行则 API/WS 全部 403。
 - **HEALTHCHECK 用 curl**：python:3.11-slim 无 curl，Dockerfile 内 apt 安装。
-- **browser 工具限制**：镜像注册了 browser 工具但未装 playwright，调用时会抛出
-  明确的 RuntimeError 提示（"浏览器自动化未安装"），不影响其余功能。
+- **可选组件说明（LibreOffice 与 Playwright 均不预装）**：
+  - **LibreOffice（可选，用于 `.docx` → PDF 转换）**：精简离线镜像未安装 LibreOffice，核心 Word (`.docx`) 生成、OMML 公式与 Track Changes 导出均不受影响；如服务器需要自动转 PDF，可在离线构建阶段自行扩展 `Dockerfile.offline` 安装 `libreoffice-writer`（及中文字体，镜像体积将增加约 400–600 MB）。
+  - **Playwright / Chromium（可选，用于 `browser` 网页自动化工具）**：镜像注册了 `browser` 工具但未预装 Playwright 与浏览器内核，调用时会返回明确的提示（"浏览器自动化未安装"），不影响对话、学术检索、数据分析与论文写作功能；如需启用，需在构建机额外打包 `playwright` wheel 与浏览器二进制。
+- **动态工作流默认关闭**：容器默认遵循 `RA_ENABLE_DYNAMIC_WORKFLOW=false`，如需启用可在设置页或 `.env` 中显式设为 `true`。
 
 ## 五、构建侧故障排查
 
@@ -156,4 +159,4 @@ docker system df                         # 磁盘占用（镜像 210MB / 运行�
 
 ---
 
-*文档版本：v2.0（离线镜像流程） · 更新时间：2026-09-03*
+*文档版本：v3.10.1（离线镜像流程） · 更新时间：2026-12-12*

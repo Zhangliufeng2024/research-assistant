@@ -1,7 +1,7 @@
-# Research Assistant 使用与配置说明书（v3.10.0）
+# Research Assistant 使用与配置说明书（v3.10.1）
 
-> 适用于 **Research Assistant v3.10.0**（Windows 安装包 `ResearchAssistant_setup_3.10.0.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
-> 本应用是一款以**工作区为边界**的 AI 科研与写作平台：支持对话探索、可复现数据分析、学术文献检索与核验、多阶段论文流水线、声明式多 Agent 工作流与可审计科研台账。
+> 适用于 **Research Assistant v3.10.1**（Windows 安装包 `ResearchAssistant_setup_3.10.1.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
+> 本应用是一款以**工作区为边界**的 AI 科研与写作平台，以 **Word (`.docx`)** 为核心学术交付形态：支持对话探索、可复现数据分析、学术文献检索与核验、多阶段论文流水线、声明式多 Agent 工作流、Zotero/OA 与工程规范库及可审计科研台账。
 >
 > - **运行形态**：Windows 单窗口桌面应用（`pywebview` / Edge WebView2），无需单独安装 Python 即可运行内置科学计算沙箱。
 > - **本地优先**：后端服务仅绑定 `127.0.0.1` 随机端口，所有会话、文献缓存与研究成果保存在本地工作区；大模型通过你的 API Key 调用云端或本地自建端点（如 Ollama / vLLM）。
@@ -10,7 +10,7 @@
 
 ## 目录
 
-1. [产品定位与 v3.10.0 核心能力](#1-产品定位与-v3100-核心能力)
+1. [产品定位与 v3.10.1 核心能力](#1-产品定位与-v3101-核心能力)
 2. [安装、启动与工作区管理](#2-安装启动与工作区管理)
 3. [完整配置指南（从零配通到进阶调优）](#3-完整配置指南从零配通到进阶调优)
 4. [界面总览与 10 分钟首轮验收](#4-界面总览与-10-分钟首轮验收)
@@ -23,15 +23,15 @@
 
 ---
 
-## 1. 产品定位与 v3.10.0 核心能力
+## 1. 产品定位与 v3.10.1 核心能力
 
 | 能力模块 | 核心功能 | 关键保障机制 |
 |---|---|---|
-| **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
-| **论文与文档流水线** | 规划 → 并发文献检索 → 数据图表/示意图生成 → Word `.docx` 组装 → 同行审阅 → 定稿 | `CitationGate` 零造假引用拦截、`DocGate` 完整性门禁（≤3 轮有界自动修订） |
-| **多 Agent 科研协作** | 7 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅、协调）+ 声明式 DAG 工作流 | 科研认识论标注、保留文献分歧、数值脚本自检 |
-| **渐进式技能生态** | 内置 20 个专业技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、期刊模板、LCA 碳核算、海报/幻灯片、文档处理 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
-| **科研 OS 与资料库** | 研究线程、假设、主张、证据矩阵、决策记录；本地 PDF/DOCX/MD/BibTeX 导入与离线混合检索；版本 Diff 与审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、研究包安全导出（自动剔除 `.env`） |
+| **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、`@` 引用资料上下文、Word 批注读取、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
+| **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与 Track Changes 修订导出 → 定稿 | `CitationGate` 零造假/撤稿拦截、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
+| **多 Agent 科研协作** | 7 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅、协调）+ 声明式 DAG 工作流；动态 Python 工作流（`RA_ENABLE_DYNAMIC_WORKFLOW`）**默认关闭**，可在设置中按需开启 | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
+| **渐进式技能生态** | 内置 17 个核心科研技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、审稿回复、系统综述/PRISMA、统计分析、基金申请（NSFC/通用）、LCA 碳核算与数据/示意图生成 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
+| **科研 OS、Zotero/OA 与规范库** | 研究线程、假设、主张、证据矩阵、持久化 Rebuttal 返修矩阵；本地 PDF/DOCX/MD/BibTeX 导入、Zotero 只读同步、DOI/arXiv/PMID 一键抓取 OA PDF、工程规范条款查询（`lookup_standard_clause`）；版本 Diff 与 Track Changes 审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、自定义模型单价核算、研究包安全导出（自动剔除 `.env`） |
 
 ---
 
@@ -39,7 +39,7 @@
 
 ### 2.1 安装包方式（推荐）
 
-1. 双击运行 `ResearchAssistant_setup_3.10.0.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
+1. 双击运行 `ResearchAssistant_setup_3.10.1.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
 2. 安装完成后从开始菜单或桌面图标启动 **Research Assistant**。
 3. **无需安装 Python**：解释器及 `numpy`、`pandas`、`scipy`、`matplotlib`、`python-docx` 等科学计算与文档依赖均已打包内置。
 4. **WebView2 运行时**：Windows 11 通常已内置 Edge WebView2；若系统缺失，首次启动会弹出指引链接，安装后重新打开即可。
@@ -85,7 +85,7 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 | 标签页 | 负责内容 | 首次必配项 |
 |---|---|---|
 | **模型与分级** | 主力对话/写作模型、快/写模型分级、上下文窗口、学术检索 Key、图像生成模型 | 选预设 → 填 `LLM_API_KEY` → 点「测试连接」→ 点底部「保存」 |
-| **预算与安全** | 单次成本/Token/轮次/时长上限、请求间隔、首字节超时、危险操作审批与权限模式 | 保持默认即可；建议长任务设置 `RA_MAX_COST_USD` 防止超支 |
+| **预算与安全** | 单次成本/Token/轮次/时长上限、自定义模型单价（`RA_CUSTOM_MODEL_PRICES`）、动态工作流开关（`RA_ENABLE_DYNAMIC_WORKFLOW`，默认关闭）、请求间隔、首字节超时、危险操作审批与权限模式 | 保持默认即可；建议长任务设置 `RA_MAX_COST_USD` 防止超支，按需开启实验性动态工作流 |
 | **项目指令** | 为当前工作区注入长期生效的背景设定、学科规范、目标期刊格式或语言偏好 | 按需填写（相当于工作区级系统补充提示词） |
 | **运行状态** | 查看当前工作区路径、生效模型、依赖与服务运行健康状态 | 排障核对时使用 |
 
@@ -143,7 +143,7 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 ### 3.6 图像生成与科学示意图配置（与写作模型完全解耦）
 
 - **数据图表（默认零额外配置）**：柱状图、折线图、散点图、热力图、ROC、森林图等**全部由内置 `run_python` + `matplotlib` / `seaborn` 本地生成**，无需配置图像 Key。
-- **AI 科学示意图 / 图文摘要 / 配图（可选）**：仅在使用 `scientific-schematics`、`generate-image`、`infographics`、`scientific-slides` 技能时生效，且与写作模型完全解耦（即使同一服务商也需单独填写）：
+- **AI 科学示意图 / 图文摘要 / 配图（可选）**：仅在使用 `scientific-schematics`、`generate-image` 技能时生效，且与写作模型完全解耦（即使同一服务商也需单独填写）：
 
 | 变量名 | 说明 | 默认值 / 识别规则 |
 |---|---|---|
@@ -169,6 +169,8 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 | 流式首字节超时 | `RA_LLM_FIRST_BYTE_TIMEOUT` | `>= 5`（秒） | 超过阈值无响应触发快速失败与重试 |
 | 单次调用墙钟上限 | `RA_LLM_ATTEMPT_WALL_TIMEOUT` | 正数（秒） | 单次请求最长等待时间 |
 | 自动重试与心跳超时 | `RA_MAX_RETRIES` / `RA_RETRY_BASE_DELAY` / `RA_HEARTBEAT_TIMEOUT` | 正数 | 默认 `3` 次重试、基数 `5` 秒、心跳 `300` 秒 |
+| 自定义模型单价 | `RA_CUSTOM_MODEL_PRICES` | JSON 映射 `{"model": {"input": x, "output": y}}`（美元/百万 Token） | 可选；用于为自建网关或自定义模型配置准确计费单价 |
+| 动态工作流开关 | `RA_ENABLE_DYNAMIC_WORKFLOW` | `false` / `true` | **默认 `false`（关闭）**；在设置页或 `.env` 显式开启后才向 Agent 暴露 `run_workflow` 动态 Python 编排工具 |
 | 工具权限模式 | `RA_PERMISSION_MODE` | `deny_dangerous` / `off` | 默认 `deny_dangerous`（危险操作需确认或拦截） |
 | 命令行交互审批 | `RA_APPROVAL_MODE` | `off` / `interactive` | Web 桌面端默认通过页面审批卡交互；CLI 可设为 `interactive` |
 
@@ -216,10 +218,12 @@ OPENALEX_EMAIL=you@example.com
 # IMAGE_MODEL=gpt-image-1
 # IMAGE_REVIEW_MODEL=gpt-4o-mini
 
-# === 5. 预算与可靠性（可选）===
+# === 5. 预算、定价与安全（可选）===
 RA_MAX_COST_USD=10
 LLM_REQUEST_INTERVAL=2
 RA_PERMISSION_MODE=deny_dangerous
+RA_ENABLE_DYNAMIC_WORKFLOW=false
+# RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}
 # RA_EXTRA_ORIGINS=192.168.1.50
 ```
 
@@ -235,7 +239,7 @@ RA_PERMISSION_MODE=deny_dangerous
 
 ### 4.1 三工作面信息架构
 
-v3.10.0 采用简洁的三工作面侧栏导航与底部工具簇：
+v3.10.1 采用简洁的三工作面侧栏导航与底部工具簇：
 
 | 导航区 | 页面 / 入口 | 核心功能 |
 |---|---|---|
@@ -286,22 +290,24 @@ v3.10.0 采用简洁的三工作面侧栏导航与底部工具簇：
 | `reviewer` | 质量审阅 Agent | 采用对抗式同行评审视角，从创新性、统计与方法有效性、论据匹配度、引用完整性与图表数值一致性五维给出 Major/Minor 修订意见 |
 | `coordinator` | 研究协调 Agent | 评估任务复杂度，协调多阶段调研、分组分析或审校聚合，汇总并交叉核验最终结论 |
 
-### 5.4 20 项渐进式技能（`<available_skills>`）
+### 5.4 17 项渐进式技能（`<available_skills>`）
 
-助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。主要覆盖三大类：
-- **科研写作与评审**：`scientific-writing`（含 `PaperBuilder` 多轮配方）、`literature-review`、`venue-templates`、`peer-review`、`scholar-evaluation`、`scientific-critical-thinking`、`hypothesis-generation`、`research-grants`、`citation-management`、`research-lookup`
-- **图表与学术演示**：`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`、`scientific-slides`、`latex-posters`、`pptx-posters`
-- **工程与办公文档处理**：`document-skills`（`docx` / `pdf` / `pptx` / `xlsx`）、`markitdown`、`lca-carbon`（ISO 14040/14044 生命周期与碳核算）、`parallel-web`
+助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。主要覆盖四大类：
+- **科研写作与评审**：`scientific-writing`（以 Word `.docx` 与 `PaperBuilder` 为核心）、`peer-review`、`rebuttal-response`、`hypothesis-generation`
+- **文献调研与引文管理**：`literature-review`、`prisma-synthesis`、`citation-management`、`research-lookup`
+- **统计分析、图表与格式转换**：`statistical-analysis`、`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`、`markitdown`
+- **基金申请、领域工程与联网研究**：`nsfc-grants`、`research-grants`、`lca-carbon`（ISO 14040/14044 生命周期与碳核算）、`parallel-web`
 
 ---
 
-## 6. 任务工作台、论文流水线与声明式多 Agent 工作流
+## 6. 任务工作台、论文流水线与多 Agent 工作流
 
 ### 6.1 任务模式与实时 DAG 监控
 
 切换到左侧 **「任务」**（`/runs`），输入研究目标并选择工作流模板即可启动后台持久化任务（关闭或切换页面不中断）：
-- **论文科研流水线**：规划 → 并发分节检索 → 并发数据/示意图生成 → `PaperBuilder` 组装 → `CitationGate` + `DocGate` 质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`。
+- **Word 论文科研流水线**：规划 → 并发分节检索 → 实证分析（`ANALYSIS`）与并发数据/示意图生成（支持多模态视觉自检）→ `PaperBuilder` 组装 Word `.docx`（原生 OMML 公式 + CSL 参考文献）→ `CitationGate` + `ClaimGroundingGate` + `DocGate`（含数据-文本数值一致性检查）质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`（支持导出原生 Track Changes 修订版）。
 - **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（如研究问题冲刺、可复现数据分析），节点状态与检查点持久化于 `.ra/workflow/`。
+- **动态 Python 工作流（默认关闭）**：`run_workflow` 动态编排工具默认禁用（`RA_ENABLE_DYNAMIC_WORKFLOW=false`），如需在对话中启用复杂动态编排，请在「设置 → 预算与安全」中手动开启。
 - **科研认识论红线（`<research_rigor>`）**：系统强制区分 `[已验证实证]`、`[文献转述]`、`[模型推断]`、`[待验证假设]` 四类信息来源，禁止无依据外推或编造数据/DOI。
 
 ---
@@ -309,9 +315,9 @@ v3.10.0 采用简洁的三工作面侧栏导航与底部工具簇：
 ## 7. 资料库、研究台账（科研 OS）与可复现分析
 
 在 **「资料」**（`/library`）工作面中可完成全生命周期科研资产管理：
-- **资料导入与离线检索**：支持导入 PDF、DOCX、Markdown、TXT、BibTeX；内置关键词、语义与混合三种离线检索模式（不依赖外部向量库），检索结果可精确回溯到文档片段、页码与哈希锚点。
-- **研究台账与证据矩阵**：结构化沉淀研究线程（Threads）、假设（Hypotheses）、主张（Claims）、支撑证据（Evidence）与方法决策（Decisions），并在综合写作前校验每条主张均已关联证据。
-- **可复现分析运行与版本恢复**：分析脚本与运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在变更页对比 Diff 并一键回滚，同时支持对产物发起「要求修改」的审阅闭环。
+- **资料导入、Zotero/OA 与工程规范库**：支持导入 PDF、DOCX（含 Word 批注锚点提取）、Markdown、TXT、BibTeX；支持**本地 Zotero 只读同步**、通过 DOI / arXiv / PMID 一键导入并抓取**开放获取（OA）PDF**，以及**工程标准规范条款库**（内置 `lookup_standard_clause` 精确按条款号检索）；支持关键词、语义与混合检索，并精确回溯到页码、条款与哈希锚点；对话页可通过 `@` 引用资料进入上下文。
+- **研究台账、证据矩阵与 Rebuttal 返修矩阵**：结构化沉淀研究线程（Threads）、假设（Hypotheses）、主张（Claims）、支撑证据（Evidence）、方法决策（Decisions）与**持久化审稿返修矩阵（Rebuttal）**，并在综合写作前校验每条主张均已关联证据。
+- **可复现分析运行与版本恢复**：分析脚本与持久化 Python 内核运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在变更页对比 Diff（支持导出 Word 原生 Track Changes `w:ins`/`w:del` 修订文档）并一键回滚，同时支持对产物发起「要求修改」的审阅闭环。
 - **研究包导出/导入**：支持一键导出整套项目研究图谱、文献与产出为安全研究包（自动剔除 `.env`、`.ra`、缓存与密钥）。
 
 ---
@@ -362,5 +368,5 @@ v3.10.0 采用简洁的三工作面侧栏导航与底部工具簇：
 
 - **回合（Turn）**：一次完整的「用户消息 → 工具调用与思考 → 助手最终回复」闭环。
 - **帧（Frame）**：WebSocket 实时推送的事件单元（文本增量、工具卡片、审批请求、用量快照、最终结果），带递增序号支持断线按游标补播。
-- **双门禁（CitationGate & DocGate）**：论文定稿前自动执行的刚性检查——分别拦截未核验的虚假引用与缺失章节/图表/占位符文档。
+- **质量门禁（CitationGate / ClaimGroundingGate / DocGate）**：论文定稿前自动执行的刚性检查——分别拦截未核验或已撤稿的虚假引用、与引用来源不符或极性矛盾的主张，以及缺失章节/图表/占位符或数据-文本数值不一致的文档。
 - **渐进式技能发现（`<available_skills>`）**：仅向系统提示词注入精简的技能路由清单，仅在任务匹配时按需读取完整 `SKILL.md`，兼顾低 Token 消耗与专业深度。

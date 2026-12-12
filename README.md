@@ -6,32 +6,29 @@ AI-powered research and writing assistant that combines deep research with publi
 
 ## Features
 
-- **Automated paper generation** — full IMRaD structure with Word .docx output via PaperBuilder
-- **Code sandbox** — `run_python` tool lets the agent write and execute Python code for document creation, data analysis, and figure generation
-- **Dual LLM provider support** — Anthropic or any OpenAI-compatible endpoint, user-configurable
+- **Automated paper generation (Word `.docx`-first)** — full IMRaD manuscript output via `PaperBuilder` (`research_assistant/docgen/`), with native OMML math equations, CSL citation styling (IEEE / APA 7 / GB/T 7714 / Nature / Springer), Word comment anchor extraction (`read_document`), native OOXML Track Changes (`w:ins` / `w:del`) export (`docx_diff`), and `fix_bibtex`
+- **Code sandbox & persistent Python kernel** — `run_python` tool and `PersistentPythonKernel` (`py_kernel.py`) with multimodal chart inspection, empirical `ANALYSIS` pipeline stage, and OS-level execution isolation
+- **Dual LLM provider & fallback support** — Anthropic Messages API, any OpenAI-compatible endpoint, or `magpie` hybrid routing, plus ordered failover via `RA_MODEL_FALLBACK` and custom model pricing (`RA_CUSTOM_MODEL_PRICES`)
 - **Custom agentic loop** — no SDK dependencies; lightweight `httpx`-based implementation with tool use, auto-continuation, retry, and heartbeat timeout
-- **Real citation lookup** — queries Semantic Scholar, OpenAlex, Perplexity, and Parallel Web; zero tolerance for fabricated references
-- **Figure generation** — schematics, data plots, AI-generated images via NVIDIA NIM (free) or any OpenAI-compatible image API
-- **Document review** — reads generated .docx to verify content completeness; optional PDF conversion via LibreOffice
-- **Multi-agent mode** — resumable pipeline state machine: PLAN → RESEARCH∥ → FIGURES∥ → ASSEMBLE → GATES → REVISION → FINALIZE
-- **科研工作平台运行时** — SQLite WAL durable tasks、断线事件回放、DAG 节点指标、进程重启后的精确续跑与项目隔离
-- **通用 Agent 工作流** — `AgentRole` / `WorkflowRegistry` 支持论文流水线、研究问题冲刺和可复现数据分析，任务页可切换工作流
-- **项目资料库** — PDF/DOCX/Markdown/TXT/BibTeX 导入，keyword/semantic/hybrid 检索，页码、片段和哈希锚点可追溯
-- **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可在产物审阅视图对比并恢复；通用工作流节点保存检查点
+- **Real citation lookup & verification** — queries Crossref, OpenAlex, Semantic Scholar, PubMed, DBLP, Elsevier/Springer, and Parallel Web; supports forward/backward citation snowballing (`snowball_citations`), retraction checks, and zero tolerance for fabricated references
+- **Figure generation** — publication-ready matplotlib/seaborn data plots with multimodal visual self-check, plus optional AI schematics/images via NVIDIA NIM or any OpenAI-compatible image API
+- **Document & claim quality gates** — `CitationGate`, `ClaimGroundingGate` (verifies cited claims against cited abstracts/sources, flagging contradictions and retractions), `DocGate` (section/figure/table completeness plus data-text numeric consistency verification), and `FigureGate`; optional PDF conversion via LibreOffice
+- **Multi-agent mode** — resumable pipeline state machine: PLAN → RESEARCH∥ → ANALYSIS / FIGURES∥ → ASSEMBLE → GATES → REVISION → FINALIZE
+- **科研工作平台运行时** — SQLite WAL durable tasks、断线事件回放、DAG 节点指标、持久化 Rebuttal 审稿返修矩阵、进程重启后的精确续跑与项目隔离
+- **通用 Agent 工作流与动态工作流开关** — `AgentRole` / `WorkflowRegistry` 支持论文流水线与声明式多 Agent 工作流；实验性动态 Python 工作流（`run_workflow` / `RA_ENABLE_DYNAMIC_WORKFLOW`）**默认关闭**，可在设置页或环境变量中按需开启
+- **项目资料库、Zotero / OA 与工程规范库** — 支持 PDF/DOCX/Markdown/TXT/BibTeX 导入、本地 Zotero 只读同步（`zotero.py`）、DOI/arXiv/PMID 一键抓取开放获取（OA）PDF、以及工程标准规范条款检索（`lookup_standard_clause`）；支持 keyword / semantic / hybrid 检索与页码/条款哈希锚点溯源
+- **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可在产物审阅视图对比（含 Word 原生修订 Track Changes 导出）并恢复；通用工作流节点保存检查点
 - **Web console（Claude 式现代界面，浅/深双主题）** — React 18 + TypeScript + Vite +
   Tailwind v4 构建的前端（源码 `frontend/`，产物直出 `research_assistant/web/static/`）：
-  stage timeline, live activity & LLM output stream, real-time budget gauges,
-  mid-run steer injection, tool approval cards, run history with one-click resume
-  (ArtifactStore checkpointing), events.jsonl audit timeline, research bundle
-  zip export; GFM 表格 + KaTeX 公式 + 代码高亮；归约器等纯函数层由 vitest 覆盖
+  三工作面导航（对话 `/`、任务 `/runs`、资料 `/library`）、stage timeline、live activity & LLM output stream、real-time budget gauges（支持自定义模型单价）、mid-run steer injection、tool approval cards、Rebuttal 返修矩阵与 Zotero/OA/规范库管理、run history with one-click resume、events.jsonl audit timeline、research bundle zip export；GFM 表格 + KaTeX 公式 + 代码高亮；归约器等纯函数层由 vitest 覆盖
 - **会话工作台 + 桌面壳** — chat-first「会话」视图（`/ws/chat` 直连 agent 循环：流式
-  文本、内联工具/文件卡片、审批卡与 steer 注入），采用主流 Agent 桌面布局
+  文本、内联工具/文件卡片、`@` 资料引用注入、审批卡与 steer 注入），采用主流 Agent 桌面布局
   （统一单列侧栏整合导航与历史会话、左下角统一「设置」菜单、双行卡片式输入框
   集成工作目录与已配置模型切换、空白新会话居中首屏）+ 产出文件预览；
   `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop`
   即可在原生窗口中开工（pywebview，零 node）
-- **20 specialized skills** — from scientific writing and venue templates to LCA/carbon analysis and figure generation
-- **Built-in tools** — 17 core tools including file ops (`read_file`, `read_document`, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `verify_citations`), and research ledger tools
+- **17 specialized skills** — covering scientific writing, peer review, rebuttal response, literature & PRISMA synthesis, statistical analysis, NSFC/research grants, LCA/carbon accounting, and figure/schematic generation
+- **Built-in tools** — 19 core registry tools covering file & Word/PDF ops (`read_file`, `read_document` with Word comment anchors, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `snowball_citations`, `verify_citations`, `fix_bibtex`), and research ledger tools, plus workspace-scoped source/standard (`search_project_sources`, `lookup_standard_clause`), memory (`save_memory`, `recall_memory`, `forget_memory`), and opt-in dynamic workflow (`run_workflow`) tools
 - **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
 - **Layered memory** — confirmed workspace memory plus cross-workspace user memory, end-of-turn candidates, and optional real embedding retrieval
 - **Isolated execution providers** — restricted local processes by default, or an ephemeral network-disabled Docker container for `bash` / `run_python`
@@ -44,7 +41,7 @@ Quality policies are enforced by code, not just prompts:
 | Mechanism | Module | What it guarantees |
 |---|---|---|
 | **State machine** | `pipeline/` + `session/` | Every stage writes sha256-addressed artifacts (`manifest.json`) and state (`run.json`) — a crashed run resumes where it left off via `resume` (CLI) or re-invocation; no mtime guessing |
-| **Quality gates** | `gates/` | `CitationGate` (unverified citations block finalization) and `DocGate` (sections present, figures exist, no placeholders, word floor) must pass before `final/manuscript.docx` is written; failures trigger bounded revision rounds (≤3) with the gate report injected |
+| **Quality gates** | `gates/` | `CitationGate` (unverified/retracted citations block finalization), `ClaimGroundingGate` (verifies cited claims match cited abstracts/sources and flags polarity contradictions), `DocGate` (sections present, figures/tables exist, no placeholders, word floor, plus data-text numeric consistency verification), and `FigureGate` must pass before `final/manuscript.docx` is written; failures trigger bounded revision rounds (≤3) with the gate report injected |
 | **Hook system** | `kernel/events.py` | Lifecycle event bus; `PRE_TOOL_USE` hooks can deny tool calls; budget guard and permission policies are hooks |
 | **Context management** | `kernel/context.py` | Oversized tool results are externalized to `.ra/tool_outputs/` with a preview pointer; history is compacted near the window limit with tool-call-pairing-safe cut points |
 | **Budget & cancellation** | `kernel/budget.py` + `RunConfig.cancel_event` | Hard caps on cost/tokens/turns/wall-clock (`RA_MAX_COST_USD`, …) stop runs gracefully; web `POST /api/tasks/{id}/stop` cancels mid-run |
@@ -52,13 +49,17 @@ Quality policies are enforced by code, not just prompts:
 | **Eval harness** | `eval/` | Golden tasks (`eval/golden_tasks/*.yaml`) run headless through the pipeline; metrics (citation pass rate, word count, figures, cost) computed offline from artifacts for regression testing |
 
 Key environment variables: `RA_MAX_COST_USD`, `RA_MAX_TOKENS`, `RA_MAX_TURNS`,
-`RA_MAX_WALL_SECONDS`, `RA_PIPELINE` (multi-agent implementation switch),
+`RA_MAX_WALL_SECONDS`, `RA_CUSTOM_MODEL_PRICES` (JSON mapping model names to
+`{"input": ..., "output": ...}` USD/1M token rates), `RA_ENABLE_DYNAMIC_WORKFLOW`
+(`false` by default; enables the `run_workflow` dynamic Python workflow tool when set to
+`true` or toggled in Settings), `RA_MODEL_FALLBACK` (ordered failover list, e.g.
+`openai:gpt-4o,anthropic:claude-sonnet-4-5`), `RA_PIPELINE` (multi-agent implementation switch),
 `RA_PERMISSION_MODE` (`deny_dangerous` default, `off` to disable dangerous-command
 blocking), `RA_REPEAT_TOOL_LIMIT` (deny the Nth identical tool call; default 3,
 0 = off), `RA_APPROVAL_MODE` (`interactive` enables CLI y/N approval for hooks
 that escalate with ask; default off), `ANTHROPIC_PROMPT_CACHE` (`0` disables
 cache_control breakpoints), `RA_HEARTBEAT_TIMEOUT`, `RA_AUTO_CONTINUE`,
-`RA_MODEL_FAST` / `RA_MODEL_STRONG` (optional role-based model routing).
+`RA_FAST_MODEL` / `RA_WRITING_MODEL` (role-based model routing).
 Wire protocol (run.json / events.jsonl / HookVerdict / approval flow) is
 specified in [`docs/protocol.md`](docs/protocol.md).
 
@@ -165,7 +166,13 @@ cp .env.example .env
 | `RA_EXEC_PROVIDER` | `restricted`, `docker`, or explicit compatibility mode `local` | `restricted` |
 | `RA_EXEC_DOCKER_IMAGE` | Image used by the Docker provider; install scientific packages in a custom image when needed | `python:3.12-slim` |
 
-**Provider auto-detection:** `LLM_PROVIDER` is inferred from the API key format — keys starting with `sk-ant-` use Anthropic, all others use OpenAI-compatible. Image generation auto-detects from `IMAGE_API_KEY`: `nvapi-*` keys route to NVIDIA NIM, all others use OpenAI-compatible chat/completions.
+**Provider auto-detection (`research_assistant/llm/factory.py`):** `detect_provider` resolves the LLM protocol in strict priority order:
+1. **Explicit `LLM_PROVIDER`** — `"anthropic"`, `"openai"`, or `"magpie"` (hybrid routing: Claude model names route to Anthropic Messages API, all other models route to OpenAI Chat Completions; defaults to `http://127.0.0.1:3425/v1` when `LLM_BASE_URL` is unset).
+2. **`LLM_BASE_URL` match** — URLs containing `"anthropic"` route to Anthropic Messages API (so third-party Anthropic-compatible gateways with custom key prefixes still select the right wire protocol).
+3. **API key prefix** — keys starting with `sk-ant-` route to Anthropic Messages API.
+4. **Fallback** — defaults to OpenAI-compatible Chat Completions (`"openai"`). Loopback endpoints (`127.0.0.1` / `localhost` / `::1`) and `magpie` allow keyless local calls; `RA_MODEL_FALLBACK` wraps ordered backup models in `FallbackLLMClient`.
+
+Image generation auto-detects from `IMAGE_API_KEY`: `nvapi-*` keys route to NVIDIA NIM, all others use OpenAI-compatible endpoints.
 
 ### Usage
 
@@ -176,9 +183,9 @@ research-assistant
 ```
 
 ```
-> Create a NeurIPS paper on transformer attention mechanisms
+> Write a research paper on transformer attention mechanisms in Word (.docx)
 > Write a literature review on physics-informed neural networks
-> Create an ASCE journal paper on seismic fragility analysis
+> Analyze the attached CSV dataset and draft a seismic fragility study
 ```
 
 #### Python API
@@ -221,23 +228,54 @@ research_assistant/
 │   ├── base.py          # Abstract LLMClient, LLMResponse, ToolCall
 │   ├── anthropic.py     # Anthropic Messages API (httpx)
 │   ├── openai_compat.py # OpenAI Chat Completions (httpx)
-│   └── factory.py       # Auto-detect provider, create client
+│   ├── fallback.py      # Ordered failover client (RA_MODEL_FALLBACK)
+│   └── factory.py       # Provider detection (explicit/magpie > URL > key > openai)
+├── docgen/              # Word (.docx) generation, math, citations & redline diff
+│   ├── builder.py       # PaperBuilder (.docx generation)
+│   ├── bibtex.py        # BibTeX parser & reference utilities
+│   ├── csl.py           # Pure-Python CSL formatter (IEEE / APA 7 / GB/T 7714 / Nature / Springer)
+│   ├── docx_diff.py     # Paragraph/table diff & native OOXML Track Changes (w:ins / w:del) export
+│   ├── omml.py          # LaTeX math → native Word OMML converter
+│   ├── omml_split.py    # Inline/display math segmentation helpers
+│   └── templates.py     # Document typography & Word layout presets
+├── gates/               # Mechanical quality gates
+│   ├── citation_gate.py       # Citation verification & retraction blocking
+│   ├── claim_grounding_gate.py # Claim-to-source grounding & polarity contradiction check
+│   ├── doc_gate.py            # Completeness, table/figure checks & data-text numeric consistency
+│   └── figure_gate.py         # Figure existence & multimodal visual inspection
+├── kernel/              # Agent kernel: hooks, context compaction, budget, model_registry, memory, embeddings, tracing
+├── pipeline/            # Resumable multi-agent paper pipeline (runner, plan, prompts, artifacts, context_staging)
+├── workflows/           # AgentRole, WorkflowRegistry, declarative DAG runner, AgentSupervisor & opt-in dynamic_runner
+├── runtime/             # SQLite WAL PlatformStore, BackgroundTaskHub, DurableScheduler, analysis runs, evidence trace, stage rerun
+├── web/                 # FastAPI app, WebSocket chat & task hubs, modular REST routes, settings & built static/ UI
+├── context/             # Project source store, hybrid retrieval, engineering standard clause index & Zotero read-only sync
+├── artifacts/           # Artifact version snapshots, diff, and one-click restore
+├── session/             # Session state & run.json persistence
+├── eval/                # Offline golden-task evaluation runner & metrics
 ├── tools/               # Built-in tool implementations
-│   ├── registry.py      # 17 core tool schemas + dispatch
-│   ├── file_ops.py      # read, write, edit, glob, grep
-│   ├── bash.py          # Shell command execution
-│   └── python_exec.py   # Python code sandbox (run_python)
-├── agent.py             # Custom agentic loop (tool use cycle)
+│   ├── registry.py      # 19 core tool schemas + dispatch
+│   ├── factory.py       # Workspace-aware tool registry assembly
+│   ├── file_ops.py      # read, write, edit, apply_patch, glob, grep (workspace-fenced)
+│   ├── doc_reader.py    # PDF/DOCX reading with OMML & Word comment anchor extraction
+│   ├── bash.py          # Shell command execution (with frozen-mode guard)
+│   ├── exec_provider.py # RestrictedProcess / Docker / local execution providers
+│   ├── py_kernel.py     # Persistent Python kernel for iterative empirical analysis
+│   ├── frozen_exec.py   # Frozen-safe in-process Python runner (injects WS & run_script)
+│   ├── browser_automation.py # Stateful Playwright Chromium/Edge browser tool
+│   ├── academic_search.py    # Multi-source academic search & OA PDF lookup
+│   ├── citation_verify.py    # Citation & DOI/retraction verification + fix_bibtex
+│   ├── citation_import.py    # DOI / arXiv / PMID / RIS / BibTeX import & OA PDF ingest
+│   ├── source_tools.py       # search_project_sources & lookup_standard_clause
+│   ├── memory_tools.py       # save_memory, recall_memory, forget_memory
+│   ├── research_os.py        # Research ledger claim/evidence/decision tools
+│   ├── workflow_tool.py      # Opt-in dynamic run_workflow tool (off by default)
+│   └── permissions.py / ssrf.py # Command guards & unified SSRF protection
+├── agent.py             # Custom agentic loop (tool use cycle, watchdogs, cancellation)
 ├── api.py               # Async generator API
-├── cli.py               # Interactive CLI
-├── docgen.py            # PaperBuilder (.docx generation) + BibTeX parser
-├── orchestrator.py      # Multi-agent orchestration (4 phases)
-├── workflows/            # AgentRole、WorkflowRegistry 与通用 DAG 执行器
-├── runtime/              # SQLite WAL durable tasks、研究对象图、租约队列和任务指标
-├── context/              # 项目资料库与 hybrid retrieval
-├── artifacts/            # 产物变更版本、diff 和恢复
-├── config.py            # Environment + model configuration
-├── core.py              # File routing, skill setup
+├── cli.py / desktop.py  # Interactive CLI & pywebview desktop shell
+├── config.py            # Layered global/project config, custom pricing & feature toggles
+├── core.py              # Workspace path fence, file routing, skill sync
+├── mcp_client.py        # Standard MCP stdio client
 ├── models.py            # Data models (PaperResult, TokenUsage, etc.)
 ├── retry.py             # Retry, heartbeat, error classification
 └── utils.py             # Paper scanning, citation counting
@@ -298,24 +336,25 @@ writing_outputs/YYYYMMDD_HHMMSS_<description>/
 
 ## Skills
 
+17 curated research skills (discovered progressively via `<available_skills>`):
+
 | Category | Skills |
 |----------|--------|
-| **Writing & Review** | scientific-writing, peer-review, literature-review, hypothesis-generation, scientific-critical-thinking, scholar-evaluation |
-| **Venue & Citation** | venue-templates, citation-management, research-lookup |
-| **Visuals & Slides** | figure-generation, scientific-schematics, generate-image, scientific-slides |
-| **Documents & Posters** | document-skills, latex-posters, pptx-posters, markitdown |
-| **Domain-Specific & Web** | lca-carbon, research-grants, parallel-web |
+| **Writing & Review** | `scientific-writing`, `peer-review`, `rebuttal-response`, `hypothesis-generation` |
+| **Literature & Citations** | `literature-review`, `prisma-synthesis`, `citation-management`, `research-lookup` |
+| **Data, Visuals & Conversion** | `statistical-analysis`, `figure-generation`, `scientific-schematics`, `generate-image`, `markitdown` |
+| **Grants, Domain & Web** | `nsfc-grants`, `research-grants`, `lca-carbon`, `parallel-web` |
 
 ## Multi-Agent Mode
 
-When enabled, the orchestrator runs 4 phases:
+When enabled, the resumable pipeline (`research_assistant/pipeline/runner.py`) runs staged execution with SHA-256 artifact checkpoints:
 
-1. **Planner** — decomposes the request into sections and figures
-2. **Research + Figure agents** — N research agents + M figure agents run concurrently
-3. **Assembly agent** — writes the complete .docx paper via PaperBuilder from gathered materials
-4. **Review agent** — verifies document content, fixes issues, writes peer review
+1. **Plan** — decomposes the request into sections, research queries, empirical analyses, and figures
+2. **Research + Analysis + Figures** — concurrent literature synthesis, optional empirical `ANALYSIS` stage (via persistent Python kernel), and figure generation with multimodal visual inspection
+3. **Assemble** — writes the complete Word `.docx` paper via `PaperBuilder` (with OMML equations and CSL bibliography) from gathered materials
+4. **Gates + Revision + Finalize** — runs `CitationGate`, `ClaimGroundingGate`, `DocGate` (including data-text numeric consistency), and `FigureGate` with bounded revision rounds (≤3), then produces `PEER_REVIEW.md` and `final/manuscript.docx`
 
-Enable via CLI (`multi-agent on`) or API (`multi_agent=True`) or environment (`RA_MULTI_AGENT=true`).
+Enable via CLI (`multi-agent on`), API (`multi_agent=True`), Web UI Tasks view, or environment (`RA_MULTI_AGENT=true`).
 
 ## Data File Workflow
 
@@ -323,21 +362,31 @@ Place files in the `data/` folder before running the CLI. They are auto-classifi
 
 | File Type | Destination | Behavior |
 |-----------|-------------|----------|
-| `.tex` | `drafts/` | Editing mode — modifies existing manuscript |
+| `.docx`, `.md`, `.pdf` | `sources/` | Used as reference context (Word comments & PDF tables extracted) |
 | `.png`, `.jpg`, `.svg` | `figures/` | Available as figures in the paper |
 | `.csv`, `.json`, `.xlsx` | `data/` | Analyzed and integrated into results |
-| `.md`, `.docx`, `.pdf` | `sources/` | Used as reference context |
 
 ## Dependencies
 
-Runtime dependencies (minimal):
-- `httpx` — async HTTP client for LLM API calls
-- `python-dotenv` — environment variable loading
-- `python-docx` — Word document generation (PaperBuilder)
-- `requests` — used by skill scripts
-- `pymupdf` — optional `[pdf-images]` extra for PDF to image conversion
+Core runtime dependencies (`pyproject.toml`):
+- `httpx>=0.27.0` — async HTTP client for LLM API calls (no LLM SDK dependencies)
+- `python-dotenv>=1.0.0` — environment variable loading
+- `requests>=2.31.0` — HTTP client for academic APIs and skill scripts
+- `pypdf>=4.0` — PDF text extraction
+- `openpyxl>=3.1` — Excel spreadsheet reading/writing
+- `pandas>=2.0` — tabular data analysis
+- `matplotlib>=3.8` — publication-ready figure generation
+- `scipy>=1.11` — statistical and scientific computing
+- `python-docx>=1.1.0` — Word `.docx` generation (`PaperBuilder`), OMML math, comments & Track Changes
+- `pyyaml>=6.0` — YAML configuration and workflow/eval parsing
 
-No SDK dependencies — pure `httpx` HTTP calls.
+Optional extras:
+- `[web]` — `fastapi>=0.115.0`, `uvicorn[standard]>=0.30.0`
+- `[desktop]` — `[web]` + `pywebview>=5.0`, `pystray>=0.19.5`, `pillow>=10.0`, `playwright>=1.55.0`
+- `[browser]` — `playwright>=1.55.0` (stateful browser automation)
+- `[pdf-images]` — `pymupdf>=1.24.0` (high-fidelity PDF page rendering / extraction)
+
+No LLM SDK dependencies — pure `httpx` HTTP calls.
 
 ## Acknowledgments
 

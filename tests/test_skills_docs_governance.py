@@ -45,16 +45,28 @@ def test_core_docs_and_deploy_have_no_private_gateway_residuals() -> None:
     assert hits == [], f"Private gateway residuals found in: {hits}"
 
 
-def test_user_manual_updated_to_v380() -> None:
-    """User manual .docx must be updated to 3.8.0 and remove stale 3.7.4 manual."""
-    new_manual = REPO_ROOT / "docs" / "Research_Assistant_使用说明与功能手册_3.8.0.docx"
+def test_user_manual_matches_current_version_and_structure() -> None:
+    """User manual .docx must align with package version, drop stale manuals, and keep full tables."""
+    from research_assistant import __version__
+
+    manuals = sorted((REPO_ROOT / "docs").glob("Research_Assistant_使用说明与功能手册_*.docx"))
+    assert manuals, "Missing docs/Research_Assistant_使用说明与功能手册_*.docx"
+
     old_manual = REPO_ROOT / "docs" / "Research_Assistant_使用说明与功能手册_3.7.4.docx"
-    assert new_manual.is_file(), "Missing 3.8.0 user manual .docx"
     assert not old_manual.exists(), "Stale 3.7.4 user manual .docx should be removed"
 
-    doc = Document(str(new_manual))
+    expected_manual = REPO_ROOT / "docs" / f"Research_Assistant_使用说明与功能手册_{__version__}.docx"
+    target_manual = expected_manual if expected_manual.is_file() else manuals[-1]
+    ver_match = re.search(r"_(\d+\.\d+\.\d+)\.docx$", target_manual.name)
+    assert ver_match is not None, f"Unexpected manual filename format: {target_manual.name}"
+    manual_version = ver_match.group(1)
+    assert manual_version == __version__, (
+        f"User manual version ({manual_version}) must match research_assistant.__version__ ({__version__})"
+    )
+
+    doc = Document(str(target_manual))
     full_text = "\n".join(p.text for p in doc.paragraphs)
-    assert "3.8.0" in full_text
+    assert manual_version in full_text
     assert len(doc.tables) >= 29
 
 

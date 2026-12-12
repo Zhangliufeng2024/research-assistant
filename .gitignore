@@ -79,10 +79,7 @@ eval_results/
 _ra_exec_*.py
 
 # build.py --restricted 的 PyInstaller 产物 spec（每次构建重新生成）
-# R17 修正：原先 *.spec 全排与已入库的 ResearchAssistant.spec 自相矛盾——
-# 只排除构建产物，主 spec 显式保留追踪。
 ResearchAssistant_Trial.spec
-!ResearchAssistant.spec
 
 # 内部计划文档统一收 docs/plans/（R17 起 plan260824.md 已迁入，此条退役）
 
@@ -113,3 +110,6 @@ build.trash-*/
 
 # Docker 离线部署交付物（体积大，不入库；构建脚本在 .deploy/，文档见 docs/DOCKER-DEPLOY.md）
 dist-deploy/
+
+# Stitch UI 设计稿与截图（本地参考，不纳入仓库跟踪以减轻仓库体积）
+.stitch/

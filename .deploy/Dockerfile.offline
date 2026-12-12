@@ -1,7 +1,7 @@
 # Research Assistant — 离线 Dockerfile（适配无外网的内网 Linux 服务器）
 #
 # 用法（Windows 本机构建）：
-#   APP_VERSION=3.10.0
+#   APP_VERSION=3.10.1
 #   docker build --provenance=false --sbom=false --build-arg APP_VERSION=${APP_VERSION} -f Dockerfile.offline -t research-assistant:${APP_VERSION} .
 #
 # 离线要点：
@@ -9,10 +9,14 @@
 #   - COPY wheels ./wheels/ 单独成行：若写成 "COPY requirements.txt wheels/ ./"
 #     会把 wheels 内容平铺进 /app，pip --find-links 找不到任何包；
 #   - 基础镜像 python:3.11-slim 与 wheels 的 cp311 标签严格对应。
+#
+# 可选组件说明（精简离线镜像默认不预装，以控制体积）：
+#   - LibreOffice：可选，仅用于 .docx 自动转 PDF；核心 Word (.docx) 产出不依赖它。
+#   - Playwright / Chromium：可选，仅用于 browser 网页自动化工具；未安装时调用会返回明确提示，不影响其余功能。
 
 FROM python:3.11-slim
 
-ARG APP_VERSION=3.10.0
+ARG APP_VERSION=3.10.1
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -53,7 +57,8 @@ USER appuser
 WORKDIR /app/workspace
 
 ENV RA_EXTRA_ORIGINS="" \
-    RA_PERMISSION_MODE=deny_dangerous
+    RA_PERMISSION_MODE=deny_dangerous \
+    RA_ENABLE_DYNAMIC_WORKFLOW=false
 
 EXPOSE 8000
 

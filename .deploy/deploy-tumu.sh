@@ -4,12 +4,12 @@
 # 用法：把本脚本与 research-assistant-${APP_VERSION}-image.tar 放在同一目录后执行
 #       bash deploy-tumu.sh
 #       宿主端口默认 8000，被占用时换端口：PORT=8001 bash deploy-tumu.sh
-#       可选环境变量：APP_VERSION（默认 3.10.0）、HOST_IP（默认自动检测或 127.0.0.1）
+#       可选环境变量：APP_VERSION（默认 3.10.1）、HOST_IP（默认自动检测或 127.0.0.1）
 
 set -euo pipefail
 
 APP_NAME="research-assistant"
-APP_VERSION="${APP_VERSION:-3.10.0}"
+APP_VERSION="${APP_VERSION:-3.10.1}"
 APP_TAG="${APP_TAG:-$APP_VERSION}"
 IMAGE_TAR="${IMAGE_TAR:-research-assistant-${APP_VERSION}-image.tar}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/research-assistant}"
@@ -62,10 +62,12 @@ LLM_MODEL=deepseek-chat
 # SEMANTIC_SCHOLAR_API_KEY=
 # OPENALEX_EMAIL=
 
-# ==== 可选：预算硬闸门 ====
+# ==== 可选：预算硬闸门与功能开关 ====
 # RA_MAX_COST_USD=10
 # RA_MAX_TOKENS=500000
 # RA_MAX_TURNS=50
+# RA_ENABLE_DYNAMIC_WORKFLOW=false
+# RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}
 ENVEOF
     echo "  已生成 $INSTALL_DIR/.env 模板 —— 请编辑填入真实 API Key！"
     echo "    nano $INSTALL_DIR/.env"
