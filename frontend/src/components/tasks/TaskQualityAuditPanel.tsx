@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Markdown } from "@/components/Markdown";
+import { CitationWorkbench } from "@/components/tasks/CitationWorkbench";
 import {
   extractCitationBlameTargets,
   normalizeGatesReport,
@@ -224,6 +225,8 @@ export function TaskQualityAuditPanel({
               </div>
             );
           })()}
+
+          {citationReport && <CitationWorkbench citationReport={citationReport} />}
 
           {citationReport && (
             <details className="rounded-xl border border-edge bg-canvas px-3 py-2">

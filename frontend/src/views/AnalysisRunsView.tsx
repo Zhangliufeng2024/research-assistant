@@ -24,6 +24,73 @@ type ResearchClaim = {
   status?: string;
 };
 
+type AnalysisMatrixRun = {
+  id: string;
+  status?: string;
+  script_path?: string | null;
+  parameters?: Record<string, unknown>;
+  metrics?: Record<string, unknown>;
+  outputs?: Record<string, unknown>;
+};
+
+type AnalysisMatrixResponse = {
+  runs: AnalysisMatrixRun[];
+  parameter_keys: string[];
+  metric_keys: string[];
+};
+
+type DatasetPreviewResponse = {
+  columns: string[];
+  rows: Array<Record<string, unknown> | unknown[]>;
+  total_rows: number;
+  stats?: Record<string, unknown>;
+};
+
+const FIGURE_EXT_RE = /\.(png|jpe?g|svg|webp)$/i;
+const TABULAR_EXT_RE = /\.(csv|tsv|xlsx|xls|parquet)$/i;
+
+function extractFigurePaths(outputs: Record<string, unknown> | undefined): string[] {
+  if (!outputs) return [];
+  const paths: string[] = [];
+  const pushIfFigure = (val: unknown) => {
+    if (typeof val === "string" && FIGURE_EXT_RE.test(val.trim())) {
+      const clean = val.trim();
+      if (!paths.includes(clean)) paths.push(clean);
+    }
+  };
+  for (const key of ["figures", "images", "charts", "plots"]) {
+    const v = outputs[key];
+    if (Array.isArray(v)) v.forEach(pushIfFigure);
+  }
+  for (const v of Object.values(outputs)) {
+    if (typeof v === "string") pushIfFigure(v);
+    else if (Array.isArray(v)) v.forEach(pushIfFigure);
+  }
+  return paths;
+}
+
+function extractTabularInputs(inputs: Record<string, unknown> | undefined): string[] {
+  if (!inputs) return [];
+  const out: string[] = [];
+  const visit = (v: unknown) => {
+    if (typeof v === "string" && TABULAR_EXT_RE.test(v.trim())) {
+      const clean = v.trim();
+      if (!out.includes(clean)) out.push(clean);
+    } else if (Array.isArray(v)) {
+      v.forEach(visit);
+    }
+  };
+  Object.values(inputs).forEach(visit);
+  return out;
+}
+
+function formatCell(val: unknown): string {
+  if (val === null || val === undefined) return "—";
+  if (typeof val === "number") return Number.isInteger(val) ? String(val) : Number(val.toFixed(4)).toString();
+  if (typeof val === "object") return JSON.stringify(val);
+  return String(val);
+}
+
 export function AnalysisRunsView() {
   const [searchParams] = useSearchParams();
   const deepId = searchParams.get("id");
@@ -36,13 +103,40 @@ export function AnalysisRunsView() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [matrix, setMatrix] = useState<AnalysisMatrixResponse | null>(null);
+  const [selectedMatrixIds, setSelectedMatrixIds] = useState<string[]>([]);
+
+  const [previewPath, setPreviewPath] = useState("");
+  const [previewLimit, setPreviewLimit] = useState(20);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [datasetPreview, setDatasetPreview] = useState<DatasetPreviewResponse | null>(null);
+
+  const [startModalOpen, setStartModalOpen] = useState(false);
+  const [startScriptPath, setStartScriptPath] = useState("");
+  const [startParamsText, setStartParamsText] = useState("{}");
+  const [startingRun, setStartingRun] = useState(false);
+
   const refresh = useCallback(async () => {
-    const [items, claimItems] = await Promise.all([
+    const [items, claimItems, matrixData] = await Promise.all([
       api.get<AnalysisRun[]>("/api/analysis/runs"),
       api.get<ResearchClaim[]>("/api/research/claims").catch(() => [] as ResearchClaim[]),
+      api.get<AnalysisMatrixResponse>("/api/analysis/runs/matrix").catch(() => null),
     ]);
     setRuns(items);
     setClaims(Array.isArray(claimItems) ? claimItems : []);
+    if (matrixData && Array.isArray(matrixData.runs)) {
+      setMatrix(matrixData);
+      setSelectedMatrixIds((prev) => {
+        if (prev.length > 0) {
+          const valid = new Set(matrixData.runs.map((r) => r.id));
+          const kept = prev.filter((id) => valid.has(id));
+          if (kept.length > 0) return kept;
+        }
+        return matrixData.runs.map((r) => r.id);
+      });
+    } else {
+      setMatrix(null);
+    }
     setSelected((current) => {
       if (deepId) {
         const matched = items.find((item) => item.id === deepId);
@@ -127,12 +221,102 @@ export function AnalysisRunsView() {
     }
   }
 
+  async function loadDatasetPreview(targetPath?: string) {
+    const path = (targetPath ?? previewPath).trim();
+    if (!path || previewLoading) return;
+    setPreviewLoading(true);
+    try {
+      const data = await api.post<DatasetPreviewResponse>("/api/analysis/datasets/preview", {
+        path,
+        limit: previewLimit,
+      });
+      setDatasetPreview(data);
+    } catch (e) {
+      toast.error(`预览数据集失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  async function startNewAnalysis(e: React.FormEvent) {
+    e.preventDefault();
+    if (startingRun) return;
+    const scriptPath = startScriptPath.trim();
+    if (!scriptPath) return;
+    let parsedParams: Record<string, unknown> = {};
+    const rawParams = startParamsText.trim();
+    if (rawParams) {
+      try {
+        const val = JSON.parse(rawParams) as unknown;
+        if (!val || typeof val !== "object" || Array.isArray(val)) {
+          toast.error("参数必须是 JSON 对象，例如 {\"lr\": 0.01}");
+          return;
+        }
+        parsedParams = val as Record<string, unknown>;
+      } catch {
+        toast.error("参数 JSON 格式无效");
+        return;
+      }
+    }
+    setStartingRun(true);
+    try {
+      const res = await api.post<{ run: AnalysisRun }>("/api/analysis/runs/start", {
+        script_path: scriptPath,
+        parameters: parsedParams,
+      });
+      toast.success(`已启动分析运行 ${res.run?.id?.slice(0, 8) || ""}`);
+      setStartModalOpen(false);
+      setStartScriptPath("");
+      setStartParamsText("{}");
+      await refresh();
+      if (res.run) setSelected(res.run);
+    } catch (e) {
+      toast.error(`启动分析失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setStartingRun(false);
+    }
+  }
+
+  function toggleMatrixRun(runId: string) {
+    setSelectedMatrixIds((prev) =>
+      prev.includes(runId) ? prev.filter((id) => id !== runId) : [...prev, runId],
+    );
+  }
+
+  const matrixRuns = (matrix?.runs ?? []).filter((r) => selectedMatrixIds.includes(r.id));
+  const galleryFigures = (() => {
+    const items: Array<{ runId: string; path: string }> = [];
+    const sourceRuns =
+      matrixRuns.length > 0
+        ? matrixRuns
+        : selected
+          ? [{ id: selected.id, outputs: selected.outputs }]
+          : [];
+    for (const r of sourceRuns) {
+      const figs = extractFigurePaths(r.outputs);
+      for (const p of figs) {
+        items.push({ runId: r.id, path: p });
+      }
+    }
+    return items;
+  })();
+  const quickTabularPaths = extractTabularInputs(selected?.inputs);
+
   return (
     <div className="flex h-full min-h-0">
       <aside className="w-80 shrink-0 overflow-y-auto border-r border-edge bg-canvas p-3">
-        <div className="mb-3 px-1">
-          <h1 className="text-sm font-semibold">分析运行</h1>
-          <p className="text-[11px] text-ink-3">脚本、输入、参数和输出的复现记录</p>
+        <div className="mb-3 flex items-start justify-between gap-2 px-1">
+          <div>
+            <h1 className="text-sm font-semibold">分析运行</h1>
+            <p className="text-[11px] text-ink-3">脚本、输入、参数和输出的复现记录</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStartModalOpen(true)}
+            className="shrink-0 rounded-lg bg-accent-solid px-2.5 py-1 text-[11px] font-medium text-on-accent hover:opacity-90"
+          >
+            启动新分析
+          </button>
         </div>
         <div className="space-y-2">
           {runs.map((run) => (
@@ -265,11 +449,261 @@ export function AnalysisRunsView() {
                 </button>
               </div>
             </section>
+
+            {/* 多运行参数与指标对比矩阵 */}
+            {matrix && matrix.runs.length > 0 && (
+              <section className="mt-4 rounded-xl border border-edge bg-surface p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">多运行参数与指标对比矩阵</h3>
+                    <p className="mt-0.5 text-[11px] text-ink-3">勾选需要横向对比的运行记录</p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {matrix.runs.map((r) => {
+                      const checked = selectedMatrixIds.includes(r.id);
+                      return (
+                        <label
+                          key={r.id}
+                          className={`flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+                            checked
+                              ? "border-accent/40 bg-accent-tint/40 text-accent-hover dark:text-accent"
+                              : "border-edge bg-canvas text-ink-3"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleMatrixRun(r.id)}
+                            className="accent-[var(--ra-accent)]"
+                          />
+                          {r.id.slice(0, 8)}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+                {matrixRuns.length > 0 && (
+                  <div className="mt-3 overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-[12px]">
+                      <thead>
+                        <tr className="border-b border-edge text-ink-3">
+                          <th className="py-1.5 pr-3 font-medium">运行</th>
+                          <th className="py-1.5 pr-3 font-medium">状态</th>
+                          {matrix.parameter_keys.map((pk) => (
+                            <th key={`p-${pk}`} className="py-1.5 pr-3 font-mono font-medium">
+                              param:{pk}
+                            </th>
+                          ))}
+                          {matrix.metric_keys.map((mk) => (
+                            <th key={`m-${mk}`} className="py-1.5 pr-3 font-mono font-medium text-accent">
+                              {mk}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {matrixRuns.map((r) => (
+                          <tr key={r.id} className="border-b border-edge/50 last:border-0">
+                            <td className="py-1.5 pr-3 font-mono text-ink">{r.id.slice(0, 8)}</td>
+                            <td className="py-1.5 pr-3 text-ink-2">{r.status || "—"}</td>
+                            {matrix.parameter_keys.map((pk) => (
+                              <td key={`p-${r.id}-${pk}`} className="py-1.5 pr-3 font-mono text-ink-2">
+                                {formatCell(r.parameters?.[pk])}
+                              </td>
+                            ))}
+                            {matrix.metric_keys.map((mk) => (
+                              <td key={`m-${r.id}-${mk}`} className="py-1.5 pr-3 font-mono font-medium text-ink">
+                                {formatCell(r.metrics?.[mk] ?? r.outputs?.[mk])}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* 并排生成图表画廊 */}
+            {galleryFigures.length > 0 && (
+              <section className="mt-4 rounded-xl border border-edge bg-surface p-4">
+                <h3 className="text-sm font-semibold">生成图表画廊 ({galleryFigures.length})</h3>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {galleryFigures.map((fig) => (
+                    <figure
+                      key={`${fig.runId}-${fig.path}`}
+                      className="overflow-hidden rounded-xl border border-edge bg-canvas p-2"
+                    >
+                      <img
+                        src={`/api/workspace/file/raw?path=${encodeURIComponent(fig.path)}`}
+                        alt={fig.path}
+                        className="h-44 w-full rounded-lg bg-surface object-contain"
+                      />
+                      <figcaption className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-ink-2">
+                        <span className="truncate font-mono" title={fig.path}>
+                          {fig.path.split("/").pop() || fig.path}
+                        </span>
+                        <span className="shrink-0 font-mono text-ink-3">{fig.runId.slice(0, 8)}</span>
+                      </figcaption>
+                    </figure>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* CSV / Excel / Parquet 数据集预览 */}
+            <section className="mt-4 rounded-xl border border-edge bg-surface p-4">
+              <h3 className="text-sm font-semibold">数据集预览（CSV / Excel / Parquet）</h3>
+              {quickTabularPaths.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {quickTabularPaths.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => {
+                        setPreviewPath(p);
+                        void loadDatasetPreview(p);
+                      }}
+                      className="rounded-md border border-edge bg-canvas px-2 py-0.5 font-mono text-[11px] text-ink-2 hover:border-accent/50 hover:text-accent"
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <form
+                className="mt-2 flex flex-wrap gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void loadDatasetPreview();
+                }}
+              >
+                <input
+                  value={previewPath}
+                  onChange={(e) => setPreviewPath(e.target.value)}
+                  placeholder="输入工作区数据集路径，如 data/results.csv"
+                  aria-label="数据集路径"
+                  className="min-w-[200px] flex-1 rounded-lg border border-edge bg-canvas px-3 py-1.5 font-mono text-xs outline-none focus:border-accent"
+                />
+                <select
+                  aria-label="预览行数"
+                  value={previewLimit}
+                  onChange={(e) => setPreviewLimit(Number(e.target.value))}
+                  className="rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs"
+                >
+                  <option value={20}>前 20 行</option>
+                  <option value={50}>前 50 行</option>
+                  <option value={100}>前 100 行</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={previewLoading || !previewPath.trim()}
+                  className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-xs font-medium hover:border-accent/50 disabled:opacity-50"
+                >
+                  {previewLoading ? "加载中…" : "预览数据集"}
+                </button>
+              </form>
+              {datasetPreview && (
+                <div className="mt-3">
+                  <div className="mb-2 flex items-center justify-between text-[11px] text-ink-3">
+                    <span>共 {datasetPreview.total_rows} 行 · {datasetPreview.columns.length} 列</span>
+                  </div>
+                  <div className="max-h-72 overflow-auto rounded-lg border border-edge">
+                    <table className="w-full border-collapse text-left text-[11px]">
+                      <thead className="sticky top-0 bg-surface-2">
+                        <tr className="border-b border-edge text-ink-2">
+                          {datasetPreview.columns.map((col) => (
+                            <th key={col} className="px-2.5 py-1.5 font-mono font-medium">
+                              {col}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {datasetPreview.rows.map((row, idx) => (
+                          <tr key={idx} className="border-b border-edge/50 last:border-0">
+                            {datasetPreview.columns.map((col, colIdx) => {
+                              const cellVal = Array.isArray(row)
+                                ? row[colIdx]
+                                : (row as Record<string, unknown>)[col];
+                              return (
+                                <td key={`${idx}-${col}`} className="px-2.5 py-1 font-mono text-ink-2">
+                                  {formatCell(cellVal)}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </section>
           </div>
         ) : (
           <div className="flex h-full items-center justify-center text-sm text-ink-3">选择一条分析运行记录</div>
         )}
       </section>
+
+      {startModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !startingRun) setStartModalOpen(false);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="启动新分析"
+            onSubmit={(e) => void startNewAnalysis(e)}
+            className="w-full max-w-md rounded-2xl border border-edge bg-surface p-5 shadow-2xl"
+          >
+            <h2 className="text-base font-semibold">启动新分析</h2>
+            <p className="mt-1 text-xs text-ink-3">指定分析脚本与运行参数，生成可复现的分析记录。</p>
+            <div className="mt-4 space-y-3">
+              <label className="block">
+                <span className="mb-1 block text-xs text-ink-2">脚本路径</span>
+                <input
+                  value={startScriptPath}
+                  onChange={(e) => setStartScriptPath(e.target.value)}
+                  placeholder="例如：scripts/train_eval.py"
+                  className="w-full rounded-lg border border-edge bg-canvas px-3 py-2 font-mono text-xs outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs text-ink-2">运行参数（JSON）</span>
+                <textarea
+                  rows={4}
+                  value={startParamsText}
+                  onChange={(e) => setStartParamsText(e.target.value)}
+                  className="w-full rounded-lg border border-edge bg-canvas px-3 py-2 font-mono text-xs outline-none focus:border-accent"
+                />
+              </label>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={startingRun}
+                onClick={() => setStartModalOpen(false)}
+                className="rounded-lg border border-edge px-3 py-1.5 text-xs"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={startingRun || !startScriptPath.trim()}
+                className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50"
+              >
+                {startingRun ? "启动中…" : "确认启动"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

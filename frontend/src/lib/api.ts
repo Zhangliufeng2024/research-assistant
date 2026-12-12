@@ -325,6 +325,65 @@ export function updateResearchClaim(
   );
 }
 
+export function deleteResearchClaim(claimId: string): Promise<Record<string, unknown>> {
+  return api.del<Record<string, unknown>>(`/api/research/claims/${encodeURIComponent(claimId)}`);
+}
+
+export function updateResearchItem(
+  itemId: string,
+  payload: { kind?: string; title?: string; body?: string; status?: string },
+): Promise<Record<string, unknown>> {
+  return api.patch<Record<string, unknown>>(
+    `/api/research/items/${encodeURIComponent(itemId)}`,
+    payload,
+  );
+}
+
+export function deleteResearchItem(itemId: string): Promise<Record<string, unknown>> {
+  return api.del<Record<string, unknown>>(`/api/research/items/${encodeURIComponent(itemId)}`);
+}
+
+export function updateResearchEvidence(
+  evidenceId: string,
+  payload: Partial<ResearchEvidencePayload>,
+): Promise<ResearchEvidence> {
+  return api.patch<ResearchEvidence>(
+    `/api/research/evidence/${encodeURIComponent(evidenceId)}`,
+    payload,
+  );
+}
+
+export function deleteResearchEvidence(evidenceId: string): Promise<Record<string, unknown>> {
+  return api.del<Record<string, unknown>>(
+    `/api/research/evidence/${encodeURIComponent(evidenceId)}`,
+  );
+}
+
+export function unlinkEvidenceFromClaim(
+  claimId: string,
+  evidenceId: string,
+): Promise<Record<string, unknown>> {
+  return api.del<Record<string, unknown>>(
+    `/api/research/claims/${encodeURIComponent(claimId)}/evidence/${encodeURIComponent(evidenceId)}`,
+  );
+}
+
+export function updateResearchDecision(
+  decisionId: string,
+  payload: Partial<ResearchDecisionPayload>,
+): Promise<ResearchDecision> {
+  return api.patch<ResearchDecision>(
+    `/api/research/decisions/${encodeURIComponent(decisionId)}`,
+    payload,
+  );
+}
+
+export function deleteResearchDecision(decisionId: string): Promise<Record<string, unknown>> {
+  return api.del<Record<string, unknown>>(
+    `/api/research/decisions/${encodeURIComponent(decisionId)}`,
+  );
+}
+
 /** 从指定流水线阶段重跑已有任务（POST /api/tasks/{taskId}/rerun）。 */
 export function rerunTaskStage(
   taskId: string,

@@ -29,6 +29,8 @@ export interface StartOptions {
   dataFiles?: string[];
   includeContext?: boolean;
   handoffMode?: "plan" | "summary";
+  outputFormat?: "docx" | "tex" | "both";
+  journalTemplate?: string;
   maxCostUsd?: number | null;
   maxWallSeconds?: number | null;
 }
@@ -349,6 +351,8 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
       ...(opts.dataFiles?.length ? { data_files: opts.dataFiles } : {}),
       ...(opts.includeContext !== undefined ? { include_context: opts.includeContext } : {}),
       ...(opts.handoffMode ? { handoff_mode: opts.handoffMode } : {}),
+      ...(opts.outputFormat ? { output_format: opts.outputFormat } : {}),
+      ...(opts.journalTemplate ? { journal_template: opts.journalTemplate } : {}),
       max_cost_usd: opts.maxCostUsd || null,
       max_wall_seconds: opts.maxWallSeconds || null,
     });

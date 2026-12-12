@@ -173,6 +173,8 @@ export function TasksView() {
   const [multiAgent, setMultiAgent] = useState(true);
   const [workflowId, setWorkflowId] = useState("paper");
   const [maxCost, setMaxCost] = useState("");
+  const [outputFormat, setOutputFormat] = useState<"docx" | "tex" | "both">("both");
+  const [journalTemplate, setJournalTemplate] = useState("IEEE");
   const [dataFiles, setDataFiles] = useState<string[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [steerText, setSteerText] = useState("");
@@ -761,6 +763,8 @@ export function TasksView() {
       multiAgent,
       workflowId,
       dataFiles: dataFiles.length > 0 ? dataFiles : undefined,
+      outputFormat: multiAgent && (workflowId === "paper" || workflowId === "rebuttal") ? outputFormat : undefined,
+      journalTemplate: multiAgent && (workflowId === "paper" || workflowId === "rebuttal") ? journalTemplate : undefined,
       maxCostUsd: maxCost.trim() ? Number(maxCost) : null,
     });
     if (r === "empty") setNotice("请填写研究主题");
@@ -791,6 +795,10 @@ export function TasksView() {
       workflowsLoading={workflowsLoading}
       maxCost={maxCost}
       onMaxCostChange={setMaxCost}
+      outputFormat={outputFormat}
+      onOutputFormatChange={setOutputFormat}
+      journalTemplate={journalTemplate}
+      onJournalTemplateChange={setJournalTemplate}
       dataFiles={dataFiles}
       onAddDataFile={addDataFile}
       onRemoveDataFile={removeDataFile}

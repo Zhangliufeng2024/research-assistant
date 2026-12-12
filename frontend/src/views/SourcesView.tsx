@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { PdfReaderDrawer } from "@/components/sources/PdfReaderDrawer";
 import { api } from "@/lib/api";
 import { toast } from "@/stores/toastStore";
 
@@ -143,6 +144,19 @@ export function SourcesView() {
   const [paperPdfUrl, setPaperPdfUrl] = useState("");
   const [importingPaper, setImportingPaper] = useState(false);
 
+  const [identifierOpen, setIdentifierOpen] = useState(false);
+  const [identifierValue, setIdentifierValue] = useState("");
+  const [fetchPdf, setFetchPdf] = useState(true);
+  const [rawImportKind, setRawImportKind] = useState<"identifier" | "ris" | "bib">("identifier");
+  const [rawImportText, setRawImportText] = useState("");
+  const [importingIdentifier, setImportingIdentifier] = useState(false);
+
+  const [readerTarget, setReaderTarget] = useState<{
+    sourceId: string;
+    sourceName: string;
+    page: number;
+  } | null>(null);
+
   const load = useCallback(() => {
     api.get<Source[]>("/api/sources").then(setSources).catch((e: Error) => setNotice(e.message));
   }, []);
@@ -248,6 +262,46 @@ export function SourcesView() {
     }
   }
 
+  async function importByIdentifier() {
+    if (importingIdentifier) return;
+    const idVal = identifierValue.trim();
+    const rawVal = rawImportText.trim();
+    if (rawImportKind === "identifier" && !idVal) return;
+    if (rawImportKind !== "identifier" && !rawVal) return;
+
+    setImportingIdentifier(true);
+    setNotice("");
+    try {
+      const payload: Record<string, unknown> = {
+        identifier: rawImportKind === "identifier" ? idVal : "",
+        fetch_pdf: fetchPdf,
+      };
+      if (rawImportKind === "ris") payload.ris_text = rawVal;
+      if (rawImportKind === "bib") payload.bib_text = rawVal;
+      const res = await api.post<{
+        ok?: boolean;
+        imported?: number;
+        bib_keys?: string[];
+        pdf_downloaded?: boolean;
+      }>("/api/sources/import-identifier", payload);
+      const count = res?.imported ?? res?.bib_keys?.length ?? 1;
+      const keysText = res?.bib_keys?.length ? `（${res.bib_keys.join(", ")}）` : "";
+      const pdfText = res?.pdf_downloaded ? "，已自动下载 PDF" : "";
+      const msg = `已导入 ${count} 条文献${keysText}${pdfText}`;
+      toast.success(msg);
+      setNotice(msg);
+      setIdentifierValue("");
+      setRawImportText("");
+      load();
+    } catch (e) {
+      const errMsg = `标识符/文献导入失败：${(e as Error).message}`;
+      toast.error(errMsg);
+      setNotice(errMsg);
+    } finally {
+      setImportingIdentifier(false);
+    }
+  }
+
   async function search() {
     const q = query.trim();
     if (!q) {
@@ -302,6 +356,95 @@ export function SourcesView() {
           </button>
         </div>
         {notice && <p className="mt-3 text-[13px] text-ink-2">{notice}</p>}
+
+        <div className="mt-4 border-t border-edge/60 pt-3">
+          <button
+            type="button"
+            aria-expanded={identifierOpen}
+            onClick={() => setIdentifierOpen((prev) => !prev)}
+            className="flex items-center gap-2 text-[13px] font-medium text-accent transition-colors hover:text-accent-hover"
+          >
+            <span>一键导入 DOI / arXiv / PMID / RIS / Zotero .bib</span>
+            <span className="text-[11px] text-ink-3">{identifierOpen ? "收起" : "展开"}</span>
+          </button>
+          {identifierOpen && (
+            <form
+              className="mt-3 space-y-2.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void importByIdentifier();
+              }}
+            >
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ["identifier", "DOI / arXiv / PMID"],
+                    ["ris", "RIS 文本"],
+                    ["bib", "Zotero .bib 文本"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setRawImportKind(k)}
+                    className={`rounded-lg px-2.5 py-1 text-[12px] transition-colors ${
+                      rawImportKind === k
+                        ? "bg-accent-tint font-medium text-accent-hover dark:text-accent"
+                        : "border border-edge bg-canvas text-ink-2 hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {rawImportKind === "identifier" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    className={`${inputCls} min-w-[220px] flex-1`}
+                    aria-label="DOI / arXiv ID / PMID"
+                    value={identifierValue}
+                    onChange={(e) => setIdentifierValue(e.target.value)}
+                    placeholder="例如：10.1038/s41586-021-03819-2 或 2303.08774 或 PMID:34265844"
+                  />
+                  <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-ink-2">
+                    <input
+                      type="checkbox"
+                      checked={fetchPdf}
+                      onChange={(e) => setFetchPdf(e.target.checked)}
+                      className="accent-[var(--ra-accent)]"
+                    />
+                    自动拉取 OA PDF
+                  </label>
+                </div>
+              ) : (
+                <textarea
+                  rows={4}
+                  aria-label={rawImportKind === "ris" ? "RIS 文献文本" : "BibTeX 文献文本"}
+                  className={`${inputCls} font-mono text-[12px]`}
+                  value={rawImportText}
+                  onChange={(e) => setRawImportText(e.target.value)}
+                  placeholder={
+                    rawImportKind === "ris"
+                      ? "粘贴 RIS 内容（TY  - JOUR ... ER  -）"
+                      : "粘贴 Zotero 导出的 .bib 内容（@article{...}）"
+                  }
+                />
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={
+                    importingIdentifier ||
+                    (rawImportKind === "identifier" ? !identifierValue.trim() : !rawImportText.trim())
+                  }
+                  className="rounded-xl bg-accent-solid px-4 py-1.5 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {importingIdentifier ? "解析导入中…" : "一键导入文献"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
 
         <div className="mt-4 border-t border-edge/60 pt-3">
           <button
@@ -454,18 +597,68 @@ export function SourcesView() {
           <button type="submit" disabled={busy} className="shrink-0 rounded-xl border border-edge px-4 text-[13px] font-medium hover:bg-surface-2 disabled:opacity-50">检索</button>
         </form>
         {hits.length > 0 && <div className="mt-4 space-y-3">
-          {hits.map((hit, index) => <article key={`${hit.anchor?.source_id}-${hit.anchor?.chunk ?? index}`} className="rounded-xl border border-edge/70 bg-canvas p-3.5">
-            <div className="mb-1.5 text-[12px] font-medium text-accent">{hit.anchor?.file}{hit.anchor?.page ? ` · 第 ${hit.anchor.page} 页` : ""}{hit.anchor?.chunk != null ? ` · 片段 ${hit.anchor.chunk + 1}` : ""}</div>
-            <p className="whitespace-pre-wrap text-[13px] leading-5 text-ink-2">{hit.snippet}</p>
-          </article>)}
+          {hits.map((hit, index) => (
+            <article key={`${hit.anchor?.source_id}-${hit.anchor?.chunk ?? index}`} className="rounded-xl border border-edge/70 bg-canvas p-3.5">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[12px] font-medium text-accent">
+                  {hit.anchor?.file}
+                  {hit.anchor?.page ? ` · 第 ${hit.anchor.page} 页` : ""}
+                  {hit.anchor?.chunk != null ? ` · 片段 ${hit.anchor.chunk + 1}` : ""}
+                </div>
+                {hit.anchor?.source_id && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReaderTarget({
+                        sourceId: hit.anchor!.source_id,
+                        sourceName: hit.anchor!.file || hit.anchor!.source_id,
+                        page: hit.anchor!.page ?? 1,
+                      })
+                    }
+                    className="rounded-lg border border-edge bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent"
+                  >
+                    {hit.anchor?.page ? `跳转到第 ${hit.anchor.page} 页` : "阅读原文"}
+                  </button>
+                )}
+              </div>
+              <p className="whitespace-pre-wrap text-[13px] leading-5 text-ink-2">{hit.snippet}</p>
+            </article>
+          ))}
         </div>}
         {query && !busy && hits.length === 0 && <p className="mt-4 text-[13px] text-ink-3">没有找到匹配片段。</p>}
       </section>
 
       <section className="mt-5 overflow-hidden rounded-2xl border border-edge bg-surface shadow-card">
-        <div className="flex items-center justify-between border-b border-edge px-5 py-3"><h2 className="text-[14px] font-semibold">已导入资料</h2><span className="text-[12px] text-ink-3">{sources.length} 份</span></div>
-        {sources.length === 0 ? <p className="p-5 text-[13px] text-ink-3">尚未导入资料。</p> : <ul>{sources.map((source) => <li key={source.id} className="flex items-center gap-3 border-b border-edge/60 px-5 py-3 last:border-0"><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-tint text-sm">{source.kind === "pdf" ? "PDF" : "文"}</span><div className="min-w-0 flex-1"><div className="truncate text-[13px] font-medium">{source.name}</div><div className="mt-0.5 text-[12px] text-ink-3">{source.kind.toUpperCase()} · {source.chunks} 个检索片段</div></div><button type="button" onClick={() => setPendingRemove(source)} className="rounded-lg px-2 py-1 text-[12px] text-ink-3 hover:text-danger">移除</button></li>)}</ul>}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-edge px-5 py-3">
+          <h2 className="text-[14px] font-semibold">已导入资料</h2>
+          <div className="flex items-center gap-2">
+            <a
+              href="/api/sources/library.bib"
+              download="library.bib"
+              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent"
+            >
+              导出 .bib
+            </a>
+            <a
+              href="/api/sources/library.ris"
+              download="library.ris"
+              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent"
+            >
+              导出 .ris
+            </a>
+            <span className="text-[12px] text-ink-3">{sources.length} 份</span>
+          </div>
+        </div>
+        {sources.length === 0 ? <p className="p-5 text-[13px] text-ink-3">尚未导入资料。</p> : <ul>{sources.map((source) => <li key={source.id} className="flex items-center gap-3 border-b border-edge/60 px-5 py-3 last:border-0"><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-tint text-sm">{source.kind === "pdf" ? "PDF" : "文"}</span><div className="min-w-0 flex-1"><div className="truncate text-[13px] font-medium">{source.name}</div><div className="mt-0.5 text-[12px] text-ink-3">{source.kind.toUpperCase()} · {source.chunks} 个检索片段</div></div><button type="button" onClick={() => setReaderTarget({ sourceId: source.id, sourceName: source.name, page: 1 })} className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[12px] text-ink-2 hover:border-accent/50 hover:text-accent">阅读原文</button><button type="button" onClick={() => setPendingRemove(source)} className="rounded-lg px-2 py-1 text-[12px] text-ink-3 hover:text-danger">移除</button></li>)}</ul>}
       </section>
+
+      <PdfReaderDrawer
+        open={readerTarget !== null}
+        sourceId={readerTarget?.sourceId ?? null}
+        sourceName={readerTarget?.sourceName}
+        initialPage={readerTarget?.page ?? 1}
+        onClose={() => setReaderTarget(null)}
+      />
 
       <ConfirmDialog
         open={pendingRemove !== null}

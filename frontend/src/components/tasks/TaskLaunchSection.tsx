@@ -23,6 +23,10 @@ export interface TaskLaunchSectionProps {
   workflowsLoading: boolean;
   maxCost: string;
   onMaxCostChange: (value: string) => void;
+  outputFormat?: "docx" | "tex" | "both";
+  onOutputFormatChange?: (value: "docx" | "tex" | "both") => void;
+  journalTemplate?: string;
+  onJournalTemplateChange?: (value: string) => void;
   dataFiles?: string[];
   onAddDataFile?: (path: string) => void;
   onRemoveDataFile?: (path: string) => void;
@@ -63,6 +67,10 @@ export function TaskLaunchSection({
   workflowsLoading,
   maxCost,
   onMaxCostChange,
+  outputFormat = "both",
+  onOutputFormatChange,
+  journalTemplate = "IEEE",
+  onJournalTemplateChange,
   dataFiles = [],
   onAddDataFile,
   onRemoveDataFile,
@@ -189,6 +197,37 @@ export function TaskLaunchSection({
             disabled={running}
             className="mt-2 w-full rounded-lg border border-edge bg-canvas px-2.5 py-1.5 font-mono text-[12px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60"
           />
+          {multiAgent && (workflowId === "paper" || workflowId === "rebuttal") && (
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <select
+                aria-label="输出格式"
+                value={outputFormat}
+                onChange={(e) =>
+                  onOutputFormatChange?.(e.target.value as "docx" | "tex" | "both")
+                }
+                disabled={running}
+                className="rounded-lg border border-edge bg-canvas px-2 py-1.5 text-[11px] outline-none focus:border-accent/60 disabled:opacity-60"
+              >
+                <option value="docx">Word .docx</option>
+                <option value="tex">LaTeX .tex</option>
+                <option value="both">双输出</option>
+              </select>
+              <select
+                aria-label="期刊模板"
+                value={journalTemplate}
+                onChange={(e) => onJournalTemplateChange?.(e.target.value)}
+                disabled={running}
+                className="rounded-lg border border-edge bg-canvas px-2 py-1.5 text-[11px] outline-none focus:border-accent/60 disabled:opacity-60"
+              >
+                <option value="IEEE">IEEE</option>
+                <option value="Elsevier">Elsevier</option>
+                <option value="Springer">Springer</option>
+                <option value="ACM">ACM</option>
+                <option value="GB/T 7714">GB/T 7714</option>
+                <option value="APA 7">APA 7</option>
+              </select>
+            </div>
+          )}
           {showAttachments && (onAddDataFile || onUploadDataFiles) && (
             <div className="mt-2 space-y-1.5 rounded-lg border border-edge/80 bg-canvas/60 p-2">
               <div className="flex items-center justify-between gap-2">

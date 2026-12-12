@@ -1,12 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
+import { PdfReaderDrawer } from "@/components/sources/PdfReaderDrawer";
 import {
   api,
   createResearchDecision,
   createResearchEvidence,
+  deleteResearchClaim,
+  deleteResearchDecision,
+  deleteResearchEvidence,
+  deleteResearchItem,
   linkEvidenceToClaim,
+  unlinkEvidenceFromClaim,
   updateResearchClaim,
+  updateResearchDecision,
+  updateResearchEvidence,
+  updateResearchItem,
   type ResearchEvidence,
 } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { toast } from "@/stores/toastStore";
 
 type Overview = { counts: Record<string, number>; uncovered_claims: number };
@@ -18,7 +28,61 @@ type Matrix = { rows: { claim: { id: string; text: string; status: string; confi
 type EvidenceOption = { id: string; label: string };
 type LinkDraft = { claimId: string; evidenceId: string; relation: "supports" | "contradicts" };
 
+type SourceRef = { id: string; name: string };
+type RebuttalComment = {
+  id: string;
+  reviewer: string;
+  severity: "Major" | "Minor";
+  status: "open" | "addressed" | "verified";
+  comment: string;
+  linkedClaimId: string;
+  changeSummary: string;
+  response: string;
+};
+
+const REBUTTAL_STORAGE_KEY = "ra.rebuttalComments";
+
+function loadRebuttalComments(): RebuttalComment[] {
+  try {
+    const raw = localStorage.getItem(REBUTTAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RebuttalComment[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseSourceAnchor(anchor: string): { base: string; page: number } {
+  const trimmed = anchor.trim();
+  const hashMatch = trimmed.match(/^(.*?)#p(?:age=)?(\d+)$/i);
+  if (hashMatch) {
+    return { base: hashMatch[1]!.trim(), page: Math.max(1, Number(hashMatch[2]) || 1) };
+  }
+  const colonMatch = trimmed.match(/^(.*?):(\d+)$/);
+  if (colonMatch) {
+    return { base: colonMatch[1]!.trim(), page: Math.max(1, Number(colonMatch[2]) || 1) };
+  }
+  return { base: trimmed, page: 1 };
+}
+
 const KIND_LABEL: Record<string, string> = { question: "研究问题", hypothesis: "假设", objective: "目标", note: "笔记" };
+const CLAIM_STATUS_LABEL: Record<string, string> = {
+  proposed: "待验证",
+  supported: "已支持",
+  contested: "有冲突",
+  refuted: "已证伪",
+};
+const ITEM_STATUS_LABEL: Record<string, string> = {
+  active: "进行中",
+  resolved: "已解决",
+  archived: "已归档",
+};
+const DECISION_STATUS_LABEL: Record<string, string> = {
+  active: "生效中",
+  superseded: "已替代",
+  archived: "已归档",
+};
 
 /** 证据下拉选项文案：来源锚点优先，其次摘录（截断），都没有时回退 id 前缀。 */
 function evidenceLabel(item: { id?: string; source_anchor?: string; excerpt?: string }): string {
@@ -52,15 +116,51 @@ export function ResearchView() {
   // 编辑主张
   const [editingClaimId, setEditingClaimId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
+  // 编辑条目/证据/决策
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingItemTitle, setEditingItemTitle] = useState("");
+  const [editingEvidenceId, setEditingEvidenceId] = useState<string | null>(null);
+  const [editingEvidenceAnchor, setEditingEvidenceAnchor] = useState("");
+  const [editingEvidenceExcerpt, setEditingEvidenceExcerpt] = useState("");
+  const [editingDecisionId, setEditingDecisionId] = useState<string | null>(null);
+  const [editingDecisionTitle, setEditingDecisionTitle] = useState("");
+  const [editingDecisionRationale, setEditingDecisionRationale] = useState("");
+
+  // 资料源与阅读器抽屉
+  const [sources, setSources] = useState<SourceRef[]>([]);
+  const [readerTarget, setReaderTarget] = useState<{
+    sourceId: string;
+    sourceName: string;
+    page: number;
+  } | null>(null);
+
+  // 标签页与审稿返修矩阵（Rebuttal）
+  const [activeTab, setActiveTab] = useState<"graph" | "rebuttal">("graph");
+  const [rebuttals, setRebuttals] = useState<RebuttalComment[]>(() => loadRebuttalComments());
+  const [rebReviewer, setRebReviewer] = useState("R1");
+  const [rebSeverity, setRebSeverity] = useState<"Major" | "Minor">("Major");
+  const [rebComment, setRebComment] = useState("");
+  const [rebClaimId, setRebClaimId] = useState("");
+  const [rebChange, setRebChange] = useState("");
+  const [rebResponse, setRebResponse] = useState("");
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(REBUTTAL_STORAGE_KEY, JSON.stringify(rebuttals));
+    } catch {
+      /* ignore quota */
+    }
+  }, [rebuttals]);
 
   const refresh = useCallback(async () => {
-    const [o, i, c, d, m, ev] = await Promise.all([
+    const [o, i, c, d, m, ev, srcs] = await Promise.all([
       api.get<Overview>("/api/research/overview"),
       api.get<Item[]>("/api/research/items"),
       api.get<Claim[]>("/api/research/claims"),
       api.get<Decision[]>("/api/research/decisions"),
       api.get<Matrix>("/api/research/evidence-matrix"),
       api.get<ResearchEvidence[]>("/api/research/evidence"),
+      api.get<SourceRef[]>("/api/sources").catch(() => [] as SourceRef[]),
     ]);
     setOverview(o);
     setItems(i);
@@ -68,6 +168,7 @@ export function ResearchView() {
     setDecisions(d);
     setMatrix(m);
     setEvidenceList(Array.isArray(ev) ? ev : []);
+    setSources(Array.isArray(srcs) ? srcs : []);
   }, []);
 
   useEffect(() => {
@@ -188,6 +289,228 @@ export function ResearchView() {
     }
   }
 
+  function openAnchorInReader(anchor: string, sourceId?: string | null) {
+    const { base, page } = parseSourceAnchor(anchor);
+    const matched =
+      (sourceId ? sources.find((s) => s.id === sourceId) : undefined) ??
+      sources.find((s) => s.id === base || s.name === base || s.name.toLowerCase() === base.toLowerCase());
+    const resolvedId = matched?.id || sourceId || base;
+    if (!resolvedId) return;
+    setReaderTarget({
+      sourceId: resolvedId,
+      sourceName: matched?.name || base || resolvedId,
+      page,
+    });
+  }
+
+  async function updateClaimStatus(claimId: string, status: string) {
+    setBusy(`status-claim:${claimId}`);
+    try {
+      await updateResearchClaim(claimId, { status });
+      await refresh();
+      toast.success("已更新主张状态");
+    } catch (e) {
+      toast.error(`更新失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeClaim(claimId: string) {
+    setBusy(`del-claim:${claimId}`);
+    try {
+      await deleteResearchClaim(claimId);
+      await refresh();
+      toast.success("已删除主张");
+    } catch (e) {
+      toast.error(`删除失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function unlinkEvidence(claimId: string, evidenceId: string) {
+    setBusy(`unlink:${claimId}:${evidenceId}`);
+    try {
+      await unlinkEvidenceFromClaim(claimId, evidenceId);
+      await refresh();
+      toast.success("已取消关联证据");
+    } catch (e) {
+      toast.error(`取消关联失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveItemEdit(itemId: string) {
+    const nextTitle = editingItemTitle.trim();
+    if (!nextTitle) return;
+    setBusy(`edit-item:${itemId}`);
+    try {
+      await updateResearchItem(itemId, { title: nextTitle });
+      setEditingItemId(null);
+      await refresh();
+      toast.success("已更新研究条目");
+    } catch (e) {
+      toast.error(`更新失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function updateItemStatus(itemId: string, status: string) {
+    setBusy(`status-item:${itemId}`);
+    try {
+      await updateResearchItem(itemId, { status });
+      await refresh();
+      toast.success("已更新状态");
+    } catch (e) {
+      toast.error(`更新失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeItem(itemId: string) {
+    setBusy(`del-item:${itemId}`);
+    try {
+      await deleteResearchItem(itemId);
+      await refresh();
+      toast.success("已删除研究条目");
+    } catch (e) {
+      toast.error(`删除失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveEvidenceEdit(evidenceId: string) {
+    setBusy(`edit-ev:${evidenceId}`);
+    try {
+      await updateResearchEvidence(evidenceId, {
+        source_anchor: editingEvidenceAnchor.trim(),
+        excerpt: editingEvidenceExcerpt.trim(),
+      });
+      setEditingEvidenceId(null);
+      await refresh();
+      toast.success("已更新证据");
+    } catch (e) {
+      toast.error(`更新证据失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeEvidence(evidenceId: string) {
+    setBusy(`del-ev:${evidenceId}`);
+    try {
+      await deleteResearchEvidence(evidenceId);
+      await refresh();
+      toast.success("已删除证据");
+    } catch (e) {
+      toast.error(`删除证据失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveDecisionEdit(decisionId: string) {
+    const nextTitle = editingDecisionTitle.trim();
+    if (!nextTitle) return;
+    setBusy(`edit-dec:${decisionId}`);
+    try {
+      await updateResearchDecision(decisionId, {
+        title: nextTitle,
+        rationale: editingDecisionRationale.trim(),
+      });
+      setEditingDecisionId(null);
+      await refresh();
+      toast.success("已更新决策");
+    } catch (e) {
+      toast.error(`更新决策失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function updateDecisionStatus(decisionId: string, status: string) {
+    setBusy(`status-dec:${decisionId}`);
+    try {
+      await updateResearchDecision(decisionId, { status });
+      await refresh();
+      toast.success("已更新决策状态");
+    } catch (e) {
+      toast.error(`更新失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeDecision(decisionId: string) {
+    setBusy(`del-dec:${decisionId}`);
+    try {
+      await deleteResearchDecision(decisionId);
+      await refresh();
+      toast.success("已删除决策");
+    } catch (e) {
+      toast.error(`删除失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function addRebuttalComment() {
+    if (!rebComment.trim()) return;
+    const next: RebuttalComment = {
+      id: `reb-${Date.now()}`,
+      reviewer: rebReviewer.trim() || "R1",
+      severity: rebSeverity,
+      status: "open",
+      comment: rebComment.trim(),
+      linkedClaimId: rebClaimId,
+      changeSummary: rebChange.trim(),
+      response: rebResponse.trim(),
+    };
+    setRebuttals((prev) => [next, ...prev]);
+    setRebComment("");
+    setRebClaimId("");
+    setRebChange("");
+    setRebResponse("");
+    toast.success("已添加审稿意见条目");
+  }
+
+  function buildRebuttalMarkdown(): string {
+    const lines: string[] = ["# Point-by-Point Response to Reviewers", ""];
+    for (const item of rebuttals) {
+      const claim = claims.find((c) => c.id === item.linkedClaimId);
+      lines.push(`## [${item.reviewer}] (${item.severity}) · Status: ${item.status}`);
+      lines.push(`**Reviewer Comment:** ${item.comment}`);
+      if (claim) lines.push(`**Linked Claim:** ${claim.text}`);
+      if (item.changeSummary) lines.push(`**Manuscript Change:** ${item.changeSummary}`);
+      lines.push(`**Author Response:** ${item.response || "_Pending response_"}`);
+      lines.push("");
+    }
+    return lines.join("\n");
+  }
+
+  async function exportRebuttalMarkdown() {
+    const md = buildRebuttalMarkdown();
+    await copyText(md);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "rebuttal-response.md";
+    document.body.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    toast.success("已导出回复信 Markdown 并复制到剪贴板");
+  }
+
   /** 关联下拉选项：汇总全项目证据（含已关联到其他主张的证据）并兼容 matrix.unlinked_evidence 与当前行已关联证据。 */
   const allEvidenceOptions: EvidenceOption[] = (() => {
     const seen = new Set<string>();
@@ -220,10 +543,129 @@ export function ResearchView() {
   };
 
   return <div className="mx-auto max-w-6xl p-6">
-    <div className="mb-6 flex items-start justify-between gap-4">
+    <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
       <div><h2 className="text-xl font-semibold">研究工作台</h2><p className="mt-1 text-sm text-ink-2">把问题、证据、结论和决策串成可追溯的研究图谱。</p></div>
-      <button type="button" onClick={() => refresh().catch((e: unknown) => { toast.error(`刷新失败：${errText(e)}`); })} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:border-accent/50">刷新</button>
+      <div className="flex items-center gap-2">
+        <div role="tablist" aria-label="研究工作台视图" className="flex rounded-lg border border-edge bg-canvas p-0.5">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "graph"}
+            onClick={() => setActiveTab("graph")}
+            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${activeTab === "graph" ? "bg-surface text-ink shadow-sm" : "text-ink-3 hover:text-ink"}`}
+          >
+            研究图谱与证据矩阵
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "rebuttal"}
+            onClick={() => setActiveTab("rebuttal")}
+            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${activeTab === "rebuttal" ? "bg-surface text-ink shadow-sm" : "text-ink-3 hover:text-ink"}`}
+          >
+            审稿返修矩阵（Rebuttal）
+          </button>
+        </div>
+        <button type="button" onClick={() => refresh().catch((e: unknown) => { toast.error(`刷新失败：${errText(e)}`); })} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:border-accent/50">刷新</button>
+      </div>
     </div>
+
+    {activeTab === "rebuttal" ? (
+      <section className="space-y-4">
+        <div className="rounded-xl border border-edge bg-surface p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">审稿返修矩阵（Point-by-Point Rebuttal）</h2>
+              <p className="mt-0.5 text-[11px] text-ink-3">逐条跟踪审稿人意见、严重程度、关联主张、修改位置与回复正文。</p>
+            </div>
+            <button
+              type="button"
+              disabled={rebuttals.length === 0}
+              onClick={() => void exportRebuttalMarkdown()}
+              className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50"
+            >
+              导出点对点回复信 (.md)
+            </button>
+          </div>
+          <div className="mt-3 grid gap-2 sm:grid-cols-4">
+            <select aria-label="审稿人" value={rebReviewer} onChange={(e) => setRebReviewer(e.target.value)} className="rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs">
+              <option value="R1">R1</option>
+              <option value="R2">R2</option>
+              <option value="R3">R3</option>
+              <option value="AE">AE / Editor</option>
+            </select>
+            <select aria-label="严重程度" value={rebSeverity} onChange={(e) => setRebSeverity(e.target.value === "Minor" ? "Minor" : "Major")} className="rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs">
+              <option value="Major">Major</option>
+              <option value="Minor">Minor</option>
+            </select>
+            <select aria-label="关联研究主张" value={rebClaimId} onChange={(e) => setRebClaimId(e.target.value)} className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs">
+              <option value="">关联主张（可选）…</option>
+              {claims.map((c) => <option key={c.id} value={c.id}>{c.text}</option>)}
+            </select>
+            <textarea rows={2} value={rebComment} onChange={(e) => setRebComment(e.target.value)} placeholder="审稿人意见原文…" className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-3 py-2 text-xs outline-none focus:border-accent" />
+            <textarea rows={2} value={rebResponse} onChange={(e) => setRebResponse(e.target.value)} placeholder="作者回复草稿…" className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-3 py-2 text-xs outline-none focus:border-accent" />
+            <input value={rebChange} onChange={(e) => setRebChange(e.target.value)} placeholder="文稿修改说明（如 Section 4.2, Table 2）" className="sm:col-span-3 rounded-lg border border-edge bg-canvas px-3 py-1.5 text-xs outline-none focus:border-accent" />
+            <button type="button" disabled={!rebComment.trim()} onClick={addRebuttalComment} className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50">添加返修条目</button>
+          </div>
+        </div>
+
+        <div className="space-y-2.5">
+          {rebuttals.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-edge p-8 text-center text-xs text-ink-3">尚未添加审稿意见条目。</div>
+          ) : (
+            rebuttals.map((item) => {
+              const linkedClaim = claims.find((c) => c.id === item.linkedClaimId);
+              return (
+                <div key={item.id} className="rounded-xl border border-edge bg-surface p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded bg-accent-tint px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-hover dark:text-accent">{item.reviewer}</span>
+                      <span className={`rounded px-2 py-0.5 text-[11px] font-medium ${item.severity === "Major" ? "bg-danger/10 text-danger" : "bg-surface-2 text-ink-2"}`}>{item.severity}</span>
+                      {linkedClaim && <span className="max-w-md truncate text-[11px] text-ink-3">关联主张：{linkedClaim.text}</span>}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label={`返修状态 ${item.reviewer}`}
+                        value={item.status}
+                        onChange={(e) => {
+                          const nextStatus = e.target.value as RebuttalComment["status"];
+                          setRebuttals((prev) => prev.map((r) => (r.id === item.id ? { ...r, status: nextStatus } : r)));
+                        }}
+                        className="rounded-lg border border-edge bg-canvas px-2 py-1 text-[11px]"
+                      >
+                        <option value="open">open（待处理）</option>
+                        <option value="addressed">addressed（已修改）</option>
+                        <option value="verified">verified（已核验）</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setRebuttals((prev) => prev.filter((r) => r.id !== item.id))}
+                        className="rounded-lg px-2 py-1 text-[11px] text-ink-3 hover:text-danger"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-xs font-medium text-ink">{item.comment}</p>
+                  {item.changeSummary && <p className="mt-1 text-[11px] text-accent">修改位置：{item.changeSummary}</p>}
+                  <textarea
+                    rows={2}
+                    value={item.response}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRebuttals((prev) => prev.map((r) => (r.id === item.id ? { ...r, response: val } : r)));
+                    }}
+                    placeholder="填写作者回复…"
+                    className="mt-2 w-full rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+                  />
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+    ) : (
+      <>
     <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-6">
       {[["问题/假设", (overview?.counts.research_items ?? 0)], ["主张", overview?.counts.claims ?? 0], ["证据", overview?.counts.evidence ?? 0], ["决策", overview?.counts.decisions ?? 0], ["运行", overview?.counts.research_runs ?? 0], ["待补证据", overview?.uncovered_claims ?? 0]].map(([label, value]) => <div key={String(label)} className={`rounded-xl border p-3 ${label === "待补证据" && Number(value) > 0 ? "border-warn/40 bg-warn/5" : "border-edge bg-surface"}`}><div className="text-[11px] text-ink-3">{label}</div><div className="mt-1 text-2xl font-semibold">{value}</div></div>)}
     </div>
@@ -277,8 +719,20 @@ export function ResearchView() {
               </div> : <span className="flex-1 text-xs font-medium">{row.claim.text}</span>}
               <div className="flex shrink-0 items-center gap-2">
                 <span className={`text-[11px] ${row.cells.length ? "text-ok" : "text-warn"}`}>{row.cells.length ? `${row.cells.length} 条证据` : "待补证据"}</span>
+                <select
+                  aria-label={`主张状态 ${row.claim.text}`}
+                  value={row.claim.status || "proposed"}
+                  disabled={busy !== null}
+                  onChange={(e) => void updateClaimStatus(row.claim.id, e.target.value)}
+                  className="rounded-lg border border-edge bg-canvas px-1.5 py-0.5 text-[11px]"
+                >
+                  {Object.entries(CLAIM_STATUS_LABEL).map(([val, label]) => (
+                    <option key={val} value={val}>{label}</option>
+                  ))}
+                </select>
                 {!isEditing && <button type="button" disabled={busy !== null} onClick={() => startEditClaim(row.claim)} className="rounded-lg border border-edge px-2 py-1 text-[11px] hover:border-accent/50 disabled:opacity-50">编辑</button>}
                 <button type="button" disabled={busy !== null} onClick={() => { setLinkDraft({ claimId: row.claim.id, evidenceId: options[0]?.id ?? "", relation: "supports" }); if (!options.length) toast.info("暂无可关联的证据，请先新增证据"); }} className="rounded-lg border border-edge px-2 py-1 text-[11px] hover:border-accent/50 disabled:opacity-50">关联证据</button>
+                <button type="button" disabled={busy !== null} onClick={() => void removeClaim(row.claim.id)} className="rounded-lg px-1.5 py-1 text-[11px] text-ink-3 hover:text-danger disabled:opacity-50">删除</button>
               </div>
             </div>
             {draft && <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-edge/70 bg-surface-2 p-2">
@@ -303,15 +757,149 @@ export function ResearchView() {
               <button type="button" disabled={busy !== null || !draft.evidenceId} onClick={submitLink} className="rounded-lg bg-accent-solid px-2 py-1 text-[11px] text-on-accent disabled:opacity-50">确认关联</button>
               <button type="button" disabled={busy !== null} onClick={() => setLinkDraft(null)} className="rounded-lg border border-edge px-2 py-1 text-[11px] disabled:opacity-50">取消</button>
             </div>}
-            {row.cells.length > 0 && <div className="mt-2 space-y-1.5">{row.cells.map(cell => <div key={`${row.claim.id}-${cell.evidence_id}`} className="rounded-lg bg-surface-2 p-2 text-[11px] text-ink-2"><span className="font-medium text-accent">{cell.relation}</span> · {cell.evidence.source_anchor || cell.evidence.artifact_path || "未命名来源"}<div className="mt-0.5 line-clamp-2 text-ink-3">{cell.evidence.excerpt}</div></div>)}</div>}
+            {row.cells.length > 0 && <div className="mt-2 space-y-1.5">{row.cells.map(cell => (
+              <div key={`${row.claim.id}-${cell.evidence_id}`} className="rounded-lg bg-surface-2 p-2 text-[11px] text-ink-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 truncate">
+                    <span className="font-medium text-accent">{cell.relation}</span> ·{" "}
+                    {cell.evidence.source_anchor ? (
+                      <button
+                        type="button"
+                        onClick={() => openAnchorInReader(cell.evidence.source_anchor)}
+                        className="underline decoration-accent/50 underline-offset-2 hover:text-accent"
+                      >
+                        {cell.evidence.source_anchor}
+                      </button>
+                    ) : (
+                      cell.evidence.artifact_path || "未命名来源"
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void unlinkEvidence(row.claim.id, cell.evidence_id)}
+                    className="shrink-0 text-[11px] text-ink-3 hover:text-danger disabled:opacity-50"
+                  >
+                    取消关联
+                  </button>
+                </div>
+                <div className="mt-0.5 line-clamp-2 text-ink-3">{cell.evidence.excerpt}</div>
+              </div>
+            ))}</div>}
           </div>;
         })}
       </div> : <p className="py-8 text-center text-xs text-ink-3">尚无主张或证据链接。</p>}
     </section>
     <div className="grid gap-4 lg:grid-cols-3">
-      <section className="rounded-xl border border-edge bg-surface p-4"><h2 className="mb-3 text-sm font-semibold">研究问题与假设</h2>{items.length === 0 ? <p className="text-xs text-ink-3">尚未记录。</p> : <div className="space-y-2">{items.slice(0, 12).map(item => <div key={item.id} className="rounded-lg border border-edge/70 p-2.5"><div className="flex justify-between gap-2"><span className="text-xs font-medium">{item.title}</span><span className="text-[11px] text-accent">{KIND_LABEL[item.kind] || item.kind}</span></div><div className="mt-1 text-[11px] text-ink-3">v{item.version} · {item.status}</div></div>)}</div>}</section>
-      <section className="rounded-xl border border-edge bg-surface p-4"><h2 className="mb-3 text-sm font-semibold">证据覆盖</h2>{claims.length === 0 ? <p className="text-xs text-ink-3">尚未记录主张。</p> : <div className="space-y-2">{claims.slice(0, 12).map(claim => <div key={claim.id} className="rounded-lg border border-edge/70 p-2.5"><div className="text-xs">{claim.text}</div><div className={`mt-1 text-[11px] ${claim.evidence_links.length ? "text-ok" : "text-warn"}`}>{claim.evidence_links.length ? `${claim.evidence_links.length} 条证据已关联` : "待补证据"}</div></div>)}</div>}</section>
-      <section className="rounded-xl border border-edge bg-surface p-4"><h2 className="mb-3 text-sm font-semibold">决策日志</h2>{decisions.length === 0 ? <p className="text-xs text-ink-3">工作流完成后可在此沉淀决策。</p> : <div className="space-y-2">{decisions.slice(0, 12).map(decision => <div key={decision.id} className="rounded-lg border border-edge/70 p-2.5"><div className="text-xs font-medium">{decision.title}</div><div className="mt-1 line-clamp-2 text-[11px] text-ink-3">{decision.rationale || "无理由"}</div></div>)}</div>}</section>
+      <section className="rounded-xl border border-edge bg-surface p-4">
+        <h2 className="mb-3 text-sm font-semibold">研究问题与假设</h2>
+        {items.length === 0 ? <p className="text-xs text-ink-3">尚未记录。</p> : <div className="space-y-2">{items.slice(0, 12).map(item => (
+          <div key={item.id} className="rounded-lg border border-edge/70 p-2.5">
+            {editingItemId === item.id ? (
+              <div className="flex gap-1.5">
+                <input value={editingItemTitle} onChange={(e) => setEditingItemTitle(e.target.value)} className="min-w-0 flex-1 rounded border border-edge bg-canvas px-2 py-1 text-xs" />
+                <button type="button" onClick={() => void saveItemEdit(item.id)} className="rounded bg-accent-solid px-2 py-1 text-[11px] text-on-accent">保存</button>
+                <button type="button" onClick={() => setEditingItemId(null)} className="rounded border border-edge px-2 py-1 text-[11px]">取消</button>
+              </div>
+            ) : (
+              <div className="flex justify-between gap-2">
+                <span className="text-xs font-medium">{item.title}</span>
+                <span className="shrink-0 text-[11px] text-accent">{KIND_LABEL[item.kind] || item.kind}</span>
+              </div>
+            )}
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-3">
+              <span>v{item.version}</span>
+              <div className="flex items-center gap-1.5">
+                <select aria-label={`条目状态 ${item.title}`} value={item.status} onChange={(e) => void updateItemStatus(item.id, e.target.value)} className="rounded border border-edge bg-canvas px-1 py-0.5 text-[10px]">
+                  {Object.entries(ITEM_STATUS_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+                <button type="button" onClick={() => { setEditingItemId(item.id); setEditingItemTitle(item.title); }} className="hover:text-accent">编辑</button>
+                <button type="button" onClick={() => void removeItem(item.id)} className="hover:text-danger">删除</button>
+              </div>
+            </div>
+          </div>
+        ))}</div>}
+      </section>
+
+      <section className="rounded-xl border border-edge bg-surface p-4">
+        <h2 className="mb-3 text-sm font-semibold">证据库</h2>
+        {evidenceList.length === 0 ? <p className="text-xs text-ink-3">尚未记录证据。</p> : <div className="space-y-2">{evidenceList.slice(0, 12).map(ev => (
+          <div key={ev.id} className="rounded-lg border border-edge/70 p-2.5">
+            {editingEvidenceId === ev.id ? (
+              <div className="space-y-1.5">
+                <input value={editingEvidenceAnchor} onChange={(e) => setEditingEvidenceAnchor(e.target.value)} className="w-full rounded border border-edge bg-canvas px-2 py-1 text-xs" />
+                <textarea rows={2} value={editingEvidenceExcerpt} onChange={(e) => setEditingEvidenceExcerpt(e.target.value)} className="w-full rounded border border-edge bg-canvas px-2 py-1 text-xs" />
+                <div className="flex justify-end gap-1.5">
+                  <button type="button" onClick={() => void saveEvidenceEdit(ev.id)} className="rounded bg-accent-solid px-2 py-1 text-[11px] text-on-accent">保存</button>
+                  <button type="button" onClick={() => setEditingEvidenceId(null)} className="rounded border border-edge px-2 py-1 text-[11px]">取消</button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  {ev.source_anchor ? (
+                    <button
+                      type="button"
+                      onClick={() => openAnchorInReader(ev.source_anchor, ev.source_id)}
+                      className="truncate text-left text-xs font-medium text-accent underline decoration-accent/50 underline-offset-2"
+                    >
+                      {ev.source_anchor}
+                    </button>
+                  ) : (
+                    <span className="truncate text-xs font-medium">{ev.artifact_path || "未命名来源"}</span>
+                  )}
+                  <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-ink-3">
+                    <button type="button" onClick={() => { setEditingEvidenceId(ev.id); setEditingEvidenceAnchor(ev.source_anchor); setEditingEvidenceExcerpt(ev.excerpt); }} className="hover:text-accent">编辑</button>
+                    <button type="button" onClick={() => void removeEvidence(ev.id)} className="hover:text-danger">删除</button>
+                  </div>
+                </div>
+                <div className="mt-1 line-clamp-2 text-[11px] text-ink-3">{ev.excerpt}</div>
+              </>
+            )}
+          </div>
+        ))}</div>}
+      </section>
+
+      <section className="rounded-xl border border-edge bg-surface p-4">
+        <h2 className="mb-3 text-sm font-semibold">决策日志</h2>
+        {decisions.length === 0 ? <p className="text-xs text-ink-3">工作流完成后可在此沉淀决策。</p> : <div className="space-y-2">{decisions.slice(0, 12).map(decision => (
+          <div key={decision.id} className="rounded-lg border border-edge/70 p-2.5">
+            {editingDecisionId === decision.id ? (
+              <div className="space-y-1.5">
+                <input value={editingDecisionTitle} onChange={(e) => setEditingDecisionTitle(e.target.value)} className="w-full rounded border border-edge bg-canvas px-2 py-1 text-xs" />
+                <textarea rows={2} value={editingDecisionRationale} onChange={(e) => setEditingDecisionRationale(e.target.value)} className="w-full rounded border border-edge bg-canvas px-2 py-1 text-xs" />
+                <div className="flex justify-end gap-1.5">
+                  <button type="button" onClick={() => void saveDecisionEdit(decision.id)} className="rounded bg-accent-solid px-2 py-1 text-[11px] text-on-accent">保存</button>
+                  <button type="button" onClick={() => setEditingDecisionId(null)} className="rounded border border-edge px-2 py-1 text-[11px]">取消</button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="text-xs font-medium">{decision.title}</div>
+                <div className="mt-1 line-clamp-2 text-[11px] text-ink-3">{decision.rationale || "无理由"}</div>
+                <div className="mt-1.5 flex items-center justify-end gap-1.5 text-[11px] text-ink-3">
+                  <select aria-label={`决策状态 ${decision.title}`} value={decision.status} onChange={(e) => void updateDecisionStatus(decision.id, e.target.value)} className="rounded border border-edge bg-canvas px-1 py-0.5 text-[10px]">
+                    {Object.entries(DECISION_STATUS_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                  <button type="button" onClick={() => { setEditingDecisionId(decision.id); setEditingDecisionTitle(decision.title); setEditingDecisionRationale(decision.rationale); }} className="hover:text-accent">编辑</button>
+                  <button type="button" onClick={() => void removeDecision(decision.id)} className="hover:text-danger">删除</button>
+                </div>
+              </>
+            )}
+          </div>
+        ))}</div>}
+      </section>
     </div>
+      </>
+    )}
+
+    <PdfReaderDrawer
+      open={readerTarget !== null}
+      sourceId={readerTarget?.sourceId ?? null}
+      sourceName={readerTarget?.sourceName}
+      initialPage={readerTarget?.page ?? 1}
+      onClose={() => setReaderTarget(null)}
+      onEvidenceSaved={() => void refresh()}
+    />
   </div>;
 }

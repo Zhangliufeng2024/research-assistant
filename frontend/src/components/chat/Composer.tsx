@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconBolt, IconFileText } from "@/components/icons";
+import { api } from "@/lib/api";
 import { commandSuggestions, type CommandDef } from "@/lib/commands";
 import type { ModelOption } from "@/lib/modelHistory";
 import type { AttachmentRef } from "@/lib/types";
@@ -7,6 +8,39 @@ import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
 import { NEW_DRAFT_KEY, useSessionStore } from "@/stores/sessionStore";
 
+interface MentionSourceItem {
+  id: string;
+  name: string;
+  kind?: string;
+}
+
+interface MentionClaimItem {
+  id: string;
+  text: string;
+  status?: string;
+}
+
+interface MentionCandidate {
+  key: string;
+  kind: "source" | "claim";
+  label: string;
+  sublabel: string;
+  insertText: string;
+}
+
+function detectMentionTrigger(
+  text: string,
+  cursorPos: number | null,
+): { start: number; end: number; query: string } | null {
+  const pos = cursorPos === null ? text.length : Math.max(0, Math.min(cursorPos, text.length));
+  const prefix = text.slice(0, pos);
+  const match = prefix.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[1] ?? "";
+  const atOffset = prefix.lastIndexOf("@");
+  if (atOffset < 0) return null;
+  return { start: atOffset, end: pos, query };
+}
 const DRAFT_DEBOUNCE_MS = 300;
 const MAX_DRAFT_ENTRIES = 50;
 
@@ -117,6 +151,13 @@ export function Composer({
   const draftEnabled = draftKey !== undefined;
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceError, setEnhanceError] = useState("");
+  const [cursorPos, setCursorPos] = useState<number | null>(null);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [mentionSources, setMentionSources] = useState<MentionSourceItem[]>([]);
+  const [mentionClaims, setMentionClaims] = useState<MentionClaimItem[]>([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+  const mentionLoadedRef = useRef(false);
 
   // ---- 每会话草稿恢复（300ms 防抖写盘 + 切会话前刷盘） ----
   const prevDraftKeyRef = useRef<string | null | undefined>(draftKey);
@@ -224,6 +265,81 @@ export function Composer({
   const activeIdx = menuIdx < suggestions.length ? menuIdx : 0;
 
   useEscapeStack(menuActive, () => setMenuOpen(false));
+
+  const mentionTrigger = useMemo(
+    () => (mentionDismissed ? null : detectMentionTrigger(value, cursorPos)),
+    [mentionDismissed, value, cursorPos],
+  );
+  const mentionActive = mentionTrigger !== null && !menuActive;
+
+  useEffect(() => {
+    if (!mentionActive || mentionLoadedRef.current) return;
+    mentionLoadedRef.current = true;
+    setMentionLoading(true);
+    Promise.all([
+      api.get<MentionSourceItem[]>("/api/sources").catch(() => [] as MentionSourceItem[]),
+      api.get<MentionClaimItem[]>("/api/research/claims").catch(() => [] as MentionClaimItem[]),
+    ])
+      .then(([srcs, clms]) => {
+        setMentionSources(Array.isArray(srcs) ? srcs : []);
+        setMentionClaims(Array.isArray(clms) ? clms : []);
+      })
+      .finally(() => setMentionLoading(false));
+  }, [mentionActive]);
+
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
+    if (!mentionTrigger) return [];
+    const q = mentionTrigger.query.trim().toLowerCase();
+    const out: MentionCandidate[] = [];
+    for (const s of mentionSources) {
+      if (!s?.name) continue;
+      if (q && !s.name.toLowerCase().includes(q)) continue;
+      out.push({
+        key: `source:${s.id}`,
+        kind: "source",
+        label: s.name,
+        sublabel: `资料 · ${(s.kind || "file").toUpperCase()}`,
+        insertText: `@[source:${s.name}]`,
+      });
+    }
+    for (const c of mentionClaims) {
+      if (!c?.text) continue;
+      if (q && !c.text.toLowerCase().includes(q)) continue;
+      const short = c.text.length > 60 ? `${c.text.slice(0, 60)}…` : c.text;
+      out.push({
+        key: `claim:${c.id}`,
+        kind: "claim",
+        label: short,
+        sublabel: `研究主张 · ${c.status || "proposed"}`,
+        insertText: `@[claim:${short}]`,
+      });
+    }
+    return out.slice(0, 12);
+  }, [mentionTrigger, mentionSources, mentionClaims]);
+
+  const activeMentionIdx =
+    mentionCandidates.length > 0 ? mentionIdx % mentionCandidates.length : 0;
+
+  useEscapeStack(mentionActive, () => setMentionDismissed(true));
+
+  function applyMention(candidate: MentionCandidate) {
+    if (!mentionTrigger) return;
+    const before = value.slice(0, mentionTrigger.start);
+    const after = value.slice(mentionTrigger.end);
+    const nextValue = `${before}${candidate.insertText} ${after}`;
+    const nextCursor = before.length + candidate.insertText.length + 1;
+    setValue(nextValue);
+    if (draftEnabled) scheduleDraftSave(draftKey ?? null, nextValue);
+    setMentionDismissed(false);
+    setMentionIdx(0);
+    setCursorPos(nextCursor);
+    requestAnimationFrame(() => {
+      if (ref.current) {
+        ref.current.focus();
+        ref.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
 
   function applySuggestion(c: CommandDef) {
     setValue(`/${c.name} `);
@@ -336,6 +452,57 @@ export function Composer({
             addFiles(e.dataTransfer?.files ?? null);
           }}
         >
+          {/* @ 上下文引用下拉（悬浮于输入框上方） */}
+          {mentionActive && (
+            <div
+              role="listbox"
+              aria-label="引用资料与研究主张"
+              className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border border-edge bg-surface shadow-card"
+            >
+              <div className="border-b border-edge/60 px-3.5 py-1.5 text-[11px] font-medium text-ink-3">
+                引用项目资料或研究主张
+              </div>
+              {mentionLoading && mentionCandidates.length === 0 ? (
+                <div className="px-3.5 py-2.5 text-[12px] text-ink-3">正在加载资料与主张…</div>
+              ) : mentionCandidates.length === 0 ? (
+                <div className="px-3.5 py-2.5 text-[12px] text-ink-3">
+                  未找到匹配的资料或主张
+                </div>
+              ) : (
+                mentionCandidates.map((item, i) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="option"
+                    aria-selected={i === activeMentionIdx}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyMention(item);
+                    }}
+                    onMouseEnter={() => setMentionIdx(i)}
+                    className={`flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors ${
+                      i === activeMentionIdx ? "bg-surface-2" : ""
+                    }`}
+                  >
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                        item.kind === "source"
+                          ? "bg-accent-tint text-accent-hover dark:text-accent"
+                          : "bg-ok/15 text-ok"
+                      }`}
+                    >
+                      {item.kind === "source" ? "资料" : "主张"}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
+                      {item.label}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-ink-3">{item.sublabel}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+
           {/* 命令下拉（悬浮于输入框上方） */}
           {menuActive && (
             <div
@@ -412,6 +579,9 @@ export function Composer({
             className="max-h-44 min-h-[38px] w-full resize-none bg-transparent px-1 py-1 text-[14px] leading-6 outline-none placeholder:text-ink-3"
             onChange={(e) => {
               setValue(e.target.value);
+              setCursorPos(e.target.selectionStart);
+              setMentionDismissed(false);
+              setMentionIdx(0);
               if (draftEnabled) scheduleDraftSave(draftKey ?? null, e.target.value);
               if (enhanceError) setEnhanceError("");
               setMenuOpen(true);
@@ -419,7 +589,38 @@ export function Composer({
               e.target.style.height = "auto";
               e.target.style.height = `${Math.min(e.target.scrollHeight, 176)}px`;
             }}
+            onClick={(e) => {
+              setCursorPos((e.target as HTMLTextAreaElement).selectionStart);
+            }}
             onKeyDown={(e) => {
+              if (mentionActive) {
+                if (e.key === "ArrowDown" && mentionCandidates.length > 0) {
+                  e.preventDefault();
+                  setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                  return;
+                }
+                if (e.key === "ArrowUp" && mentionCandidates.length > 0) {
+                  e.preventDefault();
+                  setMentionIdx(
+                    (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length,
+                  );
+                  return;
+                }
+                if (
+                  mentionCandidates.length > 0 &&
+                  (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing))
+                ) {
+                  e.preventDefault();
+                  applyMention(mentionCandidates[activeMentionIdx]!);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMentionDismissed(true);
+                  return;
+                }
+              }
               if (menuActive) {
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
