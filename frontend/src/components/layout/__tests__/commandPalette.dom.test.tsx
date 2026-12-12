@@ -3,18 +3,22 @@
  * 全局 Ctrl+K 分发已在 useHotkeys.dom.test.tsx 覆盖，这里直接驱动 uiStore
  * （store 置开须在 render 前或 act 内，保证 React 同步刷新）。
  */
-import { act, render, cleanup } from "@testing-library/react";
+import { act, render, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { useUiStore } from "@/stores/uiStore";
 import { useChatStore } from "@/stores/chatStore";
 import { emptyChat } from "@/lib/protocolChat";
 import type { SessionSummary } from "@/lib/types";
 
+const origFetch = globalThis.fetch;
+
 afterEach(() => {
   cleanup();
+  globalThis.fetch = origFetch;
   localStorage.clear();
+  vi.restoreAllMocks();
 });
 
 beforeEach(() => {
@@ -81,6 +85,63 @@ describe("CommandPalette", () => {
     useUiStore.setState({ paletteOpen: true });
     render(<CommandPalette />);
     await user.type(document.querySelector("input")!, "{Escape}");
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+  });
+
+  it("检索请求走 GET /api/search?scope=all（不调用 /api/project/search）并解析 sessions/tasks/artifacts 跳转", async () => {
+    const requestedUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith("/api/search?scope=all")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({
+            sessions: [{ id: "sess-remote", title: "电池衰减实验会话", updated_at: 10 }],
+            tasks: [{ id: "task-77", query: "电池衰减论文生成", status: "complete" }],
+            artifacts: [
+              {
+                session_id: "sess-remote",
+                path: "outputs/battery_curve.png",
+                name: "battery_curve.png",
+                ext: ".png",
+                size: 1024,
+              },
+            ],
+          }),
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        json: async () => ({}),
+      } as unknown as Response;
+    }) as typeof globalThis.fetch;
+
+    const user = userEvent.setup();
+    useUiStore.setState({ paletteOpen: true });
+    render(<CommandPalette />);
+    await user.type(document.querySelector("input")!, "电池");
+
+    await waitFor(() => {
+      expect(requestedUrls.some((u) => u.startsWith("/api/search?scope=all&q="))).toBe(true);
+    });
+    expect(requestedUrls.some((u) => u.includes("/api/project/search"))).toBe(false);
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("电池衰减实验会话");
+      expect(document.body.textContent).toContain("电池衰减论文生成");
+    });
+
+    const taskBtn = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("电池衰减论文生成"),
+    );
+    expect(taskBtn).toBeTruthy();
+    await user.click(taskBtn!);
+    expect(window.location.hash).toBe("#/runs?id=task-77");
     expect(useUiStore.getState().paletteOpen).toBe(false);
   });
 });

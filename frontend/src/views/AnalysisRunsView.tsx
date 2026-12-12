@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api } from "@/lib/api";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
+import { api, authedFetch } from "@/lib/api";
 import { isCompleteStatus } from "@/lib/protocolTask";
 import { toast } from "@/stores/toastStore";
 
@@ -91,6 +93,50 @@ function formatCell(val: unknown): string {
   return String(val);
 }
 
+async function postConfirmed<T>(url: string, body: Record<string, unknown> = {}): Promise<T> {
+  const res = await authedFetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-RA-Confirmed": "1",
+    },
+    body: JSON.stringify({ ...body, confirm: true }),
+  });
+  const ct = res.headers.get("content-type") || "";
+  return (ct.includes("application/json") ? await res.json() : await res.text()) as T;
+}
+
+function AuthedGalleryImage({ path }: { path: string }) {
+  const url = `/api/workspace/file?path=${encodeURIComponent(path)}`;
+  const { resolvedUrl, loading, error } = useAuthedBlobUrl(url);
+
+  if (loading) {
+    return (
+      <div className="flex h-44 w-full items-center justify-center rounded-lg bg-surface text-[11px] text-ink-3">
+        加载图表中…
+      </div>
+    );
+  }
+  if (error || !resolvedUrl) {
+    return (
+      <div className="flex h-44 w-full items-center justify-center rounded-lg bg-surface px-2 text-center text-[11px] text-danger">
+        图表加载失败{error ? `：${error}` : ""}
+      </div>
+    );
+  }
+  return (
+    <img
+      src={resolvedUrl}
+      alt={path}
+      className="h-44 w-full rounded-lg bg-surface object-contain"
+    />
+  );
+}
+
+type PendingExecConfirm =
+  | { kind: "rerun"; run: AnalysisRun }
+  | { kind: "start"; scriptPath: string; parameters: Record<string, unknown> };
+
 export function AnalysisRunsView() {
   const [searchParams] = useSearchParams();
   const deepId = searchParams.get("id");
@@ -115,6 +161,7 @@ export function AnalysisRunsView() {
   const [startScriptPath, setStartScriptPath] = useState("");
   const [startParamsText, setStartParamsText] = useState("{}");
   const [startingRun, setStartingRun] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingExecConfirm | null>(null);
 
   const refresh = useCallback(async () => {
     const [items, claimItems, matrixData] = await Promise.all([
@@ -189,17 +236,25 @@ export function AnalysisRunsView() {
     }
   }
 
-  async function rerun() {
-    if (!selected) return;
+  function requestRerun() {
+    if (!selected || busy) return;
+    setPendingConfirm({ kind: "rerun", run: selected });
+  }
+
+  async function executeRerun(target: AnalysisRun) {
     setBusy(true);
     try {
-      const result = await api.post<{ run: AnalysisRun }>(`/api/analysis/runs/${selected.id}/rerun`);
+      const result = await postConfirmed<{ run: AnalysisRun }>(
+        `/api/analysis/runs/${encodeURIComponent(target.id)}/rerun`,
+      );
       const text = `已创建复现运行 ${result.run.id.slice(0, 8)}`;
       setMessage(text);
       toast.success(text);
+      setPendingConfirm(null);
       await refresh();
     } catch (e) {
       toast.error(`复现运行失败：${e instanceof Error ? e.message : "未知错误"}`);
+      setPendingConfirm(null);
     } finally {
       setBusy(false);
     }
@@ -238,7 +293,7 @@ export function AnalysisRunsView() {
     }
   }
 
-  async function startNewAnalysis(e: React.FormEvent) {
+  function startNewAnalysis(e: React.FormEvent) {
     e.preventDefault();
     if (startingRun) return;
     const scriptPath = startScriptPath.trim();
@@ -258,13 +313,21 @@ export function AnalysisRunsView() {
         return;
       }
     }
+    setPendingConfirm({ kind: "start", scriptPath, parameters: parsedParams });
+  }
+
+  async function executeStartNewAnalysis(
+    scriptPath: string,
+    parsedParams: Record<string, unknown>,
+  ) {
     setStartingRun(true);
     try {
-      const res = await api.post<{ run: AnalysisRun }>("/api/analysis/runs/start", {
+      const res = await postConfirmed<{ run: AnalysisRun }>("/api/analysis/runs/start", {
         script_path: scriptPath,
         parameters: parsedParams,
       });
       toast.success(`已启动分析运行 ${res.run?.id?.slice(0, 8) || ""}`);
+      setPendingConfirm(null);
       setStartModalOpen(false);
       setStartScriptPath("");
       setStartParamsText("{}");
@@ -272,8 +335,18 @@ export function AnalysisRunsView() {
       if (res.run) setSelected(res.run);
     } catch (e) {
       toast.error(`启动分析失败：${e instanceof Error ? e.message : "未知错误"}`);
+      setPendingConfirm(null);
     } finally {
       setStartingRun(false);
+    }
+  }
+
+  async function confirmExecution() {
+    if (!pendingConfirm) return;
+    if (pendingConfirm.kind === "rerun") {
+      await executeRerun(pendingConfirm.run);
+    } else {
+      await executeStartNewAnalysis(pendingConfirm.scriptPath, pendingConfirm.parameters);
     }
   }
 
@@ -365,7 +438,7 @@ export function AnalysisRunsView() {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void rerun()}
+                  onClick={requestRerun}
                   className="rounded-lg bg-accent-solid px-3 py-2 text-xs font-medium text-on-accent disabled:opacity-50"
                 >
                   复现运行
@@ -535,11 +608,7 @@ export function AnalysisRunsView() {
                       key={`${fig.runId}-${fig.path}`}
                       className="overflow-hidden rounded-xl border border-edge bg-canvas p-2"
                     >
-                      <img
-                        src={`/api/workspace/file/raw?path=${encodeURIComponent(fig.path)}`}
-                        alt={fig.path}
-                        className="h-44 w-full rounded-lg bg-surface object-contain"
-                      />
+                      <AuthedGalleryImage path={fig.path} />
                       <figcaption className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-ink-2">
                         <span className="truncate font-mono" title={fig.path}>
                           {fig.path.split("/").pop() || fig.path}
@@ -659,7 +728,7 @@ export function AnalysisRunsView() {
             role="dialog"
             aria-modal="true"
             aria-label="启动新分析"
-            onSubmit={(e) => void startNewAnalysis(e)}
+            onSubmit={startNewAnalysis}
             className="w-full max-w-md rounded-2xl border border-edge bg-surface p-5 shadow-2xl"
           >
             <h2 className="text-base font-semibold">启动新分析</h2>
@@ -704,6 +773,24 @@ export function AnalysisRunsView() {
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.kind === "rerun" ? "确认复现执行分析脚本？" : "确认执行分析脚本？"}
+        description={
+          pendingConfirm?.kind === "rerun"
+            ? `将在本机 Python 环境中复现运行脚本「${pendingConfirm.run.script_path || pendingConfirm.run.id}」。确认继续？`
+            : pendingConfirm?.kind === "start"
+              ? `将在本机 Python 环境中执行工作区脚本「${pendingConfirm.scriptPath}」。确认继续？`
+              : ""
+        }
+        confirmLabel="确认执行"
+        busy={busy || startingRun}
+        onCancel={() => {
+          if (!busy && !startingRun) setPendingConfirm(null);
+        }}
+        onConfirm={() => void confirmExecution()}
+      />
     </div>
   );
 }

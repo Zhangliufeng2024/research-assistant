@@ -6,12 +6,16 @@ import { BudgetSettingsPanel } from "@/components/settings/BudgetSettingsPanel";
 import { InstructionsSettingsPanel } from "@/components/settings/InstructionsSettingsPanel";
 import { ModelsSettingsPanel } from "@/components/settings/ModelsSettingsPanel";
 import {
+  Card,
   fmt,
+  Hint,
+  inputCls,
   LOOPBACK_URL_RE,
   MAGPIE_DEFAULT_BASE,
   PRESETS,
   SECRET_CLEAR_SENTINEL,
   SETTINGS_TABS,
+  type CustomModelPrices,
   type DetectedMagpieGateway,
   type ExtendedSettings,
   type MagpieProbeResponse,
@@ -21,6 +25,59 @@ import {
   type StatusInfo,
 } from "@/components/settings/settingsShared";
 import { StatusSettingsPanel } from "@/components/settings/StatusSettingsPanel";
+
+interface CustomPriceRow {
+  id: string;
+  model: string;
+  input: string;
+  output: string;
+}
+
+let priceRowSeq = 0;
+function nextPriceRowId(): string {
+  priceRowSeq += 1;
+  return `price-row-${priceRowSeq}`;
+}
+
+function parseCustomModelPrices(raw: unknown): CustomPriceRow[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const rows: CustomPriceRow[] = [];
+  for (const [modelName, entry] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanModel = modelName.trim();
+    if (!cleanModel || !entry || typeof entry !== "object") continue;
+    const obj = entry as { input?: unknown; output?: unknown };
+    rows.push({
+      id: nextPriceRowId(),
+      model: cleanModel,
+      input: typeof obj.input === "number" && Number.isFinite(obj.input) ? String(obj.input) : "",
+      output: typeof obj.output === "number" && Number.isFinite(obj.output) ? String(obj.output) : "",
+    });
+  }
+  return rows;
+}
+
+function serializeCustomModelPrices(rows: CustomPriceRow[]): {
+  prices: CustomModelPrices;
+  error: string | null;
+} {
+  const prices: CustomModelPrices = {};
+  for (const row of rows) {
+    const modelName = row.model.trim();
+    const rawIn = row.input.trim();
+    const rawOut = row.output.trim();
+    if (!modelName && !rawIn && !rawOut) continue;
+    if (!modelName) {
+      return { prices, error: "自定义模型单价存在未填写模型名称的条目" };
+    }
+    const input = Number(rawIn);
+    const output = Number(rawOut);
+    if (!rawIn || !rawOut || !Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
+      return { prices, error: `模型「${modelName}」的输入/输出单价须为非负数字` };
+    }
+    prices[modelName] = { input, output };
+  }
+  return { prices, error: null };
+}
 
 /**
  * 设置页（4 分区标签页 + 单一底部吸底保存栏）：
@@ -79,6 +136,7 @@ export function SettingsView() {
   const [firstByteTimeout, setFirstByteTimeout] = useState("");
   const [approvalMode, setApprovalMode] = useState("off");
   const [permissionMode, setPermissionMode] = useState("deny_dangerous");
+  const [customPriceRows, setCustomPriceRows] = useState<CustomPriceRow[]>([]);
   const [instructions, setInstructions] = useState("");
   const [status, setStatus] = useState<{ kind: "" | "ok" | "err"; text: string }>({
     kind: "",
@@ -128,6 +186,7 @@ export function SettingsView() {
         setFirstByteTimeout(fmt(c.ra_llm_first_byte_timeout));
         setApprovalMode(c.ra_approval_mode || "off");
         setPermissionMode(c.ra_permission_mode || "deny_dangerous");
+        setCustomPriceRows(parseCustomModelPrices(c.custom_model_prices));
         setLoadingSettings(false);
       })
       .catch((err: unknown) => {
@@ -303,7 +362,29 @@ export function SettingsView() {
     setClearedSecrets((prev) => ({ ...prev, [field]: !prev[field] }));
   };
 
+  const addCustomPriceRow = () => {
+    setCustomPriceRows((prev) => [
+      ...prev,
+      { id: nextPriceRowId(), model: "", input: "", output: "" },
+    ]);
+  };
+
+  const updateCustomPriceRow = (
+    id: string,
+    field: "model" | "input" | "output",
+    value: string,
+  ) => {
+    setCustomPriceRows((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row)),
+    );
+  };
+
+  const removeCustomPriceRow = (id: string) => {
+    setCustomPriceRows((prev) => prev.filter((row) => row.id !== id));
+  };
+
   function formValues(): SavePayload {
+    const { prices } = serializeCustomModelPrices(customPriceRows);
     return {
       llm_api_key: key.trim(),
       llm_base_url: base.trim(),
@@ -331,6 +412,7 @@ export function SettingsView() {
       springer_api_key: secretPayloadValue("springer_api_key", springerKey),
       semantic_scholar_api_key: secretPayloadValue("semantic_scholar_api_key", semanticScholarKey),
       tavily_api_key: secretPayloadValue("tavily_api_key", tavilyKey),
+      custom_model_prices: prices,
     };
   }
 
@@ -343,9 +425,11 @@ export function SettingsView() {
         formValues(),
         35_000,
       );
+      const latencyText = typeof r.latency_ms === "number" ? `（${r.latency_ms} ms）` : "";
+      const replyText = typeof r.reply === "string" && r.reply ? ` — 模型返回「${r.reply}」` : "";
       setStatus(
         r.ok
-          ? { kind: "ok", text: `✓ 连接成功（${r.latency_ms} ms）— 模型返回「${r.reply}」` }
+          ? { kind: "ok", text: `✓ 连接成功${latencyText}${replyText}` }
           : { kind: "err", text: `✗ ${r.error || "连接失败"}` },
       );
     } catch (e) {
@@ -458,11 +542,18 @@ export function SettingsView() {
 
   async function save() {
     if (loadingSettings || cfg === null || busy !== "" || loadError !== null) return;
+    const priceValidation = serializeCustomModelPrices(customPriceRows);
+    if (priceValidation.error) {
+      setStatus({ kind: "err", text: `✗ ${priceValidation.error}` });
+      toast.error(priceValidation.error);
+      return;
+    }
     setBusy("save");
     try {
+      const payload = formValues();
       const r = await api.post<
         { env_file: string; llm_api_key_masked: string } & Partial<ExtendedSettings>
-      >("/api/settings", formValues());
+      >("/api/settings", payload);
       setCfg((prev) => {
         if (!prev) return prev;
         const next: ExtendedSettings = { ...prev, configured: true };
@@ -507,7 +598,7 @@ export function SettingsView() {
   async function saveInstructions() {
     setBusy("instructions");
     try {
-      await api.post("/api/project/instructions", { instructions });
+      await api.put("/api/project/instructions", { instructions });
       setInstrStatus("项目指令已保存，下一次任务即刻生效。");
       toast.success("项目指令已保存");
     } catch (e) {
@@ -643,24 +734,101 @@ export function SettingsView() {
           )}
 
           {tab === "budget" && (
-            <BudgetSettingsPanel
-              maxCost={maxCost}
-              onMaxCostChange={setMaxCost}
-              maxTokens={maxTokens}
-              onMaxTokensChange={setMaxTokens}
-              maxTurns={maxTurns}
-              onMaxTurnsChange={setMaxTurns}
-              maxWallSeconds={maxWallSeconds}
-              onMaxWallSecondsChange={setMaxWallSeconds}
-              reqInterval={reqInterval}
-              onReqIntervalChange={setReqInterval}
-              firstByteTimeout={firstByteTimeout}
-              onFirstByteTimeoutChange={setFirstByteTimeout}
-              approvalMode={approvalMode}
-              onApprovalModeChange={setApprovalMode}
-              permissionMode={permissionMode}
-              onPermissionModeChange={setPermissionMode}
-            />
+            <>
+              <BudgetSettingsPanel
+                maxCost={maxCost}
+                onMaxCostChange={setMaxCost}
+                maxTokens={maxTokens}
+                onMaxTokensChange={setMaxTokens}
+                maxTurns={maxTurns}
+                onMaxTurnsChange={setMaxTurns}
+                maxWallSeconds={maxWallSeconds}
+                onMaxWallSecondsChange={setMaxWallSeconds}
+                reqInterval={reqInterval}
+                onReqIntervalChange={setReqInterval}
+                firstByteTimeout={firstByteTimeout}
+                onFirstByteTimeoutChange={setFirstByteTimeout}
+                approvalMode={approvalMode}
+                onApprovalModeChange={setApprovalMode}
+                permissionMode={permissionMode}
+                onPermissionModeChange={setPermissionMode}
+              />
+
+              <Card title="自定义模型单价（USD / 百万 tokens）">
+                <div className="space-y-3">
+                  <Hint>
+                    为内置价目表未覆盖的自建或代理模型配置单价（美元 / 1M tokens），保存后将用于成本估算与预算控制。
+                  </Hint>
+
+                  {customPriceRows.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-edge px-3.5 py-3 text-[12px] text-ink-3">
+                      尚未配置自定义模型单价；点击下方按钮新增模型条目。
+                    </div>
+                  ) : (
+                    <div className="space-y-2" data-testid="custom-model-prices-list">
+                      <div className="hidden grid-cols-[1fr_116px_116px_52px] gap-2 px-1 text-[11px] font-medium text-ink-3 sm:grid">
+                        <span>模型名称</span>
+                        <span>输入 ($/1M)</span>
+                        <span>输出 ($/1M)</span>
+                        <span className="sr-only">操作</span>
+                      </div>
+                      {customPriceRows.map((row, idx) => (
+                        <div
+                          key={row.id}
+                          className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[1fr_116px_116px_52px]"
+                        >
+                          <input
+                            value={row.model}
+                            onChange={(e) => updateCustomPriceRow(row.id, "model", e.target.value)}
+                            placeholder="模型名称，如 my-model-pro"
+                            aria-label={`自定义单价模型名称 ${idx + 1}`}
+                            className={inputCls}
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={row.input}
+                            onChange={(e) => updateCustomPriceRow(row.id, "input", e.target.value)}
+                            placeholder="输入单价"
+                            aria-label={`自定义输入单价 ${idx + 1}`}
+                            className={inputCls}
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={row.output}
+                            onChange={(e) => updateCustomPriceRow(row.id, "output", e.target.value)}
+                            placeholder="输出单价"
+                            aria-label={`自定义输出单价 ${idx + 1}`}
+                            className={inputCls}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeCustomPriceRow(row.id)}
+                            aria-label={`删除模型单价 ${row.model || idx + 1}`}
+                            className="rounded-xl border border-edge bg-canvas px-2.5 py-2 text-[12px] text-ink-3 transition-colors hover:border-danger/40 hover:text-danger"
+                          >
+                            删除
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div>
+                    <button
+                      type="button"
+                      onClick={addCustomPriceRow}
+                      className="rounded-xl border border-edge bg-canvas px-3.5 py-1.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent"
+                    >
+                      + 添加模型单价
+                    </button>
+                  </div>
+                </div>
+              </Card>
+            </>
           )}
 
           {tab === "instructions" && (

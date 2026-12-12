@@ -403,6 +403,41 @@ describe("chatStore 回放缺口（P1-13）：first_seq 晚于续传点即提示
     expect(useChatStore.getState().historyGap).toBe(false);
     useChatStore.getState().newSession();
   });
+
+  it("收到服务端 resync_gap 帧时标记 historyGap 并触发会话历史重拉同步", async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({
+      messages: [
+        { role: "user", content: "原始问题" },
+        { role: "assistant", content: "服务端补齐后的完整回答" },
+      ],
+    });
+    useChatStore.setState((s) => ({
+      chat: {
+        ...s.chat,
+        sessionId: "s-gap",
+        phase: "idle",
+        items: [{ kind: "user", text: "原始问题", t: 1 }],
+      },
+    }));
+
+    useChatStore.getState().reconnectNow();
+    onMsg?.({
+      type: "resync_gap",
+      resync_required: true,
+      dropped: 4,
+      last_dropped_seq: 120,
+    });
+
+    expect(useChatStore.getState().historyGap).toBe(true);
+    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/chat/sessions/s-gap");
+
+    await vi.waitFor(() => {
+      const items = useChatStore.getState().chat.items;
+      expect(items).toHaveLength(2);
+      expect(items[1]).toMatchObject({ kind: "text", text: "服务端补齐后的完整回答" });
+    });
+    useChatStore.getState().newSession();
+  });
 });
 
 describe("chatStore 并发锁与 attachFiles 懒建目录清理（DD-09）", () => {

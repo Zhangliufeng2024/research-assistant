@@ -26,7 +26,6 @@ import { useChatInspector } from "@/hooks/useChatInspector";
 import { useChatMessageActions } from "@/hooks/useChatMessageActions";
 import { useChatScrollAnchors } from "@/hooks/useChatScrollAnchors";
 import { useChatSessionRouting } from "@/hooks/useChatSessionRouting";
-import { useChatSplitPeer } from "@/hooks/useChatSplitPeer";
 import { useChatWaitWatchdog } from "@/hooks/useChatWaitWatchdog";
 import { IconArrowRight, IconSparkle, LogoMark } from "@/components/icons";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
@@ -37,7 +36,6 @@ import { Composer, type EnhanceOutcome } from "@/components/chat/Composer";
 import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
 import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
 import { MessageList, SUGGESTIONS } from "@/components/chat/MessageList";
-import { PeerSessionPanel } from "@/components/chat/PeerSessionPanel";
 import { PlanCard } from "@/components/chat/PlanCard";
 import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
 
@@ -60,7 +58,7 @@ const VERBOSITY_LABEL: Record<Verbosity, string> = {
 
 /** 极简主对话工作台（默认首页）：
  * 聚焦「聊 Idea → 一键落地执行 → 对话内跟进与迭代」主干道；
- * 费用指标、过程详细度、分屏对照等诊断项收进顶栏「···」菜单，空会话默认不占右侧栏。 */
+ * 费用指标、过程详细度等诊断项收进顶栏「···」菜单，空会话默认不占右侧栏。 */
 export function ChatView({ active = true }: { active?: boolean }) {
   const navigate = useNavigate();
   const {
@@ -472,11 +470,6 @@ export function ChatView({ active = true }: { active?: boolean }) {
           }
         : null;
 
-  const { splitOpen, peerSessionId, toggleSplit, pickPeer } = useChatSplitPeer(
-    sessions,
-    chat.sessionId,
-  );
-
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
   const startInspectorResize = useCallback(
@@ -698,18 +691,6 @@ export function ChatView({ active = true }: { active?: boolean }) {
                     <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-ink">
                       {VERBOSITY_LABEL[verbosity]}
                     </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleSplit();
-                      setMoreOpen(false);
-                    }}
-                    className="hidden w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink xl:flex"
-                  >
-                    <span>分屏对照另一会话</span>
-                    <span className="text-[11px] text-ink-3">{splitOpen ? "开启" : "关闭"}</span>
                   </button>
                 </div>
               )}
@@ -944,19 +925,6 @@ export function ChatView({ active = true }: { active?: boolean }) {
         )}
       </div>
 
-      {/* 分屏对照栏 */}
-      {splitOpen && (
-        <div className="hidden w-[360px] shrink-0 border-l border-edge xl:block">
-          <PeerSessionPanel
-            sessionId={peerSessionId || null}
-            sessions={sessions}
-            excludeId={chat.sessionId}
-            onPick={pickPeer}
-            onClose={toggleSplit}
-          />
-        </div>
-      )}
-
       {/* 宽屏按需内联产出面板（默认收起，支持左右拖拽调整宽度） */}
       {isWide && inspectorOpen && (
         <>
@@ -1048,8 +1016,6 @@ export function ChatView({ active = true }: { active?: boolean }) {
             setWsInfo(next);
             setWsOpen(false);
             setPreviewPaths(null);
-            if (splitOpen) toggleSplit();
-            pickPeer("");
             useTaskStore.getState().reset();
             newSession();
             navigate("/chat");

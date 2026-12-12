@@ -20,12 +20,33 @@ import { visibleCommands, go } from "@/hooks/useHotkeys";
 import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
 
+interface UnifiedSearchSession {
+  id: string;
+  title?: string | null;
+  updated_at?: number | string | null;
+}
+
+interface UnifiedSearchTask {
+  id: string;
+  query?: string | null;
+  title?: string | null;
+  status?: string | null;
+  mode?: string | null;
+}
+
+interface UnifiedSearchResponse {
+  sessions?: UnifiedSearchSession[];
+  tasks?: UnifiedSearchTask[];
+  artifacts?: ArtifactRow[];
+}
+
 interface PaletteEntry {
   id: string;
   title: string;
   detail?: string;
   hotkey?: string;
   kind: "command" | "session" | "hit";
+  badge?: string;
   run(): void;
 }
 
@@ -53,23 +74,52 @@ export function CommandPalette() {
     }
   }, [open]);
 
-  // 项目对象检索：≥2 字符防抖 180ms（口径与原 WorkspaceSearch 一致）
+  // 统一检索：≥2 字符防抖 180ms，走 GET /api/search?scope=all&q=...
   useEffect(() => {
     if (!open || query.trim().length < 2) {
       setHits([]);
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       const q = encodeURIComponent(query.trim());
-      void Promise.all([
-        api.get<SearchHit[]>(`/api/project/search?q=${q}&limit=20`).catch(() => []),
-        api
-          .get<{ artifacts?: ArtifactRow[] }>(`/api/search?scope=artifacts&q=${q}&limit=8`)
-          .then((r) => r.artifacts ?? [])
-          .catch(() => [] as ArtifactRow[]),
-      ]).then(([base, artifacts]) => setHits(mergeArtifactHits(base, artifacts)));
+      void api
+        .get<UnifiedSearchResponse>(`/api/search?scope=all&q=${q}&limit=20`)
+        .then((res) => {
+          if (cancelled) return;
+          const base: SearchHit[] = [];
+          for (const s of res?.sessions ?? []) {
+            if (!s?.id) continue;
+            const title = (s.title || "").trim() || s.id;
+            base.push({
+              kind: "session",
+              id: s.id,
+              title,
+              detail: `会话 · ${s.id}`,
+              sessionId: s.id,
+            });
+          }
+          for (const t of res?.tasks ?? []) {
+            if (!t?.id) continue;
+            const title = (t.title || t.query || "").trim() || t.id;
+            base.push({
+              kind: "task",
+              id: t.id,
+              title,
+              detail: [t.status, t.id].filter(Boolean).join(" · "),
+            });
+          }
+          const artifacts = Array.isArray(res?.artifacts) ? res.artifacts : [];
+          setHits(mergeArtifactHits(base, artifacts, 20));
+        })
+        .catch(() => {
+          if (!cancelled) setHits([]);
+        });
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [open, query]);
 
   // 条目装配：命令 + 会话 + 检索命中，统一走 filterItems 模糊过滤
@@ -81,22 +131,42 @@ export function CommandPalette() {
       kind: "command",
       run: c.run,
     }));
-    const sess: PaletteEntry[] = sessions
-      .filter((s) => !s.archived)
-      .map((s) => ({
-        id: `session:${s.id}`,
-        title: sessionDisplayTitle(s),
-        detail: "跳转到该会话",
-        kind: "session",
-        run: () => go(`/chat/${encodeURIComponent(s.id)}`),
-      }));
-    const searchHits: PaletteEntry[] = hits.map((h) => ({
-      id: `hit:${h.kind}-${h.id}`,
-      title: h.title || h.id,
-      detail: h.detail || h.id,
-      kind: "hit",
-      run: () => go(searchHitPath(h)),
+    const activeSessions = sessions.filter((s) => !s.archived);
+    const localSessionIds = new Set(activeSessions.map((s) => s.id));
+    const sess: PaletteEntry[] = activeSessions.map((s) => ({
+      id: `session:${s.id}`,
+      title: sessionDisplayTitle(s),
+      detail: "跳转到该会话",
+      kind: "session",
+      run: () => go(`/chat/${encodeURIComponent(s.id)}`),
     }));
+    const searchHits: PaletteEntry[] = [];
+    for (const h of hits) {
+      if (h.kind === "session") {
+        if (localSessionIds.has(h.id)) continue;
+        searchHits.push({
+          id: `hit:session-${h.id}`,
+          title: h.title || h.id,
+          detail: h.detail || h.id,
+          kind: "session",
+          run: () => go(`/chat/${encodeURIComponent(h.sessionId || h.id)}`),
+        });
+        continue;
+      }
+      searchHits.push({
+        id: `hit:${h.kind}-${h.id}`,
+        title: h.title || h.id,
+        detail: h.detail || h.id,
+        kind: "hit",
+        badge: h.kind === "task" ? "任务" : h.kind === "artifact_file" ? "产物" : undefined,
+        run: () =>
+          go(
+            h.kind === "artifact_file" && !h.sessionId
+              ? "/artifacts"
+              : searchHitPath(h),
+          ),
+      });
+    }
     return filterItems([...cmds, ...sess, ...searchHits], query);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, hits, sessions]);
@@ -186,7 +256,7 @@ export function CommandPalette() {
                 }`}
               >
                 <span className="mt-0.5 rounded-md bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent">
-                  {KIND_LABELS[entry.kind]}
+                  {entry.badge ?? KIND_LABELS[entry.kind]}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13px] font-medium text-ink">{entry.title}</span>

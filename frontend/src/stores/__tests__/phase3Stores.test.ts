@@ -126,7 +126,7 @@ describe("Phase 3 stores & scroll anchors", () => {
       expect(map.has("ra.activeTaskSeq")).toBe(false);
     });
 
-    it("giveUpReconnect transitions running task phase out of running to error", async () => {
+    it("giveUpReconnect transitions running task phase out of running to idle (never error)", async () => {
       vi.useFakeTimers();
       let onMessage: ((m: ServerFrame) => void) | undefined;
       let onStatus: ((s: string) => void) | undefined;
@@ -154,7 +154,9 @@ describe("Phase 3 stores & scroll anchors", () => {
       }
 
       expect(useTaskStore.getState().conn).toBe("closed");
-      expect(useTaskStore.getState().task.phase).toBe("error");
+      expect(useTaskStore.getState().reconnectGaveUp).toBe(true);
+      expect(useTaskStore.getState().task.phase).toBe("idle");
+      expect(useTaskStore.getState().task.phase).not.toBe("error");
     });
 
     it("respondApproval pops resolved approval from task.approvals and advances approval", () => {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FilePreview } from "@/components/chat/FilePreview";
 import { Composer } from "@/components/chat/Composer";
 import { SessionList } from "@/components/chat/SessionList";
+import { PdfReaderDrawer } from "@/components/sources/PdfReaderDrawer";
 import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
 import { renderWithRouter } from "@/test/domTestUtils";
 import { useToastStore } from "@/stores/toastStore";
@@ -200,7 +201,8 @@ describe("核心视图鉴权与交互回归锁", () => {
     ).toBe(true);
   });
 
-  it("AnalysisRunsView 复现失败弹 toast，挂接证据清空输入框", async () => {
+  it("AnalysisRunsView 图库走 /api/workspace/file+鉴权、复现走确认框带 confirm:true 与 X-RA-Confirmed，失败弹 toast 且挂接证据清空输入框", async () => {
+    const seen: Array<{ url: string; method: string; token: string | null; confirmed: string | null; body: unknown }> = [];
     const runItem = {
       id: "run-12345678",
       status: "complete",
@@ -209,26 +211,58 @@ describe("核心视图鉴权与交互回归锁", () => {
       inputs: { x: 1 },
       parameters: {},
       environment: {},
-      outputs: {},
+      outputs: { figures: ["figs/plot.png"] },
       exit_code: 0,
       started_at: 1,
     };
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      const headers = new Headers(init?.headers);
+      const method = (init?.method || "GET").toUpperCase();
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      seen.push({
+        url,
+        method,
+        token: headers.get("X-RA-Token"),
+        confirmed: headers.get("X-RA-Confirmed"),
+        body,
+      });
       if (url === "/api/analysis/runs") return jsonResponse([runItem]);
       if (url === "/api/research/claims") return jsonResponse([{ id: "claim-9", text: "主张 9" }]);
+      if (url.startsWith("/api/workspace/file?")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/png" }),
+          blob: async () => new Blob(["png"]),
+        } as unknown as Response;
+      }
       if (url.endsWith("/rerun")) return jsonResponse({ detail: "脚本执行异常" }, 500);
       if (url.endsWith("/evidence")) return jsonResponse({ ok: true });
       return jsonResponse({});
     }) as typeof globalThis.fetch;
 
     renderWithRouter(<AnalysisRunsView />);
+    const galleryImg = await screen.findByAltText("figs/plot.png");
+    expect((galleryImg as HTMLImageElement).src).toBe("blob:mock-object-url");
+    expect(seen.some((c) => c.url.includes("/api/workspace/file/raw"))).toBe(false);
+    const imgCall = seen.find((c) => c.url === "/api/workspace/file?path=figs%2Fplot.png");
+    expect(imgCall?.token).toBe("secret-local-token");
+
     const rerunBtn = await screen.findByRole("button", { name: "复现运行" });
     fireEvent.click(rerunBtn);
+    expect(seen.some((c) => c.url.endsWith("/rerun"))).toBe(false);
+
+    const confirmBtn = await screen.findByRole("button", { name: "确认执行" });
+    fireEvent.click(confirmBtn);
 
     await waitFor(() =>
       expect(useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("脚本执行异常"))).toBe(true),
     );
+    const rerunCall = seen.find((c) => c.url.endsWith("/rerun"));
+    expect(rerunCall?.body).toEqual({ confirm: true });
+    expect(rerunCall?.confirmed).toBe("1");
+    expect(rerunCall?.token).toBe("secret-local-token");
 
     const claimSelect = (await screen.findByLabelText("选择要挂接的主张")) as HTMLSelectElement;
     await waitFor(() => expect(screen.getByRole("option", { name: "主张 9" })).toBeTruthy());
@@ -236,6 +270,118 @@ describe("核心视图鉴权与交互回归锁", () => {
     fireEvent.click(screen.getByRole("button", { name: "挂接" }));
     await waitFor(() => expect(claimSelect.value).toBe(""));
     expect(screen.getByText("分析结果已挂接到主张证据")).toBeTruthy();
+  });
+
+  it("PdfReaderDrawer 原文 iframe 走 useAuthedBlobUrl 鉴权，打开原文件走带 Token 下载而非裸链接", async () => {
+    const calls: Array<{ url: string; token: string | null }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, token: new Headers(init?.headers).get("X-RA-Token") });
+      if (url === "/api/sources/s-pdf/pages/2") {
+        return jsonResponse({
+          source_id: "s-pdf",
+          page: 2,
+          total_pages: 5,
+          text: "Page 2 text",
+          file_url: "/api/sources/s-pdf/file",
+        });
+      }
+      if (url === "/api/sources/s-pdf/file") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/pdf" }),
+          blob: async () => new Blob(["%PDF-1.4"]),
+        } as unknown as Response;
+      }
+      return jsonResponse({});
+    }) as typeof globalThis.fetch;
+
+    render(
+      <PdfReaderDrawer
+        open
+        sourceId="s-pdf"
+        sourceName="study.pdf"
+        initialPage={2}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("Page 2 text");
+    expect(screen.queryByRole("link", { name: "打开原文件" })).toBeNull();
+
+    // 切到 PDF 原文视图 -> iframe 使用鉴权 Blob URL
+    fireEvent.click(screen.getByRole("button", { name: "PDF 原文视图" }));
+    const iframe = await screen.findByTitle("study.pdf PDF 预览");
+    expect((iframe as HTMLIFrameElement).getAttribute("src")).toBe("blob:mock-object-url#page=2");
+
+    // 点击「打开原文件」按钮 -> api.download 带 X-RA-Token
+    fireEvent.click(screen.getByRole("button", { name: "打开原文件" }));
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    const fileCalls = calls.filter((c) => c.url === "/api/sources/s-pdf/file");
+    expect(fileCalls.length).toBeGreaterThanOrEqual(2);
+    expect(fileCalls.every((c) => c.token === "secret-local-token")).toBe(true);
+  });
+
+  it("SourcesView 批量上传多表格各自使用自身 path 画像，且 .bib/.ris 导出走带 Token 下载", async () => {
+    const profilePayloads: Array<Record<string, unknown>> = [];
+    const downloadCalls: Array<{ url: string; token: string | null }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const token = new Headers(init?.headers).get("X-RA-Token");
+      if (url === "/api/sources") return jsonResponse([]);
+      if (url === "/api/sources/upload") {
+        return jsonResponse({
+          ok: true,
+          path: "data/second.csv",
+          tabular_paths: { "first.csv": "data/first.csv", "second.csv": "data/second.csv" },
+          sources: [
+            { id: "s1", name: "first.csv", kind: "csv", chunks: 1, path: "data/first.csv" },
+            { id: "s2", name: "second.csv", kind: "csv", chunks: 1, path: "data/second.csv" },
+          ],
+        });
+      }
+      if (url === "/api/analysis/profile") {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        profilePayloads.push(body);
+        return jsonResponse({
+          name: body.name,
+          row_count: 10,
+          column_count: 1,
+          columns: [{ name: "v", dtype: "float64", missing_count: 0 }],
+        });
+      }
+      if (url === "/api/sources/library.bib" || url === "/api/sources/library.ris") {
+        downloadCalls.push({ url, token });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/plain" }),
+          blob: async () => new Blob(["ref"]),
+        } as unknown as Response;
+      }
+      return jsonResponse({});
+    }) as typeof globalThis.fetch;
+
+    const { container } = renderWithRouter(<SourcesView />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const f1 = new File(["v\n1\n"], "first.csv", { type: "text/csv" });
+    const f2 = new File(["v\n2\n"], "second.csv", { type: "text/csv" });
+    fireEvent.change(input, { target: { files: [f1, f2] } });
+
+    await waitFor(() => expect(profilePayloads).toHaveLength(2));
+    const byName = Object.fromEntries(profilePayloads.map((p) => [String(p.name), String(p.path)]));
+    expect(byName["first.csv"]).toBe("data/first.csv");
+    expect(byName["second.csv"]).toBe("data/second.csv");
+
+    fireEvent.click(screen.getByRole("button", { name: "导出 .bib" }));
+    await waitFor(() => expect(downloadCalls.some((c) => c.url === "/api/sources/library.bib")).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "导出 .ris" }));
+    await waitFor(() => expect(downloadCalls.some((c) => c.url === "/api/sources/library.ris")).toBe(true));
+    expect(downloadCalls.every((c) => c.token === "secret-local-token")).toBe(true);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
   });
 
   it("ResearchView 记主张失败展示错误 toast", async () => {

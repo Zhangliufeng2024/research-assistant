@@ -383,4 +383,23 @@ describe("taskStore（R13-E）", () => {
     expect(useTaskStore.getState().conn).toBe("idle");
     expect(useTaskStore.getState().task.taskId).toBeNull();
   });
+
+  it("手动重连失败放弃时不把运行中任务 phase 误改为 error（对齐 chatStore 回落 idle）", async () => {
+    h.wsConnect.mockImplementation((opts: { onStatus?: (s: string) => void }) => {
+      opts.onStatus?.("error");
+    });
+    useTaskStore.setState({
+      conn: "closed",
+      reconnectGaveUp: false,
+      task: { ...emptyTask(), taskId: "t-bg-run", phase: "running" },
+    });
+
+    useTaskStore.getState().reconnectNow();
+    await vi.waitFor(() => {
+      expect(useTaskStore.getState().conn).toBe("closed");
+      expect(useTaskStore.getState().reconnectGaveUp).toBe(true);
+    });
+    expect(useTaskStore.getState().task.phase).toBe("idle");
+    expect(useTaskStore.getState().task.phase).not.toBe("error");
+  });
 });

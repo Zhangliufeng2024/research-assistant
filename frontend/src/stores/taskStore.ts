@@ -118,12 +118,14 @@ function cancelReconnect(): void {
 }
 
 function giveUpReconnect(): void {
+  // 对齐 chatStore：观察通道断连不等于后台任务出错，放弃自动重连时
+  // 退出 running 脉冲态回落 idle，保留 reconnectGaveUp + conn="closed" 供手动重连。
   useTaskStore.setState((s) => ({
     conn: "closed",
     reconnectGaveUp: true,
     task:
       s.task.phase === "running"
-        ? { ...s.task, phase: "error" }
+        ? { ...s.task, phase: "idle" }
         : s.task,
   }));
 }

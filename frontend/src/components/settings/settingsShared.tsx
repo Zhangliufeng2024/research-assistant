@@ -33,6 +33,13 @@ export type StatusInfo = Record<string, any>;
 
 export const SECRET_CLEAR_SENTINEL = "__CLEAR__";
 
+export type CustomModelPrice = {
+  input: number;
+  output: number;
+};
+
+export type CustomModelPrices = Record<string, CustomModelPrice>;
+
 export type ExtendedSettings = SettingsData & {
   parallel_api_key_masked?: string;
   image_api_key_masked?: string;
@@ -56,6 +63,7 @@ export type ExtendedSettings = SettingsData & {
   springer_api_key_masked?: string;
   semantic_scholar_api_key_masked?: string;
   tavily_api_key_masked?: string;
+  custom_model_prices?: CustomModelPrices;
 };
 
 export type SavePayload = {
@@ -85,6 +93,7 @@ export type SavePayload = {
   springer_api_key: string;
   semantic_scholar_api_key: string;
   tavily_api_key: string;
+  custom_model_prices?: CustomModelPrices;
 };
 
 export interface MagpieProbeResponse {
