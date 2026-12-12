@@ -481,7 +481,10 @@ def test_analysis_compare_rerun_and_project_package_roundtrip(tmp_path):
         assert compared.status_code == 200
         assert "inputs" in compared.json()["changes"]
         assert client.get(f"/api/analysis/runs/compare?left_id={first['id']}&right_id={foreign['id']}").status_code == 404
-        rerun = client.post(f"/api/analysis/runs/{first['id']}/rerun")
+        rerun = client.post(
+            f"/api/analysis/runs/{first['id']}/rerun",
+            json={"confirm": True},
+        )
         assert rerun.status_code == 200
         assert rerun.json()["source_run_id"] == first["id"]
         package = client.get("/api/project/export")

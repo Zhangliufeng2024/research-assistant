@@ -34,19 +34,46 @@ LOG = logging.getLogger(__name__)
 
 #: 允许的 Origin 主机白名单：桌面壳与真实浏览器 E2E 都走回环地址。
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-#: RA_EXTRA_ORIGINS：额外放行的 Origin 主机（逗号分隔），供 Docker / 局域网
-#: 部署使用。不设置（默认）→ 白名单与修复前完全一致（仅回环）；设置后
-#: 仅扩展 host 白名单，端口一致性校验不变（Origin 端口仍必须等于请求端口）。
-#: 示例：``RA_EXTRA_ORIGINS=10.88.112.46,research.example.com``。
+#: RA_EXTRA_ORIGINS：额外放行的 Origin 主机或完整 Origin（逗号分隔），供 Docker /
+#: 局域网 / TLS 反向代理部署使用。不设置（默认）→ 白名单与修复前完全一致（仅回环）；
+#: 支持裸主机名（如 ``10.88.112.46,research.example.com``）或完整 Origin
+#: （如 ``https://research.example.com``）。命中显式白名单的完整 Origin，或经
+#: TLS 终止反代（Origin 为 https、后端收到 http/ws）的扩展主机名，直接放行，不再因
+#: ``origin_port(443) != request_port(80)`` 误拒 403。
+
+
+def _parse_extra_origins() -> tuple[frozenset[str], frozenset[tuple[str, str, int]]]:
+    """解析 RA_EXTRA_ORIGINS，拆分为裸主机名集合与完整 (scheme, host, port) 集合。"""
+    extra = os.getenv("RA_EXTRA_ORIGINS", "")
+    if not extra.strip():
+        return frozenset(), frozenset()
+    hosts: set[str] = set()
+    origins: set[tuple[str, str, int]] = set()
+    for raw in extra.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        if "://" in item:
+            try:
+                parts = urlsplit(item)
+                scheme = parts.scheme.lower()
+                port = parts.port or _DEFAULT_PORTS.get(scheme)
+            except ValueError:
+                continue
+            host = parts.hostname
+            if scheme in ("http", "https") and host and port is not None:
+                origins.add((scheme, host.lower(), port))
+        else:
+            hosts.add(item.lower().strip("[]"))
+    return frozenset(hosts), frozenset(origins)
 
 
 def _allowed_origin_hosts() -> frozenset[str]:
     """回环白名单 + RA_EXTRA_ORIGINS 环境变量扩展（每次请求时读取，便于测试）。"""
-    extra = os.getenv("RA_EXTRA_ORIGINS", "")
-    if not extra.strip():
+    extra_hosts, _ = _parse_extra_origins()
+    if not extra_hosts:
         return _LOOPBACK_HOSTS
-    hosts = {h.strip().lower() for h in extra.split(",") if h.strip()}
-    return _LOOPBACK_HOSTS | hosts
+    return _LOOPBACK_HOSTS | extra_hosts
 #: scheme → 默认端口（Origin 或 Host 缺省端口时按此兜底）。
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 
@@ -141,7 +168,7 @@ def _split_host_port(host_header: str) -> tuple[str | None, int | None]:
 
 
 def _same_origin(origin: str, host_header: str, request_scheme: str) -> bool:
-    """判断 *origin* 是否与本次请求同源（回环主机 + 端口一致）。"""
+    """判断 *origin* 是否与本次请求同源（或命中 RA_EXTRA_ORIGINS 反代白名单）。"""
     try:
         parts = urlsplit(origin)
     except ValueError:  # 畸形 URL（如 "http://[::1"）：一律拒绝
@@ -150,11 +177,26 @@ def _same_origin(origin: str, host_header: str, request_scheme: str) -> bool:
     if parts.scheme not in ("http", "https"):
         return False
     origin_host = parts.hostname
-    if origin_host is None or origin_host not in _allowed_origin_hosts():
+    if origin_host is None:
         return False
     try:  # 越界端口（如 :99999）的 .port 访问会抛 ValueError：按拒绝处理
         origin_port = parts.port or _DEFAULT_PORTS[parts.scheme]
     except ValueError:
+        return False
+
+    extra_hosts, extra_origins = _parse_extra_origins()
+    if (parts.scheme, origin_host, origin_port) in extra_origins:
+        return True
+    if origin_host in extra_hosts:
+        # TLS 终止反代兼容：浏览器通过 HTTPS 访问白名单域名，反代以 HTTP/WS 转发至后端。
+        if parts.scheme == "https" and (request_scheme or "http").lower() in ("http", "ws"):
+            return True
+        _, request_port = _split_host_port(host_header)
+        if request_port is None:
+            request_port = _DEFAULT_PORTS.get(request_scheme)
+        return origin_port == request_port
+
+    if origin_host not in _LOOPBACK_HOSTS:
         return False
     _, request_port = _split_host_port(host_header)
     if request_port is None:

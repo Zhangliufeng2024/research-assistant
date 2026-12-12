@@ -313,7 +313,7 @@ def test_analysis_runs_matrix_and_dataset_preview_and_start(
     # 3. POST /api/analysis/runs/start
     resp_start = client.post(
         "/api/analysis/runs/start",
-        json={"script_path": "analyze.py", "parameters": {"seed": 42}},
+        json={"script_path": "analyze.py", "parameters": {"seed": 42}, "confirm": True},
     )
     assert resp_start.status_code == 200
     sdata = resp_start.json()

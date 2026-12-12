@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import importlib.metadata
-import io
 import json
 import logging
 import math
@@ -24,7 +23,8 @@ if TYPE_CHECKING:
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from ..api import generate_paper
 from ..config import resolve_model
@@ -52,6 +52,7 @@ from .routes_papers import (
     DEFAULT_TAIL_EVENTS,  # noqa: F401
     MAX_TAIL_EVENTS,  # noqa: F401
     _build_paper_export_bytes,  # noqa: F401
+    _build_paper_export_zip,  # noqa: F401
     _content_disposition,
     _is_sensitive_export_path,
     _paper_summary,  # noqa: F401
@@ -59,6 +60,7 @@ from .routes_papers import (
     _rel,  # noqa: F401
     _run_summary,  # noqa: F401
     _safe_run_dir,  # noqa: F401
+    _unlink_quietly,
 )
 from .routes_papers import router as _papers_router
 from .routes_sources import (
@@ -307,47 +309,65 @@ async def resolve_project_approval(approval_id: str, request: Request):
     return resolved or {"id": approval_id, "status": "resolved"}
 
 
-def _build_project_export_bytes(root: Path, manifest: dict, sources: list) -> bytes:
-    """内存打包工作区导出包（同步重 IO，由端点经线程池调用）。
+def _build_project_export_zip(root: Path, manifest: dict, sources: list) -> Path:
+    """流式打包工作区导出包到临时 ZIP 文件（防大项目导出 OOM；同步重 IO 经线程池调用）。
 
     Internal databases, caches, VCS metadata, symlinks, private keys and dotenv
     files are excluded; their decoded project records are represented in
     ``research_manifest.json``.
     """
     base_resolved = root.resolve()
-    buf = io.BytesIO()
     excluded = {".ra", ".git", "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache", "build", "dist"}
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("research_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        zf.writestr("sources.json", json.dumps(sources, ensure_ascii=False, indent=2))
-        for path in sorted(base_resolved.rglob("*")):
-            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-                continue
-            cur = path.parent
-            has_link_ancestor = False
-            while cur != base_resolved and cur != cur.parent:
-                if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
-                    has_link_ancestor = True
-                    break
-                cur = cur.parent
-            if has_link_ancestor:
-                continue
-            try:
-                resolved = safe_resolve(path, base_resolved)
-                rel = resolved.relative_to(base_resolved)
-            except (ValueError, OSError):
-                continue
-            if not resolved.is_file():
-                continue
-            if any(part in excluded for part in rel.parts) or _is_sensitive_export_path(rel):
-                continue
-            zf.write(resolved, arcname=f"workspace/{rel.as_posix()}")
-    return buf.getvalue()
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="ra_project_export_", suffix=".zip", delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("research_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+            zf.writestr("sources.json", json.dumps(sources, ensure_ascii=False, indent=2))
+            for path in sorted(base_resolved.rglob("*")):
+                if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                    continue
+                cur = path.parent
+                has_link_ancestor = False
+                while cur != base_resolved and cur != cur.parent:
+                    if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
+                        has_link_ancestor = True
+                        break
+                    cur = cur.parent
+                if has_link_ancestor:
+                    continue
+                try:
+                    resolved = safe_resolve(path, base_resolved)
+                    rel = resolved.relative_to(base_resolved)
+                except (ValueError, OSError):
+                    continue
+                if not resolved.is_file():
+                    continue
+                if any(part in excluded for part in rel.parts) or _is_sensitive_export_path(rel):
+                    continue
+                zf.write(resolved, arcname=f"workspace/{rel.as_posix()}")
+        return tmp_path
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _build_project_export_bytes(root: Path, manifest: dict, sources: list) -> bytes:
+    """向后兼容辅助函数：打包工作区导出包并返回字节（底层复用临时文件流式打包）。"""
+    tmp_path = _build_project_export_zip(root, manifest, sources)
+    try:
+        return tmp_path.read_bytes()
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 @router.get("/project/export")
 async def export_project(request: Request):
-    """Export a portable research package (artifacts + auditable manifest)."""
+    """Export a portable research package (artifacts + auditable manifest), streaming from a temp file."""
     store = request.app.state.platform_store
     project_id = request.app.state.project["id"]
     manifest = await asyncio.to_thread(store.export_project_manifest, project_id)
@@ -356,14 +376,19 @@ async def export_project(request: Request):
     source_store = getattr(request.app.state, "source_store", None)
     sources = await asyncio.to_thread(source_store.list_sources, limit=1000) if source_store is not None else []
     root = _project_root(request)
-    # rglob + zip 压缩是同步重 IO，放线程池避免卡死事件循环
-    payload = await asyncio.to_thread(_build_project_export_bytes, root, manifest, sources)
+    # rglob + zip 压缩是同步重 IO，放线程池写入临时文件并由 FileResponse 分块流式返回
+    tmp_zip = await asyncio.to_thread(_build_project_export_zip, root, manifest, sources)
     name = str((manifest.get("project") or {}).get("name") or root.name).replace("/", "_").replace("\\", "_")
-    return Response(
-        content=payload,
-        media_type="application/zip",
-        headers={"Content-Disposition": _content_disposition("attachment", f"{name}.research.zip")},
-    )
+    try:
+        return FileResponse(
+            path=str(tmp_zip),
+            media_type="application/zip",
+            headers={"Content-Disposition": _content_disposition("attachment", f"{name}.research.zip")},
+            background=BackgroundTask(_unlink_quietly, tmp_zip),
+        )
+    except BaseException:
+        _unlink_quietly(tmp_zip)
+        raise
 
 
 #: 研究包导入的解压上限（P0-6 / BUG-WEB-9：请求体流式限流 + zip bomb 防护）。
