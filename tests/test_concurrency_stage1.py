@@ -409,11 +409,14 @@ class TestOutboxBackpressure:
             f"outbox 默认上限 {fallback} 小于帧环形缓冲 {FRAME_RING_CAP}"
         )
 
-    def test_ws_chat_applies_the_bound(self):
+    def test_ws_chat_applies_the_bound(self, monkeypatch):
         import research_assistant.web.chat as chat_mod
 
-        src = inspect.getsource(chat_mod._ChatSessionConn)
-        assert "maxsize=OUTBOX_MAXSIZE" in src, "出站队列未套用上限（C-7 回归）"
+        conn = chat_mod._ChatSessionConn(websocket=None)  # type: ignore[arg-type]
+        assert conn.outbox.maxsize == chat_mod.OUTBOX_MAXSIZE, "出站队列未套用上限（C-7 回归）"
+        monkeypatch.setattr(chat_mod, "OUTBOX_MAXSIZE", 123)
+        conn_override = chat_mod._ChatSessionConn(websocket=None)  # type: ignore[arg-type]
+        assert conn_override.outbox.maxsize == 123, "出站队列未响应 OUTBOX_MAXSIZE 覆盖"
 
     def test_post_goes_through_bounded_put(self):
         """_post 必须走有界入队，不能退回裸 put_nowait。"""

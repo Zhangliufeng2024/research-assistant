@@ -1,3 +1,10 @@
 # shell 脚本强制 LF：Windows 上 checkout 成 CRLF 后，脚本拷到 Linux 会报
 # "\r: command not found"（deploy-tumu.sh 在 tumu 执行，必须 LF）
 *.sh text eol=lf
+
+# 前端构建产物与入口模板强制 LF，确保 Windows 与 Linux CI 下 `npm run build` 后
+# `git diff --exit-code research_assistant/web/static/` 无行尾漂移
+frontend/index.html text eol=lf
+research_assistant/web/static/*.html text eol=lf
+research_assistant/web/static/assets/*.js text eol=lf
+research_assistant/web/static/assets/*.css text eol=lf

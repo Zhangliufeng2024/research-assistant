@@ -215,12 +215,14 @@ class TestDockerExecProviderBootstrap:
 
 class TestDeployCiAndEnvExampleParity:
     def test_deploy_files_updated_to_380_and_parameterized(self) -> None:
+        from research_assistant import __version__
+
         deploy_sh = (REPO_ROOT / ".deploy" / "deploy-tumu.sh").read_text(encoding="utf-8")
         dockerfile = (REPO_ROOT / ".deploy" / "Dockerfile.offline").read_text(encoding="utf-8")
         readme = (REPO_ROOT / ".deploy" / "README-部署说明.md").read_text(encoding="utf-8")
 
         for text in (deploy_sh, dockerfile, readme):
-            assert "3.10.0" in text
+            assert __version__ in text
             assert "APP_VERSION" in text
             assert "3.7.4" not in text
             assert "10.88.112.46" not in text
@@ -241,7 +243,7 @@ class TestDeployCiAndEnvExampleParity:
     def test_ci_matrix_includes_python_311(self) -> None:
         ci_data = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
         versions = ci_data["jobs"]["test"]["strategy"]["matrix"]["python-version"]
-        assert versions == ["3.10", "3.11", "3.12"]
+        assert versions == ["3.10", "3.11", "3.12", "3.13"]
 
     def test_env_example_documents_required_vars_without_claude_sonnet_5(self) -> None:
         text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")

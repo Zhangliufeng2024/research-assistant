@@ -66,6 +66,7 @@ export default defineConfig({
         "src/**/*.test.{ts,tsx}",
         "src/main.tsx",
         "src/types/**",
+        "src/lib/types.ts",
         "src/test/**",
       ],
       thresholds: {
