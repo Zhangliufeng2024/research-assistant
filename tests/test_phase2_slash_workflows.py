@@ -167,24 +167,6 @@ class TestSlashSkillAndRoleInjection:
 
 
 class TestIdeaDynamicAndWorkflowRunner:
-    def test_dynamic_allowed_in_idea_workflows(self):
-        assert "dynamic" in ALLOWED_IDEA_WORKFLOWS
-        parsed = parse_brief_json(
-            json.dumps({
-                "title": "跨学科多任务协同",
-                "goal": "使用动态编排并行检索文献并同步分析实验数据",
-                "workflow_id": "dynamic",
-                "reason": "需要运行时动态编排",
-            }),
-        )
-        assert parsed is not None
-        assert parsed["workflow_id"] == "dynamic"
-
-    def test_coordinator_role_budget_defaults_raised(self):
-        coordinator = get_workflow_registry().get_role("coordinator")
-        assert coordinator.max_total_tokens == 240_000
-        assert coordinator.max_turns == 80
-
     def test_data_analysis_workflow_receives_data_context_at_analysis_run(self, tmp_path, monkeypatch):
         import research_assistant.workflows.runner as runner
 

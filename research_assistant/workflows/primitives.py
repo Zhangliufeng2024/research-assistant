@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import time
-from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 from ..agent import AgentResult, RunConfig, ToolExecutor, run_agent
 from ..kernel.budget import BudgetGuard
@@ -16,16 +15,7 @@ from ..kernel.events import HookBus
 from ..llm.base import LLMClient
 from ..llm.factory import create_llm_client
 from ..tools.registry import ToolRegistry
-from .supervisor import AgentSupervisor, AgentTaskResult, AgentTaskSpec
-
-T = TypeVar("T")
-
-ParallelTask = (
-    tuple[str, Callable[..., Any] | Awaitable[Any]]
-    | tuple[AgentTaskSpec, Callable[[AgentTaskSpec], Awaitable[Any]]]
-    | AgentTaskSpec
-)
-PipelineStage = Callable[..., Any] | tuple[str, Callable[..., Any]]
+from .supervisor import AgentSupervisor
 
 
 @dataclass
@@ -75,199 +65,6 @@ class WorkflowContext:
             max_concurrency=max_concurrency or self.max_concurrency,
             event_sink=self.emit,
         )
-
-
-def _positional_param_count(fn: Callable[..., Any]) -> int | None:
-    """Return max positional arg count accepted by *fn*, or None if *args."""
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return 0
-    count = 0
-    for param in sig.parameters.values():
-        if param.kind == inspect.Parameter.VAR_POSITIONAL:
-            return None
-        if param.kind in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        ):
-            count += 1
-    return count
-
-
-async def _invoke_callable(fn: Callable[..., Any], *args: Any) -> Any:
-    """Call *fn* with as many positional *args* as it accepts and await if needed."""
-    max_pos = _positional_param_count(fn)
-    chosen = args if max_pos is None else args[:max_pos]
-    outcome = fn(*chosen)
-    if inspect.isawaitable(outcome):
-        return await outcome
-    return outcome
-
-
-class _PhaseScope(Generic[T]):
-    """Async context manager + awaitable runner for named workflow phases."""
-
-    def __init__(
-        self,
-        ctx: WorkflowContext,
-        name: str,
-        fn: Callable[..., Any] | Awaitable[T] | None = None,
-    ) -> None:
-        self.ctx = ctx
-        self.name = name
-        self._fn = fn
-        self._started = 0.0
-
-    async def __aenter__(self) -> _PhaseScope[T]:
-        if self.ctx.is_cancelled():
-            await self.ctx.emit({"type": "phase", "phase": self.name, "status": "cancelled"})
-            raise asyncio.CancelledError(f"Workflow cancelled before phase {self.name!r}")
-        self._started = time.monotonic()
-        await self.ctx.emit({"type": "phase", "phase": self.name, "status": "start"})
-        return self
-
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        elapsed = round(time.monotonic() - self._started, 3)
-        if exc_type is asyncio.CancelledError or self.ctx.is_cancelled():
-            await self.ctx.emit({
-                "type": "phase",
-                "phase": self.name,
-                "status": "cancelled",
-                "seconds": elapsed,
-            })
-        elif exc is not None:
-            await self.ctx.emit({
-                "type": "phase",
-                "phase": self.name,
-                "status": "failed",
-                "error": str(exc),
-                "seconds": elapsed,
-            })
-        else:
-            await self.ctx.emit({
-                "type": "phase",
-                "phase": self.name,
-                "status": "complete",
-                "seconds": elapsed,
-            })
-
-    async def _run(self) -> T:
-        if self._fn is None:
-            raise RuntimeError("phase() awaited without a callable or awaitable")
-        async with self:
-            if inspect.isawaitable(self._fn):
-                return await self._fn
-            return await _invoke_callable(self._fn, self.ctx)
-
-    def __await__(self) -> Generator[Any, None, T]:
-        return self._run().__await__()
-
-
-def phase(
-    ctx: WorkflowContext,
-    name: str,
-    fn: Callable[..., Any] | Awaitable[T] | None = None,
-) -> _PhaseScope[T]:
-    """Wrap a workflow phase as either ``async with phase(ctx, name):`` or ``await phase(ctx, name, fn)``."""
-    return _PhaseScope(ctx, name, fn)
-
-
-async def parallel(
-    ctx: WorkflowContext,
-    tasks: Iterable[ParallelTask] | Mapping[str, Callable[..., Any] | Awaitable[Any]],
-    execute: Callable[[AgentTaskSpec], Awaitable[Any]] | None = None,
-    *,
-    max_concurrency: int | None = None,
-    role: str = "worker",
-    fail_fast: bool = False,
-) -> list[AgentTaskResult]:
-    """Run independent tasks concurrently via :class:`AgentSupervisor`."""
-    raw_items: Iterable[ParallelTask] = tasks.items() if isinstance(tasks, Mapping) else tasks
-    specs: list[AgentTaskSpec] = []
-    handlers: dict[str, Callable[[AgentTaskSpec], Awaitable[Any]]] = {}
-
-    for item in raw_items:
-        if isinstance(item, AgentTaskSpec):
-            if execute is None:
-                raise ValueError("execute callable is required when passing AgentTaskSpec items")
-            specs.append(item)
-            handlers[item.id] = execute
-        elif isinstance(item, tuple) and len(item) == 2:
-            head, body = item
-            if isinstance(head, AgentTaskSpec):
-                if not callable(body):
-                    raise TypeError("Second element of (AgentTaskSpec, fn) must be callable")
-                specs.append(head)
-                handlers[head.id] = body
-            else:
-                spec = AgentTaskSpec(id=str(head), role=role)
-                specs.append(spec)
-                if inspect.isawaitable(body):
-                    async def _await_body(_spec: AgentTaskSpec, _aw: Awaitable[Any] = body) -> Any:
-                        return await _aw
-                    handlers[spec.id] = _await_body
-                elif callable(body):
-                    async def _call_body(spec_arg: AgentTaskSpec, _fn: Callable[..., Any] = body) -> Any:
-                        return await _invoke_callable(_fn, ctx, spec_arg)
-                    handlers[spec.id] = _call_body
-                else:
-                    raise TypeError(f"Task {head!r} must be callable or awaitable")
-        else:
-            raise TypeError(f"Unsupported parallel task item: {item!r}")
-
-    if not specs:
-        return []
-
-    effective_cancel = ctx.cancel_event
-    local_cancel: asyncio.Event | None = None
-    if fail_fast:
-        local_cancel = asyncio.Event()
-        if ctx.is_cancelled():
-            local_cancel.set()
-        effective_cancel = local_cancel
-
-    async def _dispatch(spec: AgentTaskSpec) -> Any:
-        if ctx.is_cancelled() and local_cancel is not None:
-            local_cancel.set()
-            raise asyncio.CancelledError()
-        try:
-            return await handlers[spec.id](spec)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            if local_cancel is not None:
-                local_cancel.set()
-            raise
-
-    supervisor = ctx.supervisor(max_concurrency=max_concurrency)
-    results = await supervisor.run_ready(specs, _dispatch, cancel_event=effective_cancel)
-    if fail_fast:
-        for res in results:
-            if res.status == "failed":
-                raise RuntimeError(res.error or f"Parallel task {res.task_id!r} failed")
-    return results
-
-
-async def pipeline(
-    ctx: WorkflowContext,
-    stages: Sequence[PipelineStage],
-    initial: Any = None,
-) -> Any:
-    """Execute stages sequentially, threading each stage's return value to the next."""
-    current = initial
-    for idx, stage in enumerate(stages):
-        if isinstance(stage, tuple) and len(stage) == 2:
-            stage_name, fn = stage
-        elif callable(stage):
-            fn = stage
-            stage_name = getattr(fn, "__name__", f"stage_{idx}")
-        else:
-            raise TypeError(f"Unsupported pipeline stage: {stage!r}")
-
-        async with phase(ctx, stage_name):
-            current = await _invoke_callable(fn, current, ctx)
-    return current
 
 
 async def run_typed_agent(

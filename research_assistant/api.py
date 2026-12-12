@@ -29,7 +29,7 @@ from .retry import (
     get_heartbeat_timeout,
     get_max_retries,
 )
-from .tools.registry import ToolRegistry
+from .tools.factory import build_tool_registry_async
 from .utils import (
     count_citations_in_bib,
     count_words_in_docx,
@@ -271,11 +271,12 @@ async def generate_paper(
         model=model, api_key=api_key, base_url=base_url, provider=provider,
     )
     # R12 P2/B5：单代理同样写入归巢论文目录（sandbox 围栏仍是工作区根）
-    tool_registry = ToolRegistry(
-        work_dir=str(work_dir), write_anchor=str(paper_output_dir))
-    from .mcp_client import attach_configured_mcp
-
-    await attach_configured_mcp(tool_registry)
+    tool_registry = await build_tool_registry_async(
+        work_dir,
+        output_dir=paper_output_dir,
+        source_store=source_store,
+        enable_mcp=True,
+    )
 
     from .session.store import SessionStore
     single_session = SessionStore.create(

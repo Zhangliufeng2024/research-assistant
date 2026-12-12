@@ -19,65 +19,11 @@ from research_assistant.pipeline import runner as pipeline_runner
 from research_assistant.pipeline.context_staging import stage_prior_chat_sources
 from research_assistant.session.store import SessionStore
 from research_assistant.tools.registry import ToolRegistry
-from research_assistant.workflows import (
-    WorkflowContext,
-    execute_dynamic_workflow,
-    get_workflow_registry,
-)
-
-# ---------------------------------------------------------------------------
-# 1. dynamic_runner sandbox hardening
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_dynamic_runner_blocks_string_module_frame_and_private_attrs(
-    tmp_path: Path,
-) -> None:
-    ctx = WorkflowContext(
-        work_dir=tmp_path,
-        output_dir=tmp_path / "out",
-        model="test-model",
-        api_key="sk-secret-value",
-    )
-
-    blocked_scripts = [
-        "import string\nresult = string.Formatter().get_field('0', [agent], {})",
-        "from string import Formatter\nresult = Formatter()",
-        "async def f():\n    return 1\nc = f()\nresult = c.cr_frame",
-        "result = (x for x in [1]).gi_frame",
-        "result = obj.ag_frame",
-        "result = frame.f_globals",
-        "result = frame.f_locals",
-        "result = frame.f_builtins",
-        "result = frame.f_back",
-        "result = frame.f_code",
-        "result = tb.tb_frame",
-        "result = tb.tb_next",
-        "result = task._task",
-        "result = call._runner",
-        "result = loop._loop",
-        "result = fmt.get_field('0', [], {})",
-        "result = fmt.vformat('{0}', [], {})",
-        "result = fmt.Formatter()",
-        "result = agent._anything_private",
-    ]
-    for script in blocked_scripts:
-        res = await execute_dynamic_workflow(script, ctx)
-        assert not res.success, f"Expected AST sandbox rejection for: {script}"
-        assert "安全校验拒绝" in (res.error or ""), f"Unexpected error for {script}: {res.error}"
-
-    # Single-underscore throwaway identifier in assignments/loops must still work
-    ok_res = await execute_dynamic_workflow(
-        "total = 0\nfor _ in range(3):\n    total += 1\na, _ = (10, 20)\nresult = total + a\n",
-        ctx,
-    )
-    assert ok_res.success, ok_res.error
-    assert ok_res.result == 13
+from research_assistant.workflows import get_workflow_registry
 
 
 # ---------------------------------------------------------------------------
-# 2. agent.py: Anthropic cache-aware compaction + FallbackLLMClient budget sync
+# 1. agent.py: Anthropic cache-aware compaction + FallbackLLMClient budget sync
 # ---------------------------------------------------------------------------
 
 

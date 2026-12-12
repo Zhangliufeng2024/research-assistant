@@ -547,18 +547,19 @@ def _is_internal_exec_script(path: Path) -> bool:
 
 def _snapshot_exec_outputs(
     roots: list[Path], workspace: Path,
-) -> tuple[dict[Path, bytes], SnapshotStats]:
-    """Bounded recursive snapshot around an execution tool invocation.
+) -> tuple[dict[Path, tuple[int, int]], SnapshotStats]:
+    """Bounded recursive metadata snapshot around an execution tool invocation.
 
     Script tools can create many files without going through ``write_file``.
-    Capture their before/after bytes in the same version store while keeping
-    scanning bounded so an analysis job cannot stall the event loop.
+    Capture lightweight ``(mtime_ns, size)`` metadata before and after execution
+    so unchanged files are skipped without reading or hashing up to 32 MiB of
+    bytes on every tool call.
 
     Returns:
         ``(snapshot, stats)``。stats 描述**未被覆盖**的部分，调用方必须把它
         呈现出来（A+ 阶段 2 / F-4）——静默丢弃会让用户误以为产物全都被版本化了。
     """
-    snapshot: dict[Path, bytes] = {}
+    snapshot: dict[Path, tuple[int, int]] = {}
     total = 0
     seen: set[Path] = set()
     oversized_skipped = 0
@@ -586,11 +587,12 @@ def _snapshot_exec_outputs(
                 if _is_internal_exec_script(resolved):
                     exec_scripts_skipped += 1
                     continue
-                size = resolved.stat().st_size
+                st = resolved.stat()
+                size = st.st_size
                 if size > _EXEC_SNAPSHOT_MAX_BYTES or total + size > _EXEC_SNAPSHOT_MAX_BYTES:
                     oversized_skipped += 1
                     continue
-                snapshot[resolved] = resolved.read_bytes()
+                snapshot[resolved] = (st.st_mtime_ns, size)
                 total += size
             except (OSError, ValueError):
                 continue
@@ -631,6 +633,7 @@ class ToolRegistry:
         self.write_anchor = write_anchor
         self.exec_cwd = exec_cwd or work_dir
         self.allowed_tools = frozenset(str(item) for item in allowed_tools) if allowed_tools else None
+        self.approval_tools: frozenset[str] = frozenset()
         self._handlers = dict(_TOOL_HANDLERS)
         #: Declarative extra tools attached by hosts (see :class:`ToolExtension`).
         self.extensions: dict[str, ToolExtension] = {}
@@ -771,7 +774,7 @@ class ToolRegistry:
                     roots.append(target)
             except (OSError, ValueError):
                 pass
-        before: dict[Path, bytes] = {}
+        before: dict[Path, tuple[int, int]] = {}
         if action in {"screenshot", "download"}:
             before, _stats = await asyncio.to_thread(
                 _snapshot_exec_outputs, roots, Path(self.work_dir),
@@ -983,7 +986,7 @@ class ToolRegistry:
 
     async def _record_exec_changes(
         self,
-        before: dict[Path, bytes],
+        before: dict[Path, tuple[int, int]],
         roots: list[Path],
         tool: str,
         result: str,
@@ -1001,8 +1004,19 @@ class ToolRegistry:
         )
         changed = 0
         for path in sorted(set(before) | set(after)):
+            b_stat = before.get(path)
+            a_stat = after.get(path)
+            if b_stat == a_stat or a_stat is None:
+                continue
             try:
-                if self.version_store.record(path, before.get(path), after.get(path), tool=tool):
+                after_bytes = await asyncio.to_thread(path.read_bytes)
+                if self.version_store.record(
+                    path,
+                    None,
+                    after_bytes,
+                    tool=tool,
+                    before_unknown=b_stat is not None,
+                ):
                     changed += 1
                     # F-2 推模式：间接写入同样要进产物索引。只对实际发生
                     # 变化的路径通知（before==after 的路径没有新版本）。

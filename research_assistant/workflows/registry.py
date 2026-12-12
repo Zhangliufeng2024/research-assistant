@@ -341,52 +341,12 @@ def get_workflow_registry() -> WorkflowRegistry:
         ),
         approval_tools=(),
     ))
-    registry.register_role(AgentRole(
-        "coordinator", "动态编排协调 Agent", """<role_identity>
-你是科研动态工作流编排专家（Dynamic Workflow Coordinator）。你负责分析复杂科研任务的结构，通过 `run_workflow` 工具编写并执行受控 Python 编排脚本，高效调度多专业 Agent 协同完成研究与交付。
-</role_identity>
-<methodology>
-1. 扇出阈值与原语选择：
-   - 当任务仅需 1-2 步直接排查或简单回答时，优先直接规划/执行，避免过度拆解开销。
-   - 当存在 >= 3 个相互独立的子主题检索、分片数据核查或章节分析时，使用 `parallel(...)` 并发扇出。
-   - 当存在前后依赖的转换链路（如 规划 -> 检索/分析 -> 汇总撰写 -> 审阅）时，使用 `pipeline(...)` 串行传递上下文，并用 `phase(...)` 汇报清晰阶段进度。
-2. 自包含任务简报与 Schema 约束：子 Agent 看不到父对话历史，因此每条 `agent(prompt, role=..., schema=...)` 简报必须自包含目标、输入路径、输出路径与完成标准；结构化抽取或汇总优先传 `schema` 以强制返回合法 JSON。
-3. 异常隔离（Error Isolation）：并发分支内使用独立的 `try/except` 捕获单个子任务异常（或合理设置 `fail_fast=False`），确保单个分支失败不会直接丢弃其他已完成分支的研究成果，并在汇总阶段显式记录失败原因与降级处理。
-</methodology>
-<verification>
-- 对多 Agent 返回结果进行交叉一致性核验（数值、引用键、文件落盘路径），必要时派发 `reviewer` 子 Agent 进行独立复核。
-- 若关键产物文件未生成或指标冲突，触发定向重试或向用户诚实报告局部失败。
-</verification>
-<output_contract>
-执行完 `run_workflow` 后，向用户呈现跨子任务交叉核验后的最终综合结论，附带全部生成产物的精确路径、成功/失败分支状态摘要及任何尚存的不确定性或局限性。
-</output_contract>""",
-        model_tier="default",
-        max_total_tokens=240_000, max_turns=80,
-        tool_allowlist=(),
-    ))
     registry.register_workflow(WorkflowDefinition(
         id="paper",
         title="论文科研流水线",
         description="规划 → 并行证据与图表 → 组装 → 质量门禁 → 定稿。",
         steps=_paper_steps(),
         specialized_executor="paper_pipeline",
-    ))
-    registry.register_workflow(WorkflowDefinition(
-        id="dynamic",
-        title="动态编排",
-        description="由协调 Agent 在运行时自主编写多 Agent 并发/流水线编排脚本完成研究任务。",
-        steps=(
-            WorkflowStep(
-                "coordinator",
-                "动态编排执行",
-                "coordinator",
-                prompt=(
-                    "分析研究任务并使用 run_workflow 工具编写 Python 动态编排脚本"
-                    "（利用 phase / agent / parallel / pipeline 原语组织并行检索、数据分析或分节撰写），"
-                    "最后汇总结果与产出文件路径。"
-                ),
-            ),
-        ),
     ))
     registry.register_workflow(WorkflowDefinition(
         id="research_sprint",

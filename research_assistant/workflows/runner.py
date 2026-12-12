@@ -17,7 +17,7 @@ from ..core import atomic_write_text
 from ..kernel.budget import BudgetExceededError, BudgetGuard, BudgetLimits
 from ..kernel.events import EventKind, HookBus, HookVerdict
 from ..llm.factory import create_llm_client
-from ..tools.registry import ToolRegistry
+from ..tools.factory import build_tool_registry_async
 from .registry import (
     WorkflowDefinition,
     WorkflowStep,
@@ -162,46 +162,6 @@ def _step_budget_limits(top: BudgetGuard, role: Any, *, wave_size: int = 1) -> B
     return role.budget_limits(remaining_global)
 
 
-def _make_dynamic_ctx_factory(
-    *,
-    work_dir: Path,
-    output_dir: Path,
-    model: str,
-    api_key: str | None,
-    base_url: str | None,
-    provider: str | None,
-    budget: BudgetGuard,
-    hooks: HookBus,
-    cancel_event: asyncio.Event | None,
-    approver: Any | None,
-    steer_queue: asyncio.Queue | None,
-    live_queue: asyncio.Queue[dict[str, Any] | None],
-) -> Any:
-    """Build a WorkflowContext factory forwarding live events into *live_queue*."""
-    from .primitives import WorkflowContext
-
-    def _emit_to_queue(ev: dict[str, Any]) -> None:
-        live_queue.put_nowait({"type": "workflow_event", "event": ev})
-
-    def _factory() -> WorkflowContext:
-        return WorkflowContext(
-            work_dir=work_dir,
-            output_dir=output_dir,
-            model=model,
-            api_key=api_key,
-            base_url=base_url,
-            provider=provider,
-            budget=budget,
-            hooks=hooks,
-            cancel_event=cancel_event,
-            approver=approver,
-            steer_queue=steer_queue,
-            event_sink=_emit_to_queue,
-        )
-
-    return _factory
-
-
 async def _run_step(
     step: WorkflowStep,
     role_prompt: str,
@@ -239,7 +199,6 @@ async def _run_step(
         f"上游节点结果（可能为空）：\n{bounded_context}"
     )
     from ..kernel.memory import build_memory_store
-    from ..mcp_client import attach_configured_mcp
     from ..prompts import compose_role_system_prompt
     from ..tools.memory_tools import memory_prompt_section
 
@@ -257,7 +216,7 @@ async def _run_step(
         output_dir=output_dir,
         include_skills=True,
         include_rigor=True,
-        include_tool_tree=(step.role == "coordinator"),
+        include_tool_tree=False,
         include_execution_contract=True,
         extra_sections=(workflow_note, mem_section),
     )
@@ -269,26 +228,19 @@ async def _run_step(
                 return HookVerdict(allowed=True, ask=True, reason="该 Agent 角色要求人工审批")
             return None
         step_hooks.on(EventKind.PRE_TOOL_USE, _require_role_approval)
-    step_tools = ToolRegistry(
-        work_dir=str(work_dir),
-        write_anchor=str(output_dir),
-        exec_cwd=str(output_dir),
-        allowed_tools=allowed_tools or None,
+    step_tools = await build_tool_registry_async(
+        work_dir,
+        output_dir=output_dir,
+        source_store=source_store,
         artifact_store=artifact_store,
         analysis_project_id=analysis_project_id,
         analysis_task_id=analysis_task_id,
+        allowed_tools=allowed_tools or None,
+        approval_tools=approval_tools or None,
+        extra_extensions=extra_extensions or None,
+        enable_mcp=True,
+        include_mcp_when_filtered=True,
     )
-    if source_store is not None:
-        from ..tools.source_tools import build_source_store_extension
-
-        step_tools.register_extension(build_source_store_extension(source_store))
-    for ext in extra_extensions:
-        step_tools.register_extension(ext)
-    await attach_configured_mcp(step_tools)
-    if step_tools.allowed_tools is not None:
-        mcp_names = [name for name in step_tools.extensions if name.startswith("mcp_")]
-        if mcp_names:
-            step_tools.allowed_tools = step_tools.allowed_tools | frozenset(mcp_names)
     try:
         result = await run_agent(
             prompt=prompt,
@@ -421,12 +373,8 @@ async def run_registered_workflow(
         for step in ready:
             yield _progress(step, f"开始：{step.title}")
 
-        live_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        is_dynamic_wave = workflow.id == "dynamic" or any(s.role == "coordinator" for s in ready)
-
         async def execute(
             step: WorkflowStep,
-            step_live_queue: asyncio.Queue[dict[str, Any] | None] = live_queue,
             wave_size: int = len(ready),
         ) -> tuple[WorkflowStep, AgentResult, float]:
             started = time.monotonic()
@@ -447,28 +395,6 @@ async def run_registered_workflow(
                 limits=_step_budget_limits(budget, role, wave_size=wave_size),
                 model=step_model,
             )
-            extra_exts: tuple[Any, ...] = ()
-            if workflow.id == "dynamic" or step.role == "coordinator":
-                from ..tools.workflow_tool import build_workflow_extension
-
-                extra_exts = (
-                    build_workflow_extension(
-                        _make_dynamic_ctx_factory(
-                            work_dir=work_dir,
-                            output_dir=output_dir,
-                            model=step_model,
-                            api_key=api_key,
-                            base_url=base_url,
-                            provider=provider,
-                            budget=step_budget,
-                            hooks=hooks,
-                            cancel_event=cancel_event,
-                            approver=approver,
-                            steer_queue=steer_queue,
-                            live_queue=step_live_queue,
-                        ),
-                    ),
-                )
             result = await _run_step(
                 step,
                 role.system_prompt + project_context,
@@ -488,7 +414,6 @@ async def run_registered_workflow(
                 max_continuations=role.max_continuations,
                 allowed_tools=role.tool_allowlist,
                 approval_tools=role.approval_tools,
-                extra_extensions=extra_exts,
                 artifact_store=artifact_store,
                 analysis_project_id=analysis_project_id,
                 analysis_task_id=analysis_task_id,
@@ -505,26 +430,7 @@ async def run_registered_workflow(
         async def execute_spec(spec: AgentTaskSpec, ready_steps: dict[str, WorkflowStep] = ready_by_id) -> Any:
             return await execute(ready_steps[spec.id])
 
-        if is_dynamic_wave:
-            async def _run_wave(
-                wave_specs: list[AgentTaskSpec] = specs,
-                exec_fn: Any = execute_spec,
-                q: asyncio.Queue[dict[str, Any] | None] = live_queue,
-            ) -> Any:
-                try:
-                    return await supervisor.run_ready(wave_specs, exec_fn, cancel_event=cancel_event)
-                finally:
-                    q.put_nowait(None)
-
-            wave_task = asyncio.create_task(_run_wave())
-            while True:
-                ev = await live_queue.get()
-                if ev is None:
-                    break
-                yield ev
-            results = await wave_task
-        else:
-            results = await supervisor.run_ready(specs, execute_spec, cancel_event=cancel_event)
+        results = await supervisor.run_ready(specs, execute_spec, cancel_event=cancel_event)
         for event in supervisor_events:
             yield event
         supervisor_events.clear()

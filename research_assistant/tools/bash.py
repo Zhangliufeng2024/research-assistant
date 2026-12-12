@@ -112,7 +112,12 @@ def _windows_restricted_job(proc: subprocess.Popen, timeout: int):
         limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0004 | 0x0008 | 0x0100 | 0x0200
         limits.BasicLimitInformation.PerJobUserTimeLimit = max(1, timeout) * 10_000_000
         limits.BasicLimitInformation.ActiveProcessLimit = int(os.getenv("RA_EXEC_PIDS", "128"))
-        memory = int(os.getenv("RA_EXEC_MEMORY_BYTES", str(1024 * 1024 * 1024)))
+        raw_mem_bytes = os.getenv("RA_EXEC_MEMORY_BYTES")
+        if raw_mem_bytes is not None:
+            memory = int(raw_mem_bytes)
+        else:
+            mem_mb = int(os.getenv("RA_EXEC_MEM_LIMIT_MB", "4096"))
+            memory = max(64, mem_mb) * 1024 * 1024
         limits.ProcessMemoryLimit = memory
         limits.JobMemoryLimit = memory
         ok = kernel32.SetInformationJobObject(

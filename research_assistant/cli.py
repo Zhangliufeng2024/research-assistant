@@ -33,7 +33,7 @@ from .core import (
     setup_claude_skills,
 )
 from .display import format_status_line, format_tool_result_tag, format_tool_start
-from .mcp_client import McpServerConnection, connect_mcp_servers, parse_servers_config
+from .mcp_client import McpServerConnection
 from .models import TokenUsage
 from .retry import (
     ContextLimitError,
@@ -42,7 +42,7 @@ from .retry import (
     get_max_retries,
 )
 from .steer import SteerReader
-from .tools.registry import ToolRegistry
+from .tools.factory import build_tool_registry_async
 from .utils import detect_paper_reference, find_existing_papers
 
 
@@ -128,22 +128,15 @@ MID-EXECUTION STEERING:
 
         while True:
             llm_client = build_llm_client(model=model)
-            tool_registry = ToolRegistry(work_dir=str(cwd))
-
-            # G-2：MCP 外部工具接入——RA_MCP_SERVERS 非空时连接并注册远端工具。
-            # 失败的服务器内部已记录并跳过（部分可用优于全或无），接入本身是
-            # 增强能力，整体失败也不阻断会话。
-            mcp_connections: list[McpServerConnection] = []
-            raw_servers = os.getenv("RA_MCP_SERVERS", "")
-            if raw_servers.strip():
-                try:
-                    mcp_connections = await connect_mcp_servers(
-                        tool_registry, parse_servers_config(raw_servers),
-                    )
-                    if mcp_connections:
-                        print(f"MCP: 已接入 {len(mcp_connections)} 个服务器", flush=True)
-                except Exception as exc:  # noqa: BLE001 — 增强能力失败不阻断主流程
-                    print(f"MCP 服务器接入失败（忽略）: {exc}", flush=True)
+            tool_registry = await build_tool_registry_async(
+                cwd,
+                enable_mcp=True,
+            )
+            mcp_connections: list[McpServerConnection] = list(
+                getattr(tool_registry, "_mcp_connections", ())
+            )
+            if mcp_connections:
+                print(f"MCP: 已接入 {len(mcp_connections)} 个服务器", flush=True)
 
             async def _on_text(text: str) -> None:
                 if not silent:

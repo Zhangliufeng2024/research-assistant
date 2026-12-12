@@ -42,10 +42,11 @@ _SENSITIVE_ENV_KEYS = frozenset({
 #: 子串匹配以极低的误伤成本（被剔除的多半也用不上）换取高覆盖率。
 #: 代理设置一并剔除：模型代码经它外联既绕过审计也可能被恶意代理截获。
 _SENSITIVE_ENV_SUBSTRINGS = ("API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "_PROXY")
+_PRESERVED_PROXY_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"})
 
 
 def sanitized_exec_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    """返回适合交给模型代码子进程的环境变量副本（剔除疑似密钥）。
+    """返回适合交给模型代码子进程的环境变量副本（剔除疑似密钥，保留标准 HTTP 代理）。
 
     Args:
         base: 基底环境；None 表示 ``os.environ`` 的当前快照。
@@ -57,6 +58,9 @@ def sanitized_exec_env(base: dict[str, str] | None = None) -> dict[str, str]:
     cleaned: dict[str, str] = {}
     for key, value in source.items():
         upper = key.upper()
+        if upper in _PRESERVED_PROXY_KEYS:
+            cleaned[key] = value
+            continue
         if upper in _SENSITIVE_ENV_KEYS:
             continue
         if any(token in upper for token in _SENSITIVE_ENV_SUBSTRINGS):
@@ -175,6 +179,13 @@ class DockerExecProvider:
         output = "\n".join(
             part for part in (decode_process_output(stdout), decode_process_output(stderr)) if part
         ).strip()
+        if returncode and "ModuleNotFoundError: No module named" in output:
+            output = (
+                f"{output}\n\n"
+                "[DockerExecProvider] Missing Python package in container image "
+                f"({self.image}). Configure a scientific image via RA_EXEC_DOCKER_IMAGE "
+                "(with numpy/pandas/matplotlib/scipy) or set RA_EXEC_PROVIDER=restricted."
+            )
         return (f"Exit code: {returncode}\n{output}" if returncode else output) or "(no output)"
 
     async def run_bash(self, command: str, timeout: int, cwd: str) -> str:

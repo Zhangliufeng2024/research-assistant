@@ -19,7 +19,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -534,58 +533,6 @@ def parse_servers_config(raw: str) -> list[dict[str, Any]]:
             continue
         servers.append(item)
     return servers
-
-
-_sync_loop_lock = threading.Lock()
-_sync_loop: asyncio.AbstractEventLoop | None = None
-_sync_loop_thread: threading.Thread | None = None
-
-
-def _ensure_sync_loop() -> asyncio.AbstractEventLoop:
-    """Return a long-lived daemon event loop thread for sync MCP wrappers."""
-    global _sync_loop, _sync_loop_thread
-    with _sync_loop_lock:
-        if (
-            _sync_loop is not None
-            and not _sync_loop.is_closed()
-            and _sync_loop_thread is not None
-            and _sync_loop_thread.is_alive()
-        ):
-            return _sync_loop
-        ready = threading.Event()
-        holder: dict[str, asyncio.AbstractEventLoop] = {}
-
-        def _runner() -> None:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            holder["loop"] = loop
-            ready.set()
-            try:
-                loop.run_forever()
-            finally:
-                loop.close()
-
-        thread = threading.Thread(target=_runner, name="mcp-sync-loop", daemon=True)
-        thread.start()
-        ready.wait()
-        _sync_loop = holder["loop"]
-        _sync_loop_thread = thread
-        return _sync_loop
-
-
-def connect_mcp_servers_sync(
-    registry: ToolRegistry, servers: list[dict[str, Any]],
-) -> list[McpServerConnection]:
-    """同步包装：在专用后台守护事件循环线程上连接 MCP 服务器。
-
-    子进程与 ``_reader_task`` 绑定在该常驻守护循环上，避免旧 ``asyncio.run``
-    返回即关闭事件循环导致连接、管道与读取任务失效。
-    """
-    loop = _ensure_sync_loop()
-    future = asyncio.run_coroutine_threadsafe(
-        connect_mcp_servers(registry, servers), loop,
-    )
-    return future.result()
 
 
 def get_env_servers() -> list[dict[str, Any]]:

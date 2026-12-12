@@ -209,7 +209,6 @@ def test_workflow_registry_roles_prompts_and_domain_requirements() -> None:
         "scientific_writer",
         "rebuttal_writer",
         "reviewer",
-        "coordinator",
     }
     assert set(registry.roles.keys()) == expected_roles
 
@@ -228,9 +227,6 @@ def test_workflow_registry_roles_prompts_and_domain_requirements() -> None:
     reviewer_prompt = registry.get_role("reviewer").system_prompt
     assert "Major" in reviewer_prompt
     assert "Minor" in reviewer_prompt
-
-    coordinator_prompt = registry.get_role("coordinator").system_prompt
-    assert "run_workflow" in coordinator_prompt
 
     researcher_prompt = registry.get_role("literature_researcher").system_prompt
     assert "verify_citations" in researcher_prompt

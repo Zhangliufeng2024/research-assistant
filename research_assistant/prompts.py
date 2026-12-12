@@ -40,9 +40,8 @@ TOOL_DECISION_TREE_BLOCK: str = """<tool_decision_tree>
 Tool Routing & Execution Discipline:
 1. Inspect-first: read workspace files, schemas, column headers, and relevant SKILL.md docs before analyzing or editing.
 2. Clarify vs. execute: ask concise, targeted questions ONLY when objective, scope, or data is genuinely ambiguous; otherwise state a brief 2-3 step plan and execute end-to-end.
-3. Fan-out with run_workflow: invoke run_workflow (parallel/pipeline/phase) when >= 3 independent research, analysis, or review slices or staged pipelines are needed; do NOT over-orchestrate simple 1-step tasks.
-4. Failure & fallback: diagnose root causes on errors and switch to documented fallbacks without hiding failures.
-5. Pre-delivery <verification>: verify output files exist and are non-empty, table/prose numbers match script outputs, charts have no overlapping labels, and citations pass verify_citations.
+3. Failure & fallback: diagnose root causes on errors and switch to documented fallbacks without hiding failures.
+4. Pre-delivery <verification>: verify output files exist and are non-empty, table/prose numbers match script outputs, charts have no overlapping labels, and citations pass verify_citations.
 </tool_decision_tree>"""
 
 

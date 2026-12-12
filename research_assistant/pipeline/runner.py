@@ -302,16 +302,14 @@ def _tools_for(
     （见 ``tools/source_tools.py``），让阶段 Agent 在写完前几节后能换关键词重查
     资料库；为 None（未配置资料库）时工具面与旧行为完全一致。
     """
-    from ..tools.registry import ToolRegistry
-    from ..tools.source_tools import build_source_store_extension
+    from ..tools.factory import build_tool_registry
 
-    registry = ToolRegistry(
-        work_dir=str(work_dir),
-        write_anchor=write_anchor,
-        exec_cwd=write_anchor,
+    registry = build_tool_registry(
+        work_dir,
+        output_dir=write_anchor,
+        source_store=source_store,
+        enable_mcp=False,
     )
-    if source_store is not None:
-        registry.register_extension(build_source_store_extension(source_store))
     _sync_allowed_tools(registry, stage_name=stage_name)
     return registry
 

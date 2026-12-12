@@ -309,41 +309,6 @@ class TestPipelineFailedArtifacts:
         assert calls.count("research_introduction") == 1  # 失败章节必须重跑
 
 
-class TestDynamicSandboxFence:
-    @pytest.mark.asyncio
-    async def test_dynamic_sandbox_rejects_subprocess_and_path_escape(self, tmp_path):
-        from research_assistant.workflows.dynamic_runner import execute_dynamic_workflow
-        from research_assistant.workflows.primitives import WorkflowContext
-
-        ctx = WorkflowContext(
-            work_dir=tmp_path, output_dir=tmp_path / "out", model="safe-model",
-        )
-
-        proc = await execute_dynamic_workflow(
-            "await asyncio.create_subprocess_shell('echo hi')\nresult = 'x'\n", ctx,
-        )
-        assert proc.success is False
-        assert "安全校验拒绝" in (proc.error or "")
-
-        absolute = await execute_dynamic_workflow(
-            "result = Path('/etc/passwd').read_text()\n", ctx,
-        )
-        assert absolute.success is False
-        assert "安全校验拒绝" in (absolute.error or "")
-
-        escape = await execute_dynamic_workflow(
-            "result = (Path(work_dir) / '../..').read_text()\n", ctx,
-        )
-        assert escape.success is False
-        assert "安全校验拒绝" in (escape.error or "")
-
-        ok = await execute_dynamic_workflow(
-            "await asyncio.sleep(0)\nresult = 'ok'\n", ctx,
-        )
-        assert ok.success, ok.error
-        assert ok.result == "ok"
-
-
 class TestPromoteDataFileFence:
     def test_promote_rejects_outside_data_files(self, tmp_path):
         # promote 曾把任意绝对路径塞进 payload，内容随任务进入 prompt/产物

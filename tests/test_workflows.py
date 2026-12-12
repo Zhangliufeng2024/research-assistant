@@ -123,55 +123,10 @@ def test_workflow_budget_exceeded_fails_without_complete_checkpoint_and_injects_
 
 
 @pytest.mark.asyncio
-async def test_workflow_primitives_phase_parallel_pipeline(tmp_path):
-    from research_assistant.workflows import WorkflowContext, parallel, phase, pipeline
-
-    ctx = WorkflowContext(work_dir=tmp_path, max_concurrency=2)
-
-    async with phase(ctx, "setup"):
-        ctx.artifacts["seed"] = 2
-
-    res = await phase(ctx, "compute", lambda c: c.artifacts["seed"] * 5)
-    assert res == 10
-
-    active = 0
-    peak = 0
-
-    async def worker(_ctx, spec):
-        nonlocal active, peak
-        active += 1
-        peak = max(peak, active)
-        await asyncio.sleep(0.02)
-        active -= 1
-        return f"{spec.id}:ok"
-
-    results = await parallel(ctx, {
-        "a": worker,
-        "b": worker,
-        "c": worker,
-    })
-    assert peak <= 2
-    assert [r.value for r in results] == ["a:ok", "b:ok", "c:ok"]
-
-    final = await pipeline(
-        ctx,
-        [
-            ("double", lambda x: x * 2),
-            ("add_one", lambda x: x + 1),
-        ],
-        initial=res,
-    )
-    assert final == 21
-    phase_events = [e for e in ctx.events if e.get("type") == "phase"]
-    assert any(e["phase"] == "setup" and e["status"] == "complete" for e in phase_events)
-    assert any(e["phase"] == "double" and e["status"] == "complete" for e in phase_events)
-
-
-@pytest.mark.asyncio
 async def test_workflow_primitives_run_typed_agent_and_cancellation(tmp_path):
     from research_assistant.llm.base import LLMClient, LLMResponse
     from research_assistant.tools.registry import ToolRegistry
-    from research_assistant.workflows import WorkflowContext, phase, run_typed_agent
+    from research_assistant.workflows import WorkflowContext, run_typed_agent
 
     class _FakeLLM(LLMClient):
         def __init__(self, responses):
@@ -215,6 +170,4 @@ async def test_workflow_primitives_run_typed_agent_and_cancellation(tmp_path):
     cancel = asyncio.Event()
     cancel.set()
     cancelled_ctx = WorkflowContext(work_dir=tmp_path, cancel_event=cancel)
-    with pytest.raises(asyncio.CancelledError):
-        async with phase(cancelled_ctx, "blocked"):
-            pass
+    assert cancelled_ctx.is_cancelled() is True

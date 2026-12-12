@@ -34,7 +34,6 @@ from research_assistant.llm.anthropic import AnthropicClient
 from research_assistant.llm.base import LLMClient, LLMResponse, ToolCall
 from research_assistant.llm.errors import ServerError
 from research_assistant.llm.openai_compat import OpenAICompatClient
-from research_assistant.mcp_client import connect_mcp_servers_sync
 from research_assistant.models import TokenUsage
 from research_assistant.tools.registry import ToolRegistry
 
@@ -519,34 +518,3 @@ class TestAgentHardening:
         assert tool_msgs[1]["is_error"] is True
         assert tool_msgs[2]["is_error"] is True
         assert state.mirror.expected_len == len(state.messages)
-
-
-# ---------------------------------------------------------------------------
-# 7. mcp_client.py — dedicated daemon loop for connect_mcp_servers_sync
-# ---------------------------------------------------------------------------
-
-
-class TestMcpSyncLoopHardening:
-    def test_connect_mcp_servers_sync_keeps_loop_and_reader_task_alive(self, tmp_path: Path):
-        registry = ToolRegistry(work_dir=str(tmp_path))
-        conns = connect_mcp_servers_sync(
-            registry,
-            [{"name": "echo", "command": sys.executable, "args": [ECHO_SERVER]}],
-        )
-        assert len(conns) == 1
-        conn = conns[0]
-        try:
-            assert conn._loop is not None
-            assert conn._loop.is_running()
-            assert not conn._loop.is_closed()
-            assert conn._reader_task is not None
-            assert not conn._reader_task.done()
-            assert conn._proc is not None
-            assert conn._proc.returncode is None
-
-            # Subsequent call from a fresh asyncio.run() bridges cleanly to conn's daemon loop
-            out = asyncio.run(registry.execute("mcp_echo_echo", {"text": "sync-alive"}))
-            assert out == "echo: sync-alive"
-        finally:
-            asyncio.run(conn.close())
-        assert conn._proc is None
