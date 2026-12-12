@@ -183,13 +183,18 @@ _MATH_FUNCTIONS: frozenset[str] = frozenset({
 })
 
 _BLACKBOARD_BOLD: dict[str, str] = {
-    "R": "\u211d",
-    "N": "\u2115",
-    "Z": "\u2124",
-    "Q": "\u211a",
-    "C": "\u2102",
-    "E": "\U0001d53c",
-    "P": "\u2119",
+    **{chr(c): chr(0x1D538 + (c - ord("A"))) for c in range(ord("A"), ord("Z") + 1)},
+    "C": "\u2102", "H": "\u210d", "N": "\u2115", "P": "\u2119",
+    "Q": "\u211a", "R": "\u211d", "Z": "\u2124",
+}
+
+_NARY_COMMANDS: dict[str, tuple[str, str]] = {
+    "sum": ("\u2211", "undOvr"),
+    "prod": ("\u220f", "undOvr"),
+    "int": ("\u222b", "subSup"),
+    "iint": ("\u222c", "subSup"),
+    "iiint": ("\u222d", "subSup"),
+    "oint": ("\u222e", "subSup"),
 }
 
 _ACCENT_CHARS: dict[str, str] = {
@@ -325,6 +330,96 @@ def _build_script_element(
     return el
 
 
+def _omml_val(tag: str, val: str) -> Any:
+    el = OxmlElement(tag)
+    el.set(_OMML_VAL_ATTR, val)
+    return el
+
+
+def _build_nary_element(
+    chr_val: str,
+    lim_loc: str,
+    sub: list[Any] | None,
+    sup: list[Any] | None,
+    expr: list[Any],
+) -> Any:
+    """Build a native OMML ``<m:nary>`` element for ``\\sum``, ``\\int``, ``\\prod``."""
+    nary = OxmlElement("m:nary")
+    nary_pr = OxmlElement("m:naryPr")
+    nary_pr.append(_omml_val("m:chr", chr_val))
+    nary_pr.append(_omml_val("m:limLoc", lim_loc))
+    if sub is None:
+        nary_pr.append(_omml_val("m:subHide", "1"))
+    if sup is None:
+        nary_pr.append(_omml_val("m:supHide", "1"))
+    nary.append(nary_pr)
+
+    for tag, children in (("m:sub", sub), ("m:sup", sup), ("m:e", expr or None)):
+        part = OxmlElement(tag)
+        if children:
+            _append_omml_children(part, children)
+        nary.append(part)
+    return nary
+
+
+def _split_env_rows(body: str) -> list[list[str]]:
+    """Split a LaTeX environment body on ``\\\\`` rows and unescaped ``&`` cells."""
+    # Strip optional \\[dim] spacing
+    cleaned = re.sub(r"\\\\\s*\[[^\]]*\]", r"\\\\", body)
+    raw_rows = re.split(r"\\\\", cleaned)
+    rows: list[list[str]] = []
+    for raw_row in raw_rows:
+        stripped = raw_row.strip()
+        if not stripped:
+            continue
+        cells = re.split(r"(?<!\\)&", stripped)
+        rows.append([c.strip() for c in cells])
+    return rows
+
+
+def _build_delimited_matrix(
+    rows: list[list[str]],
+    beg_chr: str,
+    end_chr: str,
+) -> Any:
+    """Build ``<m:d><m:e><m:m>...</m:m></m:e></m:d>`` for pmatrix/bmatrix/cases."""
+    d = OxmlElement("m:d")
+    d_pr = OxmlElement("m:dPr")
+    beg = OxmlElement("m:begChr")
+    beg.set(_OMML_VAL_ATTR, beg_chr)
+    end = OxmlElement("m:endChr")
+    end.set(_OMML_VAL_ATTR, end_chr)
+    d_pr.append(beg)
+    d_pr.append(end)
+    d.append(d_pr)
+
+    e_outer = OxmlElement("m:e")
+    m_el = OxmlElement("m:m")
+    for row in rows:
+        mr = OxmlElement("m:mr")
+        for cell in row:
+            cell_e = OxmlElement("m:e")
+            if cell:
+                _append_omml_children(cell_e, _LatexOmmlParser(cell).parse())
+            mr.append(cell_e)
+        m_el.append(mr)
+    e_outer.append(m_el)
+    d.append(e_outer)
+    return d
+
+
+def _build_eq_array(rows: list[list[str]]) -> Any:
+    """Build ``<m:eqArr>`` for ``align`` / ``aligned`` environments."""
+    eq_arr = OxmlElement("m:eqArr")
+    for row in rows:
+        row_src = " ".join(c for c in row if c)
+        e_el = OxmlElement("m:e")
+        if row_src:
+            _append_omml_children(e_el, _LatexOmmlParser(row_src).parse())
+        eq_arr.append(e_el)
+    return eq_arr
+
+
 class _LatexOmmlParser:
     """Minimal recursive-descent parser converting LaTeX math into OMML XML nodes."""
 
@@ -355,6 +450,57 @@ class _LatexOmmlParser:
                 j += 1
             return self.src[self.pos + 1 : j] in _SPACE_OP_COMMANDS
         return False
+
+    def _read_env_body(self, env_name: str) -> str:
+        """Scan from current position until matching ``\\end{env_name}``."""
+        depth = 1
+        start = self.pos
+        pat = re.compile(r"\\(begin|end)\s*\{([^}]+)\}")
+        while self.pos < self.n:
+            m = pat.search(self.src, self.pos)
+            if m is None:
+                body = self.src[start:]
+                self.pos = self.n
+                return body
+            kind, name = m.group(1), m.group(2).strip()
+            if kind == "begin" and name == env_name:
+                depth += 1
+            elif kind == "end" and name == env_name:
+                depth -= 1
+                if depth == 0:
+                    body = self.src[start : m.start()]
+                    self.pos = m.end()
+                    return body
+            self.pos = m.end()
+        return self.src[start:]
+
+    def _parse_optional_scripts(self) -> tuple[list[Any] | None, list[Any] | None]:
+        """Parse optional ``_sub`` and ``^sup`` in either order."""
+        sub_nodes: list[Any] | None = None
+        sup_nodes: list[Any] | None = None
+        while True:
+            saved_pos = self.pos
+            self._skip_ws()
+            if self.pos >= self.n:
+                self.pos = saved_pos
+                break
+            op = self.src[self.pos]
+            if op == "_" and sub_nodes is None:
+                self.pos += 1
+                sub_nodes = self._parse_arg()
+            elif op == "^" and sup_nodes is None:
+                self.pos += 1
+                sup_nodes = self._parse_arg()
+            else:
+                self.pos = saved_pos
+                break
+        return sub_nodes, sup_nodes
+
+    def _peek_has_script(self) -> bool:
+        i = self.pos
+        while i < self.n and self.src[i].isspace():
+            i += 1
+        return i < self.n and self.src[i] in ("_", "^")
 
     def _read_braced_literal(self) -> str:
         """Read ``{...}`` verbatim (preserving whitespace) or one non-brace char."""
@@ -635,6 +781,45 @@ class _LatexOmmlParser:
                 _append_omml_children(e_el, inner)
                 bar.append(e_el)
                 return [bar], False, False
+
+            if cmd in ("overset", "underset"):
+                lim_nodes = self._parse_arg()
+                base_nodes = self._parse_arg()
+                tag = "m:limUpp" if cmd == "overset" else "m:limLow"
+                el = OxmlElement(tag)
+                e_el = OxmlElement("m:e")
+                _append_omml_children(e_el, base_nodes)
+                lim_el = OxmlElement("m:lim")
+                _append_omml_children(lim_el, lim_nodes)
+                el.append(e_el)
+                el.append(lim_el)
+                return [el], False, False
+
+            if cmd == "begin":
+                env_name = self._read_braced_literal().strip()
+                body = self._read_env_body(env_name)
+                rows = _split_env_rows(body)
+                if env_name == "pmatrix":
+                    return [_build_delimited_matrix(rows, "(", ")")], False, False
+                if env_name == "bmatrix":
+                    return [_build_delimited_matrix(rows, "[", "]")], False, False
+                if env_name == "cases":
+                    return [_build_delimited_matrix(rows, "{", "")], False, False
+                if env_name in ("align", "align*", "aligned", "gather", "gather*", "eqnarray"):
+                    return [_build_eq_array(rows)], False, False
+                return _LatexOmmlParser(body).parse(), False, False
+
+            if cmd in _NARY_COMMANDS and self._peek_has_script():
+                chr_val, lim_loc = _NARY_COMMANDS[cmd]
+                sub_nodes, sup_nodes = self._parse_optional_scripts()
+                saved = self.pos
+                self._skip_ws()
+                expr_nodes: list[Any] = []
+                if self.pos < self.n and self.src[self.pos] not in ("}", "]", "&"):
+                    expr_nodes, _, _ = self._parse_atom_with_scripts()
+                else:
+                    self.pos = saved
+                return [_build_nary_element(chr_val, lim_loc, sub_nodes, sup_nodes, expr_nodes)], False, False
 
             if cmd in ("quad", "qquad"):
                 return [_make_m_run("  " if cmd == "quad" else "    ")], False, False

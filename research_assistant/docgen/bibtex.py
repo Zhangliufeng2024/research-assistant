@@ -532,21 +532,46 @@ def _scan_quoted_value(text: str, start: int) -> tuple[str, int] | None:
 
 
 def _scan_bare_value(text: str, start: int) -> tuple[str, int]:
-    """Scan a bare (unbraced, unquoted) value such as ``volume = 17``.
+    """Scan a bare (unbraced, unquoted) value such as ``volume = 17`` or a macro name.
 
-    Reads until a ``,`` or newline and returns the stripped token plus the
-    index at the terminator.
+    Reads until a ``,``, ``#``, or newline and returns the stripped token plus
+    the index at the terminator.
     """
     i = start
     n = len(text)
-    while i < n and text[i] not in ",\n":
+    while i < n and text[i] not in ",#\n":
         i += 1
     return text[start:i].strip(), i
 
 
-def _parse_fields(body: str) -> dict[str, str]:
+def _scan_value_part(
+    body: str,
+    pos: int,
+    macros: dict[str, str] | None = None,
+) -> tuple[str, int] | None:
+    """Scan one BibTeX value part (braced, quoted, or bare/macro) at *pos*."""
+    n = len(body)
+    while pos < n and body[pos].isspace():
+        pos += 1
+    if pos >= n:
+        return None
+    ch = body[pos]
+    if ch == "{":
+        return _scan_braced_value(body, pos)
+    if ch == '"':
+        return _scan_quoted_value(body, pos)
+    if ch not in ",#":
+        raw, next_pos = _scan_bare_value(body, pos)
+        if macros and raw and raw.lower() in macros:
+            return macros[raw.lower()], next_pos
+        return raw, next_pos
+    return None
+
+
+def _parse_fields(body: str, macros: dict[str, str] | None = None) -> dict[str, str]:
     """Extract ``name = value`` pairs from one BibTeX entry body.
 
+    Supports ``@string`` macro expansion and ``#`` string concatenation.
     Brace-delimited values support nested braces -- only the outermost
     delimiters are stripped, matching standard BibTeX protection semantics.
     Quoted values treat braces as literal characters.  Mildly malformed
@@ -562,30 +587,38 @@ def _parse_fields(body: str) -> dict[str, str]:
             continue
         name = m.group(1).lower()
         i = m.end()  # trailing \s* in the pattern consumes leading whitespace
-        ch = body[i] if i < n else ""
 
-        if ch == "{":
-            scanned = _scan_braced_value(body, i)
-            if scanned is None:
+        first = _scan_value_part(body, i, macros)
+        if first is None:
+            ch = body[i] if i < n else ""
+            if ch in ("{", '"'):
                 break  # unterminated value: skip it; nothing sane follows
-            value, pos = scanned
-        elif ch == '"':
-            scanned = _scan_quoted_value(body, i)
-            if scanned is None:
-                break
-            value, pos = scanned
-        elif ch and ch != ",":
-            value, pos = _scan_bare_value(body, i)
-        else:
-            # ``name = `` with no value at all (malformed): skip the field.
             pos = m.end()
             continue
 
-        fields[name] = value.strip()
+        parts = [first[0]]
+        pos = first[1]
+
+        # Handle BibTeX `#` concatenation: e.g. `journal = icml # " (Workshop)"`
+        while pos < n:
+            j = pos
+            while j < n and body[j].isspace():
+                j += 1
+            if j < n and body[j] == "#":
+                nxt = _scan_value_part(body, j + 1, macros)
+                if nxt is None:
+                    pos = j + 1
+                    break
+                parts.append(nxt[0])
+                pos = nxt[1]
+            else:
+                break
+
+        fields[name] = "".join(parts).strip()
     return fields
 
 
-_ENTRY_HEAD_RE = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,", re.DOTALL)
+_AT_ENTRY_RE = re.compile(r"@(\w+)\s*\{", re.DOTALL)
 _FALLBACK_ENTRY_END_RE = re.compile(r"\n\s*\}")
 
 
@@ -618,18 +651,15 @@ def parse_bibtex(bib_path: str) -> list[Reference]:
         text = raw.decode("utf-8", errors="replace")
 
     refs: list[Reference] = []
+    macros: dict[str, str] = {}
     pos = 0
     n = len(text)
     while pos < n:
-        match = _ENTRY_HEAD_RE.search(text, pos)
+        match = _AT_ENTRY_RE.search(text, pos)
         if match is None:
             break
         ref_type = match.group(1).lower()
-        key = match.group(2)
-        brace_pos = text.find("{", match.start())
-        if brace_pos == -1:
-            pos = match.end()
-            continue
+        brace_pos = match.end() - 1
         scanned = _scan_braced_value(text, brace_pos)
         if scanned is None:
             fallback_end = _FALLBACK_ENTRY_END_RE.search(text, brace_pos)
@@ -641,12 +671,23 @@ def parse_bibtex(bib_path: str) -> list[Reference]:
         else:
             inner, next_pos = scanned
         pos = next_pos
-        if ref_type in {"comment", "preamble", "string"}:
-            continue
-        comma_idx = inner.find(",")
-        body = inner[comma_idx + 1 :] if comma_idx != -1 else ""
 
-        fields = _parse_fields(body)
+        if ref_type == "string":
+            for k, v in _parse_fields(inner, macros=macros).items():
+                macros[k.lower()] = v
+            continue
+        if ref_type in {"comment", "preamble"}:
+            continue
+
+        comma_idx = inner.find(",")
+        if comma_idx == -1:
+            continue
+        key = inner[:comma_idx].strip()
+        if not key:
+            continue
+        body = inner[comma_idx + 1 :]
+
+        fields = _parse_fields(body, macros=macros)
 
         year_str = fields.get("year", "0")
         try:

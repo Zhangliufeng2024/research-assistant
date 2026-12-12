@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
+from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
@@ -19,6 +20,12 @@ from .bibtex import (
     _format_apa_intext,
     _reference_style_for,
     parse_bibtex,
+)
+from .csl import (
+    CSLFormatter,
+    compress_numeric_ranges,
+    expand_numeric_group,
+    normalize_csl_style,
 )
 from .omml import (
     _MD_TOKEN_SPLIT_RE,
@@ -40,7 +47,8 @@ _FIG_CAP_PREFIX_RE = re.compile(r"^(?:Figure|Fig\.?|图)\s*\d+(?:\.\d+)?\s*[\.:�
 _TAB_CAP_PREFIX_RE = re.compile(r"^(?:Table|Tab\.?|表)\s*\d+(?:\.\d+)?\s*[\.:：、]?\s*", re.IGNORECASE)
 _ANGLE_CITE_RE = re.compile(r"<<([^>\n]{1,200})>>")
 _BRACKET_CITE_RE = re.compile(r"\[([^\]\n]{1,200})\]")
-_ADJACENT_NUM_CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]\s*\[(\d+(?:\s*,\s*\d+)*)\]")
+_LATEX_CITE_RE = re.compile(r"\\cite[pt]?(?:author|year)?\{([^}\n]{1,200})\}")
+_ADJACENT_NUM_CITE_RE = re.compile(r"\[(\d+(?:[–\-]\d+)?(?:\s*,\s*\d+(?:[–\-]\d+)?)*)\]\s*\[(\d+(?:[–\-]\d+)?(?:\s*,\s*\d+(?:[–\-]\d+)?)*)\]")
 _ADJACENT_APA_CITE_RE = re.compile(
     r"\(([^()\n]+,\s*(?:\d{4}|n\.d\.))\)\s*\(([^()\n]+,\s*(?:\d{4}|n\.d\.))\)"
 )
@@ -174,6 +182,9 @@ class PaperBuilder:
         self._add_title_block(title, authors, affiliation)
         if abstract:
             self._add_abstract(abstract, keywords=keywords)
+        if self._template.columns > 1:
+            body_section = self.doc.add_section(WD_SECTION.CONTINUOUS)
+            self._configure_section_layout(body_section, columns=self._template.columns)
 
     # -- public helpers --
 
@@ -210,64 +221,6 @@ class PaperBuilder:
         if ea:
             _set_east_asia_font(run, ea)
 
-    def _add_markdown_runs(
-        self,
-        paragraph,
-        text: str,
-        *,
-        font_size: float | None = None,
-        base_bold: bool = False,
-        base_italic: bool = False,
-        latin_font: str | None = None,
-        east_asia_font: str | None = None,
-    ) -> None:
-        """Render inline Markdown (``**bold**``, ``*italic*``, `` `code` ``) to Word runs."""
-        pos = 0
-        for m in _INLINE_MD_RE.finditer(text):
-            if m.start() > pos:
-                chunk = text[pos:m.start()]
-                r = paragraph.add_run(chunk)
-                r.bold = base_bold
-                r.italic = base_italic
-                if font_size is not None:
-                    r.font.size = Pt(font_size)
-                self._apply_run_font(r, latin_font, east_asia_font=east_asia_font)
-            tok = m.group(0)
-            if tok.startswith("**") and tok.endswith("**"):
-                inner = tok[2:-2]
-                r = paragraph.add_run(inner)
-                r.bold = True
-                r.italic = base_italic
-                if font_size is not None:
-                    r.font.size = Pt(font_size)
-                self._apply_run_font(r, latin_font, east_asia_font=east_asia_font)
-            elif tok.startswith("*") and tok.endswith("*"):
-                inner = tok[1:-1]
-                r = paragraph.add_run(inner)
-                r.bold = base_bold
-                r.italic = True
-                if font_size is not None:
-                    r.font.size = Pt(font_size)
-                self._apply_run_font(r, latin_font, east_asia_font=east_asia_font)
-            elif tok.startswith("`") and tok.endswith("`"):
-                inner = tok[1:-1]
-                r = paragraph.add_run(inner)
-                r.bold = base_bold
-                r.italic = base_italic
-                if font_size is not None:
-                    r.font.size = Pt(font_size)
-                self._apply_run_font(r, "Consolas", east_asia_font=east_asia_font)
-            pos = m.end()
-        if pos < len(text) or pos == 0:
-            tail = text[pos:]
-            if tail or pos == 0:
-                r = paragraph.add_run(tail)
-                r.bold = base_bold
-                r.italic = base_italic
-                if font_size is not None:
-                    r.font.size = Pt(font_size)
-                self._apply_run_font(r, latin_font, east_asia_font=east_asia_font)
-
     def _add_formatted_runs(
         self,
         paragraph,
@@ -281,15 +234,12 @@ class PaperBuilder:
     ) -> None:
         """Render inline Markdown (``**bold**``, ``*italic*``, `` `code` ``) and LaTeX OMML math."""
         if not text:
-            self._add_markdown_runs(
-                paragraph,
-                "",
-                font_size=font_size,
-                base_bold=base_bold,
-                base_italic=base_italic,
-                latin_font=latin_font,
-                east_asia_font=east_asia_font,
-            )
+            r = paragraph.add_run("")
+            r.bold = base_bold
+            r.italic = base_italic
+            if font_size is not None:
+                r.font.size = Pt(font_size)
+            self._apply_run_font(r, latin_font, east_asia_font=east_asia_font)
             return
 
         tokens: list[tuple[str, str]] = []
@@ -352,30 +302,35 @@ class PaperBuilder:
 
     # -- styles --
 
+    def _configure_section_layout(self, section, *, columns: int = 1) -> None:
+        """Apply page dimensions, margins, and column count to a Word section."""
+        t = self._template
+        section.page_width = Inches(t.page_width)
+        section.page_height = Inches(t.page_height)
+        section.top_margin = Inches(t.margin_top)
+        section.bottom_margin = Inches(t.margin_bottom)
+        section.left_margin = Inches(t.margin_left)
+        section.right_margin = Inches(t.margin_right)
+
+        sect_pr = section._sectPr
+        for old in sect_pr.findall(qn("w:cols")):
+            sect_pr.remove(old)
+        if columns > 1:
+            cols_elem = sect_pr.makeelement(qn("w:cols"), {
+                qn("w:num"): str(columns),
+                qn("w:space"): "720",
+            })
+            sect_pr.append(cols_elem)
+
     def _setup_styles(self) -> None:
         """Configure page layout and text styles from the active template."""
         t = self._template
 
+        # Initial section stays single-column so Title/Authors/Abstract span
+        # full page width; multi-column templates switch via a continuous break
+        # immediately after the front matter.
         for section in self.doc.sections:
-            section.page_width = Inches(t.page_width)
-            section.page_height = Inches(t.page_height)
-            section.top_margin = Inches(t.margin_top)
-            section.bottom_margin = Inches(t.margin_bottom)
-            section.left_margin = Inches(t.margin_left)
-            section.right_margin = Inches(t.margin_right)
-
-            if t.columns > 1:
-                sect_pr = section._sectPr
-                # A w:sectPr may already carry a w:cols child (python-docx creates
-                # one for every section); appending another yields invalid OOXML
-                # with duplicate w:cols. Replace it instead of stacking.
-                for old in sect_pr.findall(qn("w:cols")):
-                    sect_pr.remove(old)
-                cols_elem = sect_pr.makeelement(qn("w:cols"), {
-                    qn("w:num"): str(t.columns),
-                    qn("w:space"): "720",
-                })
-                sect_pr.append(cols_elem)
+            self._configure_section_layout(section, columns=1)
 
         style = self.doc.styles["Normal"]
         style.font.size = Pt(t.body_font_size)
@@ -736,86 +691,158 @@ class PaperBuilder:
 
     # -- references --
 
-    def add_references(self, references: list[Reference]) -> None:
-        """Add a References section formatted per the active template.
+    def _collect_cited_keys(
+        self,
+        known_keys: set[str],
+        alias_map: dict[str, str] | None = None,
+    ) -> list[str]:
+        """Scan document paragraphs and tables for cited keys in appearance order."""
+        found: list[str] = []
+        seen: set[str] = set()
 
-        The citation label style is chosen by template: ``apa*`` →
-        author–year, ``gbt``/``gb7714``/Chinese → GB/T 7714, everything else
-        (``ieee*``, ``nature``, ``default``) → IEEE numbered.
+        def _scan_text(txt: str) -> None:
+            matches = [
+                m
+                for pat in (_ANGLE_CITE_RE, _BRACKET_CITE_RE, _LATEX_CITE_RE)
+                for m in pat.finditer(txt)
+            ]
+            matches.sort(key=lambda m: m.start())
+            for m in matches:
+                for tok in re.split(r"[,;]", m.group(1)):
+                    kl = tok.strip().lower()
+                    if not kl:
+                        continue
+                    if alias_map and kl in alias_map:
+                        kl = alias_map[kl]
+                    if kl in known_keys and kl not in seen:
+                        seen.add(kl)
+                        found.append(kl)
+
+        for para in self.doc.paragraphs:
+            _scan_text(para.text)
+        for table in self.doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    for para in cell.paragraphs:
+                        _scan_text(para.text)
+        return found
+
+    def add_references(
+        self,
+        references: list[Reference],
+        *,
+        cited_only: bool = False,
+        style: str | None = None,
+        _alias_map: dict[str, str] | None = None,
+    ) -> None:
+        """Add a References section formatted per the active template/CSL style.
+
+        The citation label style is chosen by *style* or template: ``apa*`` →
+        author–year (alphabetical), ``springer*`` → Springer numbered
+        (alphabetical), ``gbt``/``gb7714``/Chinese → GB/T 7714 (appearance order),
+        ``nature`` → Nature numbered (appearance order), ``ieee*``/``default``
+        → IEEE numbered (appearance order).
 
         Args:
             references: List of Reference objects to format.
+            cited_only: When True, omit references not cited in the document body.
+            style: Optional explicit CSL style override.
         """
         t = self._template
-        style = _reference_style_for(self._template_key)
+        csl_style = normalize_csl_style(style or self._template_key)
+        formatter = CSLFormatter(csl_style)
+        known_keys = {r.key.lower() for r in references}
+        cited_keys = self._collect_cited_keys(known_keys, alias_map=_alias_map)
+
+        formatted = formatter.format_bibliography(
+            references,
+            cited_keys=cited_keys,
+            cited_only=cited_only,
+        )
+
         heading = "参考文献" if self._lang == "zh" else "References"
         self.doc.add_heading(heading, level=1)
 
-        for i, ref in enumerate(references, 1):
-            self._cite_key_to_num[ref.key] = i
-            self._cite_key_to_num[ref.key.lower()] = i
-            apa_label = _format_apa_intext(ref)
-            self._cite_key_to_apa[ref.key] = apa_label
-            self._cite_key_to_apa[ref.key.lower()] = apa_label
-            if style == "apa":
-                text = ref.format_apa_year()
-            elif style == "gbt":
-                text = ref.format_gbt7714(i)
-            else:
-                text = ref.format_ieee(i)
+        ref_by_key = {r.key.lower(): r for r in references}
+        for entry in formatted:
+            if entry.number is not None:
+                self._cite_key_to_num[entry.key] = entry.number
+                self._cite_key_to_num[entry.key.lower()] = entry.number
+            ref_obj = ref_by_key.get(entry.key.lower())
+            apa_label = _format_apa_intext(ref_obj) if ref_obj is not None else entry.intext_label
+            self._cite_key_to_apa[entry.key] = apa_label
+            self._cite_key_to_apa[entry.key.lower()] = apa_label
+
             p = self.doc.add_paragraph()
             p.paragraph_format.left_indent = Inches(0.4)
             p.paragraph_format.first_line_indent = Inches(-0.4)
             p.paragraph_format.space_after = Pt(4)
-            run = p.add_run(text)
-            run.font.size = Pt(t.reference_font_size)
-            self._apply_run_font(run, t.body_font)
+            for span in entry.spans:
+                if not span.text:
+                    continue
+                run = p.add_run(span.text)
+                run.italic = span.italic
+                run.bold = span.bold
+                run.font.size = Pt(t.reference_font_size)
+                self._apply_run_font(run, t.body_font)
 
     def add_references_from_bibtex(
-        self, bib_path: str, *, deduplicate: bool = True,
+        self,
+        bib_path: str,
+        *,
+        deduplicate: bool = True,
+        cited_only: bool = False,
+        style: str | None = None,
     ) -> None:
-        """Parse a .bib file, optionally deduplicate, and add numbered references."""
+        """Parse a .bib file, optionally deduplicate, and add references."""
         refs = parse_bibtex(bib_path)
         if not refs:
             return
         if not deduplicate:
-            self.add_references(refs)
+            self.add_references(refs, cited_only=cited_only, style=style)
             return
 
-        seen_doi: dict[str, int] = {}
-        seen_title_year: dict[tuple[str, int], int] = {}
+        seen_doi: dict[str, Reference] = {}
+        seen_title_year: dict[tuple[str, int], Reference] = {}
         deduped: list[Reference] = []
-        aliases: dict[str, int] = {}
-        apa_aliases: dict[str, str] = {}
+        alias_to_canonical: list[tuple[str, Reference]] = []
+        alias_lower_map: dict[str, str] = {}
         for ref in refs:
             norm_doi = ref.doi.strip().lower()
             norm_title = re.sub(
                 r"[^a-z0-9\u4e00-\u9fff]+", "", _clean_bibtex_text(ref.title).lower(),
             )
-            matched_num: int | None = None
+            matched: Reference | None = None
             if norm_doi and norm_doi in seen_doi:
-                matched_num = seen_doi[norm_doi]
+                matched = seen_doi[norm_doi]
             elif norm_title and (norm_title, ref.year) in seen_title_year:
-                matched_num = seen_title_year[(norm_title, ref.year)]
+                matched = seen_title_year[(norm_title, ref.year)]
 
-            if matched_num is not None:
-                aliases[ref.key] = matched_num
-                aliases[ref.key.lower()] = matched_num
-                apa_label = _format_apa_intext(deduped[matched_num - 1])
-                apa_aliases[ref.key] = apa_label
-                apa_aliases[ref.key.lower()] = apa_label
+            if matched is not None:
+                alias_to_canonical.append((ref.key, matched))
+                alias_lower_map[ref.key.lower()] = matched.key.lower()
                 continue
 
             deduped.append(ref)
-            num = len(deduped)
             if norm_doi:
-                seen_doi[norm_doi] = num
+                seen_doi[norm_doi] = ref
             if norm_title:
-                seen_title_year[(norm_title, ref.year)] = num
+                seen_title_year[(norm_title, ref.year)] = ref
 
-        self.add_references(deduped)
-        self._cite_key_to_num.update(aliases)
-        self._cite_key_to_apa.update(apa_aliases)
+        self.add_references(
+            deduped,
+            cited_only=cited_only,
+            style=style,
+            _alias_map=alias_lower_map,
+        )
+        for alias_key, canonical in alias_to_canonical:
+            num = self._cite_key_to_num.get(canonical.key)
+            if num is not None:
+                self._cite_key_to_num[alias_key] = num
+                self._cite_key_to_num[alias_key.lower()] = num
+            apa_label = self._cite_key_to_apa.get(canonical.key) or _format_apa_intext(canonical)
+            self._cite_key_to_apa[alias_key] = apa_label
+            self._cite_key_to_apa[alias_key.lower()] = apa_label
 
     # -- cross-reference & citation resolution --
 
@@ -869,9 +896,10 @@ class PaperBuilder:
             if nums is None:
                 return m.group(0)
             resolved_any = True
-            return f"[{', '.join(str(n) for n in sorted(nums))}]"
+            return f"[{compress_numeric_ranges(nums)}]"
 
         out = _ANGLE_CITE_RE.sub(_repl, text)
+        out = _LATEX_CITE_RE.sub(_repl, out)
         out = _BRACKET_CITE_RE.sub(_repl, out)
         if resolved_any:
             # Merge adjacent citations produced by consecutive cite-key resolutions.
@@ -889,8 +917,8 @@ class PaperBuilder:
                     out = _ADJACENT_APA_CITE_RE.sub(_merge_adj_apa, out)
                 else:
                     def _merge_adj(m: re.Match[str]) -> str:
-                        nums = sorted({int(x.strip()) for x in (m.group(1) + "," + m.group(2)).split(",")})
-                        return f"[{', '.join(str(n) for n in nums)}]"
+                        nums = expand_numeric_group(m.group(1)) + expand_numeric_group(m.group(2))
+                        return f"[{compress_numeric_ranges(nums)}]"
                     out = _ADJACENT_NUM_CITE_RE.sub(_merge_adj, out)
         return out
 
@@ -929,7 +957,7 @@ class PaperBuilder:
                 txt = run.text
                 if "{ref:" in txt:
                     txt = self._refs.resolve(txt)
-                if has_cites and ("[" in txt or "<<" in txt):
+                if has_cites and ("[" in txt or "<<" in txt or "\\cite" in txt):
                     txt = self._resolve_citations_in_text(txt)
                 if txt != run.text:
                     run.text = txt
@@ -939,7 +967,7 @@ class PaperBuilder:
             # <m:oMath>, <m:oMathPara>, <w:hyperlink> so post-equation text never
             # teleports across an equation).
             full = "".join(r.text for r in group)
-            if "{ref:" in full or (has_cites and ("[" in full or "<<" in full)):
+            if "{ref:" in full or (has_cites and ("[" in full or "<<" in full or "\\cite" in full)):
                 resolved_full = self._refs.resolve(full) if "{ref:" in full else full
                 resolved_full = self._resolve_citations_in_text(resolved_full)
                 if resolved_full != full:
