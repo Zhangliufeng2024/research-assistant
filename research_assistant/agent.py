@@ -28,10 +28,10 @@ from .constants import DEFAULT_MAX_CONTINUATIONS, STEER_PREFIX, TASK_COMPLETE_MA
 from .kernel.approval import ToolApprovalRequest, resolve_approval
 from .kernel.budget import BudgetExceededError, BudgetGuard
 from .kernel.context import (
+    ContextManager,
     _estimate_text_tokens,
     estimate_tokens,
     externalize_tool_result,
-    maybe_compact,
 )
 from .kernel.events import AgentEvent, EventKind, HookBus
 from .kernel.guards import is_search_bash_command, repeat_guard_from_env
@@ -177,6 +177,9 @@ class RunConfig:
     write_reminder_turn: int | None = None
     #: Optional JSON Schema dict to validate final text output against.
     output_schema: dict[str, Any] | None = None
+    #: Incompressible research anchors (verified BibTeX keys, dataset schemas,
+    #: locked outline, core metrics) preserved verbatim across compaction.
+    pinned_context: str | list[str] = ""
 
 
 _JSON_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
@@ -921,6 +924,7 @@ class _RunEnv:
     on_steer_injected: OnSteerCallback | None
     #: 压缩摘要用的受监督 chat；由 run_agent 在闭包内赋值（依赖本地设施）。
     supervised_chat: Callable[..., Any] | None = None
+    context_manager: ContextManager = field(default_factory=ContextManager)
 
     async def emit(self, kind: EventKind, **kw: Any) -> Any:
         """统一事件出口：各阶段函数经此发事件（原 _emit 闭包的显式化）。"""
@@ -984,8 +988,10 @@ def _prepare_run(
         else get_heartbeat_timeout()
     )
 
+    context_manager = ContextManager(cfg.pinned_context)
     messages: list[dict] = [dict(message) for message in cfg.initial_messages]
     messages.append({"role": "user", "content": prompt})
+    context_manager.inject_pinned(messages)
     tool_schemas = tools.get_schemas()
 
     mirror = _SessionMirror(cfg.session_log)
@@ -1016,6 +1022,7 @@ def _prepare_run(
         on_text=on_text, on_thought=on_thought, on_tool_use=on_tool_use,
         on_tool_start=on_tool_start, on_turn_start=on_turn_start,
         on_steer_injected=on_steer_injected,
+        context_manager=context_manager,
     )
     state = _RunState(messages=messages, mirror=mirror)
     version_store = getattr(tools, "version_store", None)
@@ -1291,7 +1298,7 @@ async def _compact_if_needed(
             + usage.cache_read_input_tokens
             + usage.cache_creation_input_tokens
         )
-        state.messages, compacted, compact_info = await maybe_compact(
+        state.messages, compacted, compact_info = await env.context_manager.maybe_compact(
             state.messages,
             llm_client=env.llm_client,
             model=getattr(env.llm_client, "model", ""),

@@ -89,3 +89,30 @@ Publication layout & anti-overlap rules:
 - Keep all text strictly separated from axis ticks, curves, arrows, and box borders. Before saving, call `fig.canvas.draw()` and check pairwise `Text.get_window_extent()` overlaps; adjust positions if any labels collide.
 - The output file MUST be exactly {output_file}; verify it exists after saving.
 - If the schematic script fails, fall back to a clean matplotlib diagram."""
+
+_ANALYSIS_PROMPT = """You are a quantitative data analysis agent for an empirical scientific paper.
+
+Paper: {paper_title}
+Venue: {venue}
+Discovered data files:
+{data_files}
+
+Planned sections:
+{sections_info}
+
+Planned figures:
+{figures_info}
+
+Write structured metrics JSON to: {metrics_file}
+Write a markdown table & findings summary to: {summary_file}
+
+Instructions:
+- Use `run_python` (with pandas/numpy/scipy/statsmodels as available, or Python stdlib csv/statistics) to inspect the data files, compute deterministic descriptive statistics, hypothesis tests, effect sizes, confidence intervals, and model/experiment comparisons.
+- NEVER invoke python/pip via bash or subprocess.
+- NEVER fabricate numbers; every number in `{metrics_file}` and `{summary_file}` MUST come from actual computation on the input data files.
+- `{metrics_file}` MUST be valid JSON containing at least:
+  - `"datasets"`: list of inspected file paths, row/column counts, and schemas
+  - `"metrics"`: dictionary of core computed metrics/statistics
+  - `"tables"`: list of structured table objects (`{{"title": ..., "headers": [...], "rows": [[...]]}}`)
+- `{summary_file}` MUST present clean Markdown tables and concise quantitative takeaways ready for figure plotting and manuscript assembly.
+- Stop immediately once both `{metrics_file}` and `{summary_file}` are written and verified."""

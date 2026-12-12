@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
 import logging
 import os
+import random
+import runpy
 import subprocess
 import sys
+import traceback
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from ..constants import truncate_tool_output
 from ..core import safe_resolve
@@ -19,6 +24,7 @@ from .exec_provider import sanitized_exec_env
 LOG = logging.getLogger(__name__)
 
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+WORKER_CLI_FLAG = "--ra-py-kernel-worker"
 
 _KERNEL_WORKER_SCRIPT = r"""
 import contextlib
@@ -377,12 +383,28 @@ class PersistentPythonKernel:
     def is_alive(self) -> bool:
         return self._proc is not None and self._proc.returncode is None
 
+    def _worker_command(self) -> list[str]:
+        """Build the subprocess command for both standard and frozen builds."""
+        if getattr(sys, "frozen", False):
+            return [
+                sys.executable,
+                WORKER_CLI_FLAG,
+                self.workspace_root,
+                str(self.seed),
+            ]
+        return [
+            sys.executable,
+            "-u",
+            "-c",
+            _KERNEL_WORKER_SCRIPT,
+            self.workspace_root,
+            str(self.seed),
+        ]
+
     async def start(self) -> None:
         """Start the underlying Python subprocess if not already running."""
         if self.is_alive:
             return
-        if getattr(sys, "frozen", False):
-            raise RuntimeError("PersistentPythonKernel is not supported in frozen builds")
         child_env = {
             **sanitized_exec_env(),
             "PYTHONUTF8": "1",
@@ -413,12 +435,7 @@ class PersistentPythonKernel:
             kwargs["preexec_fn"] = _restrict_child
 
         self._proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-u",
-            "-c",
-            _KERNEL_WORKER_SCRIPT,
-            self.workspace_root,
-            str(self.seed),
+            *self._worker_command(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -593,3 +610,238 @@ class PersistentPythonKernel:
                 except Exception:
                     pass
             await self._kill_proc()
+
+
+def _worker_apply_seed(seed: int) -> None:
+    random.seed(seed)
+    np_mod = sys.modules.get("numpy")
+    if np_mod is not None:
+        try:
+            np_mod.random.seed(seed)
+        except Exception:
+            pass
+
+
+def _worker_make_run_script(ws: str) -> Any:
+    def run_script(path: str | Path, argv: list[str] | None = None) -> str:
+        p = Path(str(path)).expanduser()
+        if not p.is_file() and not p.is_absolute():
+            cand = Path(ws) / p
+            if cand.is_file():
+                p = cand
+        if not p.is_file():
+            return (
+                f"Error: script not found: {path}\n"
+                "请用绝对路径定位脚本（工作区根见全局常量 WS；不要用 bash/subprocess 调 python）。"
+            )
+        resolved = p.resolve()
+        old_argv, old_path = list(sys.argv), list(sys.path)
+        try:
+            sys.argv = [str(resolved), *(str(a) for a in (argv or []))]
+            sys.path.insert(0, str(resolved.parent))
+            try:
+                runpy.run_path(
+                    str(resolved),
+                    init_globals={"WS": ws, "run_script": run_script},
+                    run_name="__main__",
+                )
+            except SystemExit as e:
+                print(f"(exit: {e.code})")
+        finally:
+            sys.argv[:] = old_argv
+            sys.path[:] = old_path
+        return ""
+
+    return run_script
+
+
+def _worker_snapshot_images(base: Path) -> dict[str, tuple[int, int]]:
+    snaps: dict[str, tuple[int, int]] = {}
+    try:
+        for p in base.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in _IMAGE_SUFFIXES:
+                continue
+            try:
+                st = p.stat()
+                snaps[str(p.resolve())] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return snaps
+
+
+def _worker_summarize_value(val: object) -> str:
+    tname = type(val).__name__
+    shape = getattr(val, "shape", None)
+    if shape is not None:
+        return f"{tname}(shape={shape})"
+    if isinstance(val, (list, tuple, dict, set)):
+        return f"{tname}(len={len(val)})"
+    try:
+        r = repr(val)
+    except Exception:
+        return tname
+    if len(r) > 100:
+        r = r[:97] + "..."
+    return f"{tname}: {r}"
+
+
+def _worker_collect_variables(ns: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    skip = {"WS", "run_script"}
+    for k, v in ns.items():
+        if k.startswith("_") or k in skip:
+            continue
+        if isinstance(v, type(sys)) or (callable(v) and getattr(v, "__module__", "") != "__main__"):
+            continue
+        if len(out) >= 50:
+            break
+        out[k] = _worker_summarize_value(v)
+    return out
+
+
+def _worker_collect_packages() -> dict[str, str]:
+    pkgs: dict[str, str] = {}
+    for name in ("numpy", "pandas", "matplotlib", "scipy", "sklearn", "torch", "statsmodels"):
+        mod = sys.modules.get(name)
+        if mod is not None:
+            pkgs[name] = str(getattr(mod, "__version__", "loaded"))
+    return pkgs
+
+
+def run_kernel_worker_loop(
+    workspace_root: str,
+    seed: int = 42,
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+) -> int:
+    """In-process JSON-lines worker loop used by frozen builds (and CLI entry)."""
+    in_stream = stdin if stdin is not None else sys.stdin
+    out_stream = stdout if stdout is not None else sys.stdout
+    ws_str = str(Path(workspace_root).resolve())
+    seed_int = int(seed)
+
+    def _fresh_ns() -> dict[str, Any]:
+        return {
+            "__name__": "__main__",
+            "__package__": None,
+            "WS": ws_str,
+            "run_script": _worker_make_run_script(ws_str),
+        }
+
+    def _write_resp(payload: dict[str, Any]) -> None:
+        out_stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        out_stream.flush()
+
+    ns = _fresh_ns()
+    _worker_apply_seed(seed_int)
+
+    for raw_line in in_stream:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except Exception as exc:
+            _write_resp({"id": "", "exit_code": 1, "stdout": "", "stderr": f"Invalid kernel request: {exc}"})
+            continue
+
+        req_id = str(req.get("id") or "")
+        action = str(req.get("action") or "exec")
+
+        if action == "shutdown":
+            _write_resp({"id": req_id, "ok": True})
+            break
+        if action == "ping":
+            _write_resp({"id": req_id, "ok": True, "seed": seed_int})
+            continue
+        if action == "reset":
+            ns = _fresh_ns()
+            _worker_apply_seed(seed_int)
+            _write_resp({"id": req_id, "ok": True, "seed": seed_int})
+            continue
+
+        code = str(req.get("code") or "")
+        req_cwd = req.get("cwd")
+        if isinstance(req_cwd, str) and req_cwd.strip():
+            try:
+                ws_resolved = Path(ws_str).resolve()
+                cand_dir = Path(req_cwd).resolve()
+                if cand_dir == ws_resolved or cand_dir.is_relative_to(ws_resolved):
+                    os.chdir(cand_dir)
+            except OSError:
+                pass
+
+        cur_dir = Path.cwd()
+        before_imgs = _worker_snapshot_images(cur_dir)
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        exit_code = 0
+
+        try:
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                compiled = compile(code, "<kernel>", "exec")
+                exec(compiled, ns)
+        except SystemExit as exc:
+            code_val = exc.code
+            if isinstance(code_val, int):
+                exit_code = code_val
+            elif code_val is None:
+                exit_code = 0
+            else:
+                exit_code = 1
+                err_buf.write(f"{code_val}\n")
+        except Exception:
+            exit_code = 1
+            err_buf.write(traceback.format_exc())
+
+        after_imgs = _worker_snapshot_images(cur_dir)
+        generated = [
+            p for p, st in sorted(after_imgs.items())
+            if before_imgs.get(p) != st
+        ]
+
+        _write_resp({
+            "id": req_id,
+            "stdout": out_buf.getvalue(),
+            "stderr": err_buf.getvalue(),
+            "exit_code": exit_code,
+            "variables": _worker_collect_variables(ns),
+            "generated_images": generated,
+            "seed": seed_int,
+            "packages": _worker_collect_packages(),
+        })
+    return 0
+
+
+def maybe_run_worker_from_argv(
+    argv: list[str] | None = None,
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+) -> bool:
+    """Intercept ``--ra-py-kernel-worker <workspace_root> [seed]`` and run the worker loop.
+
+    Returns ``True`` when the worker flag was present and the worker ran (callers
+    should exit immediately without launching the main application), ``False`` otherwise.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if WORKER_CLI_FLAG not in args:
+        return False
+    idx = args.index(WORKER_CLI_FLAG)
+    workspace_root = args[idx + 1] if idx + 1 < len(args) else "."
+    seed = 42
+    if idx + 2 < len(args):
+        try:
+            seed = int(args[idx + 2])
+        except ValueError:
+            seed = 42
+    run_kernel_worker_loop(workspace_root, seed, stdin=stdin, stdout=stdout)
+    return True
+
+
+if __name__ == "__main__":
+    if maybe_run_worker_from_argv():
+        raise SystemExit(0)
