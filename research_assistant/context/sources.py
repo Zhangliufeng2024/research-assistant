@@ -252,7 +252,8 @@ class SourceStore:
                     name TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     created_at REAL NOT NULL,
-                    chunk_count INTEGER NOT NULL DEFAULT 0
+                    chunk_count INTEGER NOT NULL DEFAULT 0,
+                    file_path TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS source_chunks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,10 +276,42 @@ class SourceStore:
                 conn.execute(
                     "ALTER TABLE source_chunks ADD COLUMN embedding_json TEXT NOT NULL DEFAULT ''"
                 )
+            source_columns = {
+                str(row[1]) for row in conn.execute("PRAGMA table_info(sources)")
+            }
+            if "file_path" not in source_columns:
+                conn.execute(
+                    "ALTER TABLE sources ADD COLUMN file_path TEXT NOT NULL DEFAULT ''"
+                )
 
     # ------------------------------------------------------------------ ingest
 
-    def ingest_file(self, file_path: str | Path, name: str | None = None) -> dict[str, Any]:
+    @staticmethod
+    def _disambiguate_name(conn: sqlite3.Connection, candidate: str) -> str:
+        existing = {
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sources").fetchall()
+        }
+        if candidate not in existing:
+            return candidate
+        p = Path(candidate)
+        stem, suffix = p.stem, p.suffix
+        idx = 2
+        while True:
+            alt = f"{stem} ({idx}){suffix}"
+            if alt not in existing:
+                return alt
+            idx += 1
+
+    def ingest_file(
+        self,
+        file_path: str | Path,
+        name: str | None = None,
+        *,
+        file_rel_path: str = "",
+        source_id: str | None = None,
+        replace: bool = False,
+    ) -> dict[str, Any]:
         """Parse a supported file into searchable chunks."""
         path = Path(file_path)
         suffix = path.suffix.lower()
@@ -292,24 +325,27 @@ class SourceStore:
             units = [(None, path.read_text(encoding="utf-8", errors="replace"))]
             kind = "text"
         chunks = _chunk_units(units)
-        source_id = uuid.uuid4().hex
+        source_id = source_id or uuid.uuid4().hex
         source_name = name or path.name
         now = time.time()
         embeddings = _embed_texts([text for _page, text in chunks])
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN")
-            existing_ids = [
-                str(row[0])
-                for row in conn.execute("SELECT id FROM sources WHERE name = ?", (source_name,)).fetchall()
-            ]
-            for old_id in existing_ids:
-                conn.execute("DELETE FROM source_fts WHERE source_id = ?", (old_id,))
-                conn.execute("DELETE FROM source_chunks WHERE source_id = ?", (old_id,))
-                conn.execute("DELETE FROM sources WHERE id = ?", (old_id,))
+            if replace:
+                existing_ids = [
+                    str(row[0])
+                    for row in conn.execute("SELECT id FROM sources WHERE name = ?", (source_name,)).fetchall()
+                ]
+                for old_id in existing_ids:
+                    conn.execute("DELETE FROM source_fts WHERE source_id = ?", (old_id,))
+                    conn.execute("DELETE FROM source_chunks WHERE source_id = ?", (old_id,))
+                    conn.execute("DELETE FROM sources WHERE id = ?", (old_id,))
+            else:
+                source_name = self._disambiguate_name(conn, source_name)
             conn.execute(
-                "INSERT INTO sources(id, name, kind, created_at, chunk_count) "
-                "VALUES(?,?,?,?,?)",
-                (source_id, source_name, kind, now, len(chunks)),
+                "INSERT INTO sources(id, name, kind, created_at, chunk_count, file_path) "
+                "VALUES(?,?,?,?,?,?)",
+                (source_id, source_name, kind, now, len(chunks), file_rel_path),
             )
             for idx, (page, text) in enumerate(chunks):
                 conn.execute(
@@ -328,7 +364,13 @@ class SourceStore:
                     "INSERT INTO source_fts(text, source_id, idx, page) VALUES(?,?,?,?)",
                     (text, source_id, idx, page),
                 )
-        return {"id": source_id, "name": source_name, "kind": kind, "chunks": len(chunks)}
+        return {
+            "id": source_id,
+            "name": source_name,
+            "kind": kind,
+            "chunks": len(chunks),
+            "file_path": file_rel_path,
+        }
 
     @staticmethod
     def _extract_pdf(path: Path) -> list[tuple[int | None, str]]:
@@ -520,11 +562,19 @@ class SourceStore:
     def list_sources(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, name, kind, created_at, chunk_count FROM sources "
+                "SELECT id, name, kind, created_at, chunk_count, file_path FROM sources "
                 "ORDER BY created_at DESC LIMIT ?",
                 (max(1, min(int(limit), 500)),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def get_source(self, source_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, name, kind, created_at, chunk_count, file_path FROM sources WHERE id = ?",
+                (source_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
 
     def delete_source(self, source_id: str) -> bool:
         with self._lock, self._connect() as conn:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
 import subprocess
 import sys
 import uuid
@@ -20,6 +21,34 @@ from .routes_papers import _routes_override
 router = APIRouter()
 
 LOG = logging.getLogger(__name__)
+
+
+def _get_analysis_run(store: Any, project_id: str, run_id: str) -> dict[str, Any] | None:
+    """Point-lookup a single analysis run by id without scanning 1000 rows."""
+    getter = getattr(store, "get_analysis_run", None)
+    if callable(getter):
+        run = getter(run_id)
+        if run is None or str(run.get("project_id") or "") == project_id:
+            return run
+        return None
+    connect_fn = getattr(store, "_connect", None)
+    decode_fn = getattr(store, "_decode_research_row", None)
+    lock = getattr(store, "_lock", None)
+    if callable(connect_fn) and callable(decode_fn):
+        def _query() -> dict[str, Any] | None:
+            with connect_fn() as conn:
+                row = conn.execute(
+                    "SELECT * FROM analysis_runs WHERE id = ? AND project_id = ?",
+                    (run_id, project_id),
+                ).fetchone()
+            return decode_fn(row)
+
+        if lock is not None:
+            with lock:
+                return _query()
+        return _query()
+    runs = store.list_analysis_runs(project_id, limit=100) or []
+    return next((item for item in runs if str(item.get("id")) == run_id), None)
 
 
 @router.get("/analysis/runs")
@@ -43,9 +72,8 @@ async def compare_analysis_runs(request: Request, left_id: str, right_id: str):
     from . import routes as _routes
 
     store, project_id = _routes._research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    left = next((item for item in runs if str(item.get("id")) == left_id), None)
-    right = next((item for item in runs if str(item.get("id")) == right_id), None)
+    left = await asyncio.to_thread(_get_analysis_run, store, project_id, left_id)
+    right = await asyncio.to_thread(_get_analysis_run, store, project_id, right_id)
     if left is None or right is None:
         raise HTTPException(status_code=404, detail="分析运行不存在")
 
@@ -101,8 +129,8 @@ async def finish_analysis_run(run_id: str, request: Request):
 
     body = await _routes._json_dict(request)
     store, project_id = _routes._research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    if not any(item.get("id") == run_id for item in runs):
+    existing = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
+    if existing is None:
         raise HTTPException(status_code=404, detail="分析运行不存在")
     try:
         return await asyncio.to_thread(
@@ -127,8 +155,7 @@ async def attach_analysis_run_evidence(run_id: str, request: Request):
     if not claim_id:
         raise HTTPException(status_code=422, detail="claim_id 不能为空")
     store, project_id = _routes._research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    run = next((item for item in runs if str(item.get("id")) == run_id), None)
+    run = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="分析运行不存在")
     try:
@@ -281,6 +308,43 @@ async def _run_reproduce_script(
 _ORIG_RUN_REPRODUCE_SCRIPT = _run_reproduce_script
 
 
+_CAPTURE_IGNORE_PARTS = frozenset({".ra", ".git", "__pycache__", "node_modules"})
+
+
+def _snapshot_dir_mtimes(base: Path) -> dict[Path, tuple[int, int]]:
+    """Record (size, mtime_ns) of non-internal files under *base* for post-run output capture."""
+    snap: dict[Path, tuple[int, int]] = {}
+    if not base.is_dir():
+        return snap
+    for item in base.rglob("*"):
+        try:
+            rel = item.relative_to(base)
+        except ValueError:
+            continue
+        if any(part in _CAPTURE_IGNORE_PARTS for part in rel.parts):
+            continue
+        if item.is_file():
+            try:
+                st = item.stat()
+                snap[rel] = (st.st_size, st.st_mtime_ns)
+            except OSError:
+                continue
+    return snap
+
+
+def _capture_cwd_outputs(exec_cwd: Path, output_dir: Path, before: dict[Path, tuple[int, int]]) -> None:
+    """Copy files newly created or modified inside *exec_cwd* into isolated *output_dir*."""
+    after = _snapshot_dir_mtimes(exec_cwd)
+    for rel, stat_sig in after.items():
+        if before.get(rel) == stat_sig:
+            continue
+        dest = output_dir / rel
+        if dest.exists():
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(exec_cwd / rel, dest)
+
+
 async def _reproduce_analysis(
     *,
     store,
@@ -295,9 +359,9 @@ async def _reproduce_analysis(
     """Run a recorded script off the request path using a stable env contract."""
     from ..tools.exec_provider import sanitized_exec_env
 
-    # 复现产物落到 .ra/analysis_runs/<run_id>，避免 GET /api/runs 扫描 writing_outputs/
-    # 时把分析复现目录误当成无 run.json 的「legacy」论文运行。
-    output_dir = root / ".ra" / "analysis_runs" / run_id
+    # 复现产物落到 analysis_outputs/<run_id>：既避开 writing_outputs/（防 GET /api/runs
+    # 误判为 legacy 论文运行），也避开 .ra/（否则 ArtifactVersionStore.record_tree 会跳过）。
+    output_dir = root / "analysis_outputs" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
     env = sanitized_exec_env()
     env.update({
@@ -307,12 +371,28 @@ async def _reproduce_analysis(
         "RA_ANALYSIS_PARAMETERS_JSON": json.dumps(parameters, ensure_ascii=False),
     })
     try:
+        raw_cwd = str(inputs.get("cwd") or "").strip() if isinstance(inputs, dict) else ""
+        exec_cwd = root
+        if raw_cwd:
+            cand_cwd = Path(raw_cwd)
+            if not cand_cwd.is_absolute():
+                cand_cwd = root / cand_cwd
+            try:
+                fenced_cwd = safe_resolve(cand_cwd, root)
+            except (ValueError, OSError) as exc:
+                raise ValueError(f"记录的工作目录越界：{raw_cwd}") from exc
+            if not fenced_cwd.is_dir():
+                raise ValueError(f"记录的工作目录不存在：{raw_cwd}")
+            exec_cwd = fenced_cwd
+
+        before_snap = await asyncio.to_thread(_snapshot_dir_mtimes, exec_cwd)
         runner = _routes_override(
             "_run_reproduce_script",
             _run_reproduce_script,
             _ORIG_RUN_REPRODUCE_SCRIPT,
         )
-        completed = await runner(script=script, cwd=root, env=env, timeout=3600)
+        completed = await runner(script=script, cwd=exec_cwd, env=env, timeout=3600)
+        await asyncio.to_thread(_capture_cwd_outputs, exec_cwd, output_dir, before_snap)
         raw_input_files = inputs.get("__input_files__")
         input_files: list[Any] = raw_input_files if isinstance(raw_input_files, list) else []
         current_snapshot = await asyncio.to_thread(
@@ -450,8 +530,7 @@ async def rerun_analysis_run(run_id: str, request: Request):
     from . import routes as _routes
 
     store, project_id = _routes._research_store(request)
-    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=1000)
-    original = next((item for item in runs if str(item.get("id")) == run_id), None)
+    original = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
     if original is None:
         raise HTTPException(status_code=404, detail="分析运行不存在")
     script_raw = str(original.get("script_path") or "")

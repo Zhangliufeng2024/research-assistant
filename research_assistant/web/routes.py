@@ -1,6 +1,7 @@
 """REST API routes for papers listing, detail, and file serving."""
 
 import asyncio
+import hashlib
 import importlib.metadata
 import io
 import json
@@ -27,13 +28,14 @@ from fastapi.responses import Response
 
 from ..api import generate_paper
 from ..config import resolve_model
-from ..core import get_api_key, safe_resolve
+from ..core import atomic_write_text, get_api_key, safe_resolve
 from ..llm.factory import detect_provider
 from ..runtime.analysis import profile_dataset  # noqa: F401
 from ..runtime.stage_rerun import parse_rerun_options, start_paper_stage_rerun
 from ..runtime.task_hub import BackgroundTaskHub
 from ..workflows import get_workflow_registry
 from .chat_protocol import _fence_data_files
+from .chat_state import _valid_session_id
 from .routes_analysis import (
     _frozen_reproduce_bootstrap,  # noqa: F401
     _is_frozen,  # noqa: F401
@@ -83,6 +85,7 @@ async def _json_dict(request: Request) -> dict[str, Any]:
 
 _SCHEDULER_PAYLOAD_KEYS = {
     "query", "model", "provider", "output_dir", "data_files",
+    "source_session_id",
     "max_cost_usd", "max_wall_seconds", "rerun_step",
     "start_from_stage", "rerun_targets", "stage_instructions",
 }
@@ -135,6 +138,11 @@ def _safe_scheduler_payload(value: object, *, cwd: Path) -> dict:
                 continue
             if math.isfinite(number) and number > 0:
                 result[key] = number
+            continue
+        if key == "source_session_id":
+            cleaned = str(item).strip()
+            if cleaned and _valid_session_id(cleaned):
+                result[key] = cleaned
             continue
         if key == "rerun_step":
             result[key] = str(item)[:128]
@@ -802,6 +810,15 @@ _ARTIFACT_REVISION_SYSTEM_PROMPT = """你是科研产物修订 Agent。
 4. 审阅意见存在歧义时，按「最小必要改动」处理，并在最终回复中说明你的取舍。
 5. 完成后用一两句话总结改了哪些地方。"""
 
+_ARTIFACT_REVISION_DOCX_SYSTEM_PROMPT = """你是科研产物修订 Agent。
+
+任务边界（必须遵守）：
+1. 只允许修改 {artifact_path} 这一个文件，不得新建、删除或改写其他任何文件。
+2. 这是 .docx 文档，禁止用 read_file 或 edit_file 直接读写二进制内容；请先用 read_document 通读该文件，再用 run_python（通过 python-docx 或 PaperBuilder）依据审阅意见原地修订该文件。
+3. 保留原文结构、引用编号与既有有效内容，不要整篇重写。
+4. 审阅意见存在歧义时，按「最小必要改动」处理，并在最终回复中说明你的取舍。
+5. 完成后用一两句话总结改了哪些地方。"""
+
 
 def _artifact_revision_runner(
     *,
@@ -820,7 +837,12 @@ def _artifact_revision_runner(
     直接驱动 :func:`research_assistant.agent.run_agent`，写锚点固定在产物
     所在目录，系统提示里写死「只改这个文件」。
     """
-    system_prompt = _ARTIFACT_REVISION_SYSTEM_PROMPT.format(artifact_path=artifact_path)
+    prompt_tpl = (
+        _ARTIFACT_REVISION_DOCX_SYSTEM_PROMPT
+        if target.suffix.lower() == ".docx"
+        else _ARTIFACT_REVISION_SYSTEM_PROMPT
+    )
+    system_prompt = prompt_tpl.format(artifact_path=artifact_path)
 
     async def _runner(handle) -> AsyncIterator[dict[str, Any]]:
         from ..agent import RunConfig, run_agent
@@ -1140,15 +1162,65 @@ async def rerun_task_step(task_id: str, step_id: str, request: Request):
     steps = await asyncio.to_thread(store.list_steps, task_id)
     if not any(str(step.get("id")) == step_id for step in steps):
         raise HTTPException(status_code=404, detail="工作流节点不存在")
-    payload = _safe_scheduler_payload({
-        "query": task.get("query"), "output_dir": task.get("output_dir"),
+    raw_payload: dict[str, Any] = {
+        "query": task.get("query"),
+        "output_dir": task.get("output_dir"),
         "rerun_step": step_id,
-    }, cwd=_workspace_root(request))
+    }
+    for key in ("data_files", "model", "provider", "source_session_id"):
+        val = metadata.get(key)
+        if val in (None, "", []):
+            val = task.get(key)
+        if val not in (None, "", []):
+            raw_payload[key] = val
+    payload = _safe_scheduler_payload(raw_payload, cwd=_workspace_root(request))
     job = await asyncio.to_thread(
         store.enqueue_job, project_id=project_id, workflow_id=workflow_id,
         payload=payload, max_attempts=3,
     )
     return {"ok": True, "job": job, "rerun_step": step_id, "workflow_id": workflow_id}
+
+
+def _write_step_control_checkpoint(
+    *,
+    cwd: Path,
+    output_dir_raw: str | None,
+    step_id: str,
+    query: str,
+    status: str,
+    title: str,
+) -> None:
+    """Write ``.ra/workflow/<step>.json`` so workflow resume respects skip/takeover."""
+    raw = str(output_dir_raw or "").strip()
+    if not raw:
+        return
+    cand = Path(raw)
+    if not cand.anchor and not cand.drive:
+        cand = cwd / cand
+    try:
+        output_dir = safe_resolve(cand, cwd)
+    except (ValueError, OSError):
+        return
+    safe_step = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in step_id)
+    cp_path = output_dir / ".ra" / "workflow" / f"{safe_step}.json"
+    existing_text = ""
+    if cp_path.is_file():
+        try:
+            old = json.loads(cp_path.read_text(encoding="utf-8"))
+            if isinstance(old, dict) and isinstance(old.get("text"), str):
+                existing_text = old["text"]
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
+    query_hash = hashlib.sha256(str(query or "").encode("utf-8")).hexdigest()
+    record = {
+        "step_id": step_id,
+        "status": "complete",
+        "text": existing_text or f"[{title}] ({status})",
+        "query_hash": query_hash,
+        "human_controlled": True,
+        "control_status": status,
+    }
+    atomic_write_text(cp_path, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
 
 
 async def _control_task_step(task_id: str, step_id: str, request: Request, *, status: str, title: str):
@@ -1163,6 +1235,15 @@ async def _control_task_step(task_id: str, step_id: str, request: Request, *, st
     if not any(str(step.get("id")) == step_id for step in steps):
         raise HTTPException(status_code=404, detail="工作流节点不存在")
     await asyncio.to_thread(store.update_step, task_id, step_id, status=status)
+    await asyncio.to_thread(
+        _write_step_control_checkpoint,
+        cwd=_workspace_root(request),
+        output_dir_raw=task.get("output_dir"),
+        step_id=step_id,
+        query=str(task.get("query") or ""),
+        status=status,
+        title=title,
+    )
     metadata = task.get("metadata") or {}
     item = None
     if metadata.get("thread_id"):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import re
 import threading
 import uuid
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 
 from ..core import atomic_write_text, safe_resolve
 from ..docgen import parse_bibtex
@@ -20,6 +22,7 @@ from ..tools.citation_verify import normalize_doi
 from ..tools.file_ops import _read_text_preserving
 from .chat_protocol import _safe_upload_name
 from .routes_papers import _routes_override
+from .workspace import _content_disposition
 
 router = APIRouter()
 
@@ -46,6 +49,12 @@ def _coerce_bib_year(year: Any) -> int:
         return 0
 
 
+def _is_truthy(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @router.post("/sources/upload")
 async def upload_source(request: Request):
     """Ingest PDF/DOCX/MD/TXT/BIB or tabular datasets into the project source library."""
@@ -64,9 +73,17 @@ async def upload_source(request: Request):
     allowed = {".pdf", ".docx", ".md", ".txt", ".bib", *_TABULAR_EXTENSIONS}
     last_tabular_path: str | None = None
     last_tabular_profile: dict[str, Any] | None = None
+    query_replace = _is_truthy(request.query_params.get("replace"))
 
-    async def ingest_with_change_tracking(path: Path, *, name: str | None = None) -> dict:
-        if name:
+    async def ingest_with_change_tracking(
+        path: Path,
+        *,
+        name: str | None = None,
+        file_rel_path: str = "",
+        source_id: str | None = None,
+        replace: bool = False,
+    ) -> dict:
+        if replace and name:
             existing = await asyncio.to_thread(store.list_sources, limit=500)
             for source_row in existing:
                 if str(source_row.get("name") or "") == name:
@@ -79,9 +96,18 @@ async def upload_source(request: Request):
                         )
                     await asyncio.to_thread(store.delete_source, str(source_row["id"]))
                     replaced_source_ids.append(str(source_row["id"]))
-        return await asyncio.to_thread(store.ingest_file, path, name=name)
+        return await asyncio.to_thread(
+            store.ingest_file,
+            path,
+            name=name,
+            file_rel_path=file_rel_path,
+            source_id=source_id,
+            replace=replace,
+        )
 
-    async def ingest_tabular(dest: Path, safe_name: str, size_bytes: int) -> tuple[dict, str, dict[str, Any] | None]:
+    async def ingest_tabular(
+        dest: Path, safe_name: str, size_bytes: int, *, replace: bool = False,
+    ) -> tuple[dict, str, dict[str, Any] | None]:
         rel_path = dest.relative_to(root).as_posix()
         profile: dict[str, Any] | None = None
         profiler = _routes_override("profile_dataset", profile_dataset, _ORIG_PROFILE_DATASET)
@@ -102,7 +128,9 @@ async def upload_source(request: Request):
         tmp_note = tmp_dir / f"{uuid.uuid4().hex}.md"
         tmp_note.write_text(note_md.rstrip() + "\n", encoding="utf-8")
         try:
-            source_row = await ingest_with_change_tracking(tmp_note, name=safe_name)
+            source_row = await ingest_with_change_tracking(
+                tmp_note, name=safe_name, file_rel_path=rel_path, replace=replace,
+            )
         finally:
             tmp_note.unlink(missing_ok=True)
         enriched = {**source_row, "path": rel_path, "profile": profile}
@@ -110,6 +138,7 @@ async def upload_source(request: Request):
 
     if "multipart/form-data" in content_type:
         form = await request.form()
+        replace = query_replace or _is_truthy(form.get("replace"))
         # Starlette returns ``starlette.datastructures.UploadFile`` instances;
         # checking the upload protocol keeps this compatible with FastAPI's
         # subclass and with lightweight test clients.
@@ -131,20 +160,33 @@ async def upload_source(request: Request):
                 dest = safe_resolve(data_dir / safe_name, data_dir)
                 await asyncio.to_thread(dest.write_bytes, data)
                 enriched, last_tabular_path, last_tabular_profile = await ingest_tabular(
-                    dest, safe_name, len(data),
+                    dest, safe_name, len(data), replace=replace,
                 )
                 saved.append(enriched)
             else:
-                tmp_dir = root / ".ra" / "uploads"
-                tmp_dir.mkdir(parents=True, exist_ok=True)
-                target = tmp_dir / f"{uuid.uuid4().hex}{suffix}"
-                target.write_bytes(data)
+                source_id = uuid.uuid4().hex
+                safe_name = _safe_upload_name(up.filename or f"source{suffix}")
+                uploads_dir = root / "sources" / "uploads"
+                uploads_dir.mkdir(parents=True, exist_ok=True)
+                target = safe_resolve(uploads_dir / f"{source_id}_{safe_name}", uploads_dir)
+                await asyncio.to_thread(target.write_bytes, data)
+                rel_path = target.relative_to(root).as_posix()
                 try:
-                    saved.append(await ingest_with_change_tracking(target, name=up.filename))
-                finally:
+                    saved.append(
+                        await ingest_with_change_tracking(
+                            target,
+                            name=up.filename or safe_name,
+                            file_rel_path=rel_path,
+                            source_id=source_id,
+                            replace=replace,
+                        )
+                    )
+                except Exception:
                     target.unlink(missing_ok=True)
+                    raise
     else:
         body = await _routes._json_dict(request)
+        replace = query_replace or _is_truthy(body.get("replace"))
         raw_path = str(body.get("path") or "").strip()
         if not raw_path:
             raise HTTPException(status_code=400, detail="path 不能为空")
@@ -172,11 +214,19 @@ async def upload_source(request: Request):
                 await asyncio.to_thread(_routes.shutil.copy2, resolved, dest)
             size_bytes = dest.stat().st_size
             enriched, last_tabular_path, last_tabular_profile = await ingest_tabular(
-                dest, safe_name, size_bytes,
+                dest, safe_name, size_bytes, replace=replace,
             )
             saved.append(enriched)
         else:
-            saved.append(await ingest_with_change_tracking(resolved, name=resolved.name))
+            rel_path = resolved.relative_to(root).as_posix()
+            saved.append(
+                await ingest_with_change_tracking(
+                    resolved,
+                    name=resolved.name,
+                    file_rel_path=rel_path,
+                    replace=replace,
+                )
+            )
     response: dict[str, Any] = {
         "ok": True,
         "sources": saved,
@@ -357,6 +407,46 @@ async def search_sources(
     if store is None:
         return []
     return await asyncio.to_thread(store.search, q, limit=limit, mode=mode)
+
+
+@router.get("/sources/{source_id}/file")
+async def get_source_file(source_id: str, request: Request, download: bool = False):
+    """Serve or preview the persisted original file for *source_id* safely inside the workspace fence."""
+    from . import routes as _routes
+
+    store = getattr(request.app.state, "source_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="资料库不可用")
+    source = await asyncio.to_thread(store.get_source, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="资料不存在")
+    rel_path = str(source.get("file_path") or "").strip()
+    if not rel_path:
+        raise HTTPException(status_code=404, detail="该资料没有保留原始文件")
+    root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+    cand = Path(rel_path)
+    if cand.is_absolute():
+        raise HTTPException(status_code=403, detail="路径越界，拒绝访问")
+    try:
+        target = safe_resolve(root / cand, root)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=403, detail="路径越界，拒绝访问") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="原始文件不存在")
+
+    mime, _ = mimetypes.guess_type(str(target))
+    inline_ok = (
+        not download
+        and mime is not None
+        and (mime.startswith("image/") or mime == "application/pdf" or mime.startswith("text/"))
+    )
+    disposition = "inline" if inline_ok else "attachment"
+    filename = str(source.get("name") or target.name)
+    return FileResponse(
+        path=str(target),
+        media_type=mime or "application/octet-stream",
+        headers={"Content-Disposition": _content_disposition(disposition, filename)},
+    )
 
 
 @router.delete("/sources/{source_id}")

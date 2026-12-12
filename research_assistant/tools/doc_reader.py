@@ -87,10 +87,27 @@ def _parse_pdf_sync(path: Path) -> tuple[list[str], str | None]:
         return [], f"解析 PDF 失败: {e}"
 
 
+def _extract_oxml_text(element: Any, *, w_t: str, m_t: str, w_tab: str, w_br: str) -> str:
+    """Extract inline text and OMML equation text from an OOXML element in document order."""
+    parts: list[str] = []
+    for node in element.iter():
+        tag = node.tag
+        if tag in (w_t, m_t):
+            if node.text:
+                parts.append(node.text)
+        elif tag == w_tab:
+            parts.append("\t")
+        elif tag == w_br:
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
 def _parse_docx_sync(path: Path) -> tuple[list[str], str | None]:
-    """抽取段落块与表格块；返回 ``(块列表, 中文错误)``。"""
+    """按文档原始顺序抽取段落、表格、OMML 公式与批注；返回 ``(块列表, 中文错误)``。"""
     try:
         from docx import Document
+        from docx.oxml.ns import qn
+        from docx.table import Table
     except ImportError:
         return [], (
             "未安装 python-docx，无法读取 DOCX。"
@@ -99,18 +116,58 @@ def _parse_docx_sync(path: Path) -> tuple[list[str], str | None]:
     try:
         doc = Document(str(path))
         blocks: list[str] = []
-        for para in doc.paragraphs:
-            text = (para.text or "").strip()
-            if text:
-                blocks.append(text)
-        for index, table in enumerate(doc.tables, start=1):
-            rows: list[str] = []
-            for row in table.rows:
-                cells = [(cell.text or "").strip() for cell in row.cells]
-                if any(cells):
-                    rows.append(" | ".join(cells))
-            if rows:
-                blocks.append(f"[表 {index}]\n" + "\n".join(rows))
+        p_tag = qn("w:p")
+        tbl_tag = qn("w:tbl")
+        m_omath_tag = "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"
+        m_omath_para_tag = "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMathPara"
+        w_t = qn("w:t")
+        m_t = "{http://schemas.openxmlformats.org/officeDocument/2006/math}t"
+        w_tab = qn("w:tab")
+        w_br = qn("w:br")
+
+        table_index = 0
+        for child in doc.element.body:
+            if child.tag in (p_tag, m_omath_tag, m_omath_para_tag):
+                text = _extract_oxml_text(child, w_t=w_t, m_t=m_t, w_tab=w_tab, w_br=w_br)
+                if text:
+                    blocks.append(text)
+            elif child.tag == tbl_tag:
+                table = Table(child, doc)
+                rows: list[str] = []
+                for row in table.rows:
+                    cells = [
+                        _extract_oxml_text(cell._tc, w_t=w_t, m_t=m_t, w_tab=w_tab, w_br=w_br)
+                        for cell in row.cells
+                    ]
+                    if any(cells):
+                        rows.append(" | ".join(cells))
+                if rows:
+                    table_index += 1
+                    blocks.append(f"[表 {table_index}]\n" + "\n".join(rows))
+
+        try:
+            comments = list(getattr(doc, "comments", ()) or ())
+        except Exception:  # noqa: BLE001 — 损坏的批注部件不影响正文抽取
+            comments = []
+        comment_lines: list[str] = []
+        for comment in comments:
+            ctext = (getattr(comment, "text", None) or "").strip()
+            if not ctext:
+                continue
+            author = (getattr(comment, "author", None) or "").strip()
+            cid = getattr(comment, "comment_id", None)
+            if author and cid is not None:
+                label = f"{author} #{cid}"
+            elif author:
+                label = author
+            elif cid is not None:
+                label = f"#{cid}"
+            else:
+                label = "批注"
+            comment_lines.append(f"- [{label}] {ctext}")
+        if comment_lines:
+            blocks.append("[批注]\n" + "\n".join(comment_lines))
+
         return blocks, None
     except Exception as e:  # noqa: BLE001 — 损坏/非 docx 容器给出可读中文错误
         return [], f"解析 DOCX 失败: {e}"

@@ -29,6 +29,7 @@ from ..artifacts import ArtifactVersionStore
 from ..artifacts.versioning import SnapshotMissingError
 from ..config import load_project_env, resolve_model
 from ..core import ensure_output_folder, safe_resolve, setup_claude_skills
+from .chat_state import _valid_session_id
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -200,7 +201,41 @@ _PROTECTED_PREFIXES = (
 _PROTECTED_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
 
 
-def _is_protected_target(target: Path, root: Path) -> bool:
+def _has_protected_part(parts: tuple[str, ...]) -> bool:
+    return any(part.lower().startswith(_PROTECTED_PREFIXES) for part in parts)
+
+
+def _is_allowed_ra_read(rel: Path, *, allow_tree_dir: bool = False) -> bool:
+    """Return True for explicitly permitted read-only .ra/ paths.
+
+    Permits:
+    (a) ``.ra/outputs/<valid_session_id>/...`` (and ``.ra/outputs`` for tree).
+    (b) ``<run_dir>/.ra/artifacts/plan.json`` (and ``<run_dir>/.ra/artifacts`` for tree).
+    """
+    parts = rel.parts
+    if not parts:
+        return False
+    parts_lower = [part.lower() for part in parts]
+
+    # (a) .ra/outputs/<valid_session_id>/...
+    if len(parts) >= 2 and parts_lower[0] == ".ra" and parts_lower[1] == "outputs":
+        if len(parts) == 2:
+            return allow_tree_dir
+        sid = parts[2]
+        if not _valid_session_id(sid) or sid.startswith("."):
+            return False
+        return not _has_protected_part(parts[3:])
+
+    # (b) <run_dir>/.ra/artifacts/plan.json
+    if len(parts) >= 4 and parts_lower[-3:] == [".ra", "artifacts", "plan.json"]:
+        return not _has_protected_part(parts[:-3])
+    if allow_tree_dir and len(parts) >= 3 and parts_lower[-2:] == [".ra", "artifacts"]:
+        return not _has_protected_part(parts[:-2])
+
+    return False
+
+
+def _is_protected_target(target: Path, root: Path, *, allow_tree_dir: bool = False) -> bool:
     """相对路径任一段命中敏感前缀或后缀命中敏感证书/私钥扩展名即拒绝。"""
     try:
         rel = target.relative_to(root)
@@ -208,7 +243,9 @@ def _is_protected_target(target: Path, root: Path) -> bool:
         return True  # 围栏外的异常情况一律视为受保护
     if target.suffix.lower() in _PROTECTED_SUFFIXES:
         return True
-    return any(part.lower().startswith(_PROTECTED_PREFIXES) for part in rel.parts)
+    if _is_allowed_ra_read(rel, allow_tree_dir=allow_tree_dir):
+        return False
+    return _has_protected_part(rel.parts)
 
 
 def _rel_posix(path: Path, root: Path) -> str:
@@ -454,6 +491,8 @@ async def get_workspace_tree(request: Request, path: str = "", depth: int = 1):
     """
     root = _root_of(request)
     target = _fence(path, root)
+    if target != root and _is_protected_target(target, root, allow_tree_dir=True):
+        raise HTTPException(status_code=403, detail="受保护目录，不允许访问")
     if not target.is_dir():
         raise HTTPException(status_code=404, detail="目录不存在")
 
@@ -469,6 +508,8 @@ async def get_workspace_tree(request: Request, path: str = "", depth: int = 1):
             continue
         try:
             resolved = safe_resolve(child, root)
+            if _is_protected_target(resolved, root, allow_tree_dir=True):
+                continue
             if not (resolved.is_dir() or resolved.is_file()):
                 continue  # 失效链接等非常规条目
             stat = resolved.stat()

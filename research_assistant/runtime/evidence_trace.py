@@ -28,6 +28,18 @@ def _meta_dict(record: dict[str, Any]) -> dict[str, Any]:
     return meta if isinstance(meta, dict) else {}
 
 
+def _matches_task(record: dict[str, Any], task_id: str | None) -> bool:
+    """Return True if *record* belongs to *task_id* or is a legacy record lacking task_id."""
+    if task_id is None:
+        return True
+    rec_task_id = record.get("task_id")
+    if rec_task_id is None:
+        rec_task_id = _meta_dict(record).get("task_id")
+    if not rec_task_id:
+        return True
+    return str(rec_task_id) == task_id
+
+
 def _extract_evidence_fields(evidence: dict[str, Any]) -> tuple[str, str, str, str]:
     meta_dict = _meta_dict(evidence)
     source_id = str(evidence.get("source_id") or "")
@@ -72,8 +84,10 @@ def generate_evidence_trace(
     Returns ``None`` without creating a file when the project has neither
     claims nor evidence.
     """
-    claims = list(store.list_claims(project_id, limit=1000) or [])
-    evidences = list(store.list_evidence(project_id, limit=1000) or [])
+    raw_claims = list(store.list_claims(project_id, limit=1000) or [])
+    raw_evidences = list(store.list_evidence(project_id, limit=1000) or [])
+    claims = [c for c in raw_claims if isinstance(c, dict) and _matches_task(c, task_id)]
+    evidences = [ev for ev in raw_evidences if isinstance(ev, dict) and _matches_task(ev, task_id)]
     if not claims and not evidences:
         return None
 
@@ -98,7 +112,7 @@ def generate_evidence_trace(
     scoped_runs = [
         run
         for run in all_runs
-        if isinstance(run, dict) and (task_id is None or run.get("task_id") == task_id)
+        if isinstance(run, dict) and _matches_task(run, task_id)
     ]
 
     claim_run_ids: dict[str, list[str]] = {}

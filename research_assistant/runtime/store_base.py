@@ -28,6 +28,24 @@ class StoreBase:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
+        active_conn = getattr(self._tx_local, "conn", None)
+        if active_conn is not None:
+            depth = int(getattr(self._tx_local, "depth", 0))
+            sp_name = f"sp_connect_{depth}"
+            self._tx_local.depth = depth + 1
+            active_conn.execute(f"SAVEPOINT {sp_name}")
+            try:
+                yield active_conn
+            except BaseException:
+                active_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                active_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                raise
+            else:
+                active_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+            finally:
+                self._tx_local.depth = depth
+            return
+
         conn = sqlite3.connect(self.path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
