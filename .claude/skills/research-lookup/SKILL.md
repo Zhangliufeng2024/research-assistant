@@ -27,17 +27,7 @@ Use this skill when you need:
 - **Market/Industry Data**: Current statistics, trends, competitive intelligence
 - **Recent Developments**: Emerging trends, breakthroughs, announcements
 
-## Visual Enhancement with Scientific Schematics
-
-**When creating documents with this skill, always consider adding scientific diagrams and schematics to enhance visual communication.**
-
-If your document does not already contain schematics or diagrams:
-- Use the **scientific-schematics** skill to generate AI-powered publication-quality diagrams
-- Simply describe your desired diagram in natural language
-
-```bash
-run_script(f"{WS}/.claude/skills/research-lookup/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
-```
+> **Primary Academic Workflow:** For scholarly paper discovery and citation verification, use the built-in `academic_search` and `verify_citations` tools first. Use `research_lookup.py` (at the skill root) when you need multi-source web/Perplexity/Parallel synthesis.
 
 ---
 
@@ -85,10 +75,10 @@ You can force a specific backend:
 
 ```bash
 # Force Parallel Deep Research
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["your query", "--force-backend", "parallel"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--force-backend", "parallel"])
 
 # Force Perplexity academic search
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["your query", "--force-backend", "perplexity"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--force-backend", "perplexity"])
 ```
 
 ---
@@ -219,17 +209,17 @@ export LLM_API_KEY="your_LLM_API_KEY"
 
 ```bash
 # Auto-routed research (recommended) 閳?ALWAYS save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["your query", "-o", "sources/research_YYYYMMDD_HHMMSS_<topic>.md"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "-o", "sources/research_YYYYMMDD_HHMMSS_<topic>.md"])
 
 # Force specific backend 閳?ALWAYS save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["your query", "--force-backend", "parallel", "-o", "sources/research_<topic>.md"])
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["your query", "--force-backend", "perplexity", "-o", "sources/papers_<topic>.md"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--force-backend", "parallel", "-o", "sources/research_<topic>.md"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--force-backend", "perplexity", "-o", "sources/papers_<topic>.md"])
 
 # JSON output 閳?ALWAYS save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["your query", "--json", "-o", "sources/research_<topic>.json"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--json", "-o", "sources/research_<topic>.json"])
 
 # Batch queries 閳?ALWAYS save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["--batch", "query 1", "query 2", "query 3", "-o", "sources/batch_research_<topic>.md"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["--batch", "query 1", "query 2", "query 3", "-o", "sources/batch_research_<topic>.md"])
 ```
 
 ---
@@ -256,23 +246,23 @@ This is non-negotiable. Research results are expensive to obtain and critical fo
 
 ```bash
 # General research 閳?save to sources/ (includes Sources + Additional References sections)
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["Recent advances in CRISPR gene editing 2025"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["Recent advances in CRISPR gene editing 2025"])
   -o sources/research_20250217_143000_crispr_advances.md
 
 # Academic paper search 閳?save to sources/ (includes paper citations with DOIs)
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["Find papers on transformer attention mechanisms in NeurIPS 2024"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["Find papers on transformer attention mechanisms in NeurIPS 2024"])
   -o sources/papers_20250217_143500_transformer_attention.md
 
 # JSON format for maximum citation metadata (full citation objects with URLs, DOIs, snippets)
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["CRISPR clinical trials", "--json"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["CRISPR clinical trials", "--json"])
   -o sources/research_20250217_143000_crispr_trials.json
 
 # Forced backend 閳?save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["AI regulation landscape", "--force-backend", "parallel"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["AI regulation landscape", "--force-backend", "parallel"])
   -o sources/research_20250217_144000_ai_regulation.md
 
 # Batch queries 閳?save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/scripts/research_lookup.py", ["--batch", "mRNA vaccines efficacy", "mRNA vaccines safety"])
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["--batch", "mRNA vaccines efficacy", "mRNA vaccines safety"])
   -o sources/batch_research_20250217_144500_mrna_vaccines.md
 ```
 

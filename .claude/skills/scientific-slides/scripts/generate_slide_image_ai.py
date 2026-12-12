@@ -54,13 +54,18 @@ except ImportError:
     sys.exit(1)
 
 
+_SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+from skill_runtime import load_skill_env  # noqa: E402
+from image_gen import (  # noqa: E402
+    extract_image_from_chat_response as _shared_extract_image,
+    load_image_as_base64 as _shared_load_image_b64,
+)
+
+
 def _load_env_file():
     """Load .env file from workspace, script ancestors, or global ResearchAssistant config."""
-    shared_dir = Path(__file__).resolve().parents[2] / "_shared"
-    if str(shared_dir) not in sys.path:
-        sys.path.insert(0, str(shared_dir))
-    from skill_runtime import load_skill_env
-
     return load_skill_env(__file__)
 
 
@@ -226,79 +231,15 @@ STYLE:
             raise RuntimeError(f"API request failed: {str(e)}")
     
     def _extract_image_from_response(self, response: Dict[str, Any]) -> Optional[bytes]:
-        """Extract base64-encoded image from API response."""
-        try:
-            choices = response.get("choices", [])
-            if not choices:
-                self._log("No choices in response")
-                return None
-            
-            message = choices[0].get("message", {})
-            
-            # Nano Banana Pro returns images in the 'images' field
-            images = message.get("images", [])
-            if images and len(images) > 0:
-                self._log(f"Found {len(images)} image(s) in 'images' field")
-                
-                first_image = images[0]
-                if isinstance(first_image, dict):
-                    if first_image.get("type") == "image_url":
-                        url = first_image.get("image_url", {})
-                        if isinstance(url, dict):
-                            url = url.get("url", "")
-                        
-                        if url and url.startswith("data:image"):
-                            if "," in url:
-                                base64_str = url.split(",", 1)[1]
-                                base64_str = base64_str.replace('\n', '').replace('\r', '').replace(' ', '')
-                                self._log(f"Extracted base64 data (length: {len(base64_str)})")
-                                return base64.b64decode(base64_str)
-            
-            # Fallback: check content field
-            content = message.get("content", "")
-            
-            if isinstance(content, str) and "data:image" in content:
-                import re
-                match = re.search(r'data:image/[^;]+;base64,([A-Za-z0-9+/=\n\r]+)', content, re.DOTALL)
-                if match:
-                    base64_str = match.group(1).replace('\n', '').replace('\r', '').replace(' ', '')
-                    self._log(f"Found image in content field (length: {len(base64_str)})")
-                    return base64.b64decode(base64_str)
-            
-            if isinstance(content, list):
-                for i, block in enumerate(content):
-                    if isinstance(block, dict) and block.get("type") == "image_url":
-                        url = block.get("image_url", {})
-                        if isinstance(url, dict):
-                            url = url.get("url", "")
-                        if url and url.startswith("data:image") and "," in url:
-                            base64_str = url.split(",", 1)[1].replace('\n', '').replace('\r', '').replace(' ', '')
-                            self._log(f"Found image in content block {i}")
-                            return base64.b64decode(base64_str)
-            
+        """Extract base64-encoded image from API response via _shared/image_gen."""
+        img_bytes = _shared_extract_image(response)
+        if img_bytes is None:
             self._log("No image data found in response")
-            return None
-            
-        except Exception as e:
-            self._log(f"Error extracting image: {str(e)}")
-            return None
-    
+        return img_bytes
+
     def _image_to_base64(self, image_path: str) -> str:
-        """Convert image file to base64 data URL."""
-        with open(image_path, "rb") as f:
-            image_data = f.read()
-        
-        ext = Path(image_path).suffix.lower()
-        mime_type = {
-            ".png": "image/png",
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".gif": "image/gif",
-            ".webp": "image/webp"
-        }.get(ext, "image/png")
-        
-        base64_data = base64.b64encode(image_data).decode("utf-8")
-        return f"data:{mime_type};base64,{base64_data}"
+        """Convert image file to base64 data URL via _shared/image_gen."""
+        return _shared_load_image_b64(image_path)
     
     def generate_image(self, prompt: str, attachments: Optional[List[str]] = None) -> Optional[bytes]:
         """

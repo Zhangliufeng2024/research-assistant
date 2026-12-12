@@ -84,7 +84,7 @@ POSTER FORMAT REQUIREMENTS:
 ```bash
 # BAD - too complex, too many elements, no size specs
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['Infographic showing machine learning pipeline with data collection, preprocessing, feature extraction, model training, validation, hyperparameter tuning, testing, deployment, monitoring, and feedback loops. Include accuracy metrics, performance graphs, comparison tables, and technical specifications.', '-o', 'figures/pipeline.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Infographic showing machine learning pipeline with data collection, preprocessing, feature extraction, model training, validation, hyperparameter tuning, testing, deployment, monitoring, and feedback loops. Include accuracy metrics, performance graphs, comparison tables, and technical specifications.', '-o', 'figures/pipeline.png'])
 # Result: Cluttered graphic with tiny unreadable text, overflow issues
 ```
 
@@ -92,7 +92,7 @@ run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", [
 ```bash
 # GOOD - minimal content, explicit size requirements, generous spacing
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: DATA → MODEL → PREDICT → RESULT. Each box label in GIANT bold text (80pt+). Thick arrows between boxes. GENEROUS white space (50% empty). High contrast. Maximum 4 words per box. Readable from 8 feet.', '-o', 'figures/pipeline.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: DATA → MODEL → PREDICT → RESULT. Each box label in GIANT bold text (80pt+). Thick arrows between boxes. GENEROUS white space (50% empty). High contrast. Maximum 4 words per box. Readable from 8 feet.', '-o', 'figures/pipeline.png'])
 # Result: Clean, readable graphic with large text
 ```
 
@@ -100,7 +100,7 @@ run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", [
 ```bash
 # BAD - too many items, too much detail
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['Key findings showing 8 metrics: accuracy 95%, precision 92%, recall 94%, F1 0.93, AUC 0.97, training time 2.3 hours, inference 50ms, model size 145MB with comparison to 5 baseline methods', '-o', 'figures/findings.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['Key findings showing 8 metrics: accuracy 95%, precision 92%, recall 94%, F1 0.93, AUC 0.97, training time 2.3 hours, inference 50ms, model size 145MB with comparison to 5 baseline methods', '-o', 'figures/findings.png'])
 # Result: Cramped graphic with tiny numbers
 ```
 
@@ -108,7 +108,7 @@ run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", [
 ```bash
 # GOOD - only 3 key items, giant numbers
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ["POSTER FORMAT for A0. KEY FINDINGS with ONLY 3 large cards. Card 1: '95%' in GIANT text (120pt) with 'ACCURACY' below (48pt). Card 2: '2X' in GIANT text with 'FASTER' below. Card 3: checkmark icon with 'VALIDATED' in large text. 50% white space. High contrast colors. NO other text or details.", '-o', 'figures/findings.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["POSTER FORMAT for A0. KEY FINDINGS with ONLY 3 large cards. Card 1: '95%' in GIANT text (120pt) with 'ACCURACY' below (48pt). Card 2: '2X' in GIANT text with 'FASTER' below. Card 3: checkmark icon with 'VALIDATED' in large text. 50% white space. High contrast colors. NO other text or details.", '-o', 'figures/findings.png'])
 # Result: Bold, readable impact statement
 ```
 
@@ -151,45 +151,45 @@ mkdir -p figures
 
 # Methods flowchart - SIMPLE, 4 steps only
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: DATA → PROCESS → MODEL → RESULTS. Each label in GIANT bold text (80pt+). Thick arrows. 50% white space. NO additional details or sub-steps. Readable from 8 feet.', '-o', 'figures/methods_flowchart.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: DATA → PROCESS → MODEL → RESULTS. Each label in GIANT bold text (80pt+). Thick arrows. 50% white space. NO additional details or sub-steps. Readable from 8 feet.', '-o', 'figures/methods_flowchart.png'])
 
 # System architecture - SIMPLE, 4 components only
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE architecture diagram with ONLY 4 components: INPUT → NETWORK → PROCESSING → OUTPUT. GIANT labels (80pt+). Thick lines. 50% white space. NO layer details. Readable from 8 feet.', '-o', 'figures/architecture.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE architecture diagram with ONLY 4 components: INPUT → NETWORK → PROCESSING → OUTPUT. GIANT labels (80pt+). Thick lines. 50% white space. NO layer details. Readable from 8 feet.', '-o', 'figures/architecture.png'])
 
 # Conceptual framework - SIMPLE, 3 elements only
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE diagram with ONLY 3 elements: A → B → C. Each label in GIANT bold text (80pt+). Thick arrows. 50% white space. NO additional text. Readable from 8 feet.', '-o', 'figures/concept_framework.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE diagram with ONLY 3 elements: A → B → C. Each label in GIANT bold text (80pt+). Thick arrows. 50% white space. NO additional text. Readable from 8 feet.', '-o', 'figures/concept_framework.png'])
 
 # Experimental design - SIMPLE, 3 groups only
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE design diagram: CONTROL vs TREATMENT with arrow to OUTCOMES. ONLY 3 boxes total. GIANT labels (80pt+). 50% white space. NO detailed sub-groups. Readable from 8 feet.', '-o', 'figures/experimental_design.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE design diagram: CONTROL vs TREATMENT with arrow to OUTCOMES. ONLY 3 boxes total. GIANT labels (80pt+). 50% white space. NO detailed sub-groups. Readable from 8 feet.', '-o', 'figures/experimental_design.png'])
 ```
 
 **For Stylized Blocks and Graphics (Nano Banana Pro):**
 ```bash
 # Title block - SIMPLE
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ["POSTER FORMAT for A0. Title block: 'ML FOR DRUG DISCOVERY' in HUGE bold text (120pt+). Dark blue background. ONE subtle icon. NO other text. 40% white space. Readable from 15 feet.", '-o', 'figures/title_block.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["POSTER FORMAT for A0. Title block: 'ML FOR DRUG DISCOVERY' in HUGE bold text (120pt+). Dark blue background. ONE subtle icon. NO other text. 40% white space. Readable from 15 feet.", '-o', 'figures/title_block.png'])
 
 # Introduction visual - SIMPLE, 3 elements only
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE problem visual with ONLY 3 icons: drug icon, arrow, target icon. ONE label per icon (80pt+). 50% white space. NO detailed text. Readable from 8 feet.', '-o', 'figures/intro_visual.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE problem visual with ONLY 3 icons: drug icon, arrow, target icon. ONE label per icon (80pt+). 50% white space. NO detailed text. Readable from 8 feet.', '-o', 'figures/intro_visual.png'])
 
 # Conclusion/summary - ONLY 3 items, GIANT numbers
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ["POSTER FORMAT for A0. KEY FINDINGS with EXACTLY 3 cards only. Card 1: '95%' (150pt font) with 'ACCURACY' (60pt). Card 2: '2X' (150pt) with 'FASTER' (60pt). Card 3: checkmark icon with 'READY' (60pt). 50% white space. NO other text. Readable from 10 feet.", '-o', 'figures/conclusions_graphic.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["POSTER FORMAT for A0. KEY FINDINGS with EXACTLY 3 cards only. Card 1: '95%' (150pt font) with 'ACCURACY' (60pt). Card 2: '2X' (150pt) with 'FASTER' (60pt). Card 3: checkmark icon with 'READY' (60pt). 50% white space. NO other text. Readable from 10 feet.", '-o', 'figures/conclusions_graphic.png'])
 
 # Background visual - SIMPLE, 3 icons only
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE visual with ONLY 3 large icons in a row: problem icon → challenge icon → impact icon. ONE word label each (80pt+). 50% white space. NO detailed text. Readable from 8 feet.', '-o', 'figures/background_visual.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE visual with ONLY 3 large icons in a row: problem icon → challenge icon → impact icon. ONE word label each (80pt+). 50% white space. NO detailed text. Readable from 8 feet.', '-o', 'figures/background_visual.png'])
 ```
 
 **For Data Visualizations - SIMPLE, 3 bars max:**
 ```bash
 # SIMPLE chart with ONLY 3 bars, GIANT labels
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: BASELINE (70%), EXISTING (85%), OURS (95%). GIANT percentage labels ON the bars (100pt+). NO axis labels, NO legend, NO gridlines. Our bar highlighted in different color. 40% white space. Readable from 8 feet.', '-o', 'figures/comparison_chart.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: BASELINE (70%), EXISTING (85%), OURS (95%). GIANT percentage labels ON the bars (100pt+). NO axis labels, NO legend, NO gridlines. Our bar highlighted in different color. 40% white space. Readable from 8 feet.', '-o', 'figures/comparison_chart.png'])
 ```
 
 ### Step 3: Assemble in LaTeX Template
@@ -274,23 +274,23 @@ mkdir -p figures
 
 # Problem statement - ONLY 3 icons
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE visual with 3 icons only: PATIENT icon → DELAY icon → RISK icon. ONE word label each (80pt+). 50% white space. Readable from 8 feet.', '-o', 'figures/problem.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE visual with 3 icons only: PATIENT icon → DELAY icon → RISK icon. ONE word label each (80pt+). 50% white space. Readable from 8 feet.', '-o', 'figures/problem.png'])
 
 # Methods pipeline - ONLY 4 steps
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: IMAGES → PROCESS → MODEL → DIAGNOSIS. GIANT labels (100pt+). Thick arrows. 50% white space. NO sub-steps. Readable from 8 feet.', '-o', 'figures/methods.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: IMAGES → PROCESS → MODEL → DIAGNOSIS. GIANT labels (100pt+). Thick arrows. 50% white space. NO sub-steps. Readable from 8 feet.', '-o', 'figures/methods.png'])
 
 # Architecture diagram - ONLY 4 components  
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE architecture with ONLY 4 blocks: INPUT → CNN → DENSE → OUTPUT. GIANT labels (80pt+). Thick lines. 50% white space. NO layer details. Readable from 8 feet.', '-o', 'figures/architecture.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE architecture with ONLY 4 blocks: INPUT → CNN → DENSE → OUTPUT. GIANT labels (80pt+). Thick lines. 50% white space. NO layer details. Readable from 8 feet.', '-o', 'figures/architecture.png'])
 
 # Results - ONLY 3 bars
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: 82% BASELINE, 88% EXISTING, 95% OURS (highlighted). GIANT percentages ON bars (120pt+). NO axis, NO legend. 40% white space. Readable from 10 feet.', '-o', 'figures/results.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE bar chart with ONLY 3 bars: 82% BASELINE, 88% EXISTING, 95% OURS (highlighted). GIANT percentages ON bars (120pt+). NO axis, NO legend. 40% white space. Readable from 10 feet.', '-o', 'figures/results.png'])
 
 # Key findings - ONLY 3 items with GIANT numbers
 run_python
-run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ["POSTER FORMAT for A0. EXACTLY 3 cards only: '95%' (150pt) 'ACCURACY' (60pt), '2X' (150pt) 'FASTER' (60pt), checkmark 'VALIDATED' (60pt). 50% white space. NO other text. Readable from 10 feet.", '-o', 'figures/conclusions.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["POSTER FORMAT for A0. EXACTLY 3 cards only: '95%' (150pt) 'ACCURACY' (60pt), '2X' (150pt) 'FASTER' (60pt), checkmark 'VALIDATED' (60pt). 50% white space. NO other text. Readable from 10 feet.", '-o', 'figures/conclusions.png'])
 
 # 3. Compile LaTeX poster with all figures
 pdflatex poster.tex
@@ -1097,19 +1097,19 @@ Guidance beyond LaTeX for effective poster sessions:
    ```bash
    # Introduction - ONLY 3 icons/elements
    run_python
-   run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE visual with ONLY 3 elements: [icon1] [icon2] [icon3]. ONE word labels (80pt+). 50% white space. Readable from 8 feet.', '-o', 'figures/intro.png'])
+   run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE visual with ONLY 3 elements: [icon1] [icon2] [icon3]. ONE word labels (80pt+). 50% white space. Readable from 8 feet.', '-o', 'figures/intro.png'])
    
    # Methods - ONLY 4 steps maximum
    run_python
-   run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: STEP1 → STEP2 → STEP3 → STEP4. GIANT labels (100pt+). 50% white space. NO sub-steps.', '-o', 'figures/methods.png'])
+   run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE flowchart with ONLY 4 boxes: STEP1 → STEP2 → STEP3 → STEP4. GIANT labels (100pt+). 50% white space. NO sub-steps.', '-o', 'figures/methods.png'])
    
    # Results - ONLY 3 bars/comparisons
    run_python
-   run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE chart with ONLY 3 bars. GIANT percentages ON bars (120pt+). NO axis, NO legend. 50% white space.', '-o', 'figures/results.png'])
+   run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for A0. SIMPLE chart with ONLY 3 bars. GIANT percentages ON bars (120pt+). NO axis, NO legend. 50% white space.', '-o', 'figures/results.png'])
    
    # Conclusions - EXACTLY 3 items with GIANT numbers
    run_python
-   run_script(f"{WS}/.claude/skills/latex-posters/scripts/generate_schematic.py", ["POSTER FORMAT for A0. EXACTLY 3 key findings: '[NUMBER]' (150pt) '[LABEL]' (60pt) for each. 50% white space. NO other text.", '-o', 'figures/conclusions.png'])
+   run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["POSTER FORMAT for A0. EXACTLY 3 key findings: '[NUMBER]' (150pt) '[LABEL]' (60pt) for each. 50% white space. NO other text.", '-o', 'figures/conclusions.png'])
    ```
 
 3. **Review generated figures - check for overflow:**

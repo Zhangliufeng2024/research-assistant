@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import re
@@ -97,9 +98,157 @@ def referenced_paths() -> dict[Path, set[str]]:
     return refs
 
 
+def find_broken_file_refs() -> list[dict[str, Any]]:
+    """Detect broken `.claude/skills/...` and relative `scripts|references|assets/...` refs in SKILL.md."""
+    broken: list[dict[str, Any]] = []
+    abs_re = re.compile(r"\.claude/skills/([A-Za-z0-9_./-]+)")
+    rel_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:scripts|references|assets)/[A-Za-z0-9_./-]+)")
+
+    for skill_md in sorted(SKILLS.rglob("SKILL.md")):
+        try:
+            lines = skill_md.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        rel_md = skill_md.relative_to(SKILLS).as_posix()
+        skill_root = skill_md.parent
+        for lineno, line in enumerate(lines, 1):
+            for m in abs_re.finditer(line):
+                sub = m.group(1).rstrip(".,:;`'\")")
+                if any(ch in sub for ch in "*<>"):
+                    continue
+                if not (SKILLS / sub).exists():
+                    broken.append({
+                        "file": rel_md,
+                        "line": lineno,
+                        "ref": f".claude/skills/{sub}",
+                        "kind": "abs",
+                    })
+            for m in rel_re.finditer(line):
+                cand = m.group(1).rstrip(".,:;`'\")")
+                if any(ch in cand for ch in "*<>"):
+                    continue
+                # Ignore English slash phrases like "references/appendix" without extension or trailing slash
+                if "/" in cand and "." not in Path(cand).name and not cand.endswith("/"):
+                    continue
+                prefix = line[max(0, m.start() - 40) : m.start()]
+                if ".claude/skills/" in prefix or "skills/" in prefix:
+                    continue
+                if not (skill_root / cand).exists():
+                    broken.append({
+                        "file": rel_md,
+                        "line": lineno,
+                        "ref": cand,
+                        "kind": "rel",
+                    })
+    return broken
+
+
+def _extract_balanced_call(text: str, start: int) -> str | None:
+    """Extract `run_script(...)` substring starting at `start` using balanced parens."""
+    depth = 0
+    in_quote: str | None = None
+    escaped = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote is not None:
+            escaped = True
+            continue
+        if ch in ("'", '"'):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+            continue
+        if in_quote is not None:
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start : idx + 1]
+    return None
+
+
+def find_mangled_run_scripts() -> list[dict[str, Any]]:
+    """Detect mangled `run_script(...)` calls or dangling CLI flags in SKILL.md."""
+    mangled: list[dict[str, Any]] = []
+    dangling_re = re.compile(r"^\s+--[A-Za-z0-9_-]+")
+    arg1_re = re.compile(r'run_script\(\s*f?["\']([^"\']+)["\']')
+
+    for skill_md in sorted(SKILLS.rglob("SKILL.md")):
+        try:
+            text = skill_md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel_md = skill_md.relative_to(SKILLS).as_posix()
+        lines = text.splitlines()
+
+        for lineno, line in enumerate(lines, 1):
+            if "run_script(" not in line:
+                continue
+            if lineno < len(lines) and dangling_re.match(lines[lineno]):
+                mangled.append({
+                    "file": rel_md,
+                    "line": lineno,
+                    "kind": "dangling_flags",
+                    "snippet": f"{line.strip()[:80]} -> {lines[lineno].strip()[:40]}",
+                })
+            m_arg1 = arg1_re.search(line)
+            if m_arg1:
+                path_arg = m_arg1.group(1)
+                if " " in path_arg or not path_arg.endswith(".py"):
+                    mangled.append({
+                        "file": rel_md,
+                        "line": lineno,
+                        "kind": "bad_script_path",
+                        "snippet": path_arg,
+                    })
+
+        # AST-check every run_script(...) invocation across the file
+        pos = 0
+        while True:
+            idx = text.find("run_script(", pos)
+            if idx == -1:
+                break
+            call_src = _extract_balanced_call(text, idx)
+            lineno = text[:idx].count("\n") + 1
+            if call_src is None:
+                mangled.append({
+                    "file": rel_md,
+                    "line": lineno,
+                    "kind": "unclosed_call",
+                    "snippet": text[idx : idx + 80].replace("\n", " "),
+                })
+                pos = idx + len("run_script(")
+                continue
+            try:
+                ast.parse(call_src)
+            except SyntaxError as exc:
+                # Ignore ellipsis placeholder `[...]` in quick-reference tables
+                if "[...]" not in call_src:
+                    mangled.append({
+                        "file": rel_md,
+                        "line": lineno,
+                        "kind": f"syntax_error:{exc.msg}",
+                        "snippet": call_src[:100].replace("\n", " "),
+                    })
+            pos = idx + len(call_src)
+
+    return mangled
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true", help="输出 JSON")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="严格模式：同时检查 SKILL.md 断链文件引用与畸形 run_script() 调用",
+    )
     args = parser.parse_args()
 
     if not SKILLS.is_dir():
@@ -116,9 +265,12 @@ def main() -> int:
 
     refs = referenced_paths()
     forks = analyse_forks()
+    broken_refs = find_broken_file_refs() if args.strict else []
+    mangled_runs = find_mangled_run_scripts() if args.strict else []
+    has_failures = bool(groups or broken_refs or mangled_runs)
 
     if args.json:
-        print(json.dumps({
+        payload: dict[str, Any] = {
             "total_files": len(all_files),
             "total_bytes": total_size,
             "duplicate_groups": len(groups),
@@ -132,8 +284,12 @@ def main() -> int:
             "skillmd_references": {
                 str(k.relative_to(SKILLS)): sorted(v) for k, v in refs.items() if v
             },
-        }, ensure_ascii=False, indent=2))
-        return 1 if groups else 0
+        }
+        if args.strict:
+            payload["broken_file_refs"] = broken_refs
+            payload["mangled_run_scripts"] = mangled_runs
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1 if has_failures else 0
 
     print("# `.claude/skills` 重复与分叉审计（只读）\n")
     print(f"- 文件总数：{len(all_files)}（{total_size / 1024 / 1024:.2f} MB）")
@@ -159,9 +315,23 @@ def main() -> int:
         print("版本 → 新建测试工作区验证 sync_tree 镜像完整。合并前这两套")
         print("技能对模型来说是随机二选一，行为不一致——这是比体积更大的问题。\n")
 
+    if args.strict:
+        print(f"- 断链文件引用：**{len(broken_refs)}**")
+        print(f"- 畸形 `run_script()` 调用：**{len(mangled_runs)}**\n")
+        if broken_refs:
+            print("## ❌ 断链文件引用\n")
+            for item in broken_refs:
+                print(f"- `{item['file']}:{item['line']}` -> `{item['ref']}` ({item['kind']})")
+            print()
+        if mangled_runs:
+            print("## ❌ 畸形 `run_script()` 调用\n")
+            for item in mangled_runs:
+                print(f"- `{item['file']}:{item['line']}` [{item['kind']}] `{item['snippet']}`")
+            print()
+
     if not groups:
         print("无字节级重复。")
-        return 0
+        return 1 if has_failures else 0
 
     print("## 重复组\n")
     for _h, paths in sorted(groups.items(), key=lambda kv: -len(kv[1])):

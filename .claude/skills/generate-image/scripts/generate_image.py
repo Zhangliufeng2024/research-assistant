@@ -103,6 +103,12 @@ _SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 from skill_runtime import load_skill_env as _shared_load_skill_env  # noqa: E402
+from image_gen import (  # noqa: E402
+    extract_image_from_chat_response as _extract_image_from_chat_response,
+    load_image_as_base64 as _load_image_as_base64,
+    load_style_directives as _shared_load_style_directives,
+    throttle_image as _throttle_image,
+)
 
 
 def _load_env():
@@ -113,41 +119,10 @@ def _load_env():
 _load_env()
 
 
-def _throttle_image() -> None:
-    """Enforce minimum interval between image generation API requests."""
-    global _last_image_request_time
-    interval = float(os.getenv("IMAGE_REQUEST_INTERVAL", DEFAULT_IMAGE_REQUEST_INTERVAL))
-    if interval <= 0:
-        return
-    now = time.monotonic()
-    elapsed = now - _last_image_request_time
-    if elapsed < interval and _last_image_request_time > 0:
-        time.sleep(interval - elapsed)
-    _last_image_request_time = time.monotonic()
-
-
 # ── Style Directives ─────────────────────────────────────────────────────────
 def _load_style_directives() -> str:
     """Load unified style directives from sci_figure_style, with fallback."""
-    try:
-        here = Path(__file__).resolve().parent
-        scripts_dir = here.parent.parent.parent.parent / "scripts"
-        style_file = scripts_dir / "sci_figure_style.py"
-        if style_file.exists():
-            import importlib.util
-            spec = importlib.util.spec_from_file_location("sci_figure_style", style_file)
-            if spec and spec.loader:
-                sfx = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(sfx)
-                return sfx.get_ai_style_directives()
-    except Exception:
-        pass
-    return """VISUAL STYLE (mandatory):
-- Color palette: Okabe-Ito colorblind-safe
-- Font: Arial or Helvetica (sans-serif only)
-- Background: solid white, no gradients or textures
-- No drop shadows, no 3D effects, no decorative elements
-- Clean, minimal, publication-ready aesthetic"""
+    return _shared_load_style_directives(__file__)
 
 
 _UNIFIED_STYLE = _load_style_directives()
@@ -458,77 +433,7 @@ def _generate_images_api(
 
 
 # ── Backend: OpenAI-compatible (chat/completions) ────────────────────────────
-def _load_image_as_base64(image_path: str) -> str:
-    """Load an image file and return as a base64 data URL."""
-    path = Path(image_path)
-    if not path.exists():
-        raise ValueError(f"[ERROR] Image file not found: {image_path}")
-
-    file_size = path.stat().st_size
-    max_bytes = MAX_IMAGE_SIZE_MB * 1024 * 1024
-    if file_size > max_bytes:
-        raise ValueError(
-            f"[ERROR] Image too large: {file_size / (1024*1024):.1f} MB "
-            f"(max {MAX_IMAGE_SIZE_MB} MB): {image_path}"
-        )
-
-    ext = path.suffix.lower()
-    mime_types = {
-        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-        '.gif': 'image/gif', '.webp': 'image/webp',
-    }
-    mime_type = mime_types.get(ext, 'image/png')
-
-    with open(path, 'rb') as f:
-        image_data = f.read()
-    base64_data = base64.b64encode(image_data).decode('utf-8')
-    return f"data:{mime_type};base64,{base64_data}"
-
-
-def _extract_image_from_chat_response(response: Dict[str, Any]) -> Optional[bytes]:
-    """Extract base64 image from chat/completions response."""
-    try:
-        choices = response.get("choices", [])
-        if not choices:
-            return None
-
-        message = choices[0].get("message", {})
-
-        # Primary: 'images' field (provider-specific variants)
-        images = message.get("images", [])
-        if images and len(images) > 0:
-            first_image = images[0]
-            if isinstance(first_image, dict):
-                if first_image.get("type") == "image_url":
-                    url = first_image.get("image_url", {})
-                    if isinstance(url, dict):
-                        url = url.get("url", "")
-                    if url and url.startswith("data:image") and "," in url:
-                        b64_str = url.split(",", 1)[1].replace('\n', '').replace('\r', '').replace(' ', '')
-                        return base64.b64decode(b64_str)
-
-        # Fallback: content field (string with data:image)
-        content = message.get("content", "")
-        if isinstance(content, str) and "data:image" in content:
-            match = re.search(r'data:image/[^;]+;base64,([A-Za-z0-9+/=\n\r]+)', content, re.DOTALL)
-            if match:
-                b64_str = match.group(1).replace('\n', '').replace('\r', '').replace(' ', '')
-                return base64.b64decode(b64_str)
-
-        # Fallback: content as list of blocks
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "image_url":
-                    url = block.get("image_url", {})
-                    if isinstance(url, dict):
-                        url = url.get("url", "")
-                    if url and url.startswith("data:image") and "," in url:
-                        b64_str = url.split(",", 1)[1].replace('\n', '').replace('\r', '').replace(' ', '')
-                        return base64.b64decode(b64_str)
-
-        return None
-    except Exception:
-        return None
+# _load_image_as_base64 and _extract_image_from_chat_response are imported from _shared/image_gen.py.
 
 
 def _generate_chat_completions(

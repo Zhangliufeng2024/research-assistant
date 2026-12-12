@@ -78,13 +78,12 @@ run_python
 run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['roc_data.csv', '--type', 'roc', '--x', 'fpr', '--y', 'tpr', '--title', 'Model ROC', '-o', 'figures/roc_curve.pdf'])
 
 # Forest plot (requires columns: effect, ci_low, ci_high, label)
-run_python
 run_script(f"{WS}/.claude/skills/figure-generation/scripts/plot_data.py", ['meta.csv', '--type', 'forest', '--title', 'Meta-Analysis', '-o', 'figures/forest_plot.pdf'])
 ```
 
-## Style Defaults (`sci_figure_style`)
+## Style Defaults (`plot_data.py` & `_shared/image_gen.py`)
 
-The style module at `scripts/sci_figure_style.py` provides:
+The built-in style defaults in `scripts/plot_data.py` (and `_shared/image_gen.py` for AI figures) provide:
 
 | Setting | Value |
 |---------|-------|

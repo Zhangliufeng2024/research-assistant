@@ -251,14 +251,14 @@ ls sources/  # Check existing saved results
 |------|------|---------|
 | Web search (any) | `parallel_web.py search` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'query', '-o', 'sources/search_<topic>.md'])` |
 | Deep research | `parallel_web.py research` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'query', '-o', 'sources/research_<topic>.md'])` |
-| Citation verification | `parallel_web.py extract` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'url', '-o', 'sources/extract_<source>.md'])` |
-| Academic paper search | `research_lookup.py` | Routes to Perplexity sonar-pro-search |
-| DOI/metadata lookup | `parallel_web.py extract` | Extract from DOI URLs (verification) |
+| Citation verification | `verify_citations` (built-in) / `parallel_web.py extract` | Built-in `verify_citations` for DOIs/BibTeX; `extract` for web URLs |
+| Academic paper search | `academic_search` (built-in) | Primary scholarly database search (fallback: `research_lookup.py`) |
+| DOI/metadata lookup | `verify_citations` / `parallel_web.py extract` | Verify DOIs or extract from publisher URLs |
 
 ### When Writing Scientific Documents
 
 1. **Before writing any section**, use `search` or `research` to gather background information — **save results to `sources/`**
-2. **For academic citations**, use `research-lookup` (which routes academic queries to Perplexity) — **save results to `sources/`**
+2. **For academic citations**, use built-in `academic_search` & `verify_citations` first (or `research_lookup.py` for web synthesis) — **save results to `sources/`**
 3. **For citation verification** (confirming a specific URL), use `parallel_web.py extract` — **save results to `sources/`**
 4. **For current market/industry data**, use `parallel_web.py research --model core` — **save results to `sources/`**
 5. **Before any new query**, check `sources/` for existing results to avoid duplicate API calls

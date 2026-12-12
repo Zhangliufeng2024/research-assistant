@@ -44,13 +44,19 @@ except ImportError:
 
 
 # Try to load .env file from multiple potential locations
+_SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+from skill_runtime import load_skill_env  # noqa: E402
+from image_gen import (  # noqa: E402
+    extract_image_from_chat_response as _shared_extract_image,
+    load_image_as_base64 as _shared_load_image_b64,
+    load_style_directives as _shared_load_style_directives,
+)
+
+
 def _load_env_file():
     """Load .env file from workspace, script ancestors, or global ResearchAssistant config."""
-    shared_dir = Path(__file__).resolve().parents[2] / "_shared"
-    if str(shared_dir) not in sys.path:
-        sys.path.insert(0, str(shared_dir))
-    from skill_runtime import load_skill_env
-
     return load_skill_env(__file__)
 
 
@@ -76,35 +82,11 @@ class ScientificSchematicGenerator:
         "default": 7.5,      # Default threshold
     }
     
-    # Load unified style directives from sci_figure_style module
+    # Load unified style directives from _shared/image_gen
     @staticmethod
     def _load_style_directives() -> str:
         """Load style directives from sci_figure_style, with fallback."""
-        try:
-            here = Path(__file__).resolve().parent
-            scripts_dir = here.parent.parent.parent.parent / "scripts"
-            style_file = scripts_dir / "sci_figure_style.py"
-            if style_file.exists():
-                import importlib.util
-                spec = importlib.util.spec_from_file_location("sci_figure_style", style_file)
-                if spec and spec.loader:
-                    sfx = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(sfx)
-                    return sfx.get_ai_style_directives()
-        except Exception:
-            pass
-        # Fallback: hardcoded Okabe-Ito palette
-        return """VISUAL STYLE (mandatory):
-- Color palette: Okabe-Ito colorblind-safe — use these hex colors in order:
-  #E69F00, #56B4E9, #009E73, #0072B2, #D55E00, #CC79A7, #F0E444
-- Font: Arial or Helvetica (sans-serif only), no serif fonts
-- Font sizes: 8-9pt for labels, 10pt bold for titles
-- Axes/borders: show only bottom and left, no top/right border
-- Line width: 0.5pt for structure, 1.0pt for data/connections
-- Background: solid white, no gradients or textures
-- No drop shadows, no 3D effects, no decorative elements
-- Clean, minimal, publication-ready aesthetic
-- White space: adequate margins, not cramped"""
+        return _shared_load_style_directives(__file__)
 
     SCIENTIFIC_DIAGRAM_GUIDELINES = """
 Create a high-quality scientific diagram with these requirements:
@@ -413,111 +395,15 @@ IMPORTANT - NO FIGURE NUMBERS:
         raise last_exception or RuntimeError("API request failed after all retries")
 
     def _extract_image_from_response(self, response: Dict[str, Any]) -> Optional[bytes]:
-        """
-        Extract base64-encoded image from API response.
-        
-        For Nano Banana Pro, images are returned in the 'images' field of the message,
-        not in the 'content' field.
-        
-        Args:
-            response: API response dictionary
-            
-        Returns:
-            Image bytes or None if not found
-        """
-        try:
-            choices = response.get("choices", [])
-            if not choices:
-                self._log("No choices in response")
-                return None
-            
-            message = choices[0].get("message", {})
-            
-            # IMPORTANT: Nano Banana Pro returns images in the 'images' field
-            images = message.get("images", [])
-            if images and len(images) > 0:
-                self._log(f"Found {len(images)} image(s) in 'images' field")
-                
-                # Get first image
-                first_image = images[0]
-                if isinstance(first_image, dict):
-                    # Extract image_url
-                    if first_image.get("type") == "image_url":
-                        url = first_image.get("image_url", {})
-                        if isinstance(url, dict):
-                            url = url.get("url", "")
-                        
-                        if url and url.startswith("data:image"):
-                            # Extract base64 data after comma
-                            if "," in url:
-                                base64_str = url.split(",", 1)[1]
-                                # Clean whitespace
-                                base64_str = base64_str.replace('\n', '').replace('\r', '').replace(' ', '')
-                                self._log(f"Extracted base64 data (length: {len(base64_str)})")
-                                return base64.b64decode(base64_str)
-            
-            # Fallback: check content field (for other models or future changes)
-            content = message.get("content", "")
-            
-            if self.verbose:
-                self._log(f"Content type: {type(content)}, length: {len(str(content))}")
-            
-            # Handle string content
-            if isinstance(content, str) and "data:image" in content:
-                import re
-                match = re.search(r'data:image/[^;]+;base64,([A-Za-z0-9+/=\n\r]+)', content, re.DOTALL)
-                if match:
-                    base64_str = match.group(1).replace('\n', '').replace('\r', '').replace(' ', '')
-                    self._log(f"Found image in content field (length: {len(base64_str)})")
-                    return base64.b64decode(base64_str)
-            
-            # Handle list content
-            if isinstance(content, list):
-                for i, block in enumerate(content):
-                    if isinstance(block, dict) and block.get("type") == "image_url":
-                        url = block.get("image_url", {})
-                        if isinstance(url, dict):
-                            url = url.get("url", "")
-                        if url and url.startswith("data:image") and "," in url:
-                            base64_str = url.split(",", 1)[1].replace('\n', '').replace('\r', '').replace(' ', '')
-                            self._log(f"Found image in content block {i}")
-                            return base64.b64decode(base64_str)
-            
+        """Extract base64-encoded image from API response via _shared/image_gen."""
+        img_bytes = _shared_extract_image(response)
+        if img_bytes is None:
             self._log("No image data found in response")
-            return None
-            
-        except Exception as e:
-            self._log(f"Error extracting image: {str(e)}")
-            import traceback
-            if self.verbose:
-                traceback.print_exc()
-            return None
-    
+        return img_bytes
+
     def _image_to_base64(self, image_path: str) -> str:
-        """
-        Convert image file to base64 data URL.
-        
-        Args:
-            image_path: Path to image file
-            
-        Returns:
-            Base64 data URL string
-        """
-        with open(image_path, "rb") as f:
-            image_data = f.read()
-        
-        # Determine image type from extension
-        ext = Path(image_path).suffix.lower()
-        mime_type = {
-            ".png": "image/png",
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".gif": "image/gif",
-            ".webp": "image/webp"
-        }.get(ext, "image/png")
-        
-        base64_data = base64.b64encode(image_data).decode("utf-8")
-        return f"data:{mime_type};base64,{base64_data}"
+        """Convert image file to base64 data URL via _shared/image_gen."""
+        return _shared_load_image_b64(image_path)
     
     @staticmethod
     def _is_images_api_model(model: str) -> bool:

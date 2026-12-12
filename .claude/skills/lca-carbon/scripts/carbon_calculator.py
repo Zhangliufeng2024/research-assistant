@@ -77,7 +77,7 @@ GWP = {
     "CO2": 1.0,
     "CH4": 29.8,      # 100-year GWP
     "CH4_fossil": 29.8,
-    "CH4_biogenic": 29.8,
+    "CH4_biogenic": 27.0,
     "N2O": 273.0,
     "SF6": 25200.0,
     "HFC-134a": 1530.0,

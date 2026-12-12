@@ -24,30 +24,6 @@ Use this skill when:
 
 ---
 
-## Visual Enhancement with Scientific Schematics
-
-**Every research poster should prioritize visuals over dense prose.** Aim for 2–4 high-impact figures occupying 40–50% of the poster area.
-
-Generate figures **before** assembling the HTML or `.pptx` layout:
-
-```bash
-# Methodology flowcharts, architecture diagrams, conceptual frameworks
-run_python
-run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['POSTER FORMAT for 36x48. Simple 4-step workflow: Sample Prep -> Sequencing -> ML Model -> Clinical Biomarker. Large bold labels (48pt+), high contrast, white background.', '-o', 'figures/workflow.png'])
-
-# Hero banners or illustrative scientific visuals
-run_python
-run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Clean scientific hero banner illustrating cellular imaging, modern flat aesthetic, dark navy and teal palette', '--output', 'figures/hero.png'])
-```
-
-**Prompt guidelines for poster figures**:
-- Keep each diagram focused on one message (3–5 elements, minimal text)
-- Request large, bold labels readable from 4–6 feet away
-- Use colorblind-friendly, high-contrast palettes on a clean background
-- Generate vector graphics (SVG/PDF) or ≥300 DPI PNGs at target print size
-
----
-
 ## Standard Poster Sizes & Dimensions
 
 Use `1 inch = 72 pt` (`1 mm ≈ 2.83465 pt`) when configuring CSS body/page dimensions or `python-pptx` slide sizes:

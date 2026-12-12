@@ -274,7 +274,7 @@ In addition to slide generation, use the **scientific-schematics** skill for tec
 **How to generate schematics:**
 ```bash
 run_python
-run_script(f"{WS}/.claude/skills/scientific-slides/scripts/generate_schematic.py", ['your diagram description', '-o', 'figures/output.png'])
+run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['your diagram description', '-o', 'figures/output.png'])
 ```
 
 For detailed guidance on creating schematics, refer to the scientific-schematics skill documentation.

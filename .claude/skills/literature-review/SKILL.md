@@ -23,41 +23,6 @@ Use this skill when:
 - Identifying research gaps and future directions
 - Requiring verified citations and professional formatting
 
-## Visual Enhancement with Scientific Schematics
-
-**⚠️ MANDATORY: Every literature review MUST include at least 1-2 AI-generated figures using the scientific-schematics skill.**
-
-This is not optional. Literature reviews without visual elements are incomplete. Before finalizing any document:
-1. Generate at minimum ONE schematic or diagram (e.g., PRISMA flow diagram for systematic reviews)
-2. Prefer 2-3 figures for comprehensive reviews (search strategy flowchart, thematic synthesis diagram, conceptual framework)
-
-**How to generate figures:**
-- Use the **scientific-schematics** skill to generate AI-powered publication-quality diagrams
-- Simply describe your desired diagram in natural language
-- Nano Banana Pro will automatically generate, review, and refine the schematic
-
-**How to generate schematics:**
-```bash
-run_script(f"{WS}/.claude/skills/literature-review/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["your diagram description", "-o", "figures/output.png"])
-```
-
-The AI will automatically:
-- Create publication-quality images with proper formatting
-- Review and refine through multiple iterations
-- Ensure accessibility (colorblind-friendly, high contrast)
-- Save outputs in the figures/ directory
-
-**When to add schematics:**
-- PRISMA flow diagrams for systematic reviews
-- Literature search strategy flowcharts
-- Thematic synthesis diagrams
-- Research gap visualization maps
-- Citation network diagrams
-- Conceptual framework illustrations
-- Any complex concept that benefits from visualization
-
-For detailed guidance on creating schematics, refer to the scientific-schematics skill documentation.
-
 ---
 
 ## Core Workflow
@@ -153,25 +118,14 @@ Literature reviews follow a structured, multi-phase workflow:
 
    Repeat for each database searched.
 
-3. **Export and Aggregate Results**:
-   - Export results in JSON format from each database
-   - Combine all results into a single file
-   - Use `scripts/search_databases.py` for post-processing:
-     ```bash
-     run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["combined_results.json"])
-       --deduplicate \
-       --format markdown \
-       --output aggregated_results.md
-     ```
+3. **Search and Aggregate Results**:
+   - Use the built-in `academic_search` tool as the primary search workflow across scholarly databases (Semantic Scholar, OpenAlex, Crossref, arXiv, PubMed).
+   - Export/save retrieved records and deduplicate by DOI (primary) or normalized title (fallback).
 
 ### Phase 3: Screening and Selection
 
 1. **Deduplication**:
-   ```bash
-   run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["results.json", "--deduplicate", "--output", "unique_results.json"])
-   ```
-   - Removes duplicates by DOI (primary) or title (fallback)
-   - Document number of duplicates removed
+   - Deduplicate records returned by `academic_search` by DOI (primary) or title (fallback) and document the number of duplicates removed.
 
 2. **Title Screening**:
    - Review all titles against inclusion/exclusion criteria
@@ -294,9 +248,7 @@ Literature reviews follow a structured, multi-phase workflow:
 
 1. **Generate docx (PaperBuilder)**:
    ```bash
-   run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["my_literature_review.md"])
-     --citation-style apa \
-     --output my_review.pdf
+   run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ['my_literature_review.md', '--citation-style', 'apa', '--output', 'my_review.pdf'])
    ```
 
    Options:
@@ -674,22 +626,11 @@ Complete workflow for a biomedical literature review:
 # 1. Create review document from template
 cp assets/review_template.md crispr_sickle_cell_review.md
 
-# 2. Search multiple databases using appropriate skills
-# - Use gget skill for PubMed, bioRxiv
-# - Use direct API access for arXiv, Semantic Scholar
-# - Export results in JSON format
+# 2. Search academic databases using built-in academic_search tool
+# - Query Semantic Scholar, OpenAlex, Crossref, arXiv, PubMed via academic_search(...)
+# - Export and deduplicate results by DOI/title
 
-# 3. Aggregate and process results
-run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py", ["combined_results.json"])
-  --deduplicate \
-  --rank citations \
-  --year-start 2015 \
-  --year-end 2024 \
-  --format markdown \
-  --output search_results.md \
-  --summary
-
-# 4. Screen results and extract data
+# 3. Screen results and extract data
 # - Manually screen titles, abstracts, full texts
 # - Extract key data into the review document
 # - Organize by themes
@@ -701,7 +642,7 @@ run_script(f"{WS}/.claude/skills/literature-review/scripts/search_databases.py",
 # - Critical discussion
 # - Clear conclusions
 
-# 6. Verify all citations
+# 6. Verify all citations (primary: built-in verify_citations tool; optional local check below)
 run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["crispr_sickle_cell_review.md"])
 
 # Review the citation report
@@ -711,9 +652,7 @@ cat crispr_sickle_cell_review_citation_report.json
 run_script(f"{WS}/.claude/skills/literature-review/scripts/verify_citations.py", ["crispr_sickle_cell_review.md"])
 
 # 7. Generate professional docx (PaperBuilder)
-run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["crispr_sickle_cell_review.md"])
-  --citation-style nature \
-  --output crispr_sickle_cell_review.pdf
+run_script(f"{WS}/.claude/skills/literature-review/scripts/generate_pdf.py", ["crispr_sickle_cell_review.md", "--citation-style", "nature", "--output", "crispr_sickle_cell_review.pdf"])
 
 # 8. Review final docx (PaperBuilder) and markdown outputs
 ```
@@ -878,10 +817,13 @@ These guides help adapt your review's tone, abstract format, and structure to ma
 
 ### Bundled Resources
 
+**Primary Built-in Tools:**
+- `academic_search`: Primary scholarly search across Semantic Scholar, OpenAlex, Crossref, arXiv, and PubMed
+- `verify_citations`: Primary citation and DOI verification
+
 **Scripts:**
 - `scripts/verify_citations.py`: Verify DOIs and generate formatted citations
 - `scripts/generate_pdf.py`: Convert markdown to professional docx (PaperBuilder)
-- `scripts/search_databases.py`: Process, deduplicate, and format search results
 
 **References:**
 - `references/citation_styles.md`: Detailed citation formatting guide (APA, Nature, Vancouver, Chicago, IEEE)
