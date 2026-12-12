@@ -19,28 +19,12 @@ Usage:
 """
 
 import argparse
-import base64
 import json
 import os
-import random
 import sys
-# Fix Windows console encoding for emoji/non-ASCII characters
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-
 import time
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
-
-try:
-    import requests
-except ImportError:
-    print("Error: requests library not found. Install with: pip install requests")
-    sys.exit(1)
 
 
 # Try to load .env file from multiple potential locations
@@ -49,10 +33,19 @@ if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 from skill_runtime import load_skill_env  # noqa: E402
 from image_gen import (  # noqa: E402
+    configure_utf8_stdio,
     extract_image_from_chat_response as _shared_extract_image,
+    is_images_api_model as _shared_is_images_api_model,
+    is_loopback_url as _shared_is_loopback_url,
     load_image_as_base64 as _shared_load_image_b64,
     load_style_directives as _shared_load_style_directives,
+    normalize_openai_base as _shared_normalize_openai_base,
+    request_chat_completions as _shared_request_chat_completions,
+    request_images_api as _shared_request_images_api,
+    resolve_endpoint_style as _shared_resolve_endpoint_style,
 )
+
+configure_utf8_stdio()
 
 
 def _load_env_file():
@@ -153,23 +146,7 @@ IMPORTANT - NO FIGURE NUMBERS:
             raw_base = raw_base or (os.environ.get("IMAGE_BASE_URL") or "").strip()
             self.api_key = os.getenv("IMAGE_API_KEY")
 
-        is_loopback = False
-        if raw_base:
-            try:
-                from urllib.parse import urlparse
-                import ipaddress
-
-                parsed = urlparse(raw_base)
-                host = (parsed.hostname or "").split("%", 1)[0].rstrip(".").lower()
-                if parsed.scheme.lower() in {"http", "https"} and host:
-                    if host == "localhost":
-                        is_loopback = True
-                    else:
-                        ip = ipaddress.ip_address(host)
-                        is_loopback = ip.ipv4_mapped.is_loopback if (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None) else ip.is_loopback
-            except Exception:
-                is_loopback = False
-
+        is_loopback = _shared_is_loopback_url(raw_base)
         if not self.api_key and is_loopback:
             self.api_key = "magpie"
 
@@ -183,16 +160,7 @@ IMPORTANT - NO FIGURE NUMBERS:
 
         self.verbose = verbose
         self._last_error = None  # Track last error for better reporting
-        cleaned_base = (raw_base or "https://api.openai.com/v1").rstrip("/")
-        if is_loopback:
-            try:
-                from urllib.parse import urlparse
-
-                if urlparse(cleaned_base).path.rstrip("/") == "":
-                    cleaned_base = f"{cleaned_base}/v1"
-            except Exception:
-                pass
-        self.base_url = cleaned_base
+        self.base_url = _shared_normalize_openai_base(raw_base)
         self.image_model = os.getenv("IMAGE_MODEL", "gpt-image-1")
         self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "gpt-4o-mini")
         
@@ -204,195 +172,34 @@ IMPORTANT - NO FIGURE NUMBERS:
     def _make_request(self, model: str, messages: List[Dict[str, Any]],
                      modalities: Optional[List[str]] = None,
                      max_retries: int = 3) -> Dict[str, Any]:
-        """
-        Make a request to LLM API with retry and exponential backoff.
-
-        Args:
-            model: Model identifier
-            messages: List of message dictionaries
-            modalities: Optional list of modalities (e.g., ["image", "text"])
-            max_retries: Maximum number of retry attempts (default: 3)
-
-        Returns:
-            API response as dictionary
-        """
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/research-assistant",
-            "X-Title": "Scientific Schematic Generator"
-        }
-
-        payload = {
-            "model": model,
-            "messages": messages
-        }
-
-        if modalities:
-            payload["modalities"] = modalities
-
-        base_delay = 2
-        last_exception = None
-
-        for attempt in range(max_retries):
-            self._log(f"Making request to {model} (attempt {attempt + 1}/{max_retries})...")
-
-            try:
-                response = requests.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                    timeout=120
-                )
-
-                # Try to get response body even on error
-                try:
-                    response_json = response.json()
-                except json.JSONDecodeError:
-                    response_json = {"raw_text": response.text[:500]}
-
-                # Success
-                if response.status_code == 200:
-                    return response_json
-
-                # Parse error detail
-                error_detail = response_json.get("error", response_json)
-
-                # 429 Rate Limited - retry with backoff
-                if response.status_code == 429:
-                    retry_after = response.headers.get("Retry-After")
-                    if retry_after:
-                        wait = float(retry_after)
-                    else:
-                        wait = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                    self._log(f"Rate limited (429). Waiting {wait:.1f}s before retry...")
-                    time.sleep(wait)
-                    last_exception = RuntimeError(f"Rate limited (HTTP 429): {error_detail}")
-                    continue
-
-                # 5xx Server Error - retry with backoff
-                if response.status_code >= 500:
-                    wait = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                    self._log(f"Server error (HTTP {response.status_code}). Waiting {wait:.1f}s before retry...")
-                    time.sleep(wait)
-                    last_exception = RuntimeError(f"Server error (HTTP {response.status_code}): {error_detail}")
-                    continue
-
-                # 4xx Client Error (except 429) - do NOT retry
-                self._log(f"Client error (HTTP {response.status_code}): {error_detail}")
-                raise RuntimeError(f"API request failed (HTTP {response.status_code}): {error_detail}")
-
-            except requests.exceptions.Timeout:
-                wait = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                self._log(f"Request timed out. Waiting {wait:.1f}s before retry...")
-                time.sleep(wait)
-                last_exception = RuntimeError("API request timed out after 120 seconds")
-                continue
-
-            except requests.exceptions.RequestException as e:
-                wait = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                self._log(f"Request failed: {e}. Waiting {wait:.1f}s before retry...")
-                time.sleep(wait)
-                last_exception = RuntimeError(f"API request failed: {str(e)}")
-                continue
-
-        # All retries exhausted
-        raise last_exception or RuntimeError("API request failed after all retries")
+        """Make a request to LLM API via _shared/image_gen."""
+        return _shared_request_chat_completions(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            model=model,
+            messages=messages,
+            modalities=modalities,
+            max_retries=max_retries,
+            extra_headers={
+                "HTTP-Referer": "https://github.com/research-assistant",
+                "X-Title": "Scientific Schematic Generator",
+            },
+            log_fn=self._log if self.verbose else None,
+        )
 
     def _make_images_api_request(self, model: str, prompt: str,
                                  size: str = "1024x1024",
                                  max_retries: int = 3) -> bytes:
-        """Generate image via /images/generations endpoint (DALL-E-style API).
-
-        Used for image models that expose an images/generations endpoint
-        instead of chat/completions.
-
-        Returns:
-            Image bytes.
-        """
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "size": size,
-            # Images API contract: return_base64=true → data[0].b64_json
-            # (the endpoint ignores the legacy OpenAI response_format field).
-            "return_base64": True,
-        }
-
-        base_delay = 2
-        last_exception = None
-
-        for attempt in range(max_retries):
-            self._log(f"Making images/generations request to {model} (attempt {attempt + 1}/{max_retries})...")
-
-            try:
-                response = requests.post(
-                    f"{self.base_url}/images/generations",
-                    headers=headers,
-                    json=payload,
-                    timeout=120
-                )
-
-                if response.status_code == 200:
-                    result = response.json()
-                    if "error" in result:
-                        error_msg = result["error"]
-                        if isinstance(error_msg, dict):
-                            error_msg = error_msg.get("message", str(error_msg))
-                        raise RuntimeError(f"API Error: {error_msg}")
-
-                    data_list = result.get("data", [])
-                    if not data_list:
-                        raise RuntimeError("No image data in response")
-
-                    first = data_list[0]
-                    if first.get("b64_json"):
-                        return base64.b64decode(first["b64_json"])
-                    elif first.get("url"):
-                        img_resp = requests.get(first["url"], timeout=60)
-                        if img_resp.status_code != 200:
-                            raise RuntimeError(f"Failed to download image: {img_resp.status_code}")
-                        return img_resp.content
-
-                    raise RuntimeError(f"Unexpected response format: {json.dumps(result)[:500]}")
-
-                if response.status_code == 429:
-                    retry_after = response.headers.get("Retry-After")
-                    wait = float(retry_after) if retry_after else base_delay * (2 ** attempt) + random.uniform(0, 1)
-                    self._log(f"Rate limited (429). Waiting {wait:.1f}s before retry...")
-                    time.sleep(wait)
-                    last_exception = RuntimeError(f"Rate limited (HTTP 429)")
-                    continue
-
-                if response.status_code >= 500:
-                    wait = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                    self._log(f"Server error (HTTP {response.status_code}). Waiting {wait:.1f}s before retry...")
-                    time.sleep(wait)
-                    last_exception = RuntimeError(f"Server error (HTTP {response.status_code})")
-                    continue
-
-                raise RuntimeError(f"API request failed (HTTP {response.status_code}): {response.text[:500]}")
-
-            except requests.exceptions.Timeout:
-                wait = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                self._log(f"Request timed out. Waiting {wait:.1f}s before retry...")
-                time.sleep(wait)
-                last_exception = RuntimeError("API request timed out after 120 seconds")
-                continue
-
-            except requests.exceptions.RequestException as e:
-                wait = base_delay * (2 ** attempt) + random.uniform(0, 1)
-                self._log(f"Request failed: {e}. Waiting {wait:.1f}s before retry...")
-                time.sleep(wait)
-                last_exception = RuntimeError(f"API request failed: {str(e)}")
-                continue
-
-        raise last_exception or RuntimeError("API request failed after all retries")
+        """Generate image via /images/generations endpoint via _shared/image_gen."""
+        return _shared_request_images_api(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            model=model,
+            prompt=prompt,
+            size=size,
+            max_retries=max_retries,
+            log_fn=self._log if self.verbose else None,
+        )
 
     def _extract_image_from_response(self, response: Dict[str, Any]) -> Optional[bytes]:
         """Extract base64-encoded image from API response via _shared/image_gen."""
@@ -408,30 +215,12 @@ IMPORTANT - NO FIGURE NUMBERS:
     @staticmethod
     def _is_images_api_model(model: str) -> bool:
         """Detect models that use /images/generations (OpenAI / Magpie drawer API)."""
-        leaf = (model or "").strip().lower().rsplit("/", 1)[-1]
-        if not leaf or leaf.startswith("gemini"):
-            return False
-        return leaf.startswith((
-            "gpt-image",
-            "dall-e",
-            "hunyuan-image",
-            "qwen-image",
-            "imagen",
-            "flux",
-            "sdxl",
-            "stable-diffusion",
-            "seedream",
-            "wanx",
-            "cogview",
-            "kolors",
-            "recraft",
-            "ideogram",
-        ))
+        return _shared_is_images_api_model(model)
 
     def generate_image(self, prompt: str) -> Optional[bytes]:
         """
-        Generate an image. Routes to /images/generations for gpt-image/dall-e/drawer models,
-        or to /chat/completions for other models.
+        Generate an image. Routes to /images/generations for images-API models
+        (or IMAGE_API_STYLE=images), or to /chat/completions otherwise.
 
         Args:
             prompt: Description of the diagram to generate
@@ -442,8 +231,9 @@ IMPORTANT - NO FIGURE NUMBERS:
         self._last_error = None
 
         try:
-            if self._is_images_api_model(self.image_model):
-                self._log(f"Using images/generations API with {self.image_model}")
+            style_name, reason = _shared_resolve_endpoint_style(self.image_model, self.api_key)
+            if style_name == "images":
+                self._log(f"Using images/generations API with {self.image_model} ({reason})")
                 return self._make_images_api_request(
                     model=self.image_model,
                     prompt=prompt,

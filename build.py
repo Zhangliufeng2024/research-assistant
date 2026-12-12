@@ -270,6 +270,8 @@ _THIRD_PARTY_HIDDEN_IMPORTS = [
     "httpcore", "httpcore._async", "httpcore._backends",
     "httpcore._backends.auto", "httpcore._backends.anyio",
     "h11", "anyio", "anyio._backends", "anyio._backends._asyncio", "sniffio",
+    # 9 .claude/skills/**/*.py scripts dynamically import requests at runtime
+    "requests", "urllib3", "certifi", "charset_normalizer", "idna",
     "dotenv", "docx", "docx.opc", "docx.opc.constants",
     # pywebview 桌面壳：Windows 后端与 .NET 桥均为运行期动态导入，必须显式声明
     "webview", "webview.platforms.winforms", "webview.platforms.edgechromium",

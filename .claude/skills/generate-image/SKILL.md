@@ -32,48 +32,44 @@ All images for scientific documents MUST follow the **Unified Visual Style Guide
 
 ## Quick Start
 
-Use the `scripts/generate_image.py` script to generate or edit images:
+Use `scripts/generate_image.py` via `run_script()` (recommended: run `--check` first to verify config and gateway reachability):
 
-```bash
-# Generate a new image
-run_python
-run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['A beautiful sunset over mountains'])
+```python
+# 1. Preflight diagnostics (checks IMAGE_* config, routing, and /models)
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["--check"])
 
-# Edit an existing image
-run_python
-run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Make the sky purple', '--input', 'photo.jpg'])
+# 2. Generate a new image (scientific style by default; use --style art or --no-scientific for artwork)
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["A beautiful sunset over mountains", "--aspect", "9:16", "--style", "art"])
+
+# 3. Edit an existing image (uses chat/completions multimodal input)
+run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ["Make the sky purple", "--input", "photo.jpg", "--endpoint", "chat"])
 ```
 
 This generates/edits an image and saves it as `generated_image.png` in the current directory.
 
-## API Key Setup
+## API Key & Gateway Setup
 
-**CRITICAL**: The script requires an LLM API key. Before running, check if the user has configured their API key:
+**CRITICAL**: The script uses `IMAGE_*` environment variables (fully decoupled from the writing model's `LLM_*` variables):
 
-1. Look for a `.env` file in the project directory or parent directories
-2. Check for `LLM_API_KEY=<key>` in the `.env` file
-3. If not found, inform the user they need to:
-   - Create a `.env` file with `LLM_API_KEY=your-api-key-here`
-   - Or set the environment variable: `export LLM_API_KEY=your-api-key-here`
-   - Get an API key from: https://openrouter.ai/keys
+- `IMAGE_API_KEY`: API key (auto-defaults to `"magpie"` when `IMAGE_BASE_URL` points to a loopback address such as `http://127.0.0.1:3425` or `localhost`)
+- `IMAGE_BASE_URL`: Base URL for OpenAI-compatible or local gateway endpoints (automatically appends `/v1` on loopback URLs when no path is given)
+- `IMAGE_MODEL`: Model ID (default: `gpt-image-1`)
+- `IMAGE_API_STYLE`: Optional explicit endpoint routing override (`auto` | `images` | `chat` | `nvidia`)
 
-The script will automatically detect the `.env` file and provide clear error messages if the API key is missing.
+Endpoint routing rules (`--endpoint` or `IMAGE_API_STYLE`):
+1. `IMAGE_API_KEY` starting with `nvapi-` → NVIDIA NIM (`/v1/genai/...`)
+2. Model leaf matching `/images/generations` prefixes (`gpt-image`, `dall-e`, `hunyuan-image`, `qwen-image`, `imagen`, `flux`, `sdxl`, `stable-diffusion`, `seedream`, `wanx`, `cogview`, `kolors`, `recraft`, `ideogram`; excluding `gemini*`) → `/images/generations`
+3. Otherwise → OpenAI-compatible `/chat/completions`
 
 ## Model Selection
 
-**Default model**: `google/gemini-3-pro-image-preview` (high quality, recommended)
+**Default model**: `gpt-image-1` (routes to `/images/generations`).
 
-**Available models for generation and editing**:
-- `google/gemini-3-pro-image-preview` - High quality, supports generation + editing
-- `black-forest-labs/flux.2-pro` - Fast, high quality, supports generation + editing
-
-**Generation only**:
-- `black-forest-labs/flux.2-flex` - Fast and cheap, but not as high quality as pro
-
-Select based on:
-- **Quality**: Use gemini-3-pro or flux.2-pro
-- **Editing**: Use gemini-3-pro or flux.2-pro (both support image editing)
-- **Cost**: Use flux.2-flex for generation only
+Commonly used models:
+- `gpt-image-1` / `dall-e-3` — OpenAI Images API (`/images/generations`)
+- `workbuddy/hunyuan-image-alpha` / `qwen-image` / `flux` — Drawer models via `/images/generations`
+- `google/gemini-3-pro-image-preview` — Multimodal `/chat/completions` (supports generation + `--input` editing)
+- `black-forest-labs/flux.1-dev` (with `nvapi-...` key) — NVIDIA NIM
 
 ## Common Usage Patterns
 
@@ -124,11 +120,20 @@ run_script(f"{WS}/.claude/skills/generate-image/scripts/generate_image.py", ['Im
 
 ## Script Parameters
 
-- `prompt` (required): Text description of the image to generate, or editing instructions
+- `prompt` (required unless `--check`): Text description of the image to generate, or editing instructions
+- `--check`: Run preflight diagnostics (`IMAGE_*` config, routing decision, transport, and `/models` reachability) and exit
 - `--input` or `-i`: Input image path for editing (enables edit mode)
-- `--model` or `-m`: LLM model ID (default: google/gemini-3-pro-image-preview)
-- `--output` or `-o`: Output file path (default: generated_image.png)
-- `--api-key`: LLM API key (overrides .env file)
+- `--model` or `-m`: Image model ID (default: `gpt-image-1` or `IMAGE_MODEL`)
+- `--output` or `-o`: Output file path (default: `generated_image.png`)
+- `--endpoint`: Override endpoint routing (`auto`, `images`, `chat`, `nvidia`)
+- `--aspect`: Aspect ratio preset (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`) mapped to standard dimensions
+- `--width` / `--height`: Explicit pixel dimensions (used by `/images/generations` and NVIDIA NIM; ignored by `/chat/completions`)
+- `--style`: Prompt style preset (`sci`, `art`, `none`)
+- `--no-scientific`: Legacy alias to disable the scientific style suffix
+- `--timeout`: HTTP timeout in seconds (default: `120`)
+- `--retries`: Max retry attempts on 429/5xx/timeout (default: `3`)
+- `--api-key`: Override `IMAGE_API_KEY`
+- `--base-url`: Override `IMAGE_BASE_URL`
 
 ## Example Use Cases
 
@@ -192,12 +197,10 @@ The image should only contain the requested visual content. Always include this 
 
 ## Notes
 
-- Images are returned as base64-encoded data URLs and automatically saved as PNG files
-- The script supports both `images` and `content` response formats from different LLM models
-- Generation time varies by model (typically 5-30 seconds)
-- For image editing, the input image is encoded as base64 and sent to the model
-- Supported input image formats: PNG, JPEG, GIF, WebP
-- Check LLM API pricing for cost information: https://openrouter.ai/models
+- `/images/generations` requests send `return_base64: true`, prefer `data[0].b64_json`, and automatically fall back to downloading `data[0].url` with retries and magic-byte validation (PNG/JPEG/GIF/WebP)
+- HTTP requests use `requests` when installed and automatically fall back to stdlib `urllib.request` in minimal/frozen environments
+- The script supports both `images` and `content` response formats on `/chat/completions`, and automatically retries once without `modalities` if a backend rejects that parameter with HTTP 400
+- For image editing, the input image is encoded as base64 and sent to the model (PNG, JPEG, GIF, WebP)
 
 ## Image Editing Tips
 

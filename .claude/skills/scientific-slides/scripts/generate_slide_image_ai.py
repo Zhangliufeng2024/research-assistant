@@ -30,28 +30,12 @@ Usage:
 """
 
 import argparse
-import base64
 import json
 import os
 import sys
-# Fix Windows console encoding for emoji/non-ASCII characters
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
-
 import time
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
-
-
-try:
-    import requests
-except ImportError:
-    print("Error: requests library not found. Install with: pip install requests")
-    sys.exit(1)
 
 
 _SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
@@ -59,9 +43,17 @@ if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 from skill_runtime import load_skill_env  # noqa: E402
 from image_gen import (  # noqa: E402
+    configure_utf8_stdio,
     extract_image_from_chat_response as _shared_extract_image,
+    is_loopback_url as _shared_is_loopback_url,
     load_image_as_base64 as _shared_load_image_b64,
+    normalize_openai_base as _shared_normalize_openai_base,
+    request_chat_completions as _shared_request_chat_completions,
+    request_images_api as _shared_request_images_api,
+    resolve_endpoint_style as _shared_resolve_endpoint_style,
 )
+
+configure_utf8_stdio()
 
 
 def _load_env_file():
@@ -160,11 +152,16 @@ STYLE:
             api_key: API key (or use LLM_API_KEY env var)
             verbose: Print detailed progress information
         """
+        raw_base = (os.environ.get("IMAGE_BASE_URL") or "").strip()
         self.api_key = api_key or os.getenv("IMAGE_API_KEY")
 
         if not self.api_key:
             _load_env_file()
+            raw_base = raw_base or (os.environ.get("IMAGE_BASE_URL") or "").strip()
             self.api_key = os.getenv("IMAGE_API_KEY")
+
+        if not self.api_key and _shared_is_loopback_url(raw_base):
+            self.api_key = "magpie"
 
         if not self.api_key:
             raise ValueError(
@@ -177,7 +174,7 @@ STYLE:
 
         self.verbose = verbose
         self._last_error = None
-        self.base_url = os.environ.get("IMAGE_BASE_URL", "https://api.openai.com/v1")
+        self.base_url = _shared_normalize_openai_base(raw_base)
         self.image_model = os.getenv("IMAGE_MODEL", "gpt-image-1")
         self.review_model = os.getenv("IMAGE_REVIEW_MODEL", "gpt-4o-mini")
         
@@ -186,49 +183,32 @@ STYLE:
         if self.verbose:
             print(f"[{time.strftime('%H:%M:%S')}] {message}")
     
-    def _make_request(self, model: str, messages: List[Dict[str, Any]], 
+    def _make_request(self, model: str, messages: List[Dict[str, Any]],
                      modalities: Optional[List[str]] = None) -> Dict[str, Any]:
-        """Make a request to LLM API."""
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/research-assistant",
-            "X-Title": "Scientific Slide Generator"
-        }
-        
-        payload = {
-            "model": model,
-            "messages": messages
-        }
-        
-        if modalities:
-            payload["modalities"] = modalities
-        
-        self._log(f"Making request to {model}...")
-        
-        try:
-            response = requests.post(
-                f"{self.base_url}/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=120
-            )
-            
-            try:
-                response_json = response.json()
-            except json.JSONDecodeError:
-                response_json = {"raw_text": response.text[:500]}
-            
-            if response.status_code != 200:
-                error_detail = response_json.get("error", response_json)
-                self._log(f"HTTP {response.status_code}: {error_detail}")
-                raise RuntimeError(f"API request failed (HTTP {response.status_code}): {error_detail}")
-            
-            return response_json
-        except requests.exceptions.Timeout:
-            raise RuntimeError("API request timed out after 120 seconds")
-        except requests.exceptions.RequestException as e:
-            raise RuntimeError(f"API request failed: {str(e)}")
+        """Make a request to LLM API via _shared/image_gen."""
+        return _shared_request_chat_completions(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            model=model,
+            messages=messages,
+            modalities=modalities,
+            extra_headers={
+                "HTTP-Referer": "https://github.com/research-assistant",
+                "X-Title": "Scientific Slide Generator",
+            },
+            log_fn=self._log if self.verbose else None,
+        )
+
+    def _make_images_api_request(self, model: str, prompt: str, size: str = "1600x896") -> bytes:
+        """Generate slide image via /images/generations endpoint via _shared/image_gen."""
+        return _shared_request_images_api(
+            base_url=self.base_url,
+            api_key=self.api_key,
+            model=model,
+            prompt=prompt,
+            size=size,
+            log_fn=self._log if self.verbose else None,
+        )
     
     def _extract_image_from_response(self, response: Dict[str, Any]) -> Optional[bytes]:
         """Extract base64-encoded image from API response via _shared/image_gen."""
@@ -284,6 +264,12 @@ STYLE:
         ]
         
         try:
+            if not attachments:
+                style_name, reason = _shared_resolve_endpoint_style(self.image_model, self.api_key)
+                if style_name == "images":
+                    self._log(f"Using images/generations API with {self.image_model} ({reason})")
+                    return self._make_images_api_request(model=self.image_model, prompt=prompt)
+
             response = self._make_request(
                 model=self.image_model,
                 messages=messages,
@@ -300,24 +286,24 @@ STYLE:
                 if isinstance(error_msg, dict):
                     error_msg = error_msg.get("message", str(error_msg))
                 self._last_error = f"API Error: {error_msg}"
-                print(f"鉁?{self._last_error}")
+                print(f"[ERR] {self._last_error}")
                 return None
             
             image_data = self._extract_image_from_response(response)
             if image_data:
-                self._log(f"鉁?Generated image ({len(image_data)} bytes)")
+                self._log(f"[OK] Generated image ({len(image_data)} bytes)")
             else:
                 self._last_error = "No image data in API response"
-                self._log(f"鉁?{self._last_error}")
+                self._log(f"[ERR] {self._last_error}")
             
             return image_data
         except RuntimeError as e:
             self._last_error = str(e)
-            self._log(f"鉁?Generation failed: {self._last_error}")
+            self._log(f"[ERR] Generation failed: {self._last_error}")
             return None
         except Exception as e:
             self._last_error = f"Unexpected error: {str(e)}"
-            self._log(f"鉁?Generation failed: {self._last_error}")
+            self._log(f"[ERR] Generation failed: {self._last_error}")
             return None
     
     def review_image(self, image_path: str, original_prompt: str, 
@@ -644,6 +630,10 @@ Environment:
     
     api_key = args.api_key or os.getenv("IMAGE_API_KEY")
     if not api_key:
+        _load_env_file()
+        api_key = os.getenv("IMAGE_API_KEY")
+    raw_base = (os.environ.get("IMAGE_BASE_URL") or "").strip()
+    if not api_key and not _shared_is_loopback_url(raw_base):
         print("Error: IMAGE_API_KEY environment variable not set")
         print("\nSet it with:")
         print("  export IMAGE_API_KEY='your_api_key'")

@@ -313,3 +313,280 @@ def test_magpie_loopback_image_config_and_prefixed_model(monkeypatch):
     schematic_mod = _load_module(SCHEMATIC_AI, "schematic_ai_magpie_test")
     assert schematic_mod.ScientificSchematicGenerator._is_images_api_model("workbuddy/hunyuan-image-alpha")
     assert not schematic_mod.ScientificSchematicGenerator._is_images_api_model("google/gemini-2.5-flash-image-preview")
+
+
+def _make_ihdr_png(width: int, height: int) -> bytes:
+    import struct
+
+    ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr_data + b"\x00\x00\x00\x00"
+
+
+def test_urllib_fallback_when_requests_missing(no_throttle, monkeypatch, tmp_path):
+    """generate_image must work via urllib.request when requests is absent (frozen exe)."""
+    import io
+    import json as json_mod
+    import urllib.request
+
+    monkeypatch.setitem(sys.modules, "requests", None)
+    mod = _load_module(GEN_IMAGE, "gen_image_urllib_fallback")
+    png_bytes = _make_ihdr_png(896, 1600)
+
+    class _FakeUrllibResp:
+        status = 200
+        headers = {"Content-Type": "image/png"}
+
+        def __init__(self, body: bytes):
+            self._buf = io.BytesIO(body)
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        assert req.full_url == "http://127.0.0.1:3425/v1/images/generations"
+        body = json_mod.dumps(_agnes_response(b64=base64.b64encode(png_bytes).decode())).encode("utf-8")
+        return _FakeUrllibResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    out_file = tmp_path / "out.png"
+    res = mod.generate_image(
+        prompt="autumn canal",
+        output_path=str(out_file),
+        model="workbuddy/hunyuan-image-alpha",
+        api_key="magpie",
+        base_url="http://127.0.0.1:3425/v1",
+        aspect="9:16",
+        style="art",
+    )
+    assert out_file.read_bytes() == png_bytes
+    assert res["width"] == 896
+    assert res["height"] == 1600
+    assert res["format"] == "PNG"
+    assert res["endpoint"] == "images"
+
+
+def test_parse_retry_after_handles_numbers_http_date_and_garbage():
+    shared_dir = REPO / ".claude" / "skills" / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import image_gen
+
+    assert image_gen.parse_retry_after("7.5", 2.0) == 7.5
+    # RFC 9110 HTTP-date must not raise ValueError
+    val = image_gen.parse_retry_after("Wed, 21 Oct 2099 07:28:00 GMT", 2.0)
+    assert 0.5 <= val <= 120.0
+    assert image_gen.parse_retry_after("not-a-date", 3.5) == 3.5
+    assert image_gen.parse_retry_after(None, 4.0) == 4.0
+
+
+def test_resolve_endpoint_style_explicit_and_env(monkeypatch):
+    shared_dir = REPO / ".claude" / "skills" / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import image_gen
+
+    style, _ = image_gen.resolve_endpoint_style("custom/unknown-v2", "sk-1", endpoint="images")
+    assert style == "images"
+    monkeypatch.setenv("IMAGE_API_STYLE", "chat")
+    style2, _ = image_gen.resolve_endpoint_style("gpt-image-1", "sk-1")
+    assert style2 == "chat"
+    monkeypatch.delenv("IMAGE_API_STYLE", raising=False)
+    style3, _ = image_gen.resolve_endpoint_style("gpt-image-1", "nvapi-xyz")
+    assert style3 == "nvidia"
+
+
+def test_chat_completions_respects_scientific_mode_false(no_throttle, monkeypatch):
+    """_generate_chat_completions(scientific_mode=False) must NOT prepend _UNIFIED_STYLE."""
+    mod = _load_module(GEN_IMAGE, "gen_image_chat_noscientific")
+    captured: dict[str, Any] = {}
+    png_bytes = _make_ihdr_png(512, 512)
+    b64_data_url = f"data:image/png;base64,{base64.b64encode(png_bytes).decode()}"
+
+    def fake_post(url, headers=None, json=None, timeout=None):  # noqa: A002
+        captured["payload"] = json
+        return _FakeResponse({"choices": [{"message": {"content": f"![]({b64_data_url})"}}]})
+
+    import requests
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    out = mod._generate_chat_completions(
+        prompt="watercolor painting",
+        model="google/gemini-3-pro-image-preview",
+        api_key="sk-test",
+        base_url="http://mock/v1",
+        scientific_mode=False,
+    )
+    assert out == png_bytes
+    sent_prompt = captured["payload"]["messages"][0]["content"]
+    assert sent_prompt == "watercolor painting"
+    assert "Okabe-Ito" not in sent_prompt
+
+
+def test_chat_completions_modalities_400_fallback_only_on_param_error(no_throttle, monkeypatch):
+    shared_dir = REPO / ".claude" / "skills" / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import image_gen
+    import requests
+
+    calls: list[dict[str, Any]] = []
+
+    class _ErrResp:
+        def __init__(self, code: int, text: str, data: dict[str, Any] | None = None):
+            self.status_code = code
+            self.headers = {}
+            self.text = text
+            self._data = data or {}
+
+        def json(self):
+            return self._data
+
+    def fake_post_param_err(url, headers=None, json=None, timeout=None):  # noqa: A002
+        calls.append(dict(json))
+        if "modalities" in json:
+            return _ErrResp(400, '{"error":{"message":"Unknown parameter: modalities"}}')
+        return _ErrResp(200, "", {"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr(requests, "post", fake_post_param_err)
+    res = image_gen.request_chat_completions(
+        base_url="http://mock/v1",
+        api_key="sk-test",
+        model="m",
+        messages=[{"role": "user", "content": "hi"}],
+        modalities=["image", "text"],
+    )
+    assert res["choices"][0]["message"]["content"] == "ok"
+    assert len(calls) == 2
+    assert "modalities" in calls[0]
+    assert "modalities" not in calls[1]
+
+    # Backend-not-supported 400 must fail immediately without spurious retry
+    calls.clear()
+
+    def fake_post_backend_err(url, headers=None, json=None, timeout=None):  # noqa: A002
+        calls.append(dict(json))
+        return _ErrResp(400, '{"error":{"message":"WorkBuddy: Backend [hunyuan-stream] is not supported (HTTP 400, 11103)"}}')
+
+    monkeypatch.setattr(requests, "post", fake_post_backend_err)
+    with pytest.raises(RuntimeError, match="11103"):
+        image_gen.request_chat_completions(
+            base_url="http://mock/v1",
+            api_key="sk-test",
+            model="workbuddy/hunyuan-image-alpha",
+            messages=[{"role": "user", "content": "hi"}],
+            modalities=["image", "text"],
+        )
+    assert len(calls) == 1
+
+
+def test_download_image_url_retries_and_rejects_non_image(no_throttle, monkeypatch):
+    shared_dir = REPO / ".claude" / "skills" / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import image_gen
+    import requests
+
+    png_bytes = _make_ihdr_png(128, 128)
+    attempts = {"n": 0}
+
+    class _BinResp:
+        def __init__(self, code: int, content: bytes):
+            self.status_code = code
+            self.headers = {}
+            self.content = content
+            self.text = content.decode("utf-8", errors="replace")
+
+    def fake_get_retry(url, headers=None, timeout=None):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return _BinResp(503, b"temporarily unavailable")
+        return _BinResp(200, png_bytes)
+
+    monkeypatch.setattr(requests, "get", fake_get_retry)
+    assert image_gen.download_image_url("https://example.com/img.png", max_retries=2) == png_bytes
+    assert attempts["n"] == 2
+
+    def fake_get_html(url, headers=None, timeout=None):
+        return _BinResp(200, b"<html><body>Expired URL</body></html>")
+
+    monkeypatch.setattr(requests, "get", fake_get_html)
+    with pytest.raises(RuntimeError, match="Invalid image data"):
+        image_gen.download_image_url("https://example.com/expired.png", max_retries=0)
+
+
+def test_preflight_check_warns_not_fails_when_drawer_model_not_in_models(monkeypatch, capsys):
+    mod = _load_module(GEN_IMAGE, "gen_image_check_test")
+    monkeypatch.delenv("IMAGE_API_KEY", raising=False)
+    monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425/v1")
+    monkeypatch.setenv("IMAGE_MODEL", "workbuddy/hunyuan-image-alpha")
+
+    import requests
+
+    def fake_get(url, headers=None, timeout=None):
+        assert url == "http://127.0.0.1:3425/v1/models"
+        return _FakeResponse({"data": [{"id": "group/smart-split"}]})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    rc = mod.run_preflight_check()
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "[WARN]" in out
+    assert "magpie" not in out  # key must stay masked
+
+
+def test_slide_generator_works_without_requests_and_routes_images_api(no_throttle, monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "requests", None)
+    monkeypatch.setenv("RA_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("IMAGE_API_KEY", raising=False)
+    monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425")
+    monkeypatch.setenv("IMAGE_MODEL", "gpt-image-1")
+
+    slide_ai = REPO / ".claude" / "skills" / "scientific-slides" / "scripts" / "generate_slide_image_ai.py"
+    mod = _load_module(slide_ai, "slide_ai_no_requests_test")
+    monkeypatch.setattr(mod, "_load_env_file", lambda: False)
+    gen = mod.SlideImageGenerator()
+    assert gen.api_key == "magpie"
+    assert gen.base_url == "http://127.0.0.1:3425/v1"
+
+    import io
+    import json as json_mod
+    import urllib.request
+
+    png_bytes = _make_ihdr_png(1600, 896)
+
+    class _FakeUrllibResp:
+        status = 200
+        headers = {}
+
+        def __init__(self, body: bytes):
+            self._buf = io.BytesIO(body)
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        assert req.full_url == "http://127.0.0.1:3425/v1/images/generations"
+        body = json_mod.dumps(_agnes_response(b64=base64.b64encode(png_bytes).decode())).encode("utf-8")
+        return _FakeUrllibResp(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    out = gen.generate_image("slide diagram")
+    assert out == png_bytes
+
+
+def test_build_py_bundles_requests():
+    import build
+
+    assert "requests" in build.HIDDEN_IMPORTS

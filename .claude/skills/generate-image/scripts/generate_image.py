@@ -2,52 +2,77 @@
 """
 Unified image generation script — single entry point for all image providers.
 
-Auto-detects provider from IMAGE_API_KEY format and model name:
+Auto-detects provider from IMAGE_API_KEY format and model name (or explicit
+--endpoint / IMAGE_API_STYLE=auto|images|chat|nvidia):
   - Starts with "nvapi-" → NVIDIA NIM endpoint
-  - Model starts with "gpt-image"/"dall-e" → OpenAI Images API (/images/generations)
-  - Otherwise → OpenAI-compatible chat/completions endpoint
+  - Model matches /images/generations prefixes (gpt-image, dall-e, hunyuan-image,
+    qwen-image, imagen, flux, sdxl, stable-diffusion, seedream, wanx, cogview,
+    kolors, recraft, ideogram; excluding gemini*) → /images/generations
+  - Otherwise → OpenAI-compatible /chat/completions endpoint
 
-Supports both image generation and editing (with input image).
+Supports both image generation and editing (with input image), plus --check
+preflight diagnostics and stdlib urllib.request fallback when requests is absent.
 
 Usage:
-    python generate_image.py "A scientific diagram of a neural network" -o output.png
-    python generate_image.py "Flowchart" -o flow.png --model gpt-image-1
-    python generate_image.py "Add a hat" -o edited.png --input original.png
+    run_script(..., ["A scientific diagram of a neural network", "-o", "output.png"])
+    run_script(..., ["--check"])
 
 Environment variables (all IMAGE_* — fully decoupled from writing model):
-    IMAGE_API_KEY        API key (required) — auto-detects NVIDIA vs OpenAI
-    IMAGE_BASE_URL       Base URL for image API endpoint
+    IMAGE_API_KEY        API key (auto-defaults to "magpie" on loopback URLs)
+    IMAGE_BASE_URL       Base URL for image API endpoint (auto-appends /v1 on loopback)
     IMAGE_MODEL          Model name (default: gpt-image-1)
+    IMAGE_API_STYLE      Optional endpoint override: auto | images | chat | nvidia
 """
 
 import argparse
 import base64
 import json
 import os
-import re
+import random
 import sys
 import time
-import random
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Any, Dict, Optional
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+# ── Shared Runtime & Helpers ─────────────────────────────────────────────────
+_SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+from skill_runtime import load_skill_env as _shared_load_skill_env  # noqa: E402
+from image_gen import (  # noqa: E402
+    ASPECT_RATIO_SIZES,
+    DEFAULT_IMAGE_MODEL,
+    DEFAULT_IMAGE_REQUEST_INTERVAL,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_OPENAI_BASE_URL,
+    DEFAULT_REQUEST_TIMEOUT,
+    HttpRequestError,
+    HttpTimeoutError,
+    configure_utf8_stdio,
+    extract_image_from_chat_response as _extract_image_from_chat_response,
+    format_api_error,
+    has_requests,
+    http_request,
+    is_images_api_model as _is_images_api_model,
+    is_loopback_url as _is_loopback_url,
+    load_image_as_base64 as _load_image_as_base64,
+    load_style_directives as _shared_load_style_directives,
+    normalize_openai_base as _normalize_openai_base,
+    parse_retry_after,
+    request_chat_completions,
+    request_images_api,
+    resolve_endpoint_style,
+    throttle_image as _throttle_image,
+    validate_and_inspect_image,
+)
+
+configure_utf8_stdio()
 
 # ── Constants ────────────────────────────────────────────────────────────────
 NVIDIA_NIM_BASE_URL = "https://ai.api.nvidia.com/v1/genai"
-DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_IMAGE_MODEL = "gpt-image-1"
-REQUEST_TIMEOUT = 120
-MAX_RETRIES = 3
-DEFAULT_IMAGE_REQUEST_INTERVAL = 4.0
-_last_image_request_time: float = 0.0
+REQUEST_TIMEOUT = DEFAULT_REQUEST_TIMEOUT
+MAX_RETRIES = DEFAULT_MAX_RETRIES
 MAX_PROMPT_LENGTH = 10000
-MAX_IMAGE_SIZE_MB = 20
 
 SCIENTIFIC_STYLE_SUFFIX = (
     " Clean white background, sharp lines, high contrast, "
@@ -98,19 +123,6 @@ NVIDIA_MODELS = {
 NVIDIA_DEFAULT_MODEL = "black-forest-labs/flux.1-dev"
 
 
-# ── Env Loading ──────────────────────────────────────────────────────────────
-_SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
-if str(_SHARED_DIR) not in sys.path:
-    sys.path.insert(0, str(_SHARED_DIR))
-from skill_runtime import load_skill_env as _shared_load_skill_env  # noqa: E402
-from image_gen import (  # noqa: E402
-    extract_image_from_chat_response as _extract_image_from_chat_response,
-    load_image_as_base64 as _load_image_as_base64,
-    load_style_directives as _shared_load_style_directives,
-    throttle_image as _throttle_image,
-)
-
-
 def _load_env():
     """Load workspace/script .env and global ResearchAssistant .env."""
     _shared_load_skill_env(__file__)
@@ -119,7 +131,6 @@ def _load_env():
 _load_env()
 
 
-# ── Style Directives ─────────────────────────────────────────────────────────
 def _load_style_directives() -> str:
     """Load unified style directives from sci_figure_style, with fallback."""
     return _shared_load_style_directives(__file__)
@@ -132,67 +143,6 @@ _UNIFIED_STYLE = _load_style_directives()
 def _is_nvidia_key(key: str) -> bool:
     """Detect NVIDIA API key by its nvapi- prefix."""
     return key.startswith("nvapi-")
-
-
-def _is_loopback_url(url: str) -> bool:
-    """Return True if *url* points to localhost / 127.0.0.1 / ::1."""
-    raw = (url or "").strip()
-    if not raw:
-        return False
-    try:
-        from urllib.parse import urlparse
-        import ipaddress
-
-        parsed = urlparse(raw)
-        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-            return False
-        host = parsed.hostname.split("%", 1)[0].rstrip(".").lower()
-        if host == "localhost":
-            return True
-        ip = ipaddress.ip_address(host)
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            return ip.ipv4_mapped.is_loopback
-        return ip.is_loopback
-    except Exception:
-        return False
-
-
-def _normalize_openai_base(url: str) -> str:
-    """Strip trailing slash and append /v1 when a loopback gateway omits path."""
-    cleaned = (url or "").strip().rstrip("/")
-    if not cleaned:
-        return DEFAULT_OPENAI_BASE_URL
-    try:
-        from urllib.parse import urlparse
-
-        if _is_loopback_url(cleaned) and urlparse(cleaned).path.rstrip("/") == "":
-            return f"{cleaned}/v1"
-    except Exception:
-        pass
-    return cleaned
-
-
-def _is_images_api_model(model: str) -> bool:
-    """Detect models that use the /images/generations endpoint (OpenAI / Magpie drawer API)."""
-    leaf = (model or "").strip().lower().rsplit("/", 1)[-1]
-    if not leaf or leaf.startswith("gemini"):
-        return False
-    return leaf.startswith((
-        "gpt-image",
-        "dall-e",
-        "hunyuan-image",
-        "qwen-image",
-        "imagen",
-        "flux",
-        "sdxl",
-        "stable-diffusion",
-        "seedream",
-        "wanx",
-        "cogview",
-        "kolors",
-        "recraft",
-        "ideogram",
-    ))
 
 
 def get_image_config() -> tuple:
@@ -208,7 +158,7 @@ def get_image_config() -> tuple:
             "  IMAGE_API_KEY=your-api-key\n\n"
             "Provider auto-detection:\n"
             '  - Key starts with "nvapi-" → NVIDIA NIM\n'
-            '  - Model starts with "gpt-image" or "dall-e" → OpenAI Images API\n'
+            '  - Model matches /images/generations prefixes → OpenAI Images API\n'
             "  - Otherwise → OpenAI-compatible chat/completions endpoint\n"
         )
 
@@ -233,13 +183,10 @@ def _generate_nvidia(
     seed: Optional[int] = None,
     negative_prompt: str = "",
     scientific_mode: bool = True,
+    timeout: int = REQUEST_TIMEOUT,
+    max_retries: int = MAX_RETRIES,
 ) -> bytes:
     """Generate image via NVIDIA NIM API."""
-    try:
-        import requests
-    except ImportError:
-        raise RuntimeError("[ERROR] 'requests' library required. Install: pip install requests")
-
     model_info = NVIDIA_MODELS.get(model)
     if model_info is None:
         raise ValueError(
@@ -263,6 +210,7 @@ def _generate_nvidia(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Accept": "application/json",
+        "Content-Type": "application/json",
     }
 
     payload: Dict[str, Any] = {
@@ -278,43 +226,47 @@ def _generate_nvidia(
     if negative_prompt and model_info["supports_negative"]:
         payload["text_prompts"].append({"text": negative_prompt, "weight": -1.0})
 
-    last_exception = None
-    for attempt in range(MAX_RETRIES):
+    last_exception: Optional[Exception] = None
+    attempts = max(1, max_retries)
+    response = None
+    for attempt in range(attempts):
         try:
             _throttle_image()
-            response = requests.post(url, headers=headers, json=payload, timeout=REQUEST_TIMEOUT)
+            response = http_request("POST", url, headers=headers, json_body=payload, timeout=timeout)
             if response.status_code == 200:
                 break
-            elif response.status_code == 402:
+            if response.status_code == 402:
                 raise RuntimeError(
                     "[ERROR] NVIDIA NIM credits exhausted. "
                     "Get more at https://build.nvidia.com/"
                 )
-            elif response.status_code in (429, 500, 502, 503, 504):
+            if response.status_code == 429:
+                default_delay = 2 ** attempt + random.uniform(0, 1)
+                delay = parse_retry_after(response.headers.get("Retry-After"), default_delay)
+                print(f"[WARN] Rate limited (429). Retrying in {delay:.1f}s...")
+                time.sleep(delay)
+                last_exception = RuntimeError(format_api_error(response.status_code, response.text))
+            elif response.status_code >= 500:
                 delay = 2 ** attempt + random.uniform(0, 1)
                 print(f"[WARN] HTTP {response.status_code}. Retrying in {delay:.1f}s...")
                 time.sleep(delay)
-                last_exception = RuntimeError(f"HTTP {response.status_code}: {response.text[:200]}")
+                last_exception = RuntimeError(format_api_error(response.status_code, response.text))
             else:
-                raise RuntimeError(f"[ERROR] NVIDIA API Error ({response.status_code}): {response.text}")
-        except requests.exceptions.Timeout:
+                raise RuntimeError(f"[ERROR] NVIDIA API Error ({format_api_error(response.status_code, response.text)})")
+        except HttpTimeoutError:
             delay = 2 ** attempt + random.uniform(0, 1)
             print(f"[WARN] Timeout. Retrying in {delay:.1f}s...")
             time.sleep(delay)
             last_exception = RuntimeError("[ERROR] Request timed out")
-        except requests.exceptions.RequestException as e:
-            if "credits exhausted" in str(e):
-                raise
+        except HttpRequestError as e:
             delay = 2 ** attempt + random.uniform(0, 1)
             print(f"[WARN] Request failed: {e}. Retrying in {delay:.1f}s...")
             time.sleep(delay)
             last_exception = RuntimeError(f"[ERROR] Request failed: {e}")
     else:
-        raise last_exception  # type: ignore[misc]
+        raise last_exception or RuntimeError("[ERROR] NVIDIA request failed after all retries")
 
-    if response.status_code != 200:
-        raise RuntimeError(f"[ERROR] NVIDIA API Error ({response.status_code}): {response.text}")
-
+    assert response is not None
     result = response.json()
     artifacts = result.get("artifacts", [])
     if not artifacts:
@@ -328,7 +280,9 @@ def _generate_nvidia(
     if finish_reason == "CONTENT_FILTERED":
         raise RuntimeError("[ERROR] Image filtered by NVIDIA safety system. Try a different prompt.")
 
-    return base64.b64decode(image_b64)
+    raw_bytes = base64.b64decode(image_b64)
+    validate_and_inspect_image(raw_bytes)
+    return raw_bytes
 
 
 # ── Backend: OpenAI Images API (/images/generations) ─────────────────────────
@@ -339,103 +293,27 @@ def _generate_images_api(
     base_url: str,
     size: str = "1024x1024",
     scientific_mode: bool = True,
+    timeout: int = REQUEST_TIMEOUT,
+    max_retries: int = MAX_RETRIES,
 ) -> bytes:
     """Generate image via /images/generations endpoint (DALL-E-style API)."""
-    try:
-        import requests
-    except ImportError:
-        raise RuntimeError("[ERROR] 'requests' library required. Install: pip install requests")
-
     full_prompt = f"{_UNIFIED_STYLE}\n\nUSER REQUEST: {prompt}" if scientific_mode else prompt
 
-    print(f"[IMAGES API] Generating with model: {model}")
+    print(f"[IMAGES API] Generating with model: {model} (size={size})")
     print(f"  Prompt: {prompt[:80]}{'...' if len(prompt) > 80 else ''}")
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
-    payload: Dict[str, Any] = {
-        "model": model,
-        "prompt": full_prompt,
-        "size": size,
-        # Images API contract: return_base64=true makes the
-        # endpoint fill data[0].b64_json; replaces the legacy OpenAI-style
-        # response_format field, which this endpoint does not honor.
-        "return_base64": True,
-    }
-
-    last_exception = None
-    for attempt in range(MAX_RETRIES):
-        try:
-            _throttle_image()
-            response = requests.post(
-                f"{base_url}/images/generations",
-                headers=headers,
-                json=payload,
-                timeout=REQUEST_TIMEOUT,
-            )
-
-            if response.status_code == 200:
-                break
-            elif response.status_code == 429:
-                retry_after = response.headers.get("Retry-After")
-                delay = float(retry_after) if retry_after else 2 ** attempt + random.uniform(0, 1)
-                print(f"[WARN] Rate limited. Retrying in {delay:.1f}s...")
-                time.sleep(delay)
-                last_exception = RuntimeError(f"Rate limited: {response.text[:200]}")
-            elif response.status_code >= 500:
-                delay = 2 ** attempt + random.uniform(0, 1)
-                print(f"[WARN] Server error ({response.status_code}). Retrying in {delay:.1f}s...")
-                time.sleep(delay)
-                last_exception = RuntimeError(f"Server error: {response.text[:200]}")
-            else:
-                raise RuntimeError(f"[ERROR] API Error ({response.status_code}): {response.text}")
-        except requests.exceptions.Timeout:
-            delay = 2 ** attempt + random.uniform(0, 1)
-            print(f"[WARN] Timeout. Retrying in {delay:.1f}s...")
-            time.sleep(delay)
-            last_exception = RuntimeError("[ERROR] Request timed out")
-        except requests.exceptions.RequestException as e:
-            delay = 2 ** attempt + random.uniform(0, 1)
-            print(f"[WARN] Request failed: {e}. Retrying in {delay:.1f}s...")
-            time.sleep(delay)
-            last_exception = RuntimeError(f"[ERROR] Request failed: {e}")
-    else:
-        raise last_exception  # type: ignore[misc]
-
-    if response.status_code != 200:
-        raise RuntimeError(f"[ERROR] API Error ({response.status_code}): {response.text}")
-
-    result = response.json()
-
-    if "error" in result:
-        error_msg = result["error"]
-        if isinstance(error_msg, dict):
-            error_msg = error_msg.get("message", str(error_msg))
-        raise RuntimeError(f"[ERROR] API Error: {error_msg}")
-
-    data_list = result.get("data", [])
-    if not data_list:
-        raise RuntimeError("[ERROR] No image data in response.")
-
-    first = data_list[0]
-    if first.get("b64_json"):
-        return base64.b64decode(first["b64_json"])
-    elif first.get("url"):
-        img_resp = requests.get(first["url"], timeout=60)
-        if img_resp.status_code != 200:
-            raise RuntimeError(f"[ERROR] Failed to download image from URL: {img_resp.status_code}")
-        return img_resp.content
-
-    raise RuntimeError(f"[ERROR] Unexpected response format: {json.dumps(result)[:500]}")
+    return request_images_api(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        prompt=full_prompt,
+        size=size,
+        timeout=timeout,
+        max_retries=max_retries,
+    )
 
 
 # ── Backend: OpenAI-compatible (chat/completions) ────────────────────────────
-# _load_image_as_base64 and _extract_image_from_chat_response are imported from _shared/image_gen.py.
-
-
 def _generate_chat_completions(
     prompt: str,
     model: str,
@@ -443,109 +321,134 @@ def _generate_chat_completions(
     base_url: str,
     input_image: Optional[str] = None,
     scientific_mode: bool = True,
+    timeout: int = REQUEST_TIMEOUT,
+    max_retries: int = MAX_RETRIES,
 ) -> bytes:
     """Generate image via OpenAI-compatible chat/completions endpoint."""
-    try:
-        import requests
-    except ImportError:
-        raise RuntimeError("[ERROR] 'requests' library required. Install: pip install requests")
-
     is_editing = input_image is not None
-
-    styled_prompt = f"""{_UNIFIED_STYLE}
-
-USER REQUEST: {prompt}
-
-Generate a high-quality image that follows the visual style guidelines above."""
+    style_prefix = f"{_UNIFIED_STYLE}\n\n" if scientific_mode else ""
 
     if is_editing:
-        print(f"[IMAGE] Editing with model: {model}")
-        print(f"  Input: {input_image}")
-        image_data_url = _load_image_as_base64(input_image)
-        message_content: Any = [
-            {"type": "text", "text": styled_prompt},
-            {"type": "image_url", "image_url": {"url": image_data_url}},
-        ]
+        assert input_image is not None
+        print(f"[EDIT] Editing image: {input_image}")
+        print(f"  Model: {model}")
+        print(f"  Instructions: {prompt[:80]}{'...' if len(prompt) > 80 else ''}")
+        image_url = _load_image_as_base64(input_image)
+        messages = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": f"{style_prefix}Edit this image: {prompt}"},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ],
+        }]
     else:
-        print(f"[IMAGE] Generating with model: {model}")
+        print(f"[CHAT API] Generating with model: {model}")
         print(f"  Prompt: {prompt[:80]}{'...' if len(prompt) > 80 else ''}")
-        message_content = styled_prompt
+        messages = [{"role": "user", "content": f"{style_prefix}{prompt}"}]
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://github.com/research-assistant",
-        "X-Title": "Image Generator",
-    }
-
-    payload: Dict[str, Any] = {
-        "model": model,
-        "messages": [{"role": "user", "content": message_content}],
-        "modalities": ["image", "text"],
-    }
-
-    last_exception = None
-    for attempt in range(MAX_RETRIES):
-        try:
-            _throttle_image()
-            response = requests.post(
-                f"{base_url}/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=REQUEST_TIMEOUT,
-            )
-
-            if response.status_code == 200:
-                break
-            elif response.status_code == 429:
-                retry_after = response.headers.get("Retry-After")
-                delay = float(retry_after) if retry_after else 2 ** attempt + random.uniform(0, 1)
-                print(f"[WARN] Rate limited. Retrying in {delay:.1f}s...")
-                time.sleep(delay)
-                last_exception = RuntimeError(f"Rate limited: {response.text[:200]}")
-            elif response.status_code >= 500:
-                delay = 2 ** attempt + random.uniform(0, 1)
-                print(f"[WARN] Server error ({response.status_code}). Retrying in {delay:.1f}s...")
-                time.sleep(delay)
-                last_exception = RuntimeError(f"Server error: {response.text[:200]}")
-            else:
-                raise RuntimeError(f"[ERROR] API Error ({response.status_code}): {response.text}")
-        except requests.exceptions.Timeout:
-            delay = 2 ** attempt + random.uniform(0, 1)
-            print(f"[WARN] Timeout. Retrying in {delay:.1f}s...")
-            time.sleep(delay)
-            last_exception = RuntimeError("[ERROR] Request timed out")
-        except requests.exceptions.RequestException as e:
-            delay = 2 ** attempt + random.uniform(0, 1)
-            print(f"[WARN] Request failed: {e}. Retrying in {delay:.1f}s...")
-            time.sleep(delay)
-            last_exception = RuntimeError(f"[ERROR] Request failed: {e}")
-    else:
-        raise last_exception  # type: ignore[misc]
-
-    if response.status_code != 200:
-        raise RuntimeError(f"[ERROR] API Error ({response.status_code}): {response.text}")
-
-    result = response.json()
+    result = request_chat_completions(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        messages=messages,
+        modalities=["image", "text"],
+        timeout=timeout,
+        max_retries=max_retries,
+    )
 
     if "error" in result:
-        error_msg = result["error"]
-        if isinstance(error_msg, dict):
-            error_msg = error_msg.get("message", str(error_msg))
-        raise RuntimeError(f"[ERROR] API Error: {error_msg}")
+        raise RuntimeError(f"[ERROR] {format_api_error(200, '', result)}")
 
-    image_data = _extract_image_from_chat_response(result)
-    if not image_data:
-        raise RuntimeError(
-            "[ERROR] No image data in response. "
-            "The model may not support image generation. "
-            "Try a different image model (e.g., gpt-image-1)."
+    img_bytes = _extract_image_from_chat_response(result)
+    if img_bytes:
+        validate_and_inspect_image(img_bytes)
+        return img_bytes
+
+    raise RuntimeError(
+        "[ERROR] No image data in API response. "
+        f"Check if model '{model}' supports image generation on /chat/completions."
+    )
+
+
+# ── Preflight Check (--check) ────────────────────────────────────────────────
+def run_preflight_check(
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = None,
+    endpoint: Optional[str] = None,
+    timeout: int = 15,
+) -> int:
+    """Verify image-generation configuration, endpoint routing, and gateway reachability."""
+    print("[CHECK] Image generation preflight diagnostics")
+    try:
+        cfg_key, cfg_base, cfg_model = get_image_config()
+    except ValueError as exc:
+        print(f"[FAIL] Config invalid: {exc}")
+        return 1
+
+    eff_key = api_key or cfg_key
+    eff_base = (base_url or cfg_base).rstrip("/") if (base_url or cfg_base) else ""
+    eff_model = model or cfg_model
+    eff_style = os.environ.get("IMAGE_API_STYLE") or "auto"
+
+    print(f"[OK]   IMAGE_API_KEY = <SET, {len(eff_key)} chars>")
+    print(f"[OK]   IMAGE_BASE_URL = {eff_base or '(NVIDIA NIM default)'}")
+    print(f"[OK]   IMAGE_MODEL = {eff_model}")
+    print(f"[OK]   IMAGE_API_STYLE = {eff_style}")
+
+    try:
+        style_name, reason = resolve_endpoint_style(eff_model, eff_key, endpoint=endpoint)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}")
+        return 1
+    print(f"[OK]   Endpoint routing -> {style_name} ({reason})")
+
+    transport = "requests" if has_requests() else "urllib.request (stdlib fallback)"
+    print(f"[OK]   HTTP transport -> {transport}")
+
+    if style_name == "nvidia":
+        in_registry = eff_model in NVIDIA_MODELS
+        status = "[OK]  " if in_registry else "[WARN]"
+        print(f"{status} NVIDIA registry check: '{eff_model}' ({'supported' if in_registry else f'will fall back to {NVIDIA_DEFAULT_MODEL}'})")
+        return 0
+
+    models_url = f"{eff_base}/models"
+    try:
+        resp = http_request(
+            "GET",
+            models_url,
+            headers={"Authorization": f"Bearer {eff_key}"},
+            timeout=timeout,
         )
+    except (HttpTimeoutError, HttpRequestError) as exc:
+        print(f"[FAIL] Gateway unreachable at {models_url}: {exc}")
+        return 1
 
-    return image_data
+    if resp.status_code != 200:
+        print(f"[FAIL] Gateway probe {models_url} returned {format_api_error(resp.status_code, resp.text)}")
+        return 1
+
+    try:
+        payload = resp.json()
+        model_ids = [
+            m.get("id", "")
+            for m in payload.get("data", [])
+            if isinstance(m, dict) and m.get("id")
+        ]
+    except Exception:
+        model_ids = []
+
+    if eff_model in model_ids:
+        print(f"[OK]   Gateway online ({len(model_ids)} models); '{eff_model}' found in /models")
+    else:
+        print(
+            f"[WARN] Gateway online ({len(model_ids)} models), '{eff_model}' not listed in /models "
+            "(image-only drawer models are often omitted by proxies; endpoint may still work)"
+        )
+    return 0
 
 
-# ── Main API ─────────────────────────────────────────────────────────────────
+# ── Unified Public Entry Point ───────────────────────────────────────────────
 def generate_image(
     prompt: str,
     output_path: str = "generated_image.png",
@@ -560,43 +463,57 @@ def generate_image(
     seed: Optional[int] = None,
     negative_prompt: str = "",
     scientific_mode: bool = True,
+    endpoint: Optional[str] = None,
+    aspect: Optional[str] = None,
+    style: Optional[str] = None,
+    timeout: Optional[int] = None,
+    max_retries: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Generate an image, auto-detecting provider from API key format.
+    """Generate an image, routing to NVIDIA NIM, /images/generations, or /chat/completions.
 
-    Provider detection:
+    Provider / endpoint detection (or explicit endpoint / IMAGE_API_STYLE):
       - IMAGE_API_KEY starts with "nvapi-" → NVIDIA NIM endpoint
-      - Model starts with "gpt-image"/"dall-e" → OpenAI /images/generations endpoint
-      - Otherwise → OpenAI-compatible chat/completions endpoint
-
-    Args:
-        prompt: Text description of the image.
-        output_path: Path to save the generated image.
-        model: Model ID (default from IMAGE_MODEL env var).
-        api_key: API key (default from IMAGE_API_KEY env var).
-        base_url: API base URL (default from IMAGE_BASE_URL env var).
-        input_image: Optional input image path for editing.
-        width/height: Image dimensions (NVIDIA only).
-        steps: Diffusion steps (NVIDIA only).
-        cfg_scale: CFG scale (NVIDIA only).
-        seed: Random seed for reproducibility (NVIDIA only).
-        negative_prompt: What to avoid (NVIDIA only).
-        scientific_mode: Append scientific style suffix.
-
-    Returns:
-        dict with generation metadata.
+      - Model matches /images/generations prefixes → OpenAI /images/generations endpoint
+      - Otherwise → OpenAI-compatible /chat/completions endpoint
     """
     if not prompt or not isinstance(prompt, str):
         raise ValueError("[ERROR] Prompt must be a non-empty string")
     if len(prompt) > MAX_PROMPT_LENGTH:
         raise ValueError(f"[ERROR] Prompt too long: {len(prompt)} chars (max {MAX_PROMPT_LENGTH})")
 
+    if aspect is not None:
+        if aspect not in ASPECT_RATIO_SIZES:
+            supported = ", ".join(ASPECT_RATIO_SIZES.keys())
+            raise ValueError(f"[ERROR] Unsupported aspect ratio '{aspect}'. Supported: {supported}")
+        if width == 1024 and height == 1024:
+            width, height = ASPECT_RATIO_SIZES[aspect]
+
+    if width <= 0 or height <= 0:
+        raise ValueError(f"[ERROR] Width and height must be positive integers (got {width}x{height})")
+
+    if style is not None:
+        norm_style = style.strip().lower()
+        if norm_style == "sci":
+            effective_scientific = True
+        elif norm_style in {"art", "none"}:
+            effective_scientific = False
+        else:
+            raise ValueError(f"[ERROR] Unsupported style '{style}'. Expected: sci, art, or none.")
+    else:
+        effective_scientific = scientific_mode
+
+    eff_timeout = timeout if timeout is not None else REQUEST_TIMEOUT
+    eff_retries = max_retries if max_retries is not None else MAX_RETRIES
+
     default_key, default_url, default_model = get_image_config()
     api_key = api_key or default_key
     base_url = (base_url or default_url).rstrip("/") if (base_url or default_url) else ""
     model = model or default_model
 
-    if _is_nvidia_key(api_key):
-        # NVIDIA NIM path
+    style_name, reason = resolve_endpoint_style(model, api_key, endpoint=endpoint)
+    print(f"[INFO] Routing -> {style_name} ({reason}), model={model}")
+
+    if style_name == "nvidia":
         nv_model = model if model in NVIDIA_MODELS else NVIDIA_DEFAULT_MODEL
         if model != nv_model:
             print(f"[INFO] Model '{model}' not in NVIDIA registry, using {nv_model}")
@@ -605,82 +522,142 @@ def generate_image(
             width=width, height=height, steps=steps,
             cfg_scale=cfg_scale, seed=seed,
             negative_prompt=negative_prompt,
-            scientific_mode=scientific_mode,
+            scientific_mode=effective_scientific,
+            timeout=eff_timeout,
+            max_retries=eff_retries,
         )
-    elif _is_images_api_model(model):
-        # Images API path
+    elif style_name == "images":
         url = base_url or DEFAULT_OPENAI_BASE_URL
         image_data = _generate_images_api(
             prompt=prompt, model=model, api_key=api_key,
             base_url=url, size=f"{width}x{height}",
-            scientific_mode=scientific_mode,
+            scientific_mode=effective_scientific,
+            timeout=eff_timeout,
+            max_retries=eff_retries,
         )
     else:
-        # OpenAI-compatible chat/completions path
+        if width != 1024 or height != 1024 or aspect is not None:
+            print("[INFO] Chat completions endpoint ignores width/height; specify aspect ratio in prompt if needed.")
         url = base_url or DEFAULT_OPENAI_BASE_URL
         image_data = _generate_chat_completions(
             prompt=prompt, model=model, api_key=api_key,
             base_url=url, input_image=input_image,
-            scientific_mode=scientific_mode,
+            scientific_mode=effective_scientific,
+            timeout=eff_timeout,
+            max_retries=eff_retries,
         )
 
-    # Save image
+    meta = validate_and_inspect_image(image_data)
+    actual_w = meta["width"]
+    actual_h = meta["height"]
+    actual_fmt = meta["format"]
+
+    if (
+        style_name in {"images", "nvidia"}
+        and actual_w
+        and actual_h
+        and height > 0
+        and actual_h > 0
+    ):
+        req_ratio = width / height
+        act_ratio = actual_w / actual_h
+        if abs(act_ratio - req_ratio) / req_ratio > 0.15:
+            print(
+                f"[WARN] Returned aspect ratio ({actual_w}x{actual_h} = {act_ratio:.2f}) "
+                f"differs from requested ({width}x{height} = {req_ratio:.2f})."
+            )
+
     out_dir = Path(output_path).parent
-    if str(out_dir) not in ('', '.'):
+    if str(out_dir) not in ("", "."):
         out_dir.mkdir(parents=True, exist_ok=True)
 
-    with open(output_path, 'wb') as f:
+    with open(output_path, "wb") as f:
         f.write(image_data)
 
-    print(f"[OK] Image saved to: {output_path} ({len(image_data)} bytes)")
+    dims_label = f", {actual_w}x{actual_h}" if (actual_w and actual_h) else ""
+    print(f"[OK] Image saved to: {output_path} ({len(image_data)} bytes{dims_label}, {actual_fmt})")
 
+    provider_map = {"nvidia": "nvidia", "images": "openai-images", "chat": "openai-compat"}
     return {
         "model": model,
         "output_path": output_path,
-        "provider": "nvidia" if _is_nvidia_key(api_key) else ("openai-images" if _is_images_api_model(model) else "openai-compat"),
+        "provider": provider_map[style_name],
+        "endpoint": style_name,
         "size_bytes": len(image_data),
+        "width": actual_w,
+        "height": actual_h,
+        "format": actual_fmt,
     }
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate images with auto-detected provider (NVIDIA or OpenAI-compatible)",
+        description="Generate images with auto-detected or explicit provider routing",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""
 Examples:
-  python generate_image.py "Neural network architecture" -o nn.png
-  python generate_image.py "Flowchart" -o flow.png --model gpt-image-1
-  python generate_image.py "Add a hat" -o edited.png --input original.png
-  python generate_image.py "Circuit" -o circuit.png --no-scientific
+  generate_image.py --check
+  generate_image.py "Neural network architecture" -o nn.png
+  generate_image.py "Jiangnan autumn watercolor" -o art.png --aspect 9:16 --style art
+  generate_image.py "Add a hat" -o edited.png --input original.png
 
 Environment variables (all IMAGE_* — fully decoupled from writing model):
-  IMAGE_API_KEY       API key (required) — auto-detects provider
-  IMAGE_BASE_URL      Base URL for image API endpoint
+  IMAGE_API_KEY       API key (auto-defaults to "magpie" on loopback URLs)
+  IMAGE_BASE_URL      Base URL for image API endpoint (auto-appends /v1 on loopback)
   IMAGE_MODEL         Model name (default: {DEFAULT_IMAGE_MODEL})
-
-Provider auto-detection:
-  - API key starts with "nvapi-"    → NVIDIA NIM
-  - Model starts with "gpt-image"/"dall-e" → OpenAI Images API (/images/generations)
-  - Otherwise                       → OpenAI-compatible chat/completions
+  IMAGE_API_STYLE     Optional override: auto | images | chat | nvidia
         """,
     )
 
-    parser.add_argument("prompt", help="Text description of the image to generate")
+    parser.add_argument("prompt", nargs="?", default=None, help="Text description of the image to generate")
     parser.add_argument("-o", "--output", default="generated_image.png", help="Output file path")
     parser.add_argument("--model", "-m", default=None, help="Model ID")
     parser.add_argument("--input", "-i", default=None, help="Input image path for editing")
-    parser.add_argument("--width", type=int, default=1024, help="Image width / NVIDIA only")
-    parser.add_argument("--height", type=int, default=1024, help="Image height / NVIDIA only")
+    parser.add_argument("--width", type=int, default=1024, help="Image width in pixels (Images API and NVIDIA NIM)")
+    parser.add_argument("--height", type=int, default=1024, help="Image height in pixels (Images API and NVIDIA NIM)")
+    parser.add_argument(
+        "--aspect",
+        choices=sorted(ASPECT_RATIO_SIZES.keys()),
+        default=None,
+        help="Target aspect ratio preset (maps to supported widthxheight when width/height are default)",
+    )
+    parser.add_argument(
+        "--endpoint",
+        choices=["auto", "images", "chat", "nvidia"],
+        default=None,
+        help="Override endpoint routing (default: auto or IMAGE_API_STYLE)",
+    )
+    parser.add_argument(
+        "--style",
+        choices=["sci", "art", "none"],
+        default=None,
+        help="Prompt style preset (sci enables scientific suffix; art/none disables it)",
+    )
     parser.add_argument("--steps", type=int, default=None, help="Diffusion steps / NVIDIA only")
     parser.add_argument("--cfg-scale", type=float, default=None, help="CFG scale / NVIDIA only")
     parser.add_argument("--seed", type=int, default=None, help="Random seed / NVIDIA only")
     parser.add_argument("--negative-prompt", default="", help="Negative prompt / NVIDIA only")
     parser.add_argument("--no-scientific", action="store_true", help="Disable scientific style suffix")
+    parser.add_argument("--timeout", type=int, default=None, help=f"HTTP timeout in seconds (default: {REQUEST_TIMEOUT})")
+    parser.add_argument("--retries", type=int, default=None, help=f"Max retry attempts (default: {MAX_RETRIES})")
+    parser.add_argument("--check", action="store_true", help="Run preflight config & gateway check and exit")
     parser.add_argument("--api-key", default=None, help="API key")
     parser.add_argument("--base-url", default=None, help="API base URL")
 
     args = parser.parse_args()
+
+    if args.check:
+        rc = run_preflight_check(
+            model=args.model,
+            api_key=args.api_key,
+            base_url=args.base_url,
+            endpoint=args.endpoint,
+        )
+        sys.exit(rc)
+
+    if not args.prompt:
+        parser.error("prompt is required unless --check is specified")
 
     try:
         generate_image(
@@ -697,6 +674,11 @@ Provider auto-detection:
             seed=args.seed,
             negative_prompt=args.negative_prompt,
             scientific_mode=not args.no_scientific,
+            endpoint=args.endpoint,
+            aspect=args.aspect,
+            style=args.style,
+            timeout=args.timeout,
+            max_retries=args.retries,
         )
     except (ValueError, RuntimeError) as e:
         print(str(e), file=sys.stderr)
