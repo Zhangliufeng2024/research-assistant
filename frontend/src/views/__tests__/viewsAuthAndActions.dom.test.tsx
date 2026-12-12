@@ -72,7 +72,9 @@ describe("核心视图鉴权与交互回归锁", () => {
     delete window.__RA_API_TOKEN__;
     globalThis.fetch = origFetch;
     URL.createObjectURL = origCreateObjectURL;
-    URL.revokeObjectURL = origRevokeObjectURL;
+    // api.download 在 1000ms 后异步调用 URL.revokeObjectURL；jsdom 下原值为 undefined，
+    // 保留安全兜底避免用例结束后定时器触发未捕获 TypeError。
+    URL.revokeObjectURL = typeof origRevokeObjectURL === "function" ? origRevokeObjectURL : () => {};
     vi.restoreAllMocks();
   });
 

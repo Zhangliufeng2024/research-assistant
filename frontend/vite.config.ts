@@ -54,8 +54,7 @@ export default defineConfig({
   },
   test: {
     // 覆盖率只统计 src 内自有代码：排除类型声明、测试自身与类型目录。
-    // 阈值随阶段推进提高，A+ 口径为整体 ≥70%、纯函数层（lib/stores）≥90%。
-    // 阶段 0 只报告不阻断（thresholds 暂不设）。
+    // Phase 5 启用阻断式覆盖率底线门禁，防止后续迭代退化。
     coverage: {
       provider: "v8",
       reporter: ["text", "json-summary", "html"],
@@ -69,6 +68,12 @@ export default defineConfig({
         "src/types/**",
         "src/test/**",
       ],
+      thresholds: {
+        lines: 81,
+        statements: 81,
+        functions: 63,
+        branches: 76,
+      },
     },
   },
 });
