@@ -5,11 +5,13 @@
  * 并同样完成引导。framer-motion 入场，useEscapeStack 保证与其它浮层的
  * Esc 层级语义一致。
  */
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { LogoMark } from "@/components/icons";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { useFirstRunWizard } from "@/hooks/useFirstRunWizard";
+import { api } from "@/lib/api";
 
 const STEP_CARD =
   "flex items-start gap-3.5 rounded-2xl border border-edge bg-canvas px-4 py-3.5 text-left";
@@ -17,7 +19,26 @@ const STEP_CARD =
 export function FirstRunWizard() {
   const { show, dismiss } = useFirstRunWizard();
   const navigate = useNavigate();
+  const [magpieCount, setMagpieCount] = useState<number>(0);
   useEscapeStack(show, dismiss);
+
+  useEffect(() => {
+    if (!show) return;
+    let cancelled = false;
+    api
+      .get<{ ok?: boolean; reachable?: boolean; models?: string[] }>("/api/settings/magpie/probe", {
+        timeoutMs: 1200,
+      })
+      .then((r) => {
+        if (!cancelled && r?.ok && r.reachable && Array.isArray(r.models) && r.models.length > 0) {
+          setMagpieCount(r.models.length);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [show]);
 
   if (!show) return null;
 
@@ -68,6 +89,14 @@ export function FirstRunWizard() {
               <p className="mt-0.5 text-[12px] leading-5 text-ink-3">
                 填入服务商与 API Key，写入后即刻生效，驱动整条研究流水线。
               </p>
+              {magpieCount > 0 && (
+                <div
+                  data-testid="wizard-magpie-detected"
+                  className="mt-1.5 inline-flex items-center rounded-md bg-ok/10 px-2 py-0.5 text-[11.5px] font-medium text-ok"
+                >
+                  检测到本机 Magpie 网关（{magpieCount} 个模型），前往设置可一键接入
+                </div>
+              )}
             </div>
             <button
               type="button"

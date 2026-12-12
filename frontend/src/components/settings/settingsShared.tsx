@@ -1,11 +1,19 @@
 import { useId, type ReactNode } from "react";
 import type { SettingsData } from "@/lib/types";
 
+export const MAGPIE_DEFAULT_BASE = "http://127.0.0.1:3425/v1";
 export const LOOPBACK_URL_RE = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
 
 /** 服务商预设：选择后自动填 Base URL 与模型名（均可再改）。 */
 export const PRESETS = [
   { id: "custom", label: "自定义", base: "", model: "", provider: "" },
+  {
+    id: "magpie",
+    label: "Magpie 开源本地网关（混合协议 · 127.0.0.1:3425）",
+    base: MAGPIE_DEFAULT_BASE,
+    model: "",
+    provider: "magpie",
+  },
   { id: "deepseek", label: "DeepSeek 深度求索", base: "https://api.deepseek.com", model: "deepseek-chat", provider: "openai" },
   { id: "qwen", label: "通义千问（百炼）", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", provider: "openai" },
   { id: "openai", label: "OpenAI 官方", base: "https://api.openai.com/v1", model: "gpt-4o", provider: "openai" },
@@ -79,10 +87,27 @@ export type SavePayload = {
   tavily_api_key: string;
 };
 
+export interface MagpieProbeResponse {
+  ok: boolean;
+  reachable?: boolean;
+  base_url?: string;
+  models?: string[];
+  image_models?: string[];
+  count?: number;
+  error?: string;
+}
+
+export interface DetectedMagpieGateway {
+  baseUrl: string;
+  models: string[];
+  imageModels: string[];
+}
+
 export type SettingsBusyAction =
   | ""
   | "test"
   | "models"
+  | "magpie-probe"
   | "image-models"
   | "save"
   | "instructions";

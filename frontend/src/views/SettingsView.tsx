@@ -8,10 +8,13 @@ import { ModelsSettingsPanel } from "@/components/settings/ModelsSettingsPanel";
 import {
   fmt,
   LOOPBACK_URL_RE,
+  MAGPIE_DEFAULT_BASE,
   PRESETS,
   SECRET_CLEAR_SENTINEL,
   SETTINGS_TABS,
+  type DetectedMagpieGateway,
   type ExtendedSettings,
+  type MagpieProbeResponse,
   type SavePayload,
   type SettingsBusyAction,
   type SettingsTab,
@@ -43,6 +46,11 @@ export function SettingsView() {
     kind: "",
     text: "",
   });
+  const [magpieProbe, setMagpieProbe] = useState<{
+    state: "" | "checking" | "ok" | "offline";
+    text: string;
+  }>({ state: "", text: "" });
+  const [detectedMagpie, setDetectedMagpie] = useState<DetectedMagpieGateway | null>(null);
   const [contextWindow, setContextWindow] = useState("");
   const [parallelKey, setParallelKey] = useState("");
   const [imageKey, setImageKey] = useState("");
@@ -90,7 +98,13 @@ export function SettingsView() {
         setBase(c.llm_base_url || "");
         setModel(c.llm_model || "");
         setProvider(c.llm_provider || "");
-        const hit = PRESETS.find((p) => p.base && p.base === c.llm_base_url);
+        const isMagpie =
+          c.llm_provider === "magpie" ||
+          c.llm_base_url === MAGPIE_DEFAULT_BASE ||
+          c.llm_base_url === "http://127.0.0.1:3425";
+        const hit = isMagpie
+          ? PRESETS.find((p) => p.id === "magpie")
+          : PRESETS.find((p) => p.base && p.base === c.llm_base_url);
         setPreset(
           hit
             ? hit.id
@@ -133,6 +147,23 @@ export function SettingsView() {
   useEffect(() => {
     document.title = "研究助手 · 设置";
     loadAll();
+    let cancelled = false;
+    api
+      .get<MagpieProbeResponse>("/api/settings/magpie/probe", { timeoutMs: 1200 })
+      .then((r) => {
+        if (cancelled) return;
+        if (r?.ok && r.reachable && Array.isArray(r.models) && r.models.length > 0) {
+          setDetectedMagpie({
+            baseUrl: (r.base_url || MAGPIE_DEFAULT_BASE).trim() || MAGPIE_DEFAULT_BASE,
+            models: r.models,
+            imageModels: Array.isArray(r.image_models) ? r.image_models : [],
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [loadAll]);
 
   async function refreshStatusOnly() {
@@ -148,6 +179,106 @@ export function SettingsView() {
     }
   }
 
+  async function probeMagpie(targetBase?: string) {
+    const probeBase = (targetBase ?? base).trim() || MAGPIE_DEFAULT_BASE;
+    setBusy("magpie-probe");
+    setMagpieProbe({ state: "checking", text: "正在检测本地 Magpie 网关…" });
+    try {
+      const r = await api.get<MagpieProbeResponse>(
+        `/api/settings/magpie/probe?base_url=${encodeURIComponent(probeBase)}`,
+        { timeoutMs: 6_000 },
+      );
+      if (r.ok && r.reachable && Array.isArray(r.models)) {
+        const imgs = Array.isArray(r.image_models) ? r.image_models : [];
+        setFetchedModels(r.models);
+        if (imgs.length > 0) {
+          setImageFetchedModels(r.models);
+          setImageRecommendedModels(imgs);
+          setImageModelFilter("recommended");
+        }
+        setMagpieProbe({
+          state: "ok",
+          text: `✓ 本地 Magpie 网关在线（${r.models.length} 个对话模型${imgs.length > 0 ? ` · ${imgs.length} 个生图模型` : ""}）`,
+        });
+        setFetchNote({
+          kind: "ok",
+          text:
+            r.models.length > 0
+              ? `✓ 已从 Magpie 拉取 ${r.models.length} 个模型，勾选并保存后即可在对话框切换。`
+              : "Magpie 在线但暂未返回模型，请检查 Magpie 内是否已添加 Provider。",
+        });
+      } else {
+        setMagpieProbe({
+          state: "offline",
+          text: `✗ ${r.error || "本机未检测到运行中的 Magpie 网关"}`,
+        });
+      }
+    } catch (e) {
+      setMagpieProbe({
+        state: "offline",
+        text: `✗ 探测失败：${(e as Error).message}`,
+      });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function applyMagpieOneClick() {
+    if (!detectedMagpie) return;
+    const targetUrl = detectedMagpie.baseUrl;
+    setPreset("magpie");
+    setBase(targetUrl);
+    setProvider("magpie");
+    const switchingLlm = (cfg?.llm_base_url || "").trim() !== targetUrl;
+    if (!key.trim() && (switchingLlm || !cfg?.configured)) {
+      setKey("magpie");
+    }
+    setFetchedModels(detectedMagpie.models);
+    if (!model.trim() && detectedMagpie.models.length > 0) {
+      setModel(detectedMagpie.models[0]);
+    }
+    setFetchNote({
+      kind: "ok",
+      text: `✓ 已从本地 Magpie 拉取 ${detectedMagpie.models.length} 个主模型，勾选并保存后即可切换使用。`,
+    });
+    setMagpieProbe({
+      state: "ok",
+      text: `✓ 本地 Magpie 网关在线（${detectedMagpie.models.length} 个对话模型 · ${detectedMagpie.imageModels.length} 个生图模型）`,
+    });
+
+    // 同步配置生图模型接入
+    setImageBase(targetUrl);
+    setClearedSecrets((prev) => ({ ...prev, image_api_key: false }));
+    const switchingImg = (cfg?.image_base_url || "").trim() !== targetUrl;
+    if (!imageKey.trim() && (switchingImg || !cfg?.image_api_key_masked)) {
+      setImageKey("magpie");
+    }
+    setImageFetchedModels(detectedMagpie.models);
+    setImageRecommendedModels(detectedMagpie.imageModels);
+    setImageModelFilter(detectedMagpie.imageModels.length > 0 ? "recommended" : "all");
+    if (!imageModel.trim() && detectedMagpie.imageModels.length > 0) {
+      setImageModel(detectedMagpie.imageModels[0]);
+    }
+    setImageFetchNote({
+      kind: "ok",
+      text: `✓ 已从 Magpie 拉取 ${detectedMagpie.models.length} 个模型（生图推荐 ${detectedMagpie.imageModels.length} 个），点击即可填入。`,
+    });
+    toast.success("已一键接入本地 Magpie 主模型与生图配置，请点击下方「保存配置」生效");
+  }
+
+  function useMagpieForImage() {
+    setImageBase(MAGPIE_DEFAULT_BASE);
+    setClearedSecrets((prev) => ({ ...prev, image_api_key: false }));
+    const switchingFromOtherBase = (cfg?.image_base_url || "").trim() !== MAGPIE_DEFAULT_BASE;
+    const effectiveKey =
+      imageKey.trim() ||
+      (switchingFromOtherBase || !cfg?.image_api_key_masked ? "magpie" : "");
+    if (!imageKey.trim() && (switchingFromOtherBase || !cfg?.image_api_key_masked)) {
+      setImageKey("magpie");
+    }
+    void fetchImageModels(MAGPIE_DEFAULT_BASE, effectiveKey);
+  }
+
   function pickPreset(id: string) {
     setPreset(id);
     const p = PRESETS.find((x) => x.id === id);
@@ -155,6 +286,13 @@ export function SettingsView() {
       setBase(p.base);
       if (p.model) setModel(p.model);
       setProvider(p.provider);
+      if (p.id === "magpie") {
+        const switchingFromOther = (cfg?.llm_base_url || "").trim() !== MAGPIE_DEFAULT_BASE;
+        if (!key.trim() && (switchingFromOther || !cfg?.configured)) {
+          setKey("magpie");
+        }
+        void probeMagpie(MAGPIE_DEFAULT_BASE);
+      }
     }
   }
 
@@ -452,6 +590,11 @@ export function SettingsView() {
               status={status}
               onTestConn={() => void testConn()}
               onFetchSiteModels={() => void fetchSiteModels()}
+              onProbeMagpie={() => void probeMagpie()}
+              magpieProbe={magpieProbe}
+              detectedMagpie={detectedMagpie}
+              onApplyMagpieOneClick={applyMagpieOneClick}
+              onUseMagpieForImage={useMagpieForImage}
               fetchNote={fetchNote}
               enabledModels={enabledModels}
               onClearEnabledModels={() => setEnabledModels([])}

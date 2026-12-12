@@ -3,9 +3,11 @@ import {
   Field,
   Hint,
   inputCls,
+  LOOPBACK_URL_RE,
   NumberField,
   PRESETS,
   SecretField,
+  type DetectedMagpieGateway,
   type ExtendedSettings,
   type SettingsBusyAction,
   type StatusInfo,
@@ -29,6 +31,11 @@ export interface ModelsSettingsPanelProps {
   status: { kind: "" | "ok" | "err"; text: string };
   onTestConn: () => void;
   onFetchSiteModels: () => void;
+  onProbeMagpie: () => void;
+  magpieProbe: { state: "" | "checking" | "ok" | "offline"; text: string };
+  detectedMagpie: DetectedMagpieGateway | null;
+  onApplyMagpieOneClick: () => void;
+  onUseMagpieForImage: () => void;
   fetchNote: { kind: "" | "ok" | "err"; text: string };
   enabledModels: string[];
   onClearEnabledModels: () => void;
@@ -94,6 +101,11 @@ export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
     status,
     onTestConn,
     onFetchSiteModels,
+    onProbeMagpie,
+    magpieProbe,
+    detectedMagpie,
+    onApplyMagpieOneClick,
+    onUseMagpieForImage,
     fetchNote,
     enabledModels,
     onClearEnabledModels,
@@ -140,8 +152,39 @@ export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
     onToggleClearSecret,
   } = props;
 
+  const showMagpieProbe =
+    preset === "magpie" || provider === "magpie" || LOOPBACK_URL_RE.test(base.trim());
+
   return (
     <>
+      {detectedMagpie && (
+        <div
+          data-testid="magpie-autodetect-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-ok/35 bg-ok/10 px-4 py-3 text-[13px]"
+        >
+          <div className="min-w-0">
+            <div className="font-medium text-ink">
+              检测到本机开源 Magpie 网关在线（{detectedMagpie.models.length} 个对话模型
+              {detectedMagpie.imageModels.length > 0
+                ? ` · ${detectedMagpie.imageModels.length} 个生图模型`
+                : ""}
+              ）
+            </div>
+            <div className="mt-0.5 text-[12px] text-ink-2">
+              {detectedMagpie.baseUrl} — 支持一键同时接入主模型与生图模型
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="magpie-oneclick-btn"
+            onClick={onApplyMagpieOneClick}
+            className="shrink-0 rounded-xl bg-accent-solid px-3.5 py-2 text-[12.5px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover"
+          >
+            一键接入主模型与生图模型
+          </button>
+        </div>
+      )}
+
       <Card title="主模型接入">
         <div className="space-y-4">
           <Field label="服务商预设">
@@ -186,6 +229,7 @@ export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
                 <option value="">自动识别</option>
                 <option value="openai">OpenAI 兼容</option>
                 <option value="anthropic">Anthropic</option>
+                <option value="magpie">Magpie 混合协议（Claude 走 Anthropic，其余走 OpenAI）</option>
               </select>
             </Field>
           </div>
@@ -222,8 +266,34 @@ export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
             >
               {busy === "models" ? "拉取中…" : "拉取站点模型"}
             </button>
+            {showMagpieProbe && (
+              <button
+                type="button"
+                data-testid="probe-magpie-btn"
+                onClick={onProbeMagpie}
+                disabled={busy !== ""}
+                className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
+              >
+                {busy === "magpie-probe" ? "检测中…" : "检测并拉取 Magpie"}
+              </button>
+            )}
             <Hint>试连与拉取不会落盘；修改后请在下方统一保存。</Hint>
           </div>
+
+          {magpieProbe.text && (
+            <div
+              data-testid="magpie-probe-note"
+              className={`rounded-xl px-3.5 py-2.5 text-[13px] ${
+                magpieProbe.state === "ok"
+                  ? "bg-ok/10 text-ok"
+                  : magpieProbe.state === "offline"
+                    ? "bg-danger/10 text-danger"
+                    : "bg-surface-2 text-ink-2"
+              }`}
+            >
+              {magpieProbe.text}
+            </div>
+          )}
 
           {fetchNote.text && (
             <div
@@ -547,7 +617,16 @@ export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
             >
               {busy === "image-models" ? "拉取中…" : "拉取生图站点模型"}
             </button>
-            <Hint>支持从 OpenAI 兼容站点拉取并点选生图模型。</Hint>
+            <button
+              type="button"
+              data-testid="use-magpie-image-btn"
+              onClick={onUseMagpieForImage}
+              disabled={busy !== ""}
+              className="rounded-xl border border-accent/40 bg-accent-tint/70 px-3.5 py-2 text-[13px] font-medium text-accent transition-colors hover:bg-accent-tint disabled:opacity-50"
+            >
+              从 Magpie 拉取生图模型
+            </button>
+            <Hint>支持从 OpenAI 兼容站点或本地 Magpie 网关拉取并点选生图模型。</Hint>
           </div>
 
           {imageFetchNote.text && (
