@@ -1,10 +1,11 @@
 id: ml_shm_survey
+workflow_id: paper
 description: "ML for structural health monitoring — AI-for-engineering domain"
 query: >
   Write a survey-style paper (about 1500 words) on deep learning for
   structural health monitoring, covering CNN and LSTM approaches to vibration
   based damage detection, benchmark datasets such as Z24, and remaining
-  challenges for field deployment.
+  challenges for field deployment. Word .docx output.
 expect_sections: ["Introduction", "Methods", "Results", "Discussion", "Conclusion"]
 min_words: 1100
 min_citations: 8

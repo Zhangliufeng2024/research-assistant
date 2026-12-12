@@ -87,7 +87,6 @@ exclude_also = [
 ]
 
 [tool.uv]
-# TODO: 待生成 uv.lock 锁定依赖（需联网执行 uv lock，本次离线不做）。
 dev-dependencies = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",

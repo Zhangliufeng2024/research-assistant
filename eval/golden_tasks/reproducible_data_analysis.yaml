@@ -1,4 +1,5 @@
 id: reproducible_data_analysis
+workflow_id: data_analysis
 description: "Reproducible statistical data analysis — assumption checks, multiple testing, and effect sizes"
 query: >
   Write a reproducible quantitative analysis report (about 1400 words) examining

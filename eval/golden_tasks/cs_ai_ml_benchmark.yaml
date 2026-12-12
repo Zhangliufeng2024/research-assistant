@@ -1,4 +1,5 @@
 id: cs_ai_ml_benchmark
+workflow_id: paper
 description: "CS/AI ML benchmark evaluation — ablation rigor, baselines, and compute reporting"
 query: >
   Write a concise empirical machine learning benchmark paper (about 1600 words)

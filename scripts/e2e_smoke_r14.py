@@ -27,47 +27,16 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+try:
+    from scripts.e2e_common import (
+        find_browser_executable as _find_browser_executable,
+    )
+except ImportError:
+    from e2e_common import (  # type: ignore[no-redef]
+        find_browser_executable as _find_browser_executable,
+    )
+
 REPO = Path(__file__).resolve().parents[1]
-
-
-def _find_browser_executable() -> str | None:
-    edge_env = os.environ.get("EDGE_EXE")
-    if edge_env and Path(edge_env).is_file():
-        return edge_env
-    for env_key in ("RA_E2E_BROWSER", "CHROME_EXE"):
-        val = os.environ.get(env_key)
-        if val and Path(val).is_file():
-            return val
-    for name in ("msedge", "microsoft-edge", "microsoft-edge-stable", "google-chrome", "chromium", "chromium-browser"):
-        found = shutil.which(name)
-        if found:
-            return found
-    if sys.platform == "win32":
-        candidates = [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ]
-    elif sys.platform == "darwin":
-        candidates = [
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ]
-    else:
-        candidates = [
-            "/usr/bin/microsoft-edge",
-            "/usr/bin/google-chrome",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/snap/bin/chromium",
-        ]
-    for path in candidates:
-        if Path(path).is_file():
-            return path
-    return None
 
 APP_PORT = 18801
 MOCK_PORT = 18802
