@@ -68,7 +68,8 @@ def main() -> int:
         if not server.started:
             check("server started", False, f"uvicorn failed to start on port {PORT}")
             return 1
-        api_token = getattr(app.state, "api_token", "") or os.environ.get("RA_API_TOKEN", "")
+        _app_state = getattr(app, "state", None)
+        api_token = getattr(_app_state, "api_token", "") or os.environ.get("RA_API_TOKEN", "")
 
         # ============ 1. 静态资源（React 构建产物，R7 起） ============
         s, html, _ = req("GET", "/", raw=True)

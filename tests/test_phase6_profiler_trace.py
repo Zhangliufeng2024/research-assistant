@@ -395,6 +395,8 @@ def _stub_pipeline_stage_agent(monkeypatch: pytest.MonkeyPatch) -> None:
             doc = Document()
             doc.add_heading("Introduction", level=1)
             doc.add_paragraph(" ".join(["word"] * 120))
+            doc.add_heading("References", level=1)
+            doc.add_paragraph("[1] A, Demo, J, 2025.")
             doc.save(str(docx))
             bib_file = out_root / "references" / "references.bib"
             bib_file.parent.mkdir(parents=True, exist_ok=True)

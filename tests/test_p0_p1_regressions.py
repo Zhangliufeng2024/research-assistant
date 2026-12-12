@@ -551,7 +551,10 @@ def _tiny_png(width: int = 160, height: int = 120) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height))
+    raw = b"".join(
+        b"\x00" + (b"\xff\x00\x00" if r % 2 == 0 else b"\x00\x00\xff") * width
+        for r in range(height)
+    )
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", ihdr)

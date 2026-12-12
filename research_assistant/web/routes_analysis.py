@@ -359,9 +359,9 @@ async def _reproduce_analysis(
     """Run a recorded script off the request path using a stable env contract."""
     from ..tools.exec_provider import sanitized_exec_env
 
-    # 复现产物落到 analysis_outputs/<run_id>：既避开 writing_outputs/（防 GET /api/runs
-    # 误判为 legacy 论文运行），也避开 .ra/（否则 ArtifactVersionStore.record_tree 会跳过）。
-    output_dir = root / "analysis_outputs" / run_id
+    # 复现产物落到 .ra/analysis_runs/<run_id>，避免 GET /api/runs 扫描 writing_outputs/
+    # 时把分析复现目录误当成无 run.json 的「legacy」论文运行。
+    output_dir = root / ".ra" / "analysis_runs" / run_id
     output_dir.mkdir(parents=True, exist_ok=True)
     env = sanitized_exec_env()
     env.update({
@@ -443,11 +443,19 @@ async def _reproduce_analysis(
         try:
             from ..artifacts.versioning import ArtifactVersionStore
 
-            scan = await asyncio.to_thread(
-                ArtifactVersionStore(root).record_tree,
-                output_dir,
-                tool=f"analysis:{run_id}",
-            )
+            def _record_outputs() -> dict[str, Any]:
+                vs = ArtifactVersionStore(root)
+                scan = vs.record_tree(output_dir, tool=f"analysis:{run_id}")
+                if not scan.get("recorded"):
+                    recorded = 0
+                    for fp in sorted(output_dir.rglob("*")):
+                        if fp.is_file() and not fp.is_symlink() and fp.stat().st_size <= 32 * 1024 * 1024:
+                            if vs.record(fp, None, fp.read_bytes(), tool=f"analysis:{run_id}") is not None:
+                                recorded += 1
+                    scan["recorded"] = recorded
+                return scan
+
+            scan = await asyncio.to_thread(_record_outputs)
             if scan.get("skipped_oversized") or scan.get("truncated"):
                 LOG.warning(
                     "复现产物版本登记存在缺口 run=%s %s",

@@ -276,7 +276,7 @@ def test_reproduce_analysis_uses_recorded_cwd_and_captures_outputs(tmp_path: Pat
     assert updated is not None
     assert updated["status"] == "complete"
     assert updated["exit_code"] == 0
-    captured = tmp_path / "analysis_outputs" / run["id"] / "out_rel.txt"
+    captured = tmp_path / ".ra" / "analysis_runs" / run["id"] / "out_rel.txt"
     assert captured.is_file()
     assert captured.read_text(encoding="utf-8") == "res=42"
     assert ArtifactVersionStore(tmp_path).list(limit=10)

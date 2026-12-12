@@ -1069,7 +1069,24 @@ _BIBTEX_ESCAPE_RE = re.compile(r"(?<!\\)([%&#_])")
 
 def _escape_bibtex_value(value: Any) -> str:
     text = re.sub(r"\s+", " ", str(value or "")).strip()
-    return _BIBTEX_ESCAPE_RE.sub(r"\\\1", text)
+    text = text.replace("\\", "\\\\")
+    text = _BIBTEX_ESCAPE_RE.sub(r"\\\1", text)
+    # Preserve balanced {...} pairs (for BibTeX case protection) and escape only unmatched braces.
+    chars = list(text)
+    stack: list[int] = []
+    unmatched: set[int] = set()
+    for idx, ch in enumerate(chars):
+        if ch == "{":
+            stack.append(idx)
+        elif ch == "}":
+            if stack:
+                stack.pop()
+            else:
+                unmatched.add(idx)
+    unmatched.update(stack)
+    if not unmatched:
+        return text
+    return "".join(f"\\{ch}" if i in unmatched else ch for i, ch in enumerate(chars))
 
 
 def format_result_as_bibtex(item: dict[str, Any]) -> str:

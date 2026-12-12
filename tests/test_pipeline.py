@@ -178,7 +178,10 @@ def _make_minimal_png(width: int = 120, height: int = 120) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height))
+    raw = b"".join(
+        b"\x00" + (b"\xff\x00\x00" if r % 2 == 0 else b"\x00\x00\xff") * width
+        for r in range(height)
+    )
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
@@ -221,6 +224,8 @@ def _make_fake_agent(calls: list, workdir_holder: dict):
             for s in PLAN_JSON["sections"]:
                 doc.add_heading(s["title"], level=1)
                 doc.add_paragraph(" ".join(["data"] * 150))
+            doc.add_heading("References", level=1)
+            doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
             # merge bib as the real agent would
             bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
@@ -806,6 +811,8 @@ async def test_pipeline_single_target_figure_and_section_rerun(tmp_path, monkeyp
             for s in custom_plan["sections"]:
                 doc.add_heading(s["title"], level=1)
                 doc.add_paragraph(" ".join(["data"] * 150))
+            doc.add_heading("References", level=1)
+            doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
             bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
             bib_file.parent.mkdir(parents=True, exist_ok=True)
@@ -948,6 +955,8 @@ async def test_pipeline_filters_abstract_sections_and_injects_coherence(tmp_path
             doc = Document()
             doc.add_heading("Introduction", level=1)
             doc.add_paragraph(" ".join(["word"] * 300))
+            doc.add_heading("References", level=1)
+            doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
             bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
             bib_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1041,6 +1050,8 @@ async def test_pipeline_runs_figure_gate_and_citation_blame_routing(tmp_path, mo
             for s in custom_plan["sections"]:
                 doc.add_heading(s["title"], level=1)
                 doc.add_paragraph(" ".join(["data"] * 120))
+            doc.add_heading("References", level=1)
+            doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
             bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
             bib_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1181,6 +1192,8 @@ async def test_pipeline_pools_and_closes_llm_clients_and_skips_review(tmp_path, 
             for s in PLAN_JSON["sections"]:
                 doc.add_heading(s["title"], level=1)
                 doc.add_paragraph(" ".join(["data"] * 150))
+            doc.add_heading("References", level=1)
+            doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
             bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
             bib_file.parent.mkdir(parents=True, exist_ok=True)

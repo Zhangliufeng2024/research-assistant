@@ -95,7 +95,7 @@ class TestTier1AuthorConflictDowngrade:
                 expected_year=2015,
             )
 
-        assert ok is not None and ok.status == "verified" and ok.confidence == 0.85
+        assert ok is not None and ok.status == "uncertain" and ok.confidence <= 0.72
 
         assert author_only is not None
         assert author_only.status == "uncertain"

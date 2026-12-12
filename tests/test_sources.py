@@ -203,7 +203,7 @@ def test_cjk_semantic_zero_score_filter_and_same_name_replace(tmp_path):
 
     doc2 = tmp_path / "study_v2.txt"
     doc2.write_text("有机发光二极管最新进展", encoding="utf-8")
-    store.ingest_file(doc2, name="study.txt")
+    store.ingest_file(doc2, name="study.txt", replace=True)
     assert len(store.list_sources()) == 1
     assert store.search("钙钛矿") == []
     assert store.search("二极管")

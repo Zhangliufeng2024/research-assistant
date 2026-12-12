@@ -26,7 +26,10 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def _find_browser_executable() -> str | None:
-    for env_key in ("EDGE_EXE", "RA_E2E_BROWSER", "CHROME_EXE"):
+    edge_env = os.environ.get("EDGE_EXE")
+    if edge_env and Path(edge_env).is_file():
+        return edge_env
+    for env_key in ("RA_E2E_BROWSER", "CHROME_EXE"):
         val = os.environ.get(env_key)
         if val and Path(val).is_file():
             return val

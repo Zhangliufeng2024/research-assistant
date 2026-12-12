@@ -290,10 +290,10 @@ def test_eval_metrics_enforces_max_wall_seconds() -> None:
     failures = check_thresholds(metrics_over, {"max_wall_seconds": 120})
     assert any("max_wall_seconds" in f and "125.5" in f for f in failures)
 
-    metrics_ok = {"duration_seconds": 120.0}
+    metrics_ok = {"duration_seconds": 120.0, "gates_passed": True}
     assert check_thresholds(metrics_ok, {"max_wall_seconds": 120}) == []
 
-    metrics_none = {"duration_seconds": None}
+    metrics_none = {"duration_seconds": None, "gates_passed": True}
     assert check_thresholds(metrics_none, {"max_wall_seconds": 120}) == []
 
 
@@ -316,16 +316,16 @@ def test_eval_metrics_expect_sections_checks_docx_when_gate_report_absent(
     assert "Introduction" in m["_docx_text"]
 
     # Case-insensitive match passes when all expected sections are present
-    assert check_thresholds(m, {"expect_sections": ["introduction", "METHODS"]}) == []
+    assert check_thresholds(m, {"expect_sections": ["introduction", "METHODS"], "require_gates_passed": False}) == []
 
     # Missing section is reported when _gates_raw is None
     failures = check_thresholds(
-        m, {"expect_sections": ["introduction", "Discussion", "Conclusion"]},
+        m, {"expect_sections": ["introduction", "Discussion", "Conclusion"], "require_gates_passed": False},
     )
     assert failures == ["missing sections: Discussion, Conclusion"]
 
     # When both _gates_raw and _docx_text are absent, expect_sections is not skipped
-    no_doc_failures = check_thresholds({}, {"expect_sections": ["Introduction"]})
+    no_doc_failures = check_thresholds({}, {"expect_sections": ["Introduction"], "require_gates_passed": False})
     assert no_doc_failures == ["missing sections: Introduction"]
 
 
