@@ -227,18 +227,22 @@ async def test_academic_search_validation_and_year_filtering(tmp_path, monkeypat
     assert "Old Paper" not in out
 
 
-def test_academic_search_schema_lists_all_eight_sources():
+def test_academic_search_schema_lists_all_sources():
     schema = next(td for td in TOOL_DEFINITIONS if td["name"] == "academic_search")
     assert set(schema["parameters"]["properties"]["sources"]["enum"]) == {
         "both",
         "auto",
+        "all",
         "crossref",
         "openalex",
         "elsevier",
         "springer",
         "semantic_scholar",
         "arxiv",
+        "pubmed",
+        "dblp",
     }
+    assert "offset" in schema["parameters"]["properties"]
 
 
 @pytest.mark.asyncio
