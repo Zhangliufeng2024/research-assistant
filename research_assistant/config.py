@@ -7,10 +7,11 @@ No SDK dependencies — uses the custom llm/ abstraction.
 import os
 import re
 import secrets
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 from .constants import DEFAULT_ANTHROPIC_MODEL
 from .core import execution_contract_addendum, load_system_instructions
@@ -126,6 +127,37 @@ def load_project_env(work_dir: Path) -> None:
             os.environ[key] = value
 
 
+def is_dynamic_workflow_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return whether dynamic workflow routing is enabled (``RA_ENABLE_DYNAMIC_WORKFLOW``, default False)."""
+    source = os.environ if env is None else env
+    raw = (source.get("RA_ENABLE_DYNAMIC_WORKFLOW") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def build_project_env_snapshot(work_dir: Path) -> dict[str, str]:
+    """Build an isolated env dict for *work_dir* without mutating ``os.environ``.
+
+    Layering matches :func:`load_project_env`:
+    ``os.environ`` base -> global ``app_config_env_path()`` -> workspace ``.env``
+    -> global non-empty ``_MANAGED_LLM_KEYS`` final arbitration.
+    """
+    snapshot: dict[str, str] = dict(os.environ)
+    global_path = app_config_env_path()
+    ws_path = Path(work_dir) / ".env"
+    for env_file in (global_path, ws_path):
+        if env_file.exists():
+            for key, value in dotenv_values(env_file).items():
+                if value is not None:
+                    snapshot[key] = value
+
+    global_values = _read_env_file(global_path)
+    for key in _MANAGED_LLM_KEYS:
+        value = global_values.get(key)
+        if value:
+            snapshot[key] = value
+    return snapshot
+
+
 def _retire_workspace_managed_keys(ws_file: Path, keys: tuple[str, ...]) -> None:
     """迁移成功后移除工作区 .env 中已上移的托管键行（先备份一份）。
 
@@ -193,30 +225,36 @@ def ensure_global_config(workspace: Path | None = None) -> Path:
     return global_path
 
 
-def resolve_model(model: str | None = None) -> str:
+def resolve_model(
+    model: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
     """Return the writing model. Priority: explicit param -> env -> default."""
     if model:
         return model
-    return os.getenv("LLM_MODEL") or DEFAULT_ANTHROPIC_MODEL
+    source = os.environ if env is None else env
+    return source.get("LLM_MODEL") or DEFAULT_ANTHROPIC_MODEL
 
 
-def get_fast_model(default: str = "") -> str:
+def get_fast_model(default: str = "", env: Mapping[str, str] | None = None) -> str:
     """Return the fast-tier model from ``RA_FAST_MODEL`` (fallback ``RA_MODEL_FAST``), then *default* or ``LLM_MODEL``."""
+    source = os.environ if env is None else env
     return (
-        (os.getenv("RA_FAST_MODEL") or "").strip()
-        or (os.getenv("RA_MODEL_FAST") or "").strip()
+        (source.get("RA_FAST_MODEL") or "").strip()
+        or (source.get("RA_MODEL_FAST") or "").strip()
         or (default or "").strip()
-        or (os.getenv("LLM_MODEL") or "").strip()
+        or (source.get("LLM_MODEL") or "").strip()
     )
 
 
-def get_writing_model(default: str = "") -> str:
+def get_writing_model(default: str = "", env: Mapping[str, str] | None = None) -> str:
     """Return the writing-tier model from ``RA_WRITING_MODEL`` (fallback ``RA_MODEL_STRONG``), then *default* or ``LLM_MODEL``."""
+    source = os.environ if env is None else env
     return (
-        (os.getenv("RA_WRITING_MODEL") or "").strip()
-        or (os.getenv("RA_MODEL_STRONG") or "").strip()
+        (source.get("RA_WRITING_MODEL") or "").strip()
+        or (source.get("RA_MODEL_STRONG") or "").strip()
         or (default or "").strip()
-        or (os.getenv("LLM_MODEL") or "").strip()
+        or (source.get("LLM_MODEL") or "").strip()
     )
 
 
@@ -229,9 +267,14 @@ def build_llm_client(
     api_key: str | None = None,
     base_url: str | None = None,
     provider: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> LLMClient:
-    """Create an LLM client from config."""
-    mdl = resolve_model(model)
+    """Create an LLM client from config (or an isolated *env* snapshot)."""
+    mdl = resolve_model(model, env=env)
+    if env is not None:
+        api_key = api_key or env.get("LLM_API_KEY") or None
+        base_url = base_url or env.get("LLM_BASE_URL") or None
+        provider = provider or env.get("LLM_PROVIDER") or None
     return create_llm_client(
         api_key=api_key,
         base_url=base_url,

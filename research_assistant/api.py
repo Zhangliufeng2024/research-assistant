@@ -1,7 +1,6 @@
 """Async API for programmatic scientific document generation."""
 
 import asyncio
-import os
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -10,9 +9,9 @@ from typing import Any, Literal
 from .agent import run_agent
 from .config import (
     build_llm_client,
+    build_project_env_snapshot,
     build_system_instructions,
     generate_session_dir_name,
-    load_project_env,
     resolve_model,
 )
 from .core import (
@@ -39,21 +38,6 @@ from .utils import (
     extract_title_from_tex,
     scan_paper_directory,
 )
-
-#: P2-5：记住上次加载配置的工作区。``load_project_env`` 以 ``override=True``
-#: 改写 ``os.environ``；此前**每个生成任务**都调一次，Web 多工作区并发时后到
-#: 的任务会把先到任务刚读好的环境变量改写掉——跨请求配置竞态（同一 cwd 只
-#: 需加载一次；切换工作区时才重载。设置页保存走 settings._apply_environ，
-#: 不经过这里，不受缓存影响）。
-_LAST_ENV_CWD: Path | None = None
-
-
-def _load_env_for(work_dir: Path) -> None:
-    global _LAST_ENV_CWD
-    if _LAST_ENV_CWD == work_dir:
-        return
-    load_project_env(work_dir)
-    _LAST_ENV_CWD = work_dir
 
 #: Interval in seconds between budget usage frames pushed to stream consumers.
 USAGE_TICK_INTERVAL = 1.0
@@ -132,12 +116,23 @@ async def generate_paper(
     start_time = time.time()
 
     work_dir = Path(cwd).resolve() if cwd else Path.cwd().resolve()
-    _load_env_for(work_dir)
+    env_snapshot = build_project_env_snapshot(work_dir)
 
-    model = resolve_model(model)
+    model = resolve_model(model, env=env_snapshot)
+    effective_api_key = api_key or env_snapshot.get("LLM_API_KEY") or None
+    effective_base_url = base_url or env_snapshot.get("LLM_BASE_URL") or None
+    effective_provider = provider or env_snapshot.get("LLM_PROVIDER") or None
+
+    if not effective_api_key:
+        from .llm.factory import MAGPIE_DEFAULT_API_KEY, is_loopback_base_url
+
+        if (effective_provider or "").strip().lower() == "magpie" or is_loopback_base_url(
+            (effective_base_url or "").strip()
+        ):
+            effective_api_key = MAGPIE_DEFAULT_API_KEY
 
     try:
-        get_api_key(api_key)
+        effective_api_key = get_api_key(effective_api_key)
     except ValueError as e:
         yield {"type": "progress", "stage": "error", "message": str(e)}
         yield _create_error_result(str(e))
@@ -197,7 +192,7 @@ async def generate_paper(
             ).to_dict()
 
     if auto_continue:
-        env_auto_continue = os.environ.get("RA_AUTO_CONTINUE", "").lower()
+        env_auto_continue = env_snapshot.get("RA_AUTO_CONTINUE", "").lower()
         if env_auto_continue in ("false", "0", "no"):
             auto_continue = False
 
@@ -234,9 +229,9 @@ async def generate_paper(
             model=model,
             work_dir=work_dir,
             output_dir=paper_output_dir,
-            api_key=api_key,
-            base_url=base_url,
-            provider=provider,
+            api_key=effective_api_key,
+            base_url=effective_base_url,
+            provider=effective_provider,
             cancel_event=cancel_event,
             hooks=HookBus(),
             budget_limits=budget_limits,
@@ -268,7 +263,11 @@ async def generate_paper(
 
     # Single-agent mode
     llm_client = build_llm_client(
-        model=model, api_key=api_key, base_url=base_url, provider=provider,
+        model=model,
+        api_key=effective_api_key,
+        base_url=effective_base_url,
+        provider=effective_provider,
+        env=env_snapshot,
     )
     # R12 P2/B5：单代理同样写入归巢论文目录（sandbox 围栏仍是工作区根）
     tool_registry = await build_tool_registry_async(

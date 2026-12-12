@@ -5,8 +5,8 @@ import asyncio
 import json
 import os
 import sys
-import time
 from pathlib import Path
+from typing import Any
 
 if sys.platform == "win32":
     for _stream in (sys.stdout, sys.stderr):
@@ -19,11 +19,11 @@ from .api import generate_paper
 from .config import (
     build_llm_client,
     generate_session_dir_name,
-    load_project_env,
     resolve_model,
 )
 from .core import (
     create_data_context_message,
+    ensure_dotenv_loaded,
     ensure_output_folder,
     execution_contract_addendum,
     get_api_key,
@@ -41,6 +41,7 @@ from .retry import (
     ModelConfigError,
     get_max_retries,
 )
+from .session.store import SessionStore
 from .steer import SteerReader
 from .tools.factory import build_tool_registry_async
 from .utils import detect_paper_reference, find_existing_papers
@@ -69,7 +70,7 @@ def _list_runs(output_folder: Path) -> list[tuple[str, str]]:
 async def main(track_token_usage: bool = False) -> TokenUsage | None:
     """Main CLI loop for the research assistant."""
     cwd = Path.cwd().resolve()
-    load_project_env(cwd)
+    ensure_dotenv_loaded()
 
     try:
         get_api_key()
@@ -120,25 +121,62 @@ MID-EXECUTION STEERING:
     total_cache_creation_tokens = 0
     total_cache_read_tokens = 0
 
-    current_paper_path = None
+    current_paper_path: str | None = None
+    mcp_connections: list[McpServerConnection] | None = None
+    mcp_extensions: list[Any] = []
+    conversation_history: list[dict[str, Any]] = []
 
-    async def _run_query(prompt: str, *, silent: bool = False) -> None:
+    async def _run_query(
+        prompt: str,
+        *,
+        paper_output_dir: Path,
+        silent: bool = False,
+    ) -> None:
         nonlocal total_input_tokens, total_output_tokens
         nonlocal total_cache_creation_tokens, total_cache_read_tokens
+        nonlocal mcp_connections, mcp_extensions
 
         while True:
             llm_client = build_llm_client(model=model)
-            tool_registry = await build_tool_registry_async(
-                cwd,
-                enable_mcp=True,
-            )
-            mcp_connections: list[McpServerConnection] = list(
-                getattr(tool_registry, "_mcp_connections", ())
-            )
-            if mcp_connections:
-                print(f"MCP: 已接入 {len(mcp_connections)} 个服务器", flush=True)
+            if mcp_connections is None:
+                tool_registry = await build_tool_registry_async(
+                    cwd,
+                    output_dir=paper_output_dir,
+                    enable_mcp=True,
+                )
+                mcp_connections = list(
+                    getattr(tool_registry, "_mcp_connections", ())
+                )
+                mcp_extensions = [
+                    ext
+                    for name, ext in getattr(tool_registry, "extensions", {}).items()
+                    if name.startswith("mcp_")
+                ]
+                if mcp_connections:
+                    print(f"MCP: 已接入 {len(mcp_connections)} 个服务器", flush=True)
+            else:
+                tool_registry = await build_tool_registry_async(
+                    cwd,
+                    output_dir=paper_output_dir,
+                    enable_mcp=False,
+                    extra_extensions=mcp_extensions,
+                )
+            # Detach _mcp_connections so per-turn tool_registry.close() does not
+            # tear down the session-level MCP connection pool.
+            tool_registry._mcp_connections = []
 
-            async def _on_text(text: str) -> None:
+            single_session = SessionStore.create(
+                paper_output_dir,
+                query=prompt,
+                model=model,
+                mode="single",
+            )
+            single_session.log_event("run_start", {"query_chars": len(prompt)})
+
+            collected_text: list[str] = []
+
+            async def _on_text(text: str, _buf: list[str] = collected_text) -> None:
+                _buf.append(text)
                 if not silent:
                     print(text, end="", flush=True)
 
@@ -190,6 +228,8 @@ MID-EXECUTION STEERING:
                     config=RunConfig(
                         auto_continue=auto_continue,
                         approver=approver,
+                        session_log=single_session,
+                        initial_messages=list(conversation_history),
                     ),
                     on_text=_on_text,
                     on_tool_start=_on_tool_start,
@@ -198,6 +238,7 @@ MID-EXECUTION STEERING:
                     steer_queue=steer_queue,
                     on_steer_injected=_on_steer_injected,
                 )
+                single_session.finish("complete")
 
                 if track_token_usage:
                     total_input_tokens += result.token_usage.input_tokens
@@ -207,6 +248,7 @@ MID-EXECUTION STEERING:
 
             except HeartbeatTimeoutError as exc:
                 steer_reader.stop()
+                single_session.finish("failed")
                 print(
                     f"\n\nAgent appears stuck: no output for {exc.timeout:.0f}s "
                     f"(after {get_max_retries()} auto-retries).",
@@ -223,10 +265,19 @@ MID-EXECUTION STEERING:
                 if choice == "r":
                     print("\nRetrying...\n")
                     retry = True
+                elif choice == "c":
+                    conversation_history.append({"role": "user", "content": prompt})
+                    partial = "".join(collected_text).strip()
+                    conversation_history.append({
+                        "role": "assistant",
+                        "content": partial or "[Interrupted by heartbeat timeout before completion]",
+                    })
+                    print("\nContinuing with preserved conversation history.\n", flush=True)
                 elif choice == "q":
                     raise SystemExit(0) from None
 
             except ContextLimitError:
+                single_session.finish("failed")
                 print(
                     "\n\nThe conversation has exceeded the model's context limit.\n"
                     "Start a new session or reduce input size.\n",
@@ -234,13 +285,12 @@ MID-EXECUTION STEERING:
                 )
 
             except ModelConfigError as exc:
+                single_session.finish("failed")
                 print(f"\n\nModel configuration error: {exc}\n", flush=True)
 
             finally:
                 steer_reader.stop()
                 await llm_client.close()
-                for conn in mcp_connections:
-                    await conn.close()
                 await tool_registry.close()
 
             if not retry:
@@ -277,14 +327,7 @@ MID-EXECUTION STEERING:
                         current_paper_path = paper_dir
 
         if not current_paper_path:
-            try:
-                paper_dirs = [d for d in output_folder.iterdir() if d.is_dir()]
-                if paper_dirs:
-                    most_recent = max(paper_dirs, key=lambda d: d.stat().st_mtime)
-                    if time.time() - most_recent.stat().st_mtime < 30:
-                        current_paper_path = str(most_recent)
-            except Exception:  # noqa: BLE001 — 尽力而为：探测最新论文目录失败不阻断会话启动
-                pass
+            current_paper_path = str(paper_output_dir)
 
     # Welcome message
     print("=" * 70)
@@ -346,6 +389,7 @@ MID-EXECUTION STEERING:
                     )
                     if match:
                         current_paper_path = str(output_folder / match)
+                        conversation_history.clear()
                         status = dict(runs).get(match, "?")
                         print(f"\nResuming: {match} [{status}]")
                     else:
@@ -363,99 +407,53 @@ MID-EXECUTION STEERING:
                 ]
                 is_new_paper_request = any(kw in user_input.lower() for kw in new_paper_keywords)
 
-                detected_paper_path = None
-                if not is_new_paper_request:
+                if is_new_paper_request:
+                    current_paper_path = None
+                    conversation_history.clear()
+                    print("Starting a new paper...\n")
+                else:
                     detected_paper_path = detect_paper_reference(user_input, existing_papers)
                     if detected_paper_path and str(detected_paper_path) != current_paper_path:
                         current_paper_path = str(detected_paper_path)
+                        conversation_history.clear()
                         print(f"\nDetected reference to: {detected_paper_path.name}")
                     elif detected_paper_path and str(detected_paper_path) == current_paper_path:
                         print(f"Continuing with: {Path(current_paper_path).name}\n")
 
+                if not current_paper_path:
+                    paper_output_dir = output_folder / generate_session_dir_name(user_input)
+                    paper_output_dir.mkdir(parents=True, exist_ok=True)
+                    current_paper_path = str(paper_output_dir)
+                else:
+                    paper_output_dir = Path(current_paper_path)
+
                 data_context = ""
                 data_files = get_data_files(cwd)
-                intent = "writing"
-
-                if data_files and not current_paper_path and (is_new_paper_request or not current_paper_path):
-                    print(f"\nFound {len(data_files)} file(s) in data folder.")
-                    print("Creating paper directory...\n")
-
-                    directory_prompt = (
-                        f"Create a new paper directory structure in writing_outputs/ with subfolders: "
-                        f"drafts/, final/, references/, figures/, data/, sources/ and a progress.md file. "
-                        f"Based on: {user_input}"
+                if data_files:
+                    processed_info = process_data_files(
+                        cwd, data_files, current_paper_path, delete_originals=False,
                     )
-                    await _run_query(directory_prompt, silent=False)
-                    print("\n")
-
-                    await asyncio.sleep(1)
-                    try:
-                        paper_dirs = [d for d in output_folder.iterdir() if d.is_dir()]
-                        if paper_dirs:
-                            most_recent = max(paper_dirs, key=lambda d: d.stat().st_mtime)
-                            if time.time() - most_recent.stat().st_mtime < 15:
-                                current_paper_path = str(most_recent)
-                    except Exception:  # noqa: BLE001 — 尽力而为：论文目录轮询失败静等下一轮
-                        pass
-
-                    if current_paper_path:
-                        processed_info = process_data_files(cwd, data_files, current_paper_path, delete_originals=False)
-                        if processed_info:
-                            data_context = create_data_context_message(processed_info)
-                            print("Files processed. Starting paper generation...\n")
-
-                    contextual_prompt = f"""[CONTEXT: You are working on a paper in: {current_paper_path}]
-{data_context}
-{user_input}"""
-
-                elif data_files and current_paper_path and not is_new_paper_request:
-                    processed_info = process_data_files(cwd, data_files, current_paper_path, delete_originals=False)
                     if processed_info:
                         data_context = create_data_context_message(processed_info)
-                    contextual_prompt = f"""[CONTEXT: You are currently working on a paper in: {current_paper_path}]
-{data_context}
-User request: {user_input}"""
 
-                elif is_new_paper_request:
-                    current_paper_path = None
-                    print("Starting a new paper...\n")
-                    contextual_prompt = user_input
-
-                elif current_paper_path:
-                    contextual_prompt = f"""[CONTEXT: You are currently working on a paper in: {current_paper_path}]
-User request: {user_input}"""
-
+                if data_context:
+                    contextual_prompt = (
+                        f"[CONTEXT: You are currently working on a paper in: {current_paper_path}]\n"
+                        f"{data_context}\n"
+                        f"User request: {user_input}"
+                    )
                 else:
-                    classify_client = build_llm_client(model=model)
-                    try:
-                        intent = await _classify_intent(user_input, classify_client)
-                    finally:
-                        await classify_client.close()
-                    if intent == "question":
-                        contextual_prompt = (
-                            "[MODE: QUESTION — answer directly, do NOT create any files or folders]\n"
-                            + user_input
-                        )
-                    else:
-                        contextual_prompt = user_input
+                    contextual_prompt = (
+                        f"[CONTEXT: You are currently working on a paper in: {current_paper_path}]\n"
+                        f"User request: {user_input}"
+                    )
 
                 print()
                 if multi_agent:
                     await _run_multi_agent_query(contextual_prompt)
                 else:
-                    await _run_query(contextual_prompt)
+                    await _run_query(contextual_prompt, paper_output_dir=paper_output_dir)
                 print()
-
-                if not current_paper_path and not data_files and intent == "writing":
-                    try:
-                        paper_dirs = [d for d in output_folder.iterdir() if d.is_dir()]
-                        if paper_dirs:
-                            most_recent = max(paper_dirs, key=lambda d: d.stat().st_mtime)
-                            if time.time() - most_recent.stat().st_mtime < 10:
-                                current_paper_path = str(most_recent)
-                                print(f"\nWorking on: {most_recent.name}")
-                    except Exception:  # noqa: BLE001 — 尽力而为：论文目录轮询失败不阻断主循环
-                        pass
 
             except KeyboardInterrupt:
                 print("\n\nInterrupted. Type 'exit' to quit or continue with a new prompt.")
@@ -465,6 +463,12 @@ User request: {user_input}"""
                 print("Please try again or type 'exit' to quit.")
     except Exception as e:  # noqa: BLE001 — 真实错误上报：内层逐轮兜底之外逃逸的异常须可见
         print(f"\nSession terminated due to an unexpected error: {e}")
+    finally:
+        for conn in mcp_connections or ():
+            try:
+                await conn.close()
+            except Exception:
+                pass
 
     if track_token_usage:
         return TokenUsage(
@@ -474,35 +478,6 @@ User request: {user_input}"""
             cache_read_input_tokens=total_cache_read_tokens,
         )
     return None
-
-
-async def _classify_intent(user_input: str, llm_client) -> str:
-    """Use the LLM to classify user input as 'question' or 'writing'."""
-    classification_prompt = (
-        "You are an intent classifier. The user sent a message to a scientific writing assistant. "
-        "Determine if the user wants to:\n"
-        "- 'question': Ask a question, get information, have a conversation, or any request "
-        "that does NOT require creating files/documents (e.g. '什么是FEM?', 'explain LCA', "
-        "'介绍下自己', 'hello', 'thanks')\n"
-        "- 'writing': Create, write, generate, edit, or revise a document, paper, report, "
-        "poster, slides, or any file-producing task (e.g. '写一篇论文', 'write a paper on FEM', "
-        "'generate a literature review')\n\n"
-        "Reply with ONLY the single word 'question' or 'writing'. Nothing else."
-    )
-    try:
-        response = await llm_client.chat(
-            messages=[{"role": "user", "content": user_input}],
-            system=classification_prompt,
-            max_tokens=10,
-        )
-        result = response.content.strip().lower()
-        if "writing" in result:
-            return "writing"
-        if "question" in result:
-            return "question"
-    except Exception:  # noqa: BLE001 — 合理降级：分类失败按默认 writing 走，不阻断用户输入
-        pass
-    return "writing"
 
 
 def _print_help():

@@ -18,6 +18,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import multiprocessing
@@ -28,6 +29,7 @@ import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Any
 
 APP_DATA_DIR = (
     Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / "ResearchAssistant"
@@ -151,6 +153,19 @@ def gui_error(title: str, msg: str) -> None:
         root.destroy()
     except Exception as e:  # pragma: no cover - 无显示环境
         LOG.error("无法弹出错误框：%s", e)
+
+
+def gui_info(title: str, msg: str) -> None:
+    """原生提示对话框；tkinter 不可用时退化为仅写日志。"""
+    LOG.info("GUI info: %s | %s", title, msg.replace("\n", " ⏎ "))
+    try:
+        from tkinter import messagebox
+
+        root = _tk_root()
+        messagebox.showinfo(title, msg, parent=root)
+        root.destroy()
+    except Exception as e:  # pragma: no cover - 无显示环境
+        LOG.info("无法弹出提示框：%s", e)
 
 
 def gui_confirm(title: str, msg: str) -> bool:
@@ -404,6 +419,126 @@ def _ensure_stdio() -> None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 
+# ----------------------------------------------------------- 单实例锁 ----
+
+_WIN_ERROR_ACCESS_DENIED = 5
+_WIN_ERROR_ALREADY_EXISTS = 183
+
+
+def mutex_name_for_workspace(workspace: Path) -> str:
+    """Return a deterministic named mutex identifier for *workspace*."""
+    normalized = str(Path(workspace).resolve()).lower().encode("utf-8")
+    digest = hashlib.sha256(normalized).hexdigest()[:16]
+    return f"Global\\ResearchAssistant_{digest}"
+
+
+class SingleInstanceLock:
+    """Cross-platform single-instance lock (Windows named Mutex, POSIX flock)."""
+
+    def __init__(
+        self,
+        *,
+        acquired: bool,
+        name: str,
+        release_fn: Any = None,
+    ) -> None:
+        self.acquired = acquired
+        self.name = name
+        self._release_fn = release_fn
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        if self._release_fn is not None:
+            try:
+                self._release_fn()
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("释放单实例锁失败：%s", exc)
+            self._release_fn = None
+
+    def __enter__(self) -> "SingleInstanceLock":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
+def acquire_single_instance_lock(workspace: Path) -> SingleInstanceLock:
+    """Acquire a single-instance lock scoped to *workspace*."""
+    name = mutex_name_for_workspace(workspace)
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        active_name = name
+        handle = kernel32.CreateMutexW(None, False, active_name)
+        err = ctypes.get_last_error()
+        if not handle and err == _WIN_ERROR_ACCESS_DENIED and active_name.startswith("Global\\"):
+            active_name = active_name.replace("Global\\", "Local\\", 1)
+            handle = kernel32.CreateMutexW(None, False, active_name)
+            err = ctypes.get_last_error()
+
+        if not handle:
+            LOG.warning("无法创建单实例互斥锁 %s (err=%s)，放行启动", active_name, err)
+            return SingleInstanceLock(acquired=True, name=active_name)
+
+        if err == _WIN_ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return SingleInstanceLock(acquired=False, name=active_name)
+
+        def _release_win() -> None:
+            kernel32.CloseHandle(handle)
+
+        return SingleInstanceLock(acquired=True, name=active_name, release_fn=_release_win)
+
+    import fcntl
+
+    lock_dir = APP_DATA_DIR
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_name = name.split("\\")[-1]
+    lock_file = lock_dir / f"{lock_name}.lock"
+    fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return SingleInstanceLock(acquired=False, name=name)
+
+    def _release_posix() -> None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+    return SingleInstanceLock(acquired=True, name=name, release_fn=_release_posix)
+
+
+def _graceful_shutdown_server(
+    server: Any,
+    thread: threading.Thread,
+    *,
+    shutdown_event: threading.Event | None = None,
+    timeout: float = 5.0,
+) -> None:
+    """Signal graceful shutdown and join the uvicorn thread with a bounded timeout."""
+    if shutdown_event is not None:
+        shutdown_event.set()
+    server.should_exit = True
+    thread.join(timeout=timeout)
+    if thread.is_alive() and hasattr(server, "force_exit"):
+        LOG.warning("本地服务未在 %.1fs 内退出，触发 force_exit", timeout)
+        server.force_exit = True
+        thread.join(timeout=min(2.0, timeout))
+
+
 def main() -> int:
     # spawn 子进程引导（frozen_exec 的 run_python 派生进程会再次执行本入口，
     # 靠这行走入 multiprocessing bootstrap 而非重启桌面应用）；常规启动是 no-op。
@@ -443,6 +578,15 @@ def main() -> int:
 
     os.chdir(candidate)
     workspace_path = Path(candidate).resolve()
+
+    instance_lock = acquire_single_instance_lock(workspace_path)
+    if not instance_lock.acquired:
+        gui_info(
+            "研究助手 · 已在运行",
+            f"研究助手已在运行中（工作区：{workspace_path}）。\n"
+            "请从系统托盘或任务栏切换回已打开的窗口。",
+        )
+        return 0
 
     # ---- 从这里起有日志了 ----
     log_file = setup_logging(workspace_path)
@@ -515,6 +659,7 @@ def main() -> int:
             return 1
         tray = None
         allow_close = False
+        shutdown_event = threading.Event()
         try:
             import pystray
             from PIL import Image, ImageDraw
@@ -541,6 +686,7 @@ def main() -> int:
             def exit_app(icon=None, item=None):
                 nonlocal allow_close
                 allow_close = True
+                shutdown_event.set()
                 if icon is not None:
                     icon.stop()
                 window.destroy()
@@ -582,8 +728,9 @@ def main() -> int:
                     tray.stop()
                 except Exception:
                     pass
-            server.should_exit = True
-            thread.join(timeout=5)
+            _graceful_shutdown_server(
+                server, thread, shutdown_event=shutdown_event, timeout=5.0,
+            )
         return 0
     except SystemExit:
         raise
@@ -591,6 +738,9 @@ def main() -> int:
         LOG.exception("未捕获异常")
         gui_error("研究助手 · 发生错误", f"发生未预期的错误，请把日志发给开发者：\n{log_file}")
         return 1
+    finally:
+        instance_lock.release()
+        close_logging()
 
 
 if __name__ == "__main__":

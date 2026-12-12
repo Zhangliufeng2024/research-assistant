@@ -207,7 +207,6 @@ async def test_cli_heartbeat_timeout_stops_steer_before_input_and_closes_before_
     monkeypatch.setattr(cli_mod, "setup_claude_skills", lambda *a: None)
     monkeypatch.setattr(cli_mod, "resolve_model", lambda *a: "test-model")
     monkeypatch.setattr(cli_mod, "get_max_retries", lambda: 2)
-    monkeypatch.setattr(cli_mod, "_classify_intent", lambda *a: asyncio.sleep(0, result="writing"))
     monkeypatch.setattr(cli_mod.sys.stdin, "isatty", lambda: True)
 
     events: list[str] = []
@@ -268,14 +267,14 @@ async def test_cli_heartbeat_timeout_stops_steer_before_input_and_closes_before_
     await cli_mod.main(track_token_usage=False)
 
     assert attempt == 2
-    run_1_idx = events.index("run_agent_1_client_2")
+    run_1_idx = events.index("run_agent_1_client_1")
     stop_before_choice = events.index("steer_stop", run_1_idx)
     choice_idx = events.index("input_choice")
     assert run_1_idx < stop_before_choice < choice_idx, events
 
-    close_outer_idx = events.index("client_close_2")
+    close_outer_idx = events.index("client_close_1")
     reg_close_1_idx = events.index("registry_close_1")
-    run_2_idx = events.index("run_agent_2_client_3")
+    run_2_idx = events.index("run_agent_2_client_2")
     assert choice_idx < close_outer_idx < run_2_idx, events
     assert choice_idx < reg_close_1_idx < run_2_idx, events
 
@@ -412,3 +411,181 @@ async def test_run_stage_agent_syncs_stage_tools_and_keeps_mcp_extensions(
     assert "bash" not in seen_schemas["names"]
     assert "run_python" not in seen_schemas["names"]
     assert "mcp_readonly_lookup" in seen_schemas["names"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Phase 2 entry-layer: env isolation, CLI contract, MCP pool, resume & [c]
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_api_multi_workspace_env_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_appdata: Path,
+) -> None:
+    import research_assistant.api as api_mod
+
+    ws1 = tmp_path / "ws1"
+    ws2 = tmp_path / "ws2"
+    ws1.mkdir()
+    ws2.mkdir()
+    (ws1 / ".env").write_text("LLM_API_KEY=sk-ws1\nLLM_MODEL=model-ws1\n", encoding="utf-8")
+    (ws2 / ".env").write_text("LLM_API_KEY=sk-ws2\nLLM_MODEL=model-ws2\n", encoding="utf-8")
+
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.setattr(api_mod, "setup_claude_skills", lambda *a, **k: None)
+
+    seen_clients: list[dict[str, Any]] = []
+
+    class _StubClient:
+        async def close(self) -> None:
+            return None
+
+    def _fake_build_client(**kw: Any) -> _StubClient:
+        seen_clients.append({
+            "model": kw.get("model"),
+            "api_key": kw.get("api_key"),
+        })
+        return _StubClient()
+
+    async def _fake_run_agent(**_kw: Any) -> AgentResult:
+        return AgentResult(text_output="ok", token_usage=TokenUsage(1, 1))
+
+    monkeypatch.setattr(api_mod, "build_llm_client", _fake_build_client)
+    monkeypatch.setattr(api_mod, "run_agent", _fake_run_agent)
+
+    _ = [u async for u in api_mod.generate_paper(query="q1", cwd=str(ws1), multi_agent=False)]
+    _ = [u async for u in api_mod.generate_paper(query="q2", cwd=str(ws2), multi_agent=False)]
+
+    assert seen_clients == [
+        {"model": "model-ws1", "api_key": "sk-ws1"},
+        {"model": "model-ws2", "api_key": "sk-ws2"},
+    ]
+    assert "LLM_API_KEY" not in os.environ
+    assert "LLM_MODEL" not in os.environ
+
+
+@pytest.mark.asyncio
+async def test_cli_ensure_dotenv_loaded_respects_shell_env_and_writes_run_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import research_assistant.cli as cli_mod
+    import research_assistant.core as core_mod
+
+    (tmp_path / ".env").write_text("LLM_API_KEY=sk-from-dotenv\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LLM_API_KEY", "sk-from-shell")
+    monkeypatch.setattr(core_mod, "_dotenv_loaded", False)
+    monkeypatch.setattr(cli_mod, "setup_claude_skills", lambda *a: None)
+    monkeypatch.setattr(cli_mod, "resolve_model", lambda *a: "cli-model")
+    monkeypatch.setattr(cli_mod.sys.stdin, "isatty", lambda: False)
+
+    class _StubClient:
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(cli_mod, "build_llm_client", lambda **_kw: _StubClient())
+    monkeypatch.setattr(
+        cli_mod,
+        "run_agent",
+        lambda **_kw: asyncio.sleep(0, result=AgentResult(text_output="ok", token_usage=TokenUsage(1, 1))),
+    )
+
+    prompts = iter(["write a short note", "exit"])
+    monkeypatch.setattr("builtins.input", lambda _p="": next(prompts))
+
+    await cli_mod.main(track_token_usage=False)
+
+    # override=False: shell-exported key must win over .env
+    assert os.environ["LLM_API_KEY"] == "sk-from-shell"
+
+    # Single-agent mode must write run.json so _list_runs shows [complete] instead of [?]
+    runs = cli_mod._list_runs(tmp_path / "writing_outputs")
+    assert len(runs) == 1
+    assert runs[0][1] == "complete"
+
+
+@pytest.mark.asyncio
+async def test_cli_reuses_mcp_pool_and_preserves_history_on_continue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import research_assistant.cli as cli_mod
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli_mod, "get_api_key", lambda: "k")
+    monkeypatch.setattr(cli_mod, "setup_claude_skills", lambda *a: None)
+    monkeypatch.setattr(cli_mod, "resolve_model", lambda *a: "cli-model")
+    monkeypatch.setattr(cli_mod, "get_max_retries", lambda: 1)
+    monkeypatch.setattr(cli_mod.sys.stdin, "isatty", lambda: False)
+
+    mcp_connect_calls = 0
+    mcp_close_calls = 0
+
+    class _FakeMcpConn:
+        async def close(self) -> None:
+            nonlocal mcp_close_calls
+            mcp_close_calls += 1
+
+    async def _fake_build_registry(
+        work_dir: Path,
+        *,
+        output_dir: Path | None = None,
+        enable_mcp: bool = True,
+        extra_extensions: Any = None,
+        **_kw: Any,
+    ) -> ToolRegistry:
+        nonlocal mcp_connect_calls
+        reg = ToolRegistry(work_dir=work_dir, write_anchor=output_dir)
+        if enable_mcp:
+            mcp_connect_calls += 1
+            reg._mcp_connections = [_FakeMcpConn()]
+            reg.register_extension(
+                ToolExtension(
+                    name="mcp_demo_tool",
+                    description="demo",
+                    schema={"type": "object", "properties": {}},
+                    handler=lambda: "ok",
+                )
+            )
+        elif extra_extensions:
+            for ext in extra_extensions:
+                reg.register_extension(ext)
+        return reg
+
+    class _StubClient:
+        async def close(self) -> None:
+            return None
+
+    seen_histories: list[list[dict[str, Any]]] = []
+    seen_tools: list[set[str]] = []
+    call_idx = 0
+
+    async def _fake_run_agent(**kw: Any) -> AgentResult:
+        nonlocal call_idx
+        call_idx += 1
+        seen_histories.append(list(kw["config"].initial_messages))
+        seen_tools.append(set(kw["tools"].extensions))
+        if call_idx == 1:
+            await kw["on_text"]("partial draft text")
+            raise HeartbeatTimeoutError(10.0)
+        return AgentResult(text_output="continued ok", token_usage=TokenUsage(1, 1))
+
+    monkeypatch.setattr(cli_mod, "build_tool_registry_async", _fake_build_registry)
+    monkeypatch.setattr(cli_mod, "build_llm_client", lambda **_kw: _StubClient())
+    monkeypatch.setattr(cli_mod, "run_agent", _fake_run_agent)
+
+    prompts = iter(["first query", "c", "follow-up query", "exit"])
+    monkeypatch.setattr("builtins.input", lambda _p="": next(prompts))
+
+    await cli_mod.main(track_token_usage=False)
+
+    assert call_idx == 2
+    assert mcp_connect_calls == 1
+    assert mcp_close_calls == 1
+    assert "mcp_demo_tool" in seen_tools[0]
+    assert "mcp_demo_tool" in seen_tools[1]
+    assert seen_histories[0] == []
+    assert len(seen_histories[1]) == 2
+    assert seen_histories[1][0]["role"] == "user"
+    assert "first query" in seen_histories[1][0]["content"]
+    assert seen_histories[1][1] == {"role": "assistant", "content": "partial draft text"}

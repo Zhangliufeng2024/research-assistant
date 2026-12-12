@@ -4,7 +4,14 @@
 模块顶部无 tkinter/webview 依赖，import 安全。
 """
 
-from research_assistant.desktop import DesktopBridge, workspace_arg_error
+from research_assistant.desktop import (
+    DesktopBridge,
+    SingleInstanceLock,
+    _graceful_shutdown_server,
+    acquire_single_instance_lock,
+    mutex_name_for_workspace,
+    workspace_arg_error,
+)
 
 
 class TestWorkspaceArgError:
@@ -76,3 +83,83 @@ def test_uvicorn_config_safe_with_none_stdio(monkeypatch):
     monkeypatch.setattr(sys, "stderr", None)
     cfg = uvicorn.Config(create_app(), host="127.0.0.1", port=0, log_level="warning", log_config=None)
     assert cfg.log_config is None
+
+
+class TestSingleInstanceAndGracefulShutdown:
+    def test_mutex_name_deterministic_and_scoped(self, tmp_path):
+        ws_a = tmp_path / "alpha"
+        ws_b = tmp_path / "beta"
+        ws_a.mkdir()
+        ws_b.mkdir()
+        name_a1 = mutex_name_for_workspace(ws_a)
+        name_a2 = mutex_name_for_workspace(ws_a)
+        name_b = mutex_name_for_workspace(ws_b)
+        assert name_a1 == name_a2
+        assert name_a1 != name_b
+        assert name_a1.startswith("Global\\ResearchAssistant_")
+
+    def test_single_instance_lock_blocks_second_acquire_until_released(self, tmp_path):
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        first = acquire_single_instance_lock(ws)
+        assert first.acquired is True
+        try:
+            second = acquire_single_instance_lock(ws)
+            assert second.acquired is False
+            second.release()
+        finally:
+            first.release()
+
+        third = acquire_single_instance_lock(ws)
+        assert third.acquired is True
+        third.release()
+
+    def test_main_exits_cleanly_when_instance_already_running(self, tmp_path, monkeypatch):
+        import sys
+
+        from research_assistant import desktop
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        notified: list[tuple[str, str]] = []
+        setup_called = False
+
+        monkeypatch.setattr(sys, "argv", ["research-assistant-desktop", str(ws)])
+        monkeypatch.setattr(
+            desktop,
+            "acquire_single_instance_lock",
+            lambda _p: SingleInstanceLock(acquired=False, name="Global\\ResearchAssistant_test"),
+        )
+        monkeypatch.setattr(desktop, "gui_info", lambda title, msg: notified.append((title, msg)))
+        monkeypatch.setattr(
+            desktop,
+            "setup_logging",
+            lambda _p: (_ for _ in ()).throw(AssertionError("must not open desktop.log when locked")),
+        )
+
+        rc = desktop.main()
+        assert rc == 0
+        assert not setup_called
+        assert len(notified) == 1
+        assert "已在运行" in notified[0][0]
+
+    def test_graceful_shutdown_sets_event_and_forces_if_stuck(self):
+        import threading
+
+        class _FakeServer:
+            should_exit = False
+            force_exit = False
+
+        stuck = threading.Event()
+        thread = threading.Thread(target=lambda: stuck.wait(timeout=2.0), daemon=True)
+        thread.start()
+        stop_ev = threading.Event()
+        srv = _FakeServer()
+        try:
+            _graceful_shutdown_server(srv, thread, shutdown_event=stop_ev, timeout=0.05)
+            assert stop_ev.is_set()
+            assert srv.should_exit is True
+            assert srv.force_exit is True
+        finally:
+            stuck.set()
+            thread.join(timeout=1.0)
