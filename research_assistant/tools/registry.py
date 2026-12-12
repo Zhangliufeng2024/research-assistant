@@ -2,14 +2,19 @@
 
 import asyncio
 import inspect
+import json
 import logging
+import os
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..agent import MultimodalToolResult
 from ..artifacts import ArtifactVersionStore
 from ..core import safe_resolve
+from . import academic_search as _academic_search_mod
 from .academic_search import academic_search
 from .analysis_capture import execution_succeeded, persist_analysis_script, record_analysis_run
 from .browser_automation import BrowserAutomation
@@ -25,6 +30,8 @@ from .file_ops import (
     read_file,
     write_file,
 )
+from .py_kernel import PersistentPythonKernel
+from .python_exec import collect_figure_previews, format_kernel_result
 from .research_os import (
     list_research_ledger,
     record_research_claim,
@@ -266,6 +273,35 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "snowball_citations",
+        "description": (
+            "Perform forward (cited_by) and/or backward (references) citation snowballing "
+            "from a seed paper identifier (DOI, arXiv ID, OpenAlex ID, or Semantic Scholar ID) "
+            "via OpenAlex and Semantic Scholar."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "identifier": {
+                    "type": "string",
+                    "description": "Seed paper DOI, arXiv ID, OpenAlex ID, or paper identifier.",
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["forward", "backward", "both"],
+                    "description": "Snowball direction: 'forward', 'backward', or 'both'. Default 'both'.",
+                    "default": "both",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum papers per direction. Default 20.",
+                    "default": 20,
+                },
+            },
+            "required": ["identifier"],
+        },
+    },
+    {
         "name": "verify_citations",
         "description": (
             "Verify all BibTeX citations in a .bib file against Crossref, Semantic Scholar, "
@@ -429,6 +465,22 @@ def get_tool_schemas() -> list[dict[str, Any]]:
     return list(TOOL_DEFINITIONS)
 
 
+async def _snowball_citations_handler(
+    identifier: str,
+    direction: str = "both",
+    limit: int = 20,
+    **_kwargs: Any,
+) -> str:
+    """Dynamically dispatch to ``academic_search.snowball_citations``."""
+    fn = getattr(_academic_search_mod, "snowball_citations", None)
+    if fn is None or not callable(fn):
+        return "Error: snowball_citations is not available in academic_search."
+    res = await fn(identifier, direction=direction, limit=limit)
+    if isinstance(res, str):
+        return res
+    return json.dumps(res, ensure_ascii=False, indent=2, default=str)
+
+
 _TOOL_HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "read_file": read_file,
     "read_document": read_document,
@@ -438,6 +490,7 @@ _TOOL_HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "glob_files": glob_files,
     "grep_search": grep_search,
     "academic_search": academic_search,
+    "snowball_citations": _snowball_citations_handler,
     "verify_citations": verify_citations,
     "record_research_claim": record_research_claim,
     "record_research_evidence": record_research_evidence,
@@ -628,6 +681,8 @@ class ToolRegistry:
         artifact_session: str | None = None,
         analysis_project_id: str | None = None,
         analysis_task_id: str | None = None,
+        stateful_python: bool | None = None,
+        enable_vision_tool_results: bool = False,
     ):
         self.work_dir = work_dir
         self.write_anchor = write_anchor
@@ -660,6 +715,14 @@ class ToolRegistry:
         # 不注入（None）→ 行为与现状完全一致。
         self.analysis_project_id = analysis_project_id
         self.analysis_task_id = analysis_task_id
+        if stateful_python is None:
+            self.stateful_python = os.environ.get("RA_STATEFUL_PYTHON", "").strip().lower() in {
+                "1", "true", "yes", "on",
+            }
+        else:
+            self.stateful_python = bool(stateful_python)
+        self.enable_vision_tool_results = bool(enable_vision_tool_results)
+        self._py_kernel: PersistentPythonKernel | None = None
 
     def _notify_artifact(self, path: Path) -> None:
         """写入成功后把产物推入索引（F-2 推模式）。
@@ -696,7 +759,13 @@ class ToolRegistry:
         return base
 
     async def close(self) -> None:
-        """Release browser and attached MCP resources owned by this registry."""
+        """Release browser, persistent Python kernel, and attached MCP resources."""
+        if self._py_kernel is not None:
+            try:
+                await self._py_kernel.close()
+            except Exception:
+                pass
+            self._py_kernel = None
         try:
             await self.browser.close()
         except Exception:
@@ -721,7 +790,7 @@ class ToolRegistry:
             raise ValueError(f"extension {ext.name!r} has no handler")
         self.extensions[ext.name] = ext
 
-    async def execute(self, name: str, arguments: dict[str, Any]) -> str:
+    async def execute(self, name: str, arguments: dict[str, Any]) -> str | MultimodalToolResult:
         """Execute a tool by name and return the result as a string.
 
         A+ 阶段 3 / A-2 拆分后的分发骨架：本方法只做**顺序**决策——
@@ -787,7 +856,7 @@ class ToolRegistry:
             return await self._record_exec_changes(before, roots, "browser", result)
         return result
 
-    async def _execute_via_provider(self, name: str, arguments: dict[str, Any]) -> str:
+    async def _execute_via_provider(self, name: str, arguments: dict[str, Any]) -> str | MultimodalToolResult:
         """bash / run_python：经执行缝派发（交换 exec_provider 即整体迁移执行世界）。
 
         两工具共享同一骨架：cwd 围栏解析 → 前置快照 → 调用 provider →
@@ -808,6 +877,15 @@ class ToolRegistry:
                 return await self.exec_provider.run_bash(
                     command=arguments.get("command", ""), timeout=timeout, cwd=cwd,
                 )
+            if self.stateful_python and not getattr(sys, "frozen", False):
+                if self._py_kernel is None:
+                    self._py_kernel = PersistentPythonKernel(
+                        cwd=cwd, workspace_root=self.work_dir, timeout=timeout,
+                    )
+                kres = await self._py_kernel.execute(
+                    code=arguments.get("code", ""), timeout=timeout, cwd=cwd,
+                )
+                return format_kernel_result(kres)
             return await self.exec_provider.run_python(
                 code=arguments.get("code", ""), timeout=timeout, cwd=cwd,
                 workspace_root=self.work_dir,
@@ -853,6 +931,15 @@ class ToolRegistry:
                     task_id=self.analysis_task_id,
                     succeeded=True,
                 )
+            if name == "run_python" and self.enable_vision_tool_results:
+                after_imgs, _ = await asyncio.to_thread(
+                    _snapshot_exec_outputs, snapshot_roots, Path(self.work_dir),
+                )
+                images = await asyncio.to_thread(
+                    collect_figure_previews, before, after_imgs, max_images=2,
+                )
+                if images:
+                    return MultimodalToolResult(text=result, images=images)
             return result
         except ValueError:
             return f"Error executing {name}: working directory escapes workspace"

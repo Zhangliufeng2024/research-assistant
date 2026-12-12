@@ -1,9 +1,11 @@
 """Python code execution tool."""
 
 import asyncio
+import base64
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 
 from ..constants import truncate_tool_output
 from .bash import _run_process, decode_process_output
@@ -129,3 +131,61 @@ async def run_python(
     result = truncate_tool_output(result)
 
     return result or "(no output)"
+
+
+def format_kernel_result(res: dict[str, Any]) -> str:
+    """Format a ``PersistentPythonKernel.execute`` dict into standard run_python output."""
+    parts: list[str] = []
+    stdout = str(res.get("stdout") or "").strip()
+    stderr = str(res.get("stderr") or "").strip()
+    if stdout:
+        parts.append(stdout)
+    if stderr:
+        parts.append(stderr)
+    result = "\n".join(parts).strip()
+    exit_code = int(res.get("exit_code", 0))
+    if exit_code != 0:
+        result = f"Exit code: {exit_code}\n{result}".strip()
+    return truncate_tool_output(result) or "(no output)"
+
+
+def collect_figure_previews(
+    before: dict[Path, tuple[int, int]],
+    after: dict[Path, tuple[int, int]],
+    *,
+    max_images: int = 2,
+    max_bytes: int = 4 * 1024 * 1024,
+) -> list[dict[str, str]]:
+    """Collect up to *max_images* newly created/updated PNG/JPG previews as base64."""
+    changed_imgs: list[tuple[int, Path]] = []
+    for path, stat_val in after.items():
+        if before.get(path) == stat_val:
+            continue
+        suffix = path.suffix.lower()
+        if suffix not in (".png", ".jpg", ".jpeg"):
+            continue
+        changed_imgs.append((stat_val[0], path))
+
+    # Most recently modified first, deterministic tie-breaker on path.
+    changed_imgs.sort(key=lambda item: (-item[0], str(item[1])))
+    previews: list[dict[str, str]] = []
+    for _mtime, path in changed_imgs:
+        if len(previews) >= max_images:
+            break
+        try:
+            if not path.is_file():
+                continue
+            size = path.stat().st_size
+            if size <= 0 or size > max_bytes:
+                continue
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        media_type = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+        previews.append({
+            "type": "image",
+            "media_type": media_type,
+            "data": base64.b64encode(raw).decode("ascii"),
+            "path": str(path),
+        })
+    return previews

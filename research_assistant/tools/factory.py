@@ -66,6 +66,8 @@ def build_tool_registry(
     artifact_session: str | None = None,
     analysis_task_id: str | None = None,
     exec_provider: ExecProvider | None = None,
+    stateful_python: bool | None = None,
+    enable_vision_tool_results: bool = False,
 ) -> ToolRegistry:
     """Build a :class:`ToolRegistry` synchronously with all local extensions.
 
@@ -92,6 +94,8 @@ def build_tool_registry(
         artifact_session=artifact_session,
         analysis_project_id=analysis_project_id,
         analysis_task_id=analysis_task_id,
+        stateful_python=stateful_python,
+        enable_vision_tool_results=enable_vision_tool_results,
     )
 
     if source_store is not None:
@@ -135,6 +139,8 @@ async def build_tool_registry_async(
     artifact_session: str | None = None,
     analysis_task_id: str | None = None,
     exec_provider: ExecProvider | None = None,
+    stateful_python: bool | None = None,
+    enable_vision_tool_results: bool = False,
 ) -> ToolRegistry:
     """Async counterpart to :func:`build_tool_registry` that also attaches MCP."""
     registry = build_tool_registry(
@@ -155,6 +161,8 @@ async def build_tool_registry_async(
         artifact_session=artifact_session,
         analysis_task_id=analysis_task_id,
         exec_provider=exec_provider,
+        stateful_python=stateful_python,
+        enable_vision_tool_results=enable_vision_tool_results,
     )
     if enable_mcp:
         from ..mcp_client import attach_configured_mcp

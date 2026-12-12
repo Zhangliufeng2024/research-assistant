@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import logging
+import math
 import shutil
 import subprocess
 import sys
@@ -57,6 +59,197 @@ async def list_analysis_runs(request: Request, limit: int = 100):
 
     store, project_id = _routes._research_store(request)
     return await asyncio.to_thread(store.list_analysis_runs, project_id, limit=limit)
+
+
+_MATRIX_INTERNAL_OUTPUT_KEYS = frozenset({
+    "artifact_dir",
+    "input_schema_changes",
+    "input_file_changes",
+    "environment_changes",
+    "versioned_artifacts",
+    "figures",
+    "files",
+    "metrics",
+})
+
+
+@router.get("/analysis/runs/matrix")
+async def analysis_runs_matrix(request: Request, limit: int = 100):
+    """Return runs plus discovered parameter_keys and metric_keys for comparison matrix."""
+    from . import routes as _routes
+
+    store, project_id = _routes._research_store(request)
+    runs = await asyncio.to_thread(store.list_analysis_runs, project_id, limit=limit) or []
+    param_keys: set[str] = set()
+    metric_keys: set[str] = set()
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        params = run.get("parameters")
+        if isinstance(params, dict):
+            for k in params:
+                if not str(k).startswith("__"):
+                    param_keys.add(str(k))
+        outputs = run.get("outputs")
+        if isinstance(outputs, dict):
+            metrics = outputs.get("metrics")
+            if isinstance(metrics, dict):
+                for k in metrics:
+                    metric_keys.add(str(k))
+            for k, v in outputs.items():
+                ks = str(k)
+                if ks in _MATRIX_INTERNAL_OUTPUT_KEYS or ks.startswith("__"):
+                    continue
+                if isinstance(v, (int, float, str, bool)) and v is not None:
+                    metric_keys.add(ks)
+    return {
+        "runs": runs,
+        "parameter_keys": sorted(param_keys),
+        "metric_keys": sorted(metric_keys),
+    }
+
+
+def _json_safe_scalar(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            return None
+        return val
+    item_fn = getattr(val, "item", None)
+    if callable(item_fn):
+        try:
+            return _json_safe_scalar(item_fn())
+        except Exception:
+            pass
+    if str(val) in {"NaT", "nan", "NaN", "<NA>"}:
+        return None
+    if isinstance(val, str):
+        return val
+    return str(val)
+
+
+def _preview_dataset_sync(path: Path, limit: int) -> dict[str, Any]:
+    suffix = path.suffix.lower()
+    supported = {".csv", ".tsv", ".xlsx", ".xls", ".parquet", ".json", ".jsonl"}
+    if suffix not in supported:
+        raise ValueError(f"不支持的数据集格式: {suffix}")
+
+    try:
+        import pandas as pd
+    except ImportError:
+        pd = None
+
+    if pd is not None:
+        if suffix == ".csv":
+            df = pd.read_csv(path)
+        elif suffix == ".tsv":
+            df = pd.read_csv(path, sep="\t")
+        elif suffix in {".xlsx", ".xls"}:
+            df = pd.read_excel(path)
+        elif suffix == ".parquet":
+            df = pd.read_parquet(path)
+        elif suffix == ".jsonl":
+            df = pd.read_json(path, lines=True)
+        else:
+            df = pd.read_json(path)
+
+        columns = [str(c) for c in df.columns]
+        total_rows = int(len(df))
+        head_df = df.head(limit)
+        rows: list[dict[str, Any]] = []
+        for rec in head_df.to_dict(orient="records"):
+            rows.append({str(k): _json_safe_scalar(v) for k, v in rec.items()})
+
+        stats: dict[str, dict[str, Any]] = {}
+        for col in df.columns:
+            col_name = str(col)
+            series = df[col]
+            non_null = int(series.notna().sum())
+            col_stat: dict[str, Any] = {
+                "dtype": str(series.dtype),
+                "non_null": non_null,
+                "nulls": int(total_rows - non_null),
+            }
+            if pd.api.types.is_numeric_dtype(series) and non_null > 0:
+                col_stat["min"] = _json_safe_scalar(series.min())
+                col_stat["max"] = _json_safe_scalar(series.max())
+                col_stat["mean"] = _json_safe_scalar(series.mean())
+            stats[col_name] = col_stat
+        return {
+            "columns": columns,
+            "rows": rows,
+            "total_rows": total_rows,
+            "stats": stats,
+        }
+
+    # Pure-Python fallback for CSV/TSV when pandas is unavailable.
+    if suffix not in {".csv", ".tsv"}:
+        raise RuntimeError(f"缺少 pandas 依赖，无法读取 {suffix} 文件")
+    delimiter = "\t" if suffix == ".tsv" else ","
+    with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+        reader = csv.DictReader(fh, delimiter=delimiter)
+        columns = [str(c) for c in (reader.fieldnames or [])]
+        rows = []
+        total_rows = 0
+        non_null_counts = {c: 0 for c in columns}
+        for row in reader:
+            total_rows += 1
+            for c in columns:
+                val = row.get(c)
+                if val is not None and val != "":
+                    non_null_counts[c] += 1
+            if len(rows) < limit:
+                rows.append({c: row.get(c) for c in columns})
+    stats = {
+        c: {
+            "dtype": "string",
+            "non_null": non_null_counts[c],
+            "nulls": total_rows - non_null_counts[c],
+        }
+        for c in columns
+    }
+    return {
+        "columns": columns,
+        "rows": rows,
+        "total_rows": total_rows,
+        "stats": stats,
+    }
+
+
+@router.post("/analysis/datasets/preview")
+async def preview_analysis_dataset(request: Request):
+    """Preview rows and column statistics for a workspace dataset (CSV/Excel/Parquet)."""
+    from . import routes as _routes
+
+    body = await _routes._json_dict(request)
+    raw_path = str(body.get("path") or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=422, detail="缺少数据集路径")
+    raw_limit = body.get("limit", 50)
+    try:
+        limit = max(1, min(500, int(raw_limit)))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="limit 必须是整数") from exc
+
+    root = _routes._project_root(request)
+    cand = Path(raw_path)
+    try:
+        resolved = safe_resolve(cand if cand.is_absolute() else (root / cand), root)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="数据集路径越界") from exc
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="数据集文件不存在")
+    try:
+        return await asyncio.to_thread(_preview_dataset_sync, resolved, limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"数据集解析失败: {exc}") from exc
 
 
 @router.get("/analysis/environment")
@@ -590,3 +783,64 @@ async def rerun_analysis_run(run_id: str, request: Request):
     request.app.state.analysis_tasks.add(task)
     task.add_done_callback(request.app.state.analysis_tasks.discard)
     return {"run": fresh, "source_run_id": run_id, "status": "queued"}
+
+
+@router.post("/analysis/runs/start")
+async def start_analysis_run(request: Request):
+    """Launch a new reproducible analysis run for a workspace Python script."""
+    from . import routes as _routes
+
+    body = await _routes._json_dict(request)
+    raw_script = str(body.get("script_path") or "").strip()
+    if not raw_script:
+        raise HTTPException(status_code=422, detail="缺少脚本路径")
+    root = _routes._project_root(request)
+    cand = Path(raw_script)
+    try:
+        script = safe_resolve(cand if cand.is_absolute() else (root / cand), root)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="脚本路径越界，拒绝执行") from exc
+    if not script.is_file() or script.suffix.lower() != ".py":
+        raise HTTPException(status_code=422, detail="分析脚本不存在或不是 Python 文件")
+
+    store, project_id = _routes._research_store(request)
+    raw_inputs = body.get("inputs")
+    inputs = dict(raw_inputs) if isinstance(raw_inputs, dict) else {}
+    raw_params = body.get("parameters")
+    parameters = dict(raw_params) if isinstance(raw_params, dict) else {}
+    raw_env = body.get("environment")
+    environment = dict(raw_env) if isinstance(raw_env, dict) else {}
+    if "__runtime__" not in environment:
+        environment["__runtime__"] = await asyncio.to_thread(runtime_environment, root)
+
+    run = await asyncio.to_thread(
+        store.create_analysis_run,
+        project_id=project_id,
+        script_path=str(script),
+        inputs=inputs,
+        parameters=parameters,
+        environment=environment,
+        research_run_id=body.get("research_run_id"),
+        task_id=body.get("task_id"),
+    )
+    repro_fn = _routes_override(
+        "_reproduce_analysis",
+        _reproduce_analysis,
+        _ORIG_REPRODUCE_ANALYSIS,
+    )
+    task = asyncio.create_task(
+        repro_fn(
+            store=store,
+            run_id=run["id"],
+            project_id=project_id,
+            script=script,
+            root=root,
+            inputs=run.get("inputs") or {},
+            parameters=run.get("parameters") or {},
+            environment=run.get("environment") or {},
+        )
+    )
+    request.app.state.analysis_tasks = getattr(request.app.state, "analysis_tasks", set())
+    request.app.state.analysis_tasks.add(task)
+    task.add_done_callback(request.app.state.analysis_tasks.discard)
+    return {"run": run, "status": "queued"}

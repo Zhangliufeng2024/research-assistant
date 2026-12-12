@@ -89,11 +89,28 @@ OnTurnStartCallback = Callable[[int, float, "TokenUsage"], Awaitable[None] | Non
 OnSteerCallback = Callable[[str], Awaitable[None] | None]
 
 
+@dataclass
+class MultimodalToolResult:
+    """Tool execution result carrying text and optional base64 image previews."""
+
+    text: str
+    images: list[dict[str, str]] = field(default_factory=list)
+
+    def __str__(self) -> str:
+        return self.text
+
+
+def _unpack_tool_result(raw: "str | MultimodalToolResult") -> tuple[str, list[dict[str, str]]]:
+    if isinstance(raw, MultimodalToolResult):
+        return raw.text, list(raw.images)
+    return str(raw), []
+
+
 class ToolExecutor(Protocol):
     """Minimal tool surface accepted by run_agent (registry or read-only stub)."""
 
     def get_schemas(self) -> list[dict]: ...
-    async def execute(self, name: str, arguments: dict) -> str: ...
+    async def execute(self, name: str, arguments: dict) -> str | MultimodalToolResult: ...
 
 
 def _conservative_request_token_estimate(
@@ -1347,6 +1364,7 @@ async def _append_tool_outcome(
 
 async def _run_tool_with_verdict(
     env: _RunEnv, state: _RunState, turn: int, tc: Any, verdict: Any,
+    pending_images: list[dict[str, str]] | None = None,
 ) -> tuple[bool, bool, bool]:
     """Execute or deny a single tool call given its PRE_TOOL_USE *verdict*.
 
@@ -1399,13 +1417,16 @@ async def _run_tool_with_verdict(
         await _emit_tool_start(env, state, turn, tc)
         tool_started = time.monotonic()
         try:
-            raw_result_text = await _cancelable(
+            raw_result = await _cancelable(
                 env.tools.execute(tc.name, tc.arguments),
                 env.cfg.cancel_event,
             )
         except _TurnCancelled:
             state.stop_reason = "cancelled"
             return True, executed, policy_denied
+        raw_result_text, result_images = _unpack_tool_result(raw_result)
+        if pending_images is not None and result_images:
+            pending_images.extend(result_images)
         tool_elapsed = round(time.monotonic() - tool_started, 3)
         result_text = await _finalize_tool_result(
             env, state, turn, tc, raw_result_text, tool_elapsed,
@@ -1445,6 +1466,7 @@ async def _execute_tool_batch(
     tool_calls = response.tool_calls
     idx = 0
     batch_error: BaseException | None = None
+    pending_images: list[dict[str, str]] = []
 
     def _fill_unpaired_tool_results() -> None:
         paired_ids = {
@@ -1530,12 +1552,12 @@ async def _execute_tool_batch(
                         for item, _ in pre_pairs:
                             await _emit_tool_start(env, state, turn, item)
 
-                        async def _run_readonly(tc_item: Any) -> tuple[str, float]:
+                        async def _run_readonly(tc_item: Any) -> tuple[str | MultimodalToolResult, float]:
                             t0 = time.monotonic()
                             res = await env.tools.execute(tc_item.name, tc_item.arguments)
                             return res, round(time.monotonic() - t0, 3)
 
-                        async def _gather_readonly(items: list[tuple[Any, Any]]) -> list[tuple[str, float]]:
+                        async def _gather_readonly(items: list[tuple[Any, Any]]) -> list[tuple[str | MultimodalToolResult, float]]:
                             return list(await asyncio.gather(*(_run_readonly(item) for item, _ in items)))
 
                         try:
@@ -1547,7 +1569,10 @@ async def _execute_tool_batch(
                             state.stop_reason = "cancelled"
                             return True
 
-                        for (item, _), (raw_text, elapsed) in zip(pre_pairs, outcomes, strict=True):
+                        for (item, _), (raw_res, elapsed) in zip(pre_pairs, outcomes, strict=True):
+                            raw_text, raw_imgs = _unpack_tool_result(raw_res)
+                            if raw_imgs:
+                                pending_images.extend(raw_imgs)
                             final_text = await _finalize_tool_result(
                                 env, state, turn, item, raw_text, elapsed,
                             )
@@ -1561,7 +1586,7 @@ async def _execute_tool_batch(
                             state.stop_reason = "cancelled"
                             return True
                         cancelled, executed, denied = await _run_tool_with_verdict(
-                            env, state, turn, item, verdict,
+                            env, state, turn, item, verdict, pending_images,
                         )
                         if cancelled:
                             return True
@@ -1579,7 +1604,7 @@ async def _execute_tool_batch(
                 payload={"arguments": tc.arguments},
             )
             cancelled, executed, denied = await _run_tool_with_verdict(
-                env, state, turn, tc, verdict,
+                env, state, turn, tc, verdict, pending_images,
             )
             if cancelled:
                 return True
@@ -1593,6 +1618,24 @@ async def _execute_tool_batch(
         raise
     finally:
         _fill_unpaired_tool_results()
+
+    if pending_images:
+        vision_parts: list[dict[str, Any]] = [
+            {"type": "text", "text": "[Tool visual output: inspect the generated figure(s) below.]"},
+        ]
+        for img in pending_images:
+            data = str(img.get("data") or "")
+            if not data:
+                continue
+            vision_parts.append({
+                "type": "image",
+                "media_type": str(img.get("media_type") or "image/png"),
+                "data": data,
+            })
+        if len(vision_parts) > 1:
+            vision_msg = {"role": "user", "content": vision_parts}
+            state.messages.append(vision_msg)
+            mirror.log_append(vision_msg)
 
     if policy_denied_count > 0 and executed_count == 0:
         state.consecutive_denied_turns += 1
