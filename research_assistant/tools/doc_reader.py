@@ -5,7 +5,8 @@
 "看过"却看不到正文（RA-CORE-12 / RA-CORE-21）。本模块把"按格式解析 +
 锚点 + 分页"收敛成 ``read_document`` 一个工具：
 
-- ``.pdf``：``pypdf`` 逐页 ``extract_text()``，每页前加 ``--- p.N ---``；
+- ``.pdf``：优先使用 PyMuPDF（``fitz``，启用 ``sort=True`` 保留双栏排版顺序
+  并提取表格信息），``fitz`` 不可用时回退 ``pypdf``；每页前加 ``--- p.N ---``；
   ``offset``/``limit`` 作用于**页**。
 - ``.docx``：``python-docx`` 读取段落与表格，表格以 ``[表 N]`` 起头、
   单元格行以 ``" | "`` 分隔；``offset``/``limit`` 作用于**段落块**。
@@ -71,15 +72,65 @@ def _stat_line(unit: str, total: int, start: int, shown: int) -> str:
     return f"[共 {total} {unit}，已显示 {start + 1}-{start + shown}]"
 
 
+def _extract_pdf_page_tables_fitz(page: Any) -> list[str]:
+    """Extract tables from a PyMuPDF page formatted as ``[表 N]`` blocks."""
+    if not hasattr(page, "find_tables"):
+        return []
+    try:
+        found = page.find_tables()
+    except Exception:  # noqa: BLE001 — 表格识别失败不影响正文抽取
+        return []
+    table_blocks: list[str] = []
+    for table_idx, table in enumerate(getattr(found, "tables", ()) or (), start=1):
+        try:
+            raw_rows = table.extract() or []
+        except Exception:  # noqa: BLE001
+            continue
+        rows: list[str] = []
+        for row in raw_rows:
+            if not row:
+                continue
+            cells = [(str(cell).strip() if cell is not None else "") for cell in row]
+            if any(cells):
+                rows.append(" | ".join(cells))
+        if rows:
+            table_blocks.append(f"[表 {table_idx}]\n" + "\n".join(rows))
+    return table_blocks
+
+
 def _parse_pdf_sync(path: Path) -> tuple[list[str], str | None]:
-    """逐页抽取文本；返回 ``(页文本列表, 中文错误)``。"""
+    """逐页抽取文本（优先 PyMuPDF ``fitz`` + ``sort=True``，回退 ``pypdf``）；返回 ``(页文本列表, 中文错误)``。"""
+    try:
+        import fitz
+    except ImportError:
+        fitz = None
+
+    if fitz is not None:
+        try:
+            pages: list[str] = []
+            with fitz.open(str(path)) as doc:
+                for page in doc:
+                    try:
+                        text = (page.get_text("text", sort=True) or "").strip()
+                        table_blocks = _extract_pdf_page_tables_fitz(page)
+                        if table_blocks:
+                            combined = "\n\n".join([text, *table_blocks] if text else table_blocks)
+                        else:
+                            combined = text
+                        pages.append(combined)
+                    except Exception:  # noqa: BLE001 — 单页损坏不应拖垮整份文档
+                        pages.append("")
+            return pages, None
+        except Exception as e:  # noqa: BLE001 — 加密/损坏 PDF 给出可读中文错误
+            return [], f"解析 PDF 失败: {e}"
+
     try:
         from pypdf import PdfReader
     except ImportError:
-        return [], "未安装 pypdf，无法读取 PDF。请先安装 pypdf（pip install pypdf）后重试。"
+        return [], "未安装 PyMuPDF (fitz) 或 pypdf，无法读取 PDF。请先安装 pymupdf 或 pypdf 后重试。"
     try:
         reader = PdfReader(str(path))
-        pages: list[str] = []
+        pages = []
         for page in reader.pages:
             try:
                 pages.append(page.extract_text() or "")
