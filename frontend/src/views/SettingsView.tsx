@@ -136,6 +136,7 @@ export function SettingsView() {
   const [firstByteTimeout, setFirstByteTimeout] = useState("");
   const [approvalMode, setApprovalMode] = useState("off");
   const [permissionMode, setPermissionMode] = useState("deny_dangerous");
+  const [enableDynamicWorkflow, setEnableDynamicWorkflow] = useState(false);
   const [customPriceRows, setCustomPriceRows] = useState<CustomPriceRow[]>([]);
   const [instructions, setInstructions] = useState("");
   const [status, setStatus] = useState<{ kind: "" | "ok" | "err"; text: string }>({
@@ -186,6 +187,7 @@ export function SettingsView() {
         setFirstByteTimeout(fmt(c.ra_llm_first_byte_timeout));
         setApprovalMode(c.ra_approval_mode || "off");
         setPermissionMode(c.ra_permission_mode || "deny_dangerous");
+        setEnableDynamicWorkflow(Boolean(c.enable_dynamic_workflow));
         setCustomPriceRows(parseCustomModelPrices(c.custom_model_prices));
         setLoadingSettings(false);
       })
@@ -406,6 +408,7 @@ export function SettingsView() {
       ra_llm_first_byte_timeout: firstByteTimeout.trim(),
       ra_approval_mode: approvalMode,
       ra_permission_mode: permissionMode,
+      enable_dynamic_workflow: enableDynamicWorkflow,
       openalex_email: openalexEmail.trim(),
       elsevier_api_key: secretPayloadValue("elsevier_api_key", elsevierKey),
       elsevier_insttoken: secretPayloadValue("elsevier_insttoken", elsevierInsttoken),
@@ -730,6 +733,8 @@ export function SettingsView() {
               onImageModelQueryChange={setImageModelQuery}
               clearedSecrets={clearedSecrets}
               onToggleClearSecret={toggleClearSecret}
+              enableDynamicWorkflow={enableDynamicWorkflow}
+              onEnableDynamicWorkflowChange={setEnableDynamicWorkflow}
             />
           )}
 

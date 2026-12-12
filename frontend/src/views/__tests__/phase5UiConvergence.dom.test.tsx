@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
 import { useToastStore } from "@/stores/toastStore";
 import { LibraryView } from "@/views/LibraryView";
+import { SettingsView } from "@/views/SettingsView";
 
 const origFetch = globalThis.fetch;
 const origCreateObjectURL = URL.createObjectURL;
@@ -104,6 +105,93 @@ describe("IdeaExecuteModal 研究意图分组", () => {
     fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
     await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
     expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({ workflowId: "research_sprint" }));
+  });
+
+  it("当 enable_dynamic_workflow 开启时展示动态编排卡片并支持选中启动", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/settings") {
+        return jsonResp({ configured: true, enable_dynamic_workflow: true });
+      }
+      if (url.endsWith("/brief")) {
+        return jsonResp({
+          ok: true,
+          title: "快速起草工程职称论文",
+          goal: "按多阶段协同撰写中文工程职称论文",
+          workflow_id: "dynamic",
+          reason: "适合灵活多阶段协同编排",
+          attachments: [],
+          used_llm: true,
+        });
+      }
+      return jsonResp({});
+    }) as typeof globalThis.fetch;
+
+    const onLaunch = vi.fn(async () => {});
+    render(
+      <IdeaExecuteModal
+        open
+        sessionId="s-dyn"
+        draftMessages={[{ role: "user", content: "起草一篇中文工程职称论文" }]}
+        pendingAttachments={[]}
+        taskBusy={false}
+        onClose={() => {}}
+        onLaunch={onLaunch}
+      />,
+    );
+
+    const groups = await screen.findByTestId("primary-intent-groups");
+    const dynBtn = await within(groups).findByRole("button", { name: /动态编排/ });
+    expect(dynBtn).toBeTruthy();
+    await waitFor(() => expect(dynBtn.getAttribute("aria-pressed")).toBe("true"));
+
+    fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+    await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
+    expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({ workflowId: "dynamic" }));
+  });
+});
+
+describe("SettingsView 动态工作流开关", () => {
+  it("展示动态工作流开关并随配置保存持久化", async () => {
+    const savedBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/settings" && (!init?.method || init.method === "GET")) {
+        return jsonResp({
+          configured: true,
+          llm_model: "deepseek-chat",
+          llm_base_url: "https://api.deepseek.com",
+          llm_provider: "openai",
+          llm_api_key_masked: "sk-1***234",
+          enable_dynamic_workflow: false,
+        });
+      }
+      if (url === "/api/settings" && init?.method === "POST") {
+        savedBodies.push(JSON.parse(String(init.body || "{}")));
+        return jsonResp({
+          ok: true,
+          env_file: ".env",
+          llm_api_key_masked: "sk-1***234",
+        });
+      }
+      return jsonResp({});
+    }) as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter>
+        <SettingsView />
+      </MemoryRouter>,
+    );
+
+    const toggle = (await screen.findByLabelText(/启用动态工作流（实验性/)) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    expect(savedBodies[0]?.enable_dynamic_workflow).toBe(true);
   });
 });
 

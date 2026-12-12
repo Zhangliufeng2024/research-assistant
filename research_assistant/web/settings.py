@@ -106,6 +106,11 @@ EXTENDED_KEYS: dict[str, dict] = {
     },
     "RA_APPROVAL_MODE": {"type": "choice", "choices": ("off", "interactive")},
     "RA_PERMISSION_MODE": {"type": "choice", "choices": ("deny_dangerous", "off")},
+    "RA_ENABLE_DYNAMIC_WORKFLOW": {
+        "type": "bool",
+        "field": "enable_dynamic_workflow",
+        "default": False,
+    },
     # 学术文献检索与防 429 增强配置（可选，均不硬编码进安装包）
     "OPENALEX_EMAIL": {
         "type": "email",
@@ -184,6 +189,12 @@ def _validate_test_base_url(base_url: str) -> str:
     return base_url
 
 
+def is_dynamic_workflow_enabled() -> bool:
+    """动态工作流实验开关：默认关闭，仅当 RA_ENABLE_DYNAMIC_WORKFLOW 为真值时开启。"""
+    raw = os.getenv("RA_ENABLE_DYNAMIC_WORKFLOW", "").strip().lower()
+    return raw in ("true", "1", "yes", "on")
+
+
 def _is_secret(key: str) -> bool:
     """掩码规则作用于 *_API_KEY 及显式声明为 secret 的扩展键；其余键明文返回供表单预填。"""
     return key.endswith("_API_KEY") or EXTENDED_KEYS.get(key, {}).get("type") == "secret"
@@ -216,6 +227,7 @@ class SettingsPayload(BaseModel):
     ra_llm_first_byte_timeout: float | str | None = None
     ra_approval_mode: str | None = None
     ra_permission_mode: str | None = None
+    enable_dynamic_workflow: bool | str | None = None
     # —— 学术文献检索与防 429 增强（可选） ——
     openalex_email: str | None = None
     elsevier_api_key: str | None = None
@@ -359,6 +371,17 @@ def _normalize_extended(key: str, raw) -> str:
     spec = EXTENDED_KEYS[key]
     if spec["type"] == "custom_model_prices":
         return _normalize_custom_model_prices(key, raw)
+    if spec["type"] == "bool":
+        if isinstance(raw, bool):
+            return "true" if raw else "false"
+        val = _validate_env_value(key, raw).lower()
+        if not val:
+            return ""
+        if val in ("true", "1", "yes", "on"):
+            return "true"
+        if val in ("false", "0", "no", "off"):
+            return "false"
+        raise ValueError(f"{key} 必须是布尔值（true / false）")
     if key == "RA_ENABLED_MODELS":
         items = raw if isinstance(raw, list) else str(raw or "").split(",")
         cleaned: list[str] = []
@@ -491,6 +514,10 @@ async def get_settings(request: Request):
         spec = EXTENDED_KEYS.get(key)
         if spec and spec["type"] == "custom_model_prices":
             return _parse_custom_model_prices_for_ui(raw)
+        if spec and spec["type"] == "bool":
+            if not raw:
+                return bool(spec.get("default", False))
+            return raw.strip().lower() in ("true", "1", "yes", "on")
         if spec and spec["type"] == "number" and raw:
             try:
                 num = float(raw)

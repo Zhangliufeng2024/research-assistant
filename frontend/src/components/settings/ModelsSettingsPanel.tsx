@@ -80,6 +80,8 @@ export interface ModelsSettingsPanelProps {
   onImageModelQueryChange: (v: string) => void;
   clearedSecrets: Record<string, boolean>;
   onToggleClearSecret: (field: string) => void;
+  enableDynamicWorkflow: boolean;
+  onEnableDynamicWorkflowChange: (v: boolean) => void;
 }
 
 export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
@@ -150,6 +152,8 @@ export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
     onImageModelQueryChange,
     clearedSecrets,
     onToggleClearSecret,
+    enableDynamicWorkflow,
+    onEnableDynamicWorkflowChange,
   } = props;
 
   const showMagpieProbe =
@@ -724,6 +728,25 @@ export function ModelsSettingsPanel(props: ModelsSettingsPanelProps) {
             );
           })()}
         </div>
+      </Card>
+
+      <Card title="工作流与高级设置">
+        <label className="flex cursor-pointer items-start gap-3 select-none">
+          <input
+            type="checkbox"
+            checked={enableDynamicWorkflow}
+            onChange={(e) => onEnableDynamicWorkflowChange(e.target.checked)}
+            className="mt-1 h-4 w-4 shrink-0 accent-[var(--ra-accent)]"
+          />
+          <div className="space-y-1">
+            <span className="block text-[13px] font-medium text-ink">
+              启用动态工作流（实验性，默认关闭；开启后可用于快速起草中文工程职称论文等灵活多阶段任务）
+            </span>
+            <Hint>
+              开启后，对话助手将获准调用动态编排工具，且任务启动面板与一键落地弹窗会开放「动态编排」模式。
+            </Hint>
+          </div>
+        </label>
       </Card>
     </>
   );

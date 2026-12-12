@@ -3,10 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
-import type { AttachmentRef, IdeaBrief, IdeaHandoffMode, IdeaWorkflowId } from "@/lib/types";
+import type {
+  AttachmentRef,
+  IdeaBrief,
+  IdeaHandoffMode,
+  IdeaWorkflowId,
+  SettingsData,
+} from "@/lib/types";
 
-const PRIMARY_INTENTS: Array<{
-  intentId: "quick" | "deep" | "paper" | "rebuttal";
+type IntentGroup = {
+  intentId: "quick" | "deep" | "paper" | "rebuttal" | "dynamic";
   title: string;
   subtitle: string;
   options: Array<{
@@ -14,7 +20,9 @@ const PRIMARY_INTENTS: Array<{
     label: string;
     desc: string;
   }>;
-}> = [
+};
+
+const PRIMARY_INTENTS: IntentGroup[] = [
   {
     intentId: "quick",
     title: "快速直出",
@@ -69,6 +77,19 @@ const PRIMARY_INTENTS: Array<{
     ],
   },
 ];
+
+const DYNAMIC_INTENT: IntentGroup = {
+  intentId: "dynamic",
+  title: "动态编排（实验性）",
+  subtitle: "多阶段灵活协同，适合快速起草中文工程职称论文等任务",
+  options: [
+    {
+      id: "dynamic",
+      label: "动态编排",
+      desc: "由协调 Agent 在运行时自主编写多 Agent 并发/流水线编排脚本",
+    },
+  ],
+};
 
 
 interface DraftMsg {
@@ -161,7 +182,10 @@ export function IdeaExecuteModal({
   const [includeContext, setIncludeContext] = useState(true);
   const [extracting, setExtracting] = useState(false);
   const [launching, setLaunching] = useState(false);
+  const [dynamicEnabled, setDynamicEnabled] = useState(false);
+  const dynamicEnabledRef = useRef(false);
   const userEditedRef = useRef(false);
+  const briefWorkflowRef = useRef<IdeaWorkflowId | null>(null);
 
   useEscapeStack(open, () => {
     if (!launching) onClose();
@@ -170,7 +194,32 @@ export function IdeaExecuteModal({
   useEffect(() => {
     if (!open) {
       setRequestedMode("auto");
+      briefWorkflowRef.current = null;
+      dynamicEnabledRef.current = false;
+      return;
     }
+    let cancelled = false;
+    api
+      .get<SettingsData>("/api/settings")
+      .then((res) => {
+        if (cancelled) return;
+        const enabled = Boolean(res?.enable_dynamic_workflow);
+        dynamicEnabledRef.current = enabled;
+        setDynamicEnabled(enabled);
+        if (enabled && briefWorkflowRef.current === "dynamic") {
+          setRecommendedId("dynamic");
+          if (!userEditedRef.current) setWorkflowId("dynamic");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          dynamicEnabledRef.current = false;
+          setDynamicEnabled(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -210,14 +259,19 @@ export function IdeaExecuteModal({
       )
       .then((res) => {
         if (cancelled) return;
+        if (res.workflow_id) {
+          briefWorkflowRef.current = res.workflow_id;
+        }
         if (!userEditedRef.current) {
           if (res.title) setTitle(res.title);
           if (res.goal) setGoal(res.goal);
-          if (res.workflow_id) {
+          if (res.workflow_id && (res.workflow_id !== "dynamic" || dynamicEnabledRef.current)) {
             setWorkflowId(res.workflow_id);
           }
         }
-        if (res.workflow_id) setRecommendedId(res.workflow_id);
+        if (res.workflow_id && (res.workflow_id !== "dynamic" || dynamicEnabledRef.current)) {
+          setRecommendedId(res.workflow_id);
+        }
         if (res.reason) setReason(res.reason);
         if (typeof res.used_llm === "boolean") setUsedLlm(res.used_llm);
         if (res.handoff_mode === "plan" || res.handoff_mode === "summary") {
@@ -378,7 +432,7 @@ export function IdeaExecuteModal({
               )}
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2" data-testid="primary-intent-groups">
-              {PRIMARY_INTENTS.map((group) => {
+              {(dynamicEnabled ? [...PRIMARY_INTENTS, DYNAMIC_INTENT] : PRIMARY_INTENTS).map((group) => {
                 if (group.options.length === 1) {
                   const opt = group.options[0]!;
                   const selected = workflowId === opt.id;

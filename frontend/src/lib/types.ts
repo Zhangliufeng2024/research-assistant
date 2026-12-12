@@ -410,6 +410,7 @@ export interface SettingsData {
   llm_base_url: string;
   llm_api_key: string; // 掩码回显：first4***last4 或 ***
   ra_enabled_models?: string;
+  enable_dynamic_workflow?: boolean;
   cost_cap_enforceable?: boolean;
   [k: string]: unknown;
 }
@@ -460,7 +461,8 @@ export type IdeaWorkflowId =
   | "research_sprint"
   | "data_analysis"
   | "paper"
-  | "rebuttal";
+  | "rebuttal"
+  | "dynamic";
 
 export type IdeaHandoffMode = "plan" | "summary";
 

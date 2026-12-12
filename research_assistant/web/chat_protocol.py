@@ -31,6 +31,7 @@ from ..prompts import (
 )
 from ..tools.file_ops import _reject_windows_hazard
 from .chat_state import _guess_image_mime, _outputs_root
+from .settings import is_dynamic_workflow_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -533,6 +534,13 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
     )
     if outputs_dir is None:
         outputs_dir = work_dir
+    dynamic_workflow_bullet = (
+        "\n- 当任务适合拆分为并行调研、多视角检索或流水线综合时，可调用 `run_workflow` "
+        "工具编写动态 Python 编排脚本（使用 `phase` / `agent` / `parallel` / `pipeline` 原语）"
+        "调度多个专职子 Agent 协同完成。"
+        if is_dynamic_workflow_enabled()
+        else ""
+    )
     sections = [
         base,
         f"""<cowork_mode>
@@ -548,8 +556,7 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
 - 文献/网页检索须及时收敛：通常完成 5–12 次针对性检索覆盖核心子方向与既有综述后，应立即停止补检，基于已保存资料整理对比并输出最终报告或写作计划，严禁对相同或近似关键词反复检索。
 - 能用工具完成的事不要停留在口头描述：读数据、跑分析、画图、写文档，直接做，完成后简要汇报结果与产物路径。
 - 用户每发一条消息，回复一轮即停下等下一条；除非用户明确要求连续产出长文档，不要自行连写。
-- 遇到需要多步的请求（如"帮我整理这批数据并出报告"），先给一句两三步的计划，然后在本轮内直接执行到底。
-- 当任务适合拆分为并行调研、多视角检索或流水线综合时，可调用 `run_workflow` 工具编写动态 Python 编排脚本（使用 `phase` / `agent` / `parallel` / `pipeline` 原语）调度多个专职子 Agent 协同完成。
+- 遇到需要多步的请求（如"帮我整理这批数据并出报告"），先给一句两三步的计划，然后在本轮内直接执行到底。{dynamic_workflow_bullet}
 
 **产物规范（重要）**
 - 所有产物写入上面的专属产物目录；不要写进 writing_outputs/（那是任务模式的领地），也不要散落在工作区根。
@@ -644,7 +651,40 @@ def _content_for_llm(entry: dict, fence_root: Path | None = None) -> dict:
 
 OUTBOX_MAXSIZE = _outbox_maxsize()
 
-ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "rebuttal", "dynamic")
+_BASE_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "rebuttal")
+ALLOWED_IDEA_WORKFLOWS = (*_BASE_IDEA_WORKFLOWS, "dynamic")
+
+
+def allowed_idea_workflows() -> tuple[str, ...]:
+    """Return allowed workflow IDs for Idea handoff based on dynamic workflow toggle."""
+    return ALLOWED_IDEA_WORKFLOWS if is_dynamic_workflow_enabled() else _BASE_IDEA_WORKFLOWS
+
+
+def idea_brief_system_prompt() -> str:
+    """Return IDEA_BRIEF_SYSTEM_PROMPT with or without the dynamic workflow option."""
+    if is_dynamic_workflow_enabled():
+        return IDEA_BRIEF_SYSTEM_PROMPT
+    return (
+        IDEA_BRIEF_SYSTEM_PROMPT
+        .replace(
+            '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic"',
+            '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal"',
+        )
+        .replace(
+            "\n- dynamic：需要运行时动态编排多 Agent 并行或流水线协同的复杂跨阶段科研任务。",
+            "",
+        )
+    )
+
+
+def idea_plan_supplement_system_prompt() -> str:
+    """Return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT with or without the dynamic workflow option."""
+    if is_dynamic_workflow_enabled():
+        return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT
+    return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT.replace(
+        '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal | dynamic"',
+        '"workflow_id": "single | research_sprint | data_analysis | paper | rebuttal"',
+    )
 
 IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
 现在准备将其交给自动化执行引擎去落地。请根据完整对话内容提炼一份结构化的可执行交接方案（400-2000字），
@@ -996,7 +1036,7 @@ def parse_brief_json(raw: str) -> dict[str, str] | None:
     if not goal:
         return None
     wf = str(data.get("workflow_id") or "single").strip()
-    if wf not in ALLOWED_IDEA_WORKFLOWS:
+    if wf not in allowed_idea_workflows():
         wf = "single"
     return {
         "title": str(data.get("title") or "").strip()[:48],
@@ -1012,7 +1052,7 @@ def parse_plan_supplement_json(raw: str) -> dict[str, str] | None:
     if data is None:
         return None
     wf = str(data.get("workflow_id") or "single").strip()
-    if wf not in ALLOWED_IDEA_WORKFLOWS:
+    if wf not in allowed_idea_workflows():
         wf = "single"
     extra = str(data.get("extra_constraints") or "").strip()[:2000]
     title = str(data.get("title") or "").strip()[:48]
