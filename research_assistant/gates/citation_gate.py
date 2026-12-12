@@ -54,17 +54,24 @@ class CitationGate(Gate):
                 return self._result(False, [str(e)])
 
         failures: list[str] = []
+        retracted_count = 0
         for r in report.results:
-            if r.status == "unverified":
+            if getattr(r, "retracted", False):
+                retracted_count += 1
+                failures.append(
+                    f"RETRACTED [{r.key}] {r.title[:80]!r} — paper has been retracted"
+                )
+            elif r.status == "unverified":
                 failures.append(
                     f"UNVERIFIED [{r.key}] {r.title[:80]!r} — replace with a real paper"
                 )
 
         passed = (
             report.unverified == 0
+            and retracted_count == 0
             and report.verification_rate >= self.min_pass_rate
         )
-        if report.unverified == 0 and report.verification_rate < self.min_pass_rate:
+        if report.unverified == 0 and retracted_count == 0 and report.verification_rate < self.min_pass_rate:
             failures.append(
                 f"verification rate {report.verification_rate:.0%} below required "
                 f"{self.min_pass_rate:.0%}"
@@ -75,6 +82,7 @@ class CitationGate(Gate):
             "verified": report.verified,
             "uncertain": report.uncertain,
             "unverified": report.unverified,
+            "retracted": retracted_count,
             "verification_rate": round(report.verification_rate, 4),
             "pass_rate": round(report.pass_rate, 4),
             "min_pass_rate": self.min_pass_rate,

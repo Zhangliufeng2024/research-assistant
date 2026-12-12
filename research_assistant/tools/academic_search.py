@@ -14,6 +14,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 import weakref
 import xml.etree.ElementTree as ET
@@ -82,6 +83,7 @@ _INFLIGHT: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _Infli
 _SHARED_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
     weakref.WeakKeyDictionary()
 )
+_CACHE_LOCK = threading.Lock()
 _MEMORY_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
 
@@ -112,7 +114,8 @@ async def close_shared_clients() -> None:
 
 def clear_cache() -> None:
     """Clear in-memory cache and rate-limit state (useful in tests)."""
-    _MEMORY_CACHE.clear()
+    with _CACHE_LOCK:
+        _MEMORY_CACHE.clear()
     _PROVIDER_COOLDOWN_UNTIL.clear()
     _LAST_REQUEST_AT.clear()
     _WARNED_COOLDOWN_PROVIDERS.clear()
@@ -375,10 +378,10 @@ async def _search_crossref(
             "venue": _strip_tags(str(venues[0] if venues else "")),
             "doi": str(item.get("DOI") or "").strip(),
             "citations": int(item.get("is-referenced-by-count") or 0),
-            "abstract": _strip_tags(str(item.get("abstract") or ""))[:800],
+            "abstract": _strip_tags(str(item.get("abstract") or ""))[:2000],
             "oa_pdf_url": _extract_crossref_oa_pdf_url(item),
             "sources": ["crossref"],
-            "score": 1.0 / (rank + 1),
+            "score": 1.0 / (60 + rank),
         })
     return records, None
 
@@ -434,7 +437,7 @@ async def _search_openalex(
         loc = item.get("primary_location") or {}
         src = loc.get("source") if isinstance(loc, dict) else {}
         venue = str((src or {}).get("display_name") or "").strip() if isinstance(src, dict) else ""
-        abstract = _reconstruct_openalex_abstract(item.get("abstract_inverted_index"))[:800]
+        abstract = _reconstruct_openalex_abstract(item.get("abstract_inverted_index"))[:2000]
         records.append({
             "title": title,
             "authors": authors,
@@ -445,7 +448,7 @@ async def _search_openalex(
             "abstract": abstract,
             "oa_pdf_url": _extract_openalex_oa_pdf_url(item),
             "sources": ["openalex"],
-            "score": 1.0 / (rank + 1),
+            "score": 1.0 / (60 + rank),
         })
     return records, None
 
@@ -548,10 +551,10 @@ async def _search_elsevier(
             "venue": _strip_tags(str(entry.get("prism:publicationName") or "")),
             "doi": str(entry.get("prism:doi") or "").strip(),
             "citations": citations,
-            "abstract": _strip_tags(str(entry.get("dc:description") or ""))[:800],
+            "abstract": _strip_tags(str(entry.get("dc:description") or ""))[:2000],
             "oa_pdf_url": "",
             "sources": ["elsevier"],
-            "score": 1.0 / (rank + 1),
+            "score": 1.0 / (60 + rank),
         })
     return records, None
 
@@ -563,12 +566,16 @@ async def _search_springer(
     year_to: int | None,
     client: httpx.AsyncClient,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    del year_from, year_to
     key = (os.getenv("SPRINGER_API_KEY") or "").strip()
     if not key:
         return [], "SPRINGER_API_KEY not configured"
+    q_parts = [query]
+    if year_from is not None:
+        q_parts.append(f"datefrom:{year_from}-01-01")
+    if year_to is not None:
+        q_parts.append(f"dateto:{year_to}-12-31")
     params: dict[str, str] = {
-        "q": query,
+        "q": " ".join(q_parts),
         "p": str(min(rows, 25)),
         "api_key": key,
     }
@@ -607,6 +614,11 @@ async def _search_springer(
 
         pub_date = str(item.get("publicationDate") or "").strip()
         year = int(pub_date[:4]) if len(pub_date) >= 4 and pub_date[:4].isdigit() else 0
+        if year > 0:
+            if year_from is not None and year < year_from:
+                continue
+            if year_to is not None and year > year_to:
+                continue
 
         oa_pdf_url = ""
         if str(item.get("openaccess") or "").strip().lower() == "true":
@@ -634,10 +646,10 @@ async def _search_springer(
             "venue": _strip_tags(str(item.get("publicationName") or "")),
             "doi": str(item.get("doi") or "").strip(),
             "citations": 0,
-            "abstract": _strip_tags(str(item.get("abstract") or ""))[:800],
+            "abstract": _strip_tags(str(item.get("abstract") or ""))[:2000],
             "oa_pdf_url": oa_pdf_url,
             "sources": ["springer"],
-            "score": 1.0 / (rank + 1),
+            "score": 1.0 / (60 + rank),
         })
     return records, None
 
@@ -709,7 +721,7 @@ async def _search_semantic_scholar(
         ext_ids = raw_ext if isinstance(raw_ext, dict) else {}
         doi = str(ext_ids.get("DOI") or "").strip()
 
-        abstract = _strip_tags(str(item.get("abstract") or ""))[:800]
+        abstract = _strip_tags(str(item.get("abstract") or ""))[:2000]
         raw_tldr = item.get("tldr")
         tldr_obj = raw_tldr if isinstance(raw_tldr, dict) else {}
         tldr = _strip_tags(str(tldr_obj.get("text") or ""))
@@ -730,7 +742,7 @@ async def _search_semantic_scholar(
             "abstract": abstract,
             "oa_pdf_url": oa_pdf_url,
             "sources": ["semantic_scholar"],
-            "score": 1.0 / (rank + 1),
+            "score": 1.0 / (60 + rank),
         }
         if tldr:
             rec["tldr"] = tldr
@@ -749,9 +761,14 @@ async def _search_arxiv(
     year_to: int | None,
     client: httpx.AsyncClient,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    del year_from, year_to
+    words = [w for w in query.split() if w]
+    arxiv_q = "+AND+".join(f"all:{w}" for w in words) if words else f"all:{query}"
+    if year_from is not None or year_to is not None:
+        start_date = f"{year_from}01010000" if year_from is not None else "190001010000"
+        end_date = f"{year_to}12312359" if year_to is not None else "209912312359"
+        arxiv_q += f"+AND+submittedDate:[{start_date}+TO+{end_date}]"
     params: dict[str, str] = {
-        "search_query": f"all:{query}",
+        "search_query": arxiv_q,
         "start": "0",
         "max_results": str(min(rows, 20)),
     }
@@ -783,9 +800,14 @@ async def _search_arxiv(
         pub_el = entry.find(f"{_ATOM_NS}published")
         pub_text = (pub_el.text or "").strip() if pub_el is not None else ""
         year = int(pub_text[:4]) if len(pub_text) >= 4 and pub_text[:4].isdigit() else 0
+        if year > 0:
+            if year_from is not None and year < year_from:
+                continue
+            if year_to is not None and year > year_to:
+                continue
 
         sum_el = entry.find(f"{_ATOM_NS}summary")
-        summary = re.sub(r"\s+", " ", (sum_el.text or "")).strip()[:800] if sum_el is not None else ""
+        summary = re.sub(r"\s+", " ", (sum_el.text or "")).strip()[:2000] if sum_el is not None else ""
 
         doi_el = entry.find(f"{_ARXIV_NS}doi")
         if doi_el is None:
@@ -810,7 +832,7 @@ async def _search_arxiv(
             "abstract": summary,
             "oa_pdf_url": oa_pdf_url,
             "sources": ["arxiv"],
-            "score": 1.0 / (rank + 1),
+            "score": 1.0 / (60 + rank),
         })
     return records, None
 
@@ -865,7 +887,7 @@ async def _enrich_missing_abstracts_via_openalex(
         clean_doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.IGNORECASE).strip().lower()
         if not clean_doi:
             continue
-        abs_text = _reconstruct_openalex_abstract(item.get("abstract_inverted_index"))[:800]
+        abs_text = _reconstruct_openalex_abstract(item.get("abstract_inverted_index"))[:2000]
         oa_url = _extract_openalex_oa_pdf_url(item)
         by_doi[clean_doi] = (abs_text, oa_url)
 
@@ -891,7 +913,7 @@ def _merge_and_rank(
     by_title: dict[str, int] = {}
 
     for batch in batches:
-        for rec in batch:
+        for rank, rec in enumerate(batch):
             year = int(rec.get("year") or 0)
             if year > 0:
                 if year_from is not None and year < year_from:
@@ -899,6 +921,7 @@ def _merge_and_rank(
                 if year_to is not None and year > year_to:
                     continue
 
+            rrf_score = 1.0 / (60 + rank)
             doi_key = (rec.get("doi") or "").strip().lower()
             title_key = _normalize_title(rec.get("title") or "")
             existing_idx: int | None = None
@@ -910,6 +933,7 @@ def _merge_and_rank(
             if existing_idx is None:
                 idx = len(merged)
                 item = dict(rec)
+                item["score"] = rrf_score
                 item["sources"] = list(rec.get("sources") or [])
                 merged.append(item)
                 if doi_key:
@@ -918,7 +942,7 @@ def _merge_and_rank(
                     by_title[title_key] = idx
             else:
                 cur = merged[existing_idx]
-                cur["score"] = float(cur.get("score", 0.0)) + float(rec.get("score", 0.0))
+                cur["score"] = float(cur.get("score", 0.0)) + rrf_score
                 cur["citations"] = max(int(cur.get("citations") or 0), int(rec.get("citations") or 0))
                 if not cur.get("doi") and rec.get("doi"):
                     cur["doi"] = rec["doi"]
@@ -966,6 +990,14 @@ def _save_disk_cache(path: Path, cache: dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(cache, ensure_ascii=False, indent=2))
 
 
+def _update_disk_cache(path: Path, q_key: str, entry: dict[str, Any]) -> None:
+    """Thread-safe read-modify-write update for the on-disk search cache."""
+    with _CACHE_LOCK:
+        cache = _load_disk_cache(path)
+        cache[q_key] = entry
+        _save_disk_cache(path, cache)
+
+
 def _query_cache_key(
     query: str,
     max_results: int,
@@ -982,10 +1014,11 @@ def _query_cache_key(
 
 
 def _store_memory_cache(mem_key: str, records: list[dict[str, Any]], now: float) -> None:
-    if len(_MEMORY_CACHE) >= _MEMORY_CACHE_MAX_ENTRIES:
-        oldest_key = min(_MEMORY_CACHE, key=lambda k: _MEMORY_CACHE[k][0])
-        _MEMORY_CACHE.pop(oldest_key, None)
-    _MEMORY_CACHE[mem_key] = (now, records)
+    with _CACHE_LOCK:
+        if len(_MEMORY_CACHE) >= _MEMORY_CACHE_MAX_ENTRIES:
+            oldest_key = min(_MEMORY_CACHE, key=lambda k: _MEMORY_CACHE[k][0])
+            _MEMORY_CACHE.pop(oldest_key, None)
+        _MEMORY_CACHE[mem_key] = (now, records)
 
 
 def _coerce_authors(raw_authors: Any) -> list[str]:
@@ -1031,9 +1064,12 @@ def _suggest_bib_key(item: dict[str, Any]) -> str:
     return f"{surname}{year}{kw}"
 
 
+_BIBTEX_ESCAPE_RE = re.compile(r"(?<!\\)([%&#_])")
+
+
 def _escape_bibtex_value(value: Any) -> str:
     text = re.sub(r"\s+", " ", str(value or "")).strip()
-    return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
+    return _BIBTEX_ESCAPE_RE.sub(r"\\\1", text)
 
 
 def format_result_as_bibtex(item: dict[str, Any]) -> str:
@@ -1055,6 +1091,10 @@ def format_result_as_bibtex(item: dict[str, Any]) -> str:
         fields.append(("year", _escape_bibtex_value(year_str)))
     if journal:
         fields.append(("journal", journal))
+    for field_name in ("volume", "number", "pages", "publisher", "url"):
+        raw_val = str(item.get(field_name) or "").strip()
+        if raw_val:
+            fields.append((field_name, _escape_bibtex_value(raw_val)))
     if doi:
         fields.append(("doi", _escape_bibtex_value(doi)))
 
@@ -1149,14 +1189,15 @@ async def academic_search(
     mem_scope = str(Path(sandbox).resolve()) if sandbox else ""
     mem_key = f"{mem_scope}::{q_key}"
 
-    cached_mem = _MEMORY_CACHE.get(mem_key)
+    with _CACHE_LOCK:
+        cached_mem = _MEMORY_CACHE.get(mem_key)
     if cached_mem is not None and now - cached_mem[0] <= _CACHE_TTL_SECONDS:
         return _format_results(cleaned_query, cached_mem[1], cached=True)
 
     disk_path = _disk_cache_path(sandbox) if sandbox else None
-    disk_cache: dict[str, Any] = {}
     if disk_path is not None:
-        disk_cache = _load_disk_cache(disk_path)
+        with _CACHE_LOCK:
+            disk_cache = _load_disk_cache(disk_path)
         entry = disk_cache.get(q_key)
         if isinstance(entry, dict):
             try:
@@ -1201,7 +1242,6 @@ async def academic_search(
                 merged = _merge_and_rank(batches, limit, year_from, year_to)
                 if (
                     merged
-                    and "openalex" not in active_sources
                     and any(rec.get("doi") and not rec.get("abstract") for rec in merged)
                 ):
                     await _enrich_missing_abstracts_via_openalex(merged, client)
@@ -1209,9 +1249,8 @@ async def academic_search(
                 if merged:
                     _store_memory_cache(mem_key, merged, now)
                     if disk_path is not None:
-                        disk_cache[q_key] = {"cached_at": now, "results": merged}
                         try:
-                            _save_disk_cache(disk_path, disk_cache)
+                            _update_disk_cache(disk_path, q_key, {"cached_at": now, "results": merged})
                         except OSError:
                             pass  # best-effort disk cache persistence
 

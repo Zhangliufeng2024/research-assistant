@@ -70,6 +70,7 @@ async def run_task(task: dict, model: str, base_workdir: Path) -> dict[str, Any]
         report.update(compute_metrics(run_dir))
         report["threshold_failures"] = check_thresholds(report, task)
         report.pop("_gates_raw", None)
+        report.pop("_docx_text", None)
     else:
         report["threshold_failures"] = ["run produced no output directory"]
     report["passed"] = not report["threshold_failures"]

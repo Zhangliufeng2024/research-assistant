@@ -28,14 +28,25 @@ def load_gates_report(run_dir: Path) -> dict | None:
 def citation_metrics(run_dir: Path) -> dict[str, Any]:
     """Pull citation numbers from the gate report when present."""
     report = load_gates_report(Path(run_dir))
-    out = {"citations_count": 0, "citation_pass_rate": 0.0, "unverified": None}
+    out = {
+        "citations_count": 0,
+        "citation_pass_rate": 0.0,
+        "verification_rate": 0.0,
+        "unverified": None,
+    }
     if not report:
         return out
     for r in report.get("results", []):
         if r.get("name") == "citations":
             d = r.get("details", {})
-            out["citations_count"] = int(d.get("total") or 0)
+            total = int(d.get("total") or 0)
+            verified = int(d.get("verified") or 0)
+            v_rate = d.get("verification_rate")
+            out["citations_count"] = total
             out["citation_pass_rate"] = float(d.get("pass_rate") or 0.0)
+            out["verification_rate"] = (
+                float(v_rate) if v_rate is not None else (verified / total if total else 0.0)
+            )
             out["unverified"] = int(d.get("unverified") or 0)
     return out
 
@@ -161,12 +172,13 @@ def check_thresholds(metrics: dict[str, Any], task: dict[str, Any]) -> list[str]
                 if msg not in section_failures:
                     section_failures.append(msg)
         failures.extend(section_failures)
+    gates_passed = metrics.get("gates_passed")
     if (
-        metrics.get("gates_passed") is False
+        gates_passed is not True
         and not task.get("allow_gate_failures")
         and task.get("require_gates_passed") is not False
     ):
-        failures.append("gates_passed is False")
+        failures.append(f"gates_passed is {gates_passed!r}")
 
     unverified = int(metrics.get("unverified") or 0)
     if not task.get("allow_unverified"):

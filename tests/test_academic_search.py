@@ -123,6 +123,7 @@ async def test_academic_search_memory_and_disk_cache(tmp_path, monkeypatch):
                         "author": [{"given": "Dan", "family": "Wu"}],
                         "issued": {"date-parts": [[2024]]},
                         "is-referenced-by-count": 7,
+                        "abstract": "Cached abstract.",
                     }],
                 },
             })
@@ -206,8 +207,8 @@ async def test_academic_search_validation_and_year_filtering(tmp_path, monkeypat
             return httpx.Response(200, json={
                 "message": {
                     "items": [
-                        {"DOI": "10.1/old", "title": ["Old Paper"], "issued": {"date-parts": [[2015]]}},
-                        {"DOI": "10.1/new", "title": ["Recent Paper"], "issued": {"date-parts": [[2023]]}},
+                        {"DOI": "10.1/old", "title": ["Old Paper"], "issued": {"date-parts": [[2015]]}, "abstract": "Old abstract."},
+                        {"DOI": "10.1/new", "title": ["Recent Paper"], "issued": {"date-parts": [[2023]]}, "abstract": "Recent abstract."},
                     ],
                 },
             })
@@ -429,7 +430,7 @@ async def test_academic_search_arxiv_atom_xml(tmp_path, monkeypatch):
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "export.arxiv.org"
-        assert request.url.params.get("search_query") == "all:pinn damage"
+        assert request.url.params.get("search_query") == "all:pinn+AND+all:damage"
         return httpx.Response(200, text=atom_xml)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -463,7 +464,7 @@ async def test_academic_search_429_retry_and_cooldown_circuit_breaker(tmp_path, 
             if crossref_calls == 1:
                 return httpx.Response(429, headers={"Retry-After": "1"}, text="slow down")
             return httpx.Response(200, json={
-                "message": {"items": [{"DOI": "10.1/retry-ok", "title": ["Recovered After 429"]}]},
+                "message": {"items": [{"DOI": "10.1/retry-ok", "title": ["Recovered After 429"], "abstract": "Recovered abstract."}]},
             })
         openalex_calls += 1
         return httpx.Response(200, json={"results": []})
@@ -494,6 +495,7 @@ async def test_academic_search_429_retry_and_cooldown_circuit_breaker(tmp_path, 
                 "doi": "https://doi.org/10.1/healthy-oa",
                 "title": f"Healthy OpenAlex #{openalex_calls}",
                 "publication_year": 2024,
+                "abstract_inverted_index": {"Healthy": [0], "abstract.": [1]},
             }],
         })
 
@@ -528,7 +530,7 @@ async def test_academic_search_singleflight_concurrent_dedup(tmp_path, monkeypat
         await asyncio.sleep(0.01)
         if request.url.host == "api.crossref.org":
             return httpx.Response(200, json={
-                "message": {"items": [{"DOI": "10.1/sf", "title": ["Singleflight Paper"]}]},
+                "message": {"items": [{"DOI": "10.1/sf", "title": ["Singleflight Paper"], "abstract": "Singleflight abstract."}]},
             })
         return httpx.Response(200, json={"results": []})
 

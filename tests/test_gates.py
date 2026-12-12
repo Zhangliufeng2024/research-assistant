@@ -262,7 +262,9 @@ def _make_valid_png(width: int = 120, height: int = 120) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height))
+    # Non-uniform pixel pattern so blank/uniform PNG detection does not reject test fixtures.
+    row = b"\x00\xff\x00\x00" + b"\x00\xff\x00" * (width - 1) if width > 0 else b"\x00"
+    raw = row * height
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
@@ -433,13 +435,17 @@ class TestFigureGateVisionInspection:
         assert any(p.get("type") == "image" and p.get("data") for p in parts)
         assert any("仅返回 JSON" in str(p.get("text", "")) for p in parts)
 
-        # 非 JSON 回复 → 降级为通过
+        # 非 JSON 回复 → 记录显式 inspection_error 状态与 warning（不静默返回 ok=True）
         garbage = await build_vision_inspect_fn(lambda: _Client("抱歉，我无法判断"))(fig)
-        assert garbage == {"ok": True, "issues": []}
+        assert garbage["status"] == "inspection_error"
+        assert garbage["ok"] is None
+        assert garbage["warning"]
 
-        # 客户端构造/调用直接抛异常 → 仍为通过
+        # 客户端构造/调用直接抛异常 → 同样记录显式 inspection_error 与 warning
         def exploding_factory():
             raise RuntimeError("no api key")
 
         broke = await build_vision_inspect_fn(exploding_factory)(fig)
-        assert broke == {"ok": True, "issues": []}
+        assert broke["status"] == "inspection_error"
+        assert broke["ok"] is None
+        assert "no api key" in broke["warning"]

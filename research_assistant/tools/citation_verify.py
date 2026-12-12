@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -48,6 +49,8 @@ _MAX_CONCURRENT: int = 4
 _REQUEST_DELAY: float = 0.35   # polite inter-request gap (seconds per slot)
 _HTTP_TIMEOUT: float = 12.0
 _CACHE_TTL_SECONDS: float = 30 * 24 * 60 * 60
+_UNCERTAIN_CACHE_TTL_SECONDS: float = 24 * 60 * 60
+_CACHE_LOCK = threading.Lock()
 _429_COOLDOWN_SECONDS: float = 30.0
 _429_DEFAULT_RETRY_SLEEP: float = 1.2
 _429_MAX_RETRY_SLEEP: float = 3.0
@@ -182,6 +185,7 @@ class CitationResult:
     matched_doi: str | None = None
     source: str = ""                 # which API resolved it
     note: str = ""
+    retracted: bool = False
 
 
 @dataclass
@@ -192,6 +196,7 @@ class VerificationReport:
     verified: int = 0
     uncertain: int = 0
     unverified: int = 0
+    retracted: int = 0
     results: list = field(default_factory=list)
 
     @property
@@ -413,10 +418,23 @@ def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
             continue
         saw_candidate = True
         if _CJK_RUN_RE.search(norm_name):
-            if any(
-                norm_name == cjk or norm_name in cjk or cjk in norm_name
-                for cjk in expected_cjk
-            ) or (expected_cjk and norm_name in norm_expected):
+            cjk_cand = "".join(_CJK_RUN_RE.findall(norm_name))
+            matched_cjk = False
+            for cjk in expected_cjk:
+                cjk_exp = "".join(_CJK_RUN_RE.findall(cjk))
+                if not cjk_exp:
+                    continue
+                if cjk_cand == cjk_exp:
+                    matched_cjk = True
+                    break
+                if (
+                    len(cjk_cand) >= 2
+                    and len(cjk_exp) >= 2
+                    and any(cjk_cand[i : i + 2] in cjk_exp for i in range(len(cjk_cand) - 1))
+                ):
+                    matched_cjk = True
+                    break
+            if matched_cjk:
                 return False
         else:
             surname = _candidate_surname_token(raw)
@@ -469,6 +487,18 @@ def _apply_title_match_conflicts(
     return status, round(confidence, 3), f"{base_note}{suffix}"
 
 
+def _is_crossref_retracted(msg: dict) -> bool:
+    """Return True when Crossref ``update-to`` metadata indicates a retraction."""
+    updates = msg.get("update-to")
+    if isinstance(updates, list):
+        for u in updates:
+            if isinstance(u, dict):
+                utype = str(u.get("type") or "").strip().lower()
+                if "retract" in utype:
+                    return True
+    return False
+
+
 async def _crossref_doi(
     doi: str,
     expected_title: str,
@@ -505,20 +535,24 @@ async def _crossref_doi(
                 return None
             found_title = (msg.get("title") or [""])[0]
             found_year = _extract_crossref_year(msg)
+            retracted = _is_crossref_retracted(msg)
+            retracted_suffix = "; RETRACTED" if retracted else ""
             year_conflict, author_conflict, discrepancy_suffix = _metadata_discrepancies(
                 expected_authors, msg.get("author") or [], expected_year, found_year,
             )
 
-            if expected_title:
+            expected_title_clean = (expected_title or "").strip()
+            if expected_title_clean:
                 if not found_title:
                     return CitationResult(
                         key="", title=expected_title, doi=doi, year=expected_year,
                         authors=expected_authors, status="uncertain", confidence=0.60,
                         matched_title=found_title, matched_doi=doi,
                         source="crossref_doi",
-                        note=f"DOI resolved on Crossref (no title returned){discrepancy_suffix}",
+                        note=f"DOI resolved on Crossref (no title returned){discrepancy_suffix}{retracted_suffix}",
+                        retracted=retracted,
                     )
-                sim = _jaccard(expected_title, found_title)
+                sim = _jaccard(expected_title_clean, found_title)
                 if sim < _DOI_TITLE_MISMATCH_THRESHOLD:
                     return CitationResult(
                         key="", title=expected_title, doi=doi, year=expected_year,
@@ -526,7 +560,8 @@ async def _crossref_doi(
                         confidence=round(sim, 3),
                         matched_title=found_title, matched_doi=doi,
                         source="crossref_doi",
-                        note=f"DOI_MISMATCH: DOI resolves to '{found_title}' (sim={sim:.2f})",
+                        note=f"DOI_MISMATCH: DOI resolves to '{found_title}' (sim={sim:.2f}){retracted_suffix}",
+                        retracted=retracted,
                     )
                 if (
                     sim >= _DOI_TITLE_VERIFIED_THRESHOLD
@@ -550,26 +585,25 @@ async def _crossref_doi(
                     authors=expected_authors, status=status, confidence=confidence,
                     matched_title=found_title, matched_doi=doi,
                     source="crossref_doi",
-                    note=f"DOI resolved on Crossref (title similarity {sim:.2f}){discrepancy_suffix}",
+                    note=f"DOI resolved on Crossref (title similarity {sim:.2f}){discrepancy_suffix}{retracted_suffix}",
+                    retracted=retracted,
                 )
 
-            if year_conflict or author_conflict:
-                status = "uncertain"
-                if author_conflict and year_conflict:
-                    confidence = 0.60
-                elif author_conflict:
-                    confidence = min(0.85, 0.72)
-                else:
-                    confidence = 0.65
+            # Empty expected_title: DOI resolved, but without a title to compare
+            # we cannot rule out a mismatched citation — never return "verified".
+            if author_conflict and year_conflict:
+                confidence = 0.55
+            elif author_conflict or year_conflict:
+                confidence = 0.60
             else:
-                status = "verified"
-                confidence = 0.85
+                confidence = 0.65
             return CitationResult(
                 key="", title=expected_title, doi=doi, year=expected_year,
-                authors=expected_authors, status=status, confidence=confidence,
+                authors=expected_authors, status="uncertain", confidence=confidence,
                 matched_title=found_title, matched_doi=doi,
                 source="crossref_doi",
-                note=f"DOI resolved on Crossref (no expected title){discrepancy_suffix}",
+                note=f"DOI resolved on Crossref (no expected title){discrepancy_suffix}{retracted_suffix}",
+                retracted=retracted,
             )
         if resp.status_code == 404:
             return CitationResult(
@@ -606,7 +640,7 @@ async def _crossref_title(
     params = {
         "query.bibliographic": query,
         "rows": "5",
-        "select": "DOI,title,author,issued,published-print,published-online",
+        "select": "DOI,title,author,issued,published-print,published-online,update-to",
         "mailto": email or "citation-verify@research-assistant.local",
     }
     headers = (
@@ -641,6 +675,7 @@ async def _crossref_title(
             found_title = (best_item.get("title") or [""])[0]
             found_doi = best_item.get("DOI", "")
             found_year = _extract_crossref_year(best_item)
+            retracted = _is_crossref_retracted(best_item)
             status, confidence, note = _apply_title_match_conflicts(
                 round(best_sim, 3),
                 f"Title match on Crossref (similarity {best_sim:.2f})",
@@ -649,11 +684,13 @@ async def _crossref_title(
                 expected_year,
                 found_year,
             )
+            if retracted:
+                note = f"{note}; RETRACTED"
             return CitationResult(
                 key="", title=title, doi="", year=expected_year, authors=authors,
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
-                source="crossref_title", note=note,
+                source="crossref_title", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
@@ -754,7 +791,7 @@ async def _openalex_title(
     params: dict[str, str] = {
         "search": title,
         "per_page": "5",
-        "select": "title,doi,authorships,publication_year",
+        "select": "title,doi,authorships,publication_year,is_retracted",
     }
     if email:
         params["mailto"] = email
@@ -782,6 +819,7 @@ async def _openalex_title(
             found_title = best_item.get("title", "")
             found_doi = normalize_doi(best_item.get("doi", "") or "")
             found_year = _safe_int_year(best_item.get("publication_year"))
+            retracted = bool(best_item.get("is_retracted", False))
             status, confidence, note = _apply_title_match_conflicts(
                 round(best_sim, 3),
                 f"Title match on OpenAlex (similarity {best_sim:.2f})",
@@ -790,11 +828,13 @@ async def _openalex_title(
                 expected_year,
                 found_year,
             )
+            if retracted:
+                note = f"{note}; RETRACTED"
             return CitationResult(
                 key="", title=title, doi="", year=expected_year, authors=expected_authors,
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
-                source="openalex", note=note,
+                source="openalex", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
@@ -1119,10 +1159,18 @@ def _format_report(report: VerificationReport) -> str:
         f"| Verified (high confidence) | **{report.verified}** |",
         f"| Uncertain (partial match) | **{report.uncertain}** |",
         f"| Unverified (not found) | **{report.unverified}** |",
+        f"| Retracted | **{report.retracted}** |",
         f"| Verification rate | **{report.verification_rate:.0%}** |",
         f"| Pass rate (verified + uncertain) | **{report.pass_rate:.0%}** |",
         "",
     ]
+    if report.retracted > 0:
+        lines += [
+            "> [!CAUTION]",
+            f"> **{report.retracted} citation(s) have been RETRACTED.**",
+            "> Retracted papers must be removed or replaced before submission.",
+            "",
+        ]
     if report.unverified > 0:
         lines += [
             "> [!CAUTION]",
@@ -1144,7 +1192,8 @@ def _format_report(report: VerificationReport) -> str:
     status_tag_map = {"verified": "VERIFIED", "uncertain": "UNCERTAIN", "unverified": "UNVERIFIED"}
     for r in report.results:
         tag = status_tag_map.get(r.status, "UNKNOWN")
-        lines.append(f"### [{tag}] `{r.key}`")
+        retracted_tag = " [RETRACTED]" if getattr(r, "retracted", False) else ""
+        lines.append(f"### [{tag}]{retracted_tag} `{r.key}`")
         lines.append(f"- **Title**: {r.title or '(missing)'}")
         if r.doi:
             lines.append(f"- **DOI**: `{r.doi}`")
@@ -1213,7 +1262,13 @@ def _cache_entry_fresh(cached: object, now: float) -> bool:
         cached_at = float(cached.get("cached_at", 0))
     except (TypeError, ValueError):
         return False
-    return now - cached_at <= _CACHE_TTL_SECONDS
+    result = cached.get("result")
+    ttl = (
+        _UNCERTAIN_CACHE_TTL_SECONDS
+        if isinstance(result, dict) and result.get("status") == "uncertain"
+        else _CACHE_TTL_SECONDS
+    )
+    return now - cached_at <= ttl
 
 
 def _load_cache(path: Path) -> dict:
@@ -1228,6 +1283,16 @@ def _save_cache(path: Path, cache: dict) -> None:
     from ..core import atomic_write_text
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(cache, ensure_ascii=False, indent=2))
+
+
+def _update_cache_entries(path: Path, updates: dict[str, dict]) -> None:
+    """Thread-safe atomic read-modify-write for citation verification cache."""
+    if not updates:
+        return
+    with _CACHE_LOCK:
+        cache = _load_cache(path)
+        cache.update(updates)
+        _save_cache(path, cache)
 
 
 async def verify_bibtex_file(
@@ -1261,7 +1326,8 @@ async def verify_bibtex_file(
     openalex_email = os.getenv("OPENALEX_EMAIL", "").strip()
     elsevier_api_key = os.getenv("ELSEVIER_API_KEY", "").strip()
     resolved_cache_path = Path(cache_path) if cache_path else _default_cache_path(bib_path)
-    cache = _load_cache(resolved_cache_path)
+    with _CACHE_LOCK:
+        cache = _load_cache(resolved_cache_path)
     now = time.time()
     # Index-keyed (not key-keyed): two BibTeX entries may legitimately share a
     # citation key after a merge/copy-paste; a dict keyed by ref.key silently
@@ -1296,17 +1362,16 @@ async def verify_bibtex_file(
         )
         if missing else []
     )
-    cache_dirty = False
+    cache_updates: dict[str, dict] = {}
     for (idx, ref), result in zip(missing, fresh, strict=False):
         results[idx] = result
         # Do not persist negative (unverified) results so transient network
-        # failures or timeouts cannot poison the 30-day cache.
+        # failures or timeouts cannot poison the cache.
         if result.status != "unverified":
-            cache[_cache_key(ref)] = {"cached_at": now, "result": asdict(result)}
-            cache_dirty = True
-    if cache_dirty:
+            cache_updates[_cache_key(ref)] = {"cached_at": now, "result": asdict(result)}
+    if cache_updates:
         try:
-            _save_cache(resolved_cache_path, cache)
+            _update_cache_entries(resolved_cache_path, cache_updates)
         except OSError:
             pass  # 尽力而为：验证缓存写失败只影响下次命中，不影响本次结果
     ordered = [
@@ -1322,6 +1387,8 @@ async def verify_bibtex_file(
     report = VerificationReport(bib_path=str(bib_path), total=len(refs))
     for r in ordered:
         report.results.append(r)
+        if getattr(r, "retracted", False):
+            report.retracted += 1
         if r.status == "verified":
             report.verified += 1
         elif r.status == "uncertain":

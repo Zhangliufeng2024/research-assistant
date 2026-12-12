@@ -9,7 +9,8 @@ from typing import Any
 from .base import Gate, GateResult
 
 _PLACEHOLDER_RE = re.compile(
-    r"\bTODO\b|PLACEHOLDER|Lorem ipsum|\[citation needed\]|\[INSERT|"
+    r"\bTODO\b|\bTBD\b|\bFIXME\b|PLACEHOLDER|Lorem ipsum|\[citation needed\]|"
+    r"\[INSERT|\[Missing figure:|\[待补充\]|"
     r"\[Author Name\]|\[Affiliation\]|\[\?\?[^\]]+\]",
     re.IGNORECASE,
 )
@@ -32,21 +33,91 @@ _BRACKET_TOKEN_RE = re.compile(r"\[([^\]\n]{1,200})\]")
 _TABLE_REF_NUM_RE = re.compile(
     r"(?:(?:^|[\s\W]|详见|见|如|据|按|看|附|与|和|及|第)表|\bTable)\s*(\d+)"
 )
+_FIGURE_REF_NUM_RE = re.compile(
+    r"(?:(?:^|[\s\W]|详见|见|如|据|按|看|附|与|和|及|第)图|\b(?:Figure|Fig\.))\s*(\d+)"
+)
+_LOOKS_LIKE_BIB_KEY_RE = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9_:-]*\d{2,4}[A-Za-z0-9_:-]*|[A-Za-z]+_[A-Za-z0-9_]+)$"
+)
 _FIGURE_REF_RE = re.compile(r"figures/([\w.\-]+\.(?:png|jpg|jpeg|svg))", re.IGNORECASE)
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_REFERENCES_HEADINGS = frozenset({
+    "references",
+    "bibliography",
+    "参考文献",
+    "works cited",
+    "literature cited",
+})
+
+
+def _normalize_heading_text(text: str) -> str:
+    cleaned = re.sub(r"^#+\s*", "", (text or "").strip())
+    cleaned = re.sub(r"^(?:\d+(?:\.\d+)*\.?|[IVXLCDM]+\.)\s+", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _read_docx_details(
+    docx_path: str | Path,
+) -> tuple[str, str, str, list[str], set[str], int]:
+    """Return ``(full_text, body_text, refs_text, heading_texts, standalone_lines, table_count)``."""
+    from docx import Document
+
+    doc = Document(str(docx_path))
+    full_parts: list[str] = []
+    body_parts: list[str] = []
+    refs_parts: list[str] = []
+    heading_texts: list[str] = []
+    standalone_lines: set[str] = set()
+    in_references = False
+
+    for p in doc.paragraphs:
+        text = p.text
+        full_parts.append(text)
+        raw = (text or "").strip()
+        style_name = str(getattr(getattr(p, "style", None), "name", "") or "").lower()
+        is_heading_style = (
+            style_name.startswith("heading")
+            or style_name.startswith("标题")
+            or style_name in ("title", "subtitle")
+        )
+        if raw:
+            norm_h = _normalize_heading_text(raw)
+            if is_heading_style:
+                heading_texts.append(norm_h)
+                if norm_h in _REFERENCES_HEADINGS:
+                    in_references = True
+                elif in_references and style_name in ("heading 1", "title", "标题 1"):
+                    in_references = False
+            elif len(raw) <= 120 and "\n" not in raw:
+                standalone_lines.add(norm_h)
+                if norm_h in _REFERENCES_HEADINGS:
+                    in_references = True
+
+        if in_references:
+            refs_parts.append(text)
+        else:
+            body_parts.append(text)
+
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                full_parts.append(cell.text)
+                body_parts.append(cell.text)
+
+    return (
+        "\n".join(full_parts),
+        "\n".join(body_parts),
+        "\n".join(refs_parts),
+        heading_texts,
+        standalone_lines,
+        len(doc.tables),
+    )
 
 
 def _read_docx_stats(docx_path: str | Path) -> tuple[str, int]:
     """Return concatenated paragraph/table text and number of Word tables."""
-    from docx import Document
-
-    doc = Document(str(docx_path))
-    parts = [p.text for p in doc.paragraphs]
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                parts.append(cell.text)
-    return "\n".join(parts), len(doc.tables)
+    full_text, _, _, _, _, table_count = _read_docx_details(docx_path)
+    return full_text, table_count
 
 
 def extract_docx_text(docx_path: str | Path) -> str:
@@ -102,17 +173,27 @@ class DocGate(Gate):
             return self._result(False, [f"document not found: {self.docx_path}"])
 
         try:
-            text, table_count = _read_docx_stats(self.docx_path)
+            (
+                text,
+                body_text,
+                refs_text,
+                heading_texts,
+                standalone_lines,
+                table_count,
+            ) = _read_docx_details(self.docx_path)
         except Exception as e:
             return self._result(False, [f"cannot read document: {e}"])
 
-        lowered = re.sub(r"\s+", " ", text).lower()
-
-        # 1. Sections present
-        missing = [
-            s for s in self.expected_sections
-            if re.sub(r"\s+", " ", s).lower() not in lowered
-        ]
+        # 1. Sections present (via heading styles or standalone heading lines)
+        missing: list[str] = []
+        for s in self.expected_sections:
+            norm_s = _normalize_heading_text(s)
+            if not norm_s:
+                continue
+            in_headings = any(norm_s == h or norm_s in h for h in heading_texts)
+            in_standalone = norm_s in standalone_lines
+            if not (in_headings or in_standalone):
+                missing.append(s)
         if missing:
             failures.append(f"missing sections: {', '.join(missing)}")
         details["sections_expected"] = len(self.expected_sections)
@@ -139,28 +220,84 @@ class DocGate(Gate):
             )
         details["placeholders"] = len(placeholders)
 
-        # 4. Unresolved BibTeX cite keys in body
+        # 4. Manuscript-to-.bib citation alignment
         unresolved_keys: list[str] = []
+        undefined_keys: list[str] = []
+        uncited_keys: list[str] = []
         if self.bib_path is not None and self.bib_path.exists():
             from ..docgen import parse_bibtex
 
-            bib_keys = {r.key.lower(): r.key for r in parse_bibtex(str(self.bib_path)) if r.key}
-            if bib_keys:
-                seen_bad: set[str] = set()
-                for m in _BRACKET_TOKEN_RE.finditer(text):
-                    tokens = [t.strip() for t in re.split(r"[,;]", m.group(1)) if t.strip()]
-                    if tokens and all(t.lower() in bib_keys for t in tokens):
-                        for t in tokens:
-                            orig = bib_keys[t.lower()]
-                            if orig not in seen_bad:
-                                seen_bad.add(orig)
-                                unresolved_keys.append(orig)
-                if unresolved_keys:
-                    sample = ", ".join(unresolved_keys[:10])
-                    failures.append(
-                        f"unresolved BibTeX citation keys ({len(unresolved_keys)}): {sample}"
-                    )
+            bib_entries = [r for r in parse_bibtex(str(self.bib_path)) if r.key]
+            bib_keys = {r.key.lower(): r.key for r in bib_entries}
+            cited_lower: set[str] = set()
+            seen_bad: set[str] = set()
+            seen_undef: set[str] = set()
+
+            for m in _BRACKET_TOKEN_RE.finditer(text):
+                raw_bracket = m.group(0)
+                if _PLACEHOLDER_RE.search(raw_bracket):
+                    continue
+                tokens = [t.strip() for t in re.split(r"[,;]", m.group(1)) if t.strip()]
+                if not tokens:
+                    continue
+                if bib_keys and all(t.lower() in bib_keys for t in tokens):
+                    for t in tokens:
+                        kl = t.lower()
+                        cited_lower.add(kl)
+                        orig = bib_keys[kl]
+                        if orig not in seen_bad:
+                            seen_bad.add(orig)
+                            unresolved_keys.append(orig)
+                else:
+                    for t in tokens:
+                        if _LOOKS_LIKE_BIB_KEY_RE.match(t) and t.lower() not in bib_keys:
+                            if t not in seen_undef:
+                                seen_undef.add(t)
+                                undefined_keys.append(t)
+
+            if unresolved_keys:
+                sample = ", ".join(unresolved_keys[:10])
+                failures.append(
+                    f"unresolved BibTeX citation keys ({len(unresolved_keys)}): {sample}"
+                )
+            if undefined_keys:
+                sample = ", ".join(undefined_keys[:10])
+                failures.append(
+                    f"undefined BibTeX citation keys ({len(undefined_keys)}): {sample}"
+                )
+
+            # Check for uncited .bib entries (not referenced via [key] or author+year)
+            search_haystack = (refs_text or body_text).lower()
+            body_lower = body_text.lower()
+            for r in bib_entries:
+                kl = r.key.lower()
+                if kl in cited_lower:
+                    continue
+                year_str = str(r.year) if getattr(r, "year", 0) else ""
+                authors_raw = str(getattr(r, "authors", "") or "").strip()
+                first_author = re.split(r"\band\b|[,;]", authors_raw)[0].strip()
+                surname_parts = re.findall(r"[A-Za-z]+|[\u4e00-\u9fff]{2,}", first_author)
+                surname = surname_parts[-1].lower() if surname_parts else ""
+                if surname and year_str and (
+                    (surname in search_haystack and year_str in search_haystack)
+                    or (surname in body_lower and year_str in body_lower)
+                ):
+                    continue
+                if not surname and r.title:
+                    title_prefix = r.title[:30].strip().lower()
+                    if title_prefix and title_prefix in search_haystack:
+                        continue
+                uncited_keys.append(r.key)
+
+            if uncited_keys:
+                sample = ", ".join(uncited_keys[:10])
+                failures.append(
+                    f"uncited BibTeX keys ({len(uncited_keys)}): {sample}"
+                )
+
         details["unresolved_cite_keys"] = unresolved_keys
+        details["undefined_cite_keys"] = undefined_keys
+        details["uncited_bib_keys"] = uncited_keys
 
         # 5. Raw Markdown bold / double-prefixed captions / raw LaTeX artifacts
         raw_md = _RAW_MD_BOLD_RE.findall(text)
@@ -192,9 +329,23 @@ class DocGate(Gate):
             )
         details["table_count"] = table_count
 
-        # 7. Word count
-        words = count_words(text)
+        # 6b. Figure numbering monotonicity (first-seen order must be 1..N)
+        fig_nums = [
+            int(n) for n in _FIGURE_REF_NUM_RE.findall(body_text or text)
+            if 0 < int(n) < 100
+        ]
+        unique_fig_nums = list(dict.fromkeys(fig_nums))
+        details["figure_numbers"] = unique_fig_nums
+        if unique_fig_nums != list(range(1, len(unique_fig_nums) + 1)):
+            failures.append(
+                f"non-monotonic figure numbering: {unique_fig_nums} "
+                f"(expected {list(range(1, len(unique_fig_nums) + 1))})"
+            )
+
+        # 7. Word count (body only, excluding References section)
+        words = count_words(body_text)
         details["word_count"] = words
+        details["total_word_count"] = count_words(text)
         if self.target_words:
             floor = int(self.min_words_ratio * self.target_words)
             details["target_words"] = self.target_words

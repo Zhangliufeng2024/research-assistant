@@ -7,7 +7,10 @@ import base64
 import inspect
 import json
 import logging
+import re
 import struct
+import xml.etree.ElementTree as ET
+import zlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -66,6 +69,82 @@ def _jpeg_dimensions_from_bytes(data: bytes) -> tuple[int, int] | None:
     return None
 
 
+def _is_blank_or_uniform_png(path: Path, data: bytes) -> bool:
+    """Return True if a PNG image is completely blank/uniform (zero pixel variance)."""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            extrema: Any = img.convert("RGB").getextrema()
+            return all(
+                isinstance(pair, tuple) and len(pair) == 2 and pair[0] == pair[1]
+                for pair in extrema
+            )
+    except ImportError:
+        pass
+    except Exception:
+        return False
+
+    if not data.startswith(_PNG_SIGNATURE) or len(data) < 33:
+        return False
+    try:
+        pos = 8
+        width = height = bit_depth = color_type = 0
+        idat_parts: list[bytes] = []
+        while pos + 8 <= len(data):
+            length = struct.unpack(">I", data[pos : pos + 4])[0]
+            ctype = data[pos + 4 : pos + 8]
+            chunk_data = data[pos + 8 : pos + 8 + length]
+            if ctype == b"IHDR" and len(chunk_data) >= 10:
+                width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
+            elif ctype == b"IDAT":
+                idat_parts.append(chunk_data)
+            elif ctype == b"IEND":
+                break
+            pos += 12 + length
+        if not idat_parts or width <= 0 or height <= 0:
+            return False
+        raw = zlib.decompress(b"".join(idat_parts))
+        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type, 3)
+        bpp = max(1, (bit_depth * channels + 7) // 8)
+        stride = 1 + width * bpp
+        if len(raw) != height * stride:
+            return False
+        first_pixel = raw[1 : 1 + bpp]
+        expected_row = first_pixel * width
+        return all(
+            raw[r * stride] == 0 and raw[r * stride + 1 : (r + 1) * stride] == expected_row
+            for r in range(height)
+        )
+    except Exception:
+        return False
+
+
+def _inspect_svg(data: bytes) -> tuple[list[int] | None, str | None]:
+    """Validate an SVG file and optionally extract [width, height] from attributes/viewBox."""
+    try:
+        text = data.decode("utf-8")
+        root = ET.fromstring(text)
+    except (UnicodeDecodeError, ET.ParseError) as exc:
+        return None, f"invalid SVG XML: {exc}"
+    tag = root.tag.split("}")[-1].lower()
+    if tag != "svg":
+        return None, f"invalid SVG root element: <{tag}>"
+    w_raw = root.attrib.get("width", "")
+    h_raw = root.attrib.get("height", "")
+    w_m = re.match(r"^\s*(\d+(?:\.\d+)?)", w_raw)
+    h_m = re.match(r"^\s*(\d+(?:\.\d+)?)", h_raw)
+    if w_m and h_m:
+        return [int(float(w_m.group(1))), int(float(h_m.group(1)))], None
+    vb = (root.attrib.get("viewBox") or "").strip().split()
+    if len(vb) == 4:
+        try:
+            return [int(float(vb[2])), int(float(vb[3]))], None
+        except ValueError:
+            pass
+    return None, None
+
+
 def _inspect_image_dimensions(path: Path, data: bytes) -> tuple[int, int] | None:
     """Read image (width, height) via Pillow when available, falling back to header parsing."""
     pil_image: Any = None
@@ -100,6 +179,8 @@ def _interpret_inspect_outcome(fig_name: str, outcome: Any) -> str | None:
             return None
         return msg or f"visual inspection failed: {fig_name}"
     if isinstance(outcome, dict):
+        if outcome.get("ok") is None or outcome.get("status") == "inspection_error":
+            return None
         ok = bool(outcome.get("passed", outcome.get("ok", True)))
         if ok:
             return None
@@ -216,7 +297,12 @@ def build_vision_inspect_fn(
             )
             payload = _extract_json_object(getattr(resp, "content", "") or "")
             if payload is None:
-                return {"ok": True, "issues": []}
+                return {
+                    "ok": None,
+                    "status": "inspection_error",
+                    "warning": "vision model returned non-JSON response",
+                    "issues": [],
+                }
             raw_issues = payload.get("issues") or []
             if not isinstance(raw_issues, (list, tuple)):
                 raw_issues = [raw_issues]
@@ -224,7 +310,12 @@ def build_vision_inspect_fn(
             return {"ok": bool(payload.get("ok", True)), "issues": issues}
         except Exception as exc:  # noqa: BLE001 — 审图失败不得阻断发布
             LOG.warning("visual inspection unavailable for %s: %s", path, exc)
-            return {"ok": True, "issues": []}
+            return {
+                "ok": None,
+                "status": "inspection_error",
+                "warning": str(exc),
+                "issues": [],
+            }
         finally:
             close = getattr(client, "close", None)
             if close is not None:
@@ -282,7 +373,7 @@ class FigureGate(Gate):
         if not self.figures_dir.exists():
             return []
         found: list[Path] = []
-        for pattern in ("*.png", "*.jpg", "*.jpeg"):
+        for pattern in ("*.png", "*.jpg", "*.jpeg", "*.svg"):
             found.extend(sorted(self.figures_dir.glob(pattern)))
         return found
 
@@ -325,6 +416,15 @@ class FigureGate(Gate):
                 )
                 continue
 
+            if fig_path.suffix.lower() == ".svg":
+                svg_dims, svg_err = _inspect_svg(data)
+                if svg_err:
+                    failures.append(f"{svg_err}: {label}")
+                    continue
+                if svg_dims is not None:
+                    dimensions[label] = svg_dims
+                continue
+
             if not (data.startswith(_PNG_SIGNATURE) or data.startswith(_JPEG_SIGNATURE)):
                 failures.append(f"invalid PNG/JPEG image header: {label}")
                 continue
@@ -348,11 +448,25 @@ class FigureGate(Gate):
                 )
                 continue
 
+            if data.startswith(_PNG_SIGNATURE) and _is_blank_or_uniform_png(fig_path, data):
+                failures.append(f"blank or uniform low-entropy PNG image: {label}")
+                continue
+
             if self.inspect_fn is not None:
                 try:
                     outcome = self.inspect_fn(fig_path)
                     if inspect.isawaitable(outcome):
                         outcome = await outcome
+                    if isinstance(outcome, dict) and (
+                        outcome.get("ok") is None or outcome.get("status") == "inspection_error"
+                    ):
+                        warn = str(
+                            outcome.get("warning")
+                            or outcome.get("error")
+                            or "vision inspection unavailable"
+                        )
+                        inspection_errors[label] = warn
+                        LOG.warning("visual inspection warning for %s: %s", label, warn)
                     err = _interpret_inspect_outcome(label, outcome)
                     inspected.append(label)
                     if err:
