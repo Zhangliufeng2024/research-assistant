@@ -12,12 +12,21 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 
 from ..core import atomic_write_text, safe_resolve
 from ..docgen import parse_bibtex
 from ..runtime.analysis import format_dataset_profile_markdown, profile_dataset
 from ..tools.academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
+from ..tools.citation_import import (
+    download_oa_pdf,
+    format_entries_as_ris,
+    parse_bibtex_text,
+    parse_ris_text,
+    resolve_identifier,
+    resolve_oa_pdf_url,
+    sync_entries_to_bib,
+)
 from ..tools.citation_verify import normalize_doi
 from ..tools.file_ops import _read_text_preserving
 from .chat_protocol import _safe_upload_name
@@ -357,6 +366,165 @@ async def import_paper_source(request: Request):
     }
 
 
+@router.post("/sources/import-identifier")
+async def import_identifier_source(request: Request):
+    """Import citations by DOI/arXiv/PMID, RIS text, or BibTeX text with optional OA PDF download."""
+    from . import routes as _routes
+
+    store = getattr(request.app.state, "source_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="资料库不可用")
+
+    body = await _routes._json_dict(request)
+    identifier = str(body.get("identifier") or "").strip()
+    ris_text = str(body.get("ris_text") or "").strip()
+    bib_text = str(body.get("bib_text") or "").strip()
+    fetch_pdf = _is_truthy(body.get("fetch_pdf", True))
+
+    if not identifier and not ris_text and not bib_text:
+        raise HTTPException(status_code=422, detail="identifier、ris_text、bib_text 不能同时为空")
+
+    entries: list[dict[str, Any]] = []
+    if identifier:
+        try:
+            entries.append(await asyncio.to_thread(resolve_identifier, identifier))
+        except ValueError as exc:
+            msg = str(exc)
+            status = 404 if "not found" in msg.lower() else 422
+            raise HTTPException(status_code=status, detail=msg) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"文献元数据解析失败: {exc}") from exc
+
+    if ris_text:
+        ris_entries = parse_ris_text(ris_text)
+        if not ris_entries:
+            raise HTTPException(status_code=422, detail="无法解析 RIS 内容")
+        entries.extend(ris_entries)
+
+    if bib_text:
+        bib_entries = parse_bibtex_text(bib_text)
+        if not bib_entries:
+            raise HTTPException(status_code=422, detail="无法解析 BibTeX 内容")
+        entries.extend(bib_entries)
+
+    root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+    bib_path = root / "references" / "project_library.bib"
+    sync_results = await asyncio.to_thread(sync_entries_to_bib, bib_path, entries)
+
+    imported: list[dict[str, Any]] = []
+    any_pdf_downloaded = False
+    uploads_dir = root / "sources" / "uploads"
+
+    for entry, (final_key, added_to_bib) in zip(entries, sync_results, strict=True):
+        entry_pdf_downloaded = False
+        source_row: dict[str, Any] | None = None
+
+        if fetch_pdf:
+            try:
+                oa_url = await asyncio.to_thread(resolve_oa_pdf_url, entry)
+                if oa_url:
+                    source_id = uuid.uuid4().hex
+                    safe_name = _safe_upload_name(f"{final_key}.pdf")
+                    pdf_path = await asyncio.to_thread(
+                        download_oa_pdf,
+                        oa_url,
+                        uploads_dir,
+                        filename=f"{source_id}_{safe_name}",
+                    )
+                    rel_path = pdf_path.relative_to(root).as_posix()
+                    source_row = await asyncio.to_thread(
+                        store.ingest_file,
+                        pdf_path,
+                        name=safe_name,
+                        file_rel_path=rel_path,
+                        source_id=source_id,
+                    )
+                    entry_pdf_downloaded = True
+                    any_pdf_downloaded = True
+            except Exception as exc:  # noqa: BLE001 - fail-open to metadata note
+                LOG.warning("OA PDF 下载或入库失败 (%s): %s", final_key, exc)
+
+        if source_row is None:
+            authors = _coerce_authors(entry.get("authors"))
+            year = entry.get("year")
+            venue = str(entry.get("venue") or entry.get("journal") or "").strip()
+            doi = normalize_doi(str(entry.get("doi") or ""))
+            abstract = str(entry.get("abstract") or "").strip()
+            oa_pdf_url = str(entry.get("oa_pdf_url") or "").strip()
+            title = str(entry.get("title") or final_key).strip()
+            meta_rows = [
+                ("Authors", ", ".join(authors)),
+                ("Year", "" if year in (None, "", 0, "0") else str(year)),
+                ("Venue", venue),
+                ("DOI", doi),
+                ("OA PDF", oa_pdf_url),
+                ("BibTeX Key", f"`{final_key}`"),
+            ]
+            note_lines = [f"# {title}", "", *[f"- **{k}**: {v}" for k, v in meta_rows if v]]
+            if abstract:
+                note_lines.extend(["", "## Abstract", "", abstract])
+            tmp_dir = root / ".ra" / "uploads"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp_note = tmp_dir / f"{uuid.uuid4().hex}.md"
+            tmp_note.write_text("\n".join(note_lines).strip() + "\n", encoding="utf-8")
+            try:
+                source_row = await asyncio.to_thread(store.ingest_file, tmp_note, name=f"{final_key}.md")
+            finally:
+                tmp_note.unlink(missing_ok=True)
+
+        assert source_row is not None
+        imported.append({
+            **source_row,
+            "bib_key": final_key,
+            "added_to_bib": added_to_bib,
+            "pdf_downloaded": entry_pdf_downloaded,
+            "title": str(entry.get("title") or ""),
+            "doi": normalize_doi(str(entry.get("doi") or "")),
+        })
+
+    return {
+        "ok": True,
+        "imported": imported,
+        "bib_keys": [key for key, _ in sync_results],
+        "pdf_downloaded": any_pdf_downloaded,
+    }
+
+
+@router.get("/sources/library.bib")
+async def export_library_bib(request: Request):
+    """Download the project BibTeX bibliography."""
+    from . import routes as _routes
+
+    root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+    bib_path = root / "references" / "project_library.bib"
+    content = ""
+    if bib_path.is_file():
+        content, _, _ = await asyncio.to_thread(_read_text_preserving, bib_path)
+    return PlainTextResponse(
+        content,
+        media_type="application/x-bibtex; charset=utf-8",
+        headers={"Content-Disposition": _content_disposition("attachment", "project_library.bib")},
+    )
+
+
+@router.get("/sources/library.ris")
+async def export_library_ris(request: Request):
+    """Download the project bibliography exported as Zotero-compatible RIS."""
+    from . import routes as _routes
+
+    root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+    bib_path = root / "references" / "project_library.bib"
+    ris_text = ""
+    if bib_path.is_file():
+        refs = await asyncio.to_thread(parse_bibtex, str(bib_path))
+        ris_text = format_entries_as_ris(refs)
+    return PlainTextResponse(
+        ris_text,
+        media_type="application/x-research-info-systems; charset=utf-8",
+        headers={"Content-Disposition": _content_disposition("attachment", "project_library.ris")},
+    )
+
+
 @router.post("/analysis/profile")
 async def profile_analysis_dataset(request: Request):
     """Profile a workspace dataset file and return structured stats plus Markdown summary."""
@@ -407,6 +575,37 @@ async def search_sources(
     if store is None:
         return []
     return await asyncio.to_thread(store.search, q, limit=limit, mode=mode)
+
+
+@router.get("/sources/{source_id}/pages/{page}")
+async def get_source_page(source_id: str, page: int, request: Request):
+    """Return 1-based page text, total_pages, and file_url for *source_id*."""
+    from . import routes as _routes
+
+    store = getattr(request.app.state, "source_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="资料库不可用")
+    source = await asyncio.to_thread(store.get_source, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="资料不存在")
+    root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
+    try:
+        page_data = await asyncio.to_thread(
+            store.get_source_page, source_id, page, workspace_root=root,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if page_data is None:
+        raise HTTPException(status_code=404, detail="资料不存在")
+    rel_path = str(source.get("file_path") or "").strip()
+    file_url = f"/api/sources/{source_id}/file" if rel_path else ""
+    return {
+        "source_id": source_id,
+        "page": page_data["page"],
+        "total_pages": page_data["total_pages"],
+        "text": page_data["text"],
+        "file_url": file_url,
+    }
 
 
 @router.get("/sources/{source_id}/file")

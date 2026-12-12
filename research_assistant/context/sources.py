@@ -374,15 +374,53 @@ class SourceStore:
 
     @staticmethod
     def _extract_pdf(path: Path) -> list[tuple[int | None, str]]:
+        try:
+            import fitz
+        except ImportError:
+            fitz = None
+
+        if fitz is not None:
+            units: list[tuple[int | None, str]] = []
+            with fitz.open(str(path)) as doc:
+                for i, page in enumerate(doc):
+                    text = (page.get_text("text", sort=True) or "").strip()
+                    if text:
+                        units.append((i + 1, text))
+            return units
+
         from pypdf import PdfReader
 
         reader = PdfReader(str(path))
-        units: list[tuple[int | None, str]] = []
+        units = []
         for i, page in enumerate(reader.pages):
             text = (page.extract_text() or "").strip()
             if text:
                 units.append((i + 1, text))
         return units
+
+    @staticmethod
+    def _read_pdf_page(path: Path, page: int) -> tuple[int, str]:
+        try:
+            import fitz
+        except ImportError:
+            fitz = None
+
+        if fitz is not None:
+            with fitz.open(str(path)) as doc:
+                total_pages = len(doc)
+                if page < 1 or page > total_pages:
+                    raise ValueError(f"Page {page} out of range (1..{total_pages})")
+                text = (doc[page - 1].get_text("text", sort=True) or "").strip()
+                return total_pages, text
+
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(path))
+        total_pages = len(reader.pages)
+        if page < 1 or page > total_pages:
+            raise ValueError(f"Page {page} out of range (1..{total_pages})")
+        text = (reader.pages[page - 1].extract_text() or "").strip()
+        return total_pages, text
 
     @staticmethod
     def _extract_docx(path: Path) -> list[tuple[int | None, str]]:
@@ -575,6 +613,59 @@ class SourceStore:
                 (source_id,),
             ).fetchone()
         return dict(row) if row is not None else None
+
+    def get_source_page(
+        self,
+        source_id: str,
+        page: int,
+        *,
+        workspace_root: str | Path | None = None,
+    ) -> dict[str, Any] | None:
+        """Return 1-based page text and total_pages for *source_id*."""
+        source = self.get_source(source_id)
+        if source is None:
+            return None
+        if page < 1:
+            raise ValueError("page must be >= 1")
+
+        rel_path = str(source.get("file_path") or "").strip()
+        if rel_path and source.get("kind") == "pdf":
+            cand = Path(rel_path)
+            if workspace_root is not None and not cand.is_absolute():
+                cand = Path(workspace_root) / cand
+            if cand.is_file():
+                total_pages, text = self._read_pdf_page(cand, page)
+                return {
+                    "source_id": source_id,
+                    "page": page,
+                    "total_pages": total_pages,
+                    "text": text,
+                }
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT page, text FROM source_chunks WHERE source_id = ? ORDER BY idx ASC",
+                (source_id,),
+            ).fetchall()
+
+        paged_nums = [int(r["page"]) for r in rows if r["page"] is not None]
+        if paged_nums:
+            total_pages = max(paged_nums)
+            if page > total_pages:
+                raise ValueError(f"Page {page} out of range (1..{total_pages})")
+            text = "\n\n".join(str(r["text"]) for r in rows if r["page"] == page)
+        else:
+            total_pages = 1
+            if page > 1:
+                raise ValueError("Page 1 is the only page for this source")
+            text = "\n\n".join(str(r["text"]) for r in rows)
+
+        return {
+            "source_id": source_id,
+            "page": page,
+            "total_pages": total_pages,
+            "text": text,
+        }
 
     def delete_source(self, source_id: str) -> bool:
         with self._lock, self._connect() as conn:

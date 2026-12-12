@@ -1,0 +1,922 @@
+"""Citation identifier resolution, RIS/BibTeX parsing, OA PDF download, and library export."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import threading
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urljoin, urlparse
+
+import httpx
+
+from ..core import atomic_write_text, safe_resolve
+from ..docgen.bibtex import (
+    _ENTRY_HEAD_RE,
+    _FALLBACK_ENTRY_END_RE,
+    Reference,
+    _parse_fields,
+    _scan_braced_value,
+    parse_bibtex,
+)
+from .academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
+from .citation_verify import normalize_doi
+from .file_ops import _read_text_preserving
+
+_BIB_WRITE_LOCK = threading.Lock()
+_MAX_PDF_BYTES = 50 * 1024 * 1024
+_MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_DEFAULT_TIMEOUT = 15.0
+_USER_AGENT = "ResearchAssistant/3.0 (mailto:research-assistant@example.org)"
+
+_ARXIV_NEW_RE = re.compile(r"^\d{4}\.\d{4,5}(?:v\d+)?$", re.IGNORECASE)
+_ARXIV_OLD_RE = re.compile(r"^[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?$")
+_ARXIV_URL_RE = re.compile(
+    r"^https?://(?:export\.)?arxiv\.org/(?:abs|pdf)/([^?#]+?)(?:\.pdf)?/?$",
+    re.IGNORECASE,
+)
+_PMID_URL_RE = re.compile(
+    r"^https?://pubmed\.ncbi\.nlm\.nih\.gov/(\d+)/?(?:\?.*)?$",
+    re.IGNORECASE,
+)
+_DOI_PATTERN_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+_JATS_TAG_RE = re.compile(r"<[^>]+>")
+_RIS_LINE_RE = re.compile(r"^([A-Z0-9]{2})\s{1,2}-\s?(.*)$")
+
+
+# ---------------------------------------------------------------------------
+# SSRF / URL validation
+# ---------------------------------------------------------------------------
+
+def validate_download_url(url: str) -> str:
+    """Validate that *url* is a public http/https URL (SSRF-safe)."""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("URL must be a valid http/https address")
+    host = parsed.hostname.rstrip(".").lower()
+    if not host:
+        raise ValueError("URL must be a valid http/https address")
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
+        raise ValueError(f"Blocked private/localhost host: {host}")
+
+    addresses: set[str] = set()
+    try:
+        ipaddress.ip_address(host)
+        addresses.add(host)
+    except ValueError:
+        try:
+            addresses.add(socket.inet_ntoa(socket.inet_aton(host)))
+        except OSError:
+            try:
+                addresses = {
+                    str(item[4][0]).split("%", 1)[0]
+                    for item in socket.getaddrinfo(host, parsed.port or 443)
+                }
+            except OSError as exc:
+                raise ValueError(f"Cannot resolve host: {host}") from exc
+
+    for addr in addresses:
+        ip = ipaddress.ip_address(addr)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            raise ValueError(f"Blocked non-public IP address: {addr}")
+    return parsed.geturl()
+
+
+# ---------------------------------------------------------------------------
+# Identifier detection
+# ---------------------------------------------------------------------------
+
+def detect_identifier_kind(identifier: str) -> tuple[str, str]:
+    """Classify an identifier string into ('doi'|'arxiv'|'pmid'|'unknown', normalized)."""
+    raw = str(identifier or "").strip()
+    if not raw:
+        return "unknown", ""
+
+    # arXiv URL or prefix
+    arxiv_url = _ARXIV_URL_RE.match(raw)
+    if arxiv_url:
+        return "arxiv", arxiv_url.group(1).strip()
+    if raw.lower().startswith("arxiv:"):
+        cand = raw.split(":", 1)[1].strip()
+        if cand:
+            return "arxiv", cand
+    if _ARXIV_NEW_RE.match(raw) or _ARXIV_OLD_RE.match(raw):
+        return "arxiv", raw
+
+    # PubMed URL or prefix
+    pmid_url = _PMID_URL_RE.match(raw)
+    if pmid_url:
+        return "pmid", pmid_url.group(1)
+    if raw.lower().startswith("pmid:"):
+        digits = re.sub(r"\D", "", raw.split(":", 1)[1])
+        if digits:
+            return "pmid", digits
+
+    # DOI URL, prefix, or bare 10.xxxx/...
+    norm_doi = normalize_doi(raw)
+    if _DOI_PATTERN_RE.match(norm_doi):
+        return "doi", norm_doi
+
+    # Bare numeric PMID (5-10 digits)
+    if re.fullmatch(r"\d{5,10}", raw):
+        return "pmid", raw
+
+    return "unknown", raw
+
+
+# ---------------------------------------------------------------------------
+# Metadata resolvers (Crossref, OpenAlex, arXiv, PubMed)
+# ---------------------------------------------------------------------------
+
+def _reconstruct_openalex_abstract(inv_index: dict[str, list[int]] | None) -> str:
+    if not isinstance(inv_index, dict) or not inv_index:
+        return ""
+    pairs: list[tuple[int, str]] = []
+    for word, positions in inv_index.items():
+        if isinstance(positions, list):
+            for pos in positions:
+                if isinstance(pos, int):
+                    pairs.append((pos, str(word)))
+    if not pairs:
+        return ""
+    pairs.sort(key=lambda x: x[0])
+    return " ".join(word for _, word in pairs)
+
+
+def _extract_crossref_year(msg: dict[str, Any]) -> int | None:
+    for field in ("published-print", "published-online", "issued", "created"):
+        part = msg.get(field)
+        if isinstance(part, dict):
+            date_parts = part.get("date-parts")
+            if isinstance(date_parts, list) and date_parts and isinstance(date_parts[0], list) and date_parts[0]:
+                try:
+                    return int(date_parts[0][0])
+                except (TypeError, ValueError):
+                    continue
+    return None
+
+
+def _parse_crossref_work(msg: dict[str, Any], doi: str) -> dict[str, Any]:
+    titles = msg.get("title") or []
+    title = str(titles[0]).strip() if isinstance(titles, list) and titles else str(titles or "").strip()
+    authors: list[str] = []
+    for a in msg.get("author") or []:
+        if not isinstance(a, dict):
+            continue
+        given = str(a.get("given") or "").strip()
+        family = str(a.get("family") or "").strip()
+        name = str(a.get("name") or "").strip()
+        if family and given:
+            authors.append(f"{given} {family}")
+        elif family or given or name:
+            authors.append(family or given or name)
+
+    containers = msg.get("container-title") or []
+    venue = str(containers[0]).strip() if isinstance(containers, list) and containers else str(containers or "").strip()
+    abstract_raw = str(msg.get("abstract") or "").strip()
+    abstract = re.sub(r"\s+", " ", _JATS_TAG_RE.sub(" ", abstract_raw)).strip() if abstract_raw else ""
+
+    oa_pdf_url = ""
+    for link in msg.get("link") or []:
+        if isinstance(link, dict) and str(link.get("content-type") or "").lower() == "application/pdf":
+            oa_pdf_url = str(link.get("URL") or "").strip()
+            break
+
+    return {
+        "entry_type": "inproceedings" if msg.get("type") == "proceedings-article" else "article",
+        "title": title or f"DOI {doi}",
+        "authors": authors,
+        "year": _extract_crossref_year(msg),
+        "venue": venue,
+        "doi": normalize_doi(str(msg.get("DOI") or doi)),
+        "volume": str(msg.get("volume") or "").strip(),
+        "number": str(msg.get("issue") or "").strip(),
+        "pages": str(msg.get("page") or "").strip(),
+        "publisher": str(msg.get("publisher") or "").strip(),
+        "url": str(msg.get("URL") or f"https://doi.org/{doi}").strip(),
+        "abstract": abstract,
+        "oa_pdf_url": oa_pdf_url,
+    }
+
+
+def _parse_openalex_work(data: dict[str, Any], doi: str = "") -> dict[str, Any]:
+    authors: list[str] = []
+    for auth in data.get("authorships") or []:
+        if isinstance(auth, dict):
+            author_obj = auth.get("author") or {}
+            name = str(author_obj.get("display_name") or auth.get("raw_author_name") or "").strip()
+            if name:
+                authors.append(name)
+
+    primary = data.get("primary_location") or {}
+    source_obj = primary.get("source") or {} if isinstance(primary, dict) else {}
+    venue = str(source_obj.get("display_name") or "").strip()
+    biblio = data.get("biblio") or {}
+    first_page = str(biblio.get("first_page") or "").strip()
+    last_page = str(biblio.get("last_page") or "").strip()
+    pages = f"{first_page}-{last_page}" if first_page and last_page else first_page
+
+    best_oa = data.get("best_oa_location") or {}
+    oa_info = data.get("open_access") or {}
+    oa_pdf_url = str(
+        (best_oa.get("pdf_url") if isinstance(best_oa, dict) else "")
+        or (oa_info.get("oa_url") if isinstance(oa_info, dict) else "")
+        or ""
+    ).strip()
+
+    raw_doi = str(data.get("doi") or doi).strip()
+    clean_doi = normalize_doi(raw_doi)
+    ids = data.get("ids") or {}
+    pmcid = ""
+    if isinstance(ids, dict) and ids.get("pmcid"):
+        pmcid = str(ids["pmcid"]).rstrip("/").split("/")[-1]
+
+    return {
+        "entry_type": "article",
+        "title": str(data.get("title") or data.get("display_name") or f"DOI {clean_doi}").strip(),
+        "authors": authors,
+        "year": data.get("publication_year"),
+        "venue": venue,
+        "doi": clean_doi,
+        "volume": str(biblio.get("volume") or "").strip(),
+        "number": str(biblio.get("issue") or "").strip(),
+        "pages": pages,
+        "publisher": "",
+        "url": f"https://doi.org/{clean_doi}" if clean_doi else str(data.get("id") or ""),
+        "abstract": _reconstruct_openalex_abstract(data.get("abstract_inverted_index")),
+        "oa_pdf_url": oa_pdf_url,
+        "pmcid": pmcid,
+    }
+
+
+def _http_client(client: httpx.Client | None) -> tuple[httpx.Client, bool]:
+    if client is not None:
+        return client, False
+    return httpx.Client(timeout=_DEFAULT_TIMEOUT, headers={"User-Agent": _USER_AGENT}), True
+
+
+def resolve_doi(doi: str, *, client: httpx.Client | None = None) -> dict[str, Any]:
+    """Resolve a DOI via Crossref with OpenAlex fallback and OA PDF enrichment."""
+    clean_doi = normalize_doi(doi)
+    if not clean_doi:
+        raise ValueError("DOI cannot be empty")
+
+    http, should_close = _http_client(client)
+    try:
+        crossref_url = f"https://api.crossref.org/works/{quote(clean_doi, safe='')}"
+        entry: dict[str, Any] | None = None
+        try:
+            resp = http.get(crossref_url)
+            if resp.status_code == 200:
+                payload = resp.json()
+                msg = payload.get("message")
+                if isinstance(msg, dict) and msg.get("title"):
+                    entry = _parse_crossref_work(msg, clean_doi)
+        except Exception:
+            entry = None
+
+        openalex_url = f"https://api.openalex.org/works/https://doi.org/{quote(clean_doi, safe='')}"
+        if entry is None:
+            resp = http.get(openalex_url)
+            if resp.status_code != 200:
+                raise ValueError(f"DOI not found in Crossref or OpenAlex: {clean_doi}")
+            data = resp.json()
+            if not isinstance(data, dict) or not (data.get("title") or data.get("display_name")):
+                raise ValueError(f"DOI metadata unavailable: {clean_doi}")
+            entry = _parse_openalex_work(data, clean_doi)
+        elif not entry.get("oa_pdf_url"):
+            # Best-effort OA PDF enrichment from OpenAlex
+            try:
+                oa_resp = http.get(openalex_url)
+                if oa_resp.status_code == 200:
+                    oa_data = oa_resp.json()
+                    if isinstance(oa_data, dict):
+                        oa_entry = _parse_openalex_work(oa_data, clean_doi)
+                        if oa_entry.get("oa_pdf_url"):
+                            entry["oa_pdf_url"] = oa_entry["oa_pdf_url"]
+                        if oa_entry.get("pmcid") and not entry.get("pmcid"):
+                            entry["pmcid"] = oa_entry["pmcid"]
+            except Exception:
+                pass
+        return entry
+    finally:
+        if should_close:
+            http.close()
+
+
+def resolve_arxiv(arxiv_id: str, *, client: httpx.Client | None = None) -> dict[str, Any]:
+    """Resolve an arXiv ID via the arXiv Atom API."""
+    clean_id = str(arxiv_id or "").strip()
+    if clean_id.lower().startswith("arxiv:"):
+        clean_id = clean_id.split(":", 1)[1].strip()
+    if not clean_id:
+        raise ValueError("arXiv ID cannot be empty")
+
+    http, should_close = _http_client(client)
+    try:
+        url = f"https://export.arxiv.org/api/query?id_list={quote(clean_id, safe='')}"
+        resp = http.get(url)
+        if resp.status_code != 200:
+            raise ValueError(f"arXiv API returned HTTP {resp.status_code} for {clean_id}")
+
+        ns = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+        root = ET.fromstring(resp.text)
+        entry_el = root.find("atom:entry", ns)
+        if entry_el is None:
+            raise ValueError(f"arXiv entry not found: {clean_id}")
+
+        title_el = entry_el.find("atom:title", ns)
+        title = re.sub(r"\s+", " ", (title_el.text or "")).strip() if title_el is not None else ""
+        if not title:
+            raise ValueError(f"arXiv entry missing title: {clean_id}")
+
+        summary_el = entry_el.find("atom:summary", ns)
+        abstract = re.sub(r"\s+", " ", (summary_el.text or "")).strip() if summary_el is not None else ""
+
+        authors: list[str] = []
+        for author_el in entry_el.findall("atom:author", ns):
+            name_el = author_el.find("atom:name", ns)
+            if name_el is not None and (name_el.text or "").strip():
+                authors.append((name_el.text or "").strip())
+
+        pub_el = entry_el.find("atom:published", ns)
+        year: int | None = None
+        if pub_el is not None and pub_el.text:
+            m = re.match(r"(\d{4})", pub_el.text.strip())
+            if m:
+                year = int(m.group(1))
+
+        doi_el = entry_el.find("arxiv:doi", ns)
+        doi = normalize_doi(doi_el.text or "") if doi_el is not None and doi_el.text else ""
+        jref_el = entry_el.find("arxiv:journal_ref", ns)
+        venue = (jref_el.text or "").strip() if jref_el is not None and jref_el.text else f"arXiv:{clean_id}"
+
+        pdf_url = f"https://arxiv.org/pdf/{clean_id}.pdf"
+        for link_el in entry_el.findall("atom:link", ns):
+            if link_el.attrib.get("title") == "pdf" and link_el.attrib.get("href"):
+                href = link_el.attrib["href"].strip()
+                if href.startswith("http://"):
+                    href = "https://" + href[len("http://"):]
+                pdf_url = href
+                break
+
+        return {
+            "entry_type": "article",
+            "title": title,
+            "authors": authors,
+            "year": year,
+            "venue": venue,
+            "doi": doi,
+            "url": f"https://arxiv.org/abs/{clean_id}",
+            "abstract": abstract,
+            "arxiv_id": clean_id,
+            "oa_pdf_url": pdf_url,
+        }
+    finally:
+        if should_close:
+            http.close()
+
+
+def resolve_pmid(pmid: str, *, client: httpx.Client | None = None) -> dict[str, Any]:
+    """Resolve a PubMed PMID via NCBI E-utilities esummary.fcgi."""
+    clean_pmid = re.sub(r"\D", "", str(pmid or ""))
+    if not clean_pmid:
+        raise ValueError("PMID cannot be empty")
+
+    http, should_close = _http_client(client)
+    try:
+        url = (
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+            f"?db=pubmed&id={clean_pmid}&retmode=json"
+        )
+        resp = http.get(url)
+        if resp.status_code != 200:
+            raise ValueError(f"PubMed API returned HTTP {resp.status_code} for PMID {clean_pmid}")
+
+        payload = resp.json()
+        result_map = payload.get("result") or {}
+        record = result_map.get(clean_pmid)
+        if not isinstance(record, dict) or record.get("error"):
+            raise ValueError(f"PubMed record not found for PMID {clean_pmid}")
+
+        title = str(record.get("title") or "").strip().rstrip(".")
+        authors = [
+            str(a.get("name") or "").strip()
+            for a in (record.get("authors") or [])
+            if isinstance(a, dict) and str(a.get("name") or "").strip()
+        ]
+        pubdate = str(record.get("pubdate") or "")
+        year_match = re.search(r"\b(19\d{2}|20\d{2})\b", pubdate)
+        year = int(year_match.group(1)) if year_match else None
+        venue = str(record.get("fulljournalname") or record.get("source") or "").strip()
+
+        doi = ""
+        pmcid = ""
+        for aid in record.get("articleids") or []:
+            if not isinstance(aid, dict):
+                continue
+            idtype = str(aid.get("idtype") or "").lower()
+            val = str(aid.get("value") or "").strip()
+            if idtype == "doi" and val:
+                doi = normalize_doi(val)
+            elif idtype == "pmc" and val:
+                pmcid = val
+
+        oa_pdf_url = f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/" if pmcid else ""
+        return {
+            "entry_type": "article",
+            "title": title or f"PMID {clean_pmid}",
+            "authors": authors,
+            "year": year,
+            "venue": venue,
+            "doi": doi,
+            "volume": str(record.get("volume") or "").strip(),
+            "number": str(record.get("issue") or "").strip(),
+            "pages": str(record.get("pages") or "").strip(),
+            "url": f"https://pubmed.ncbi.nlm.nih.gov/{clean_pmid}/",
+            "pmid": clean_pmid,
+            "pmcid": pmcid,
+            "oa_pdf_url": oa_pdf_url,
+        }
+    finally:
+        if should_close:
+            http.close()
+
+
+def resolve_identifier(identifier: str, *, client: httpx.Client | None = None) -> dict[str, Any]:
+    """Auto-detect DOI, arXiv ID, or PubMed PMID and resolve metadata."""
+    kind, norm = detect_identifier_kind(identifier)
+    if kind == "doi":
+        return resolve_doi(norm, client=client)
+    if kind == "arxiv":
+        return resolve_arxiv(norm, client=client)
+    if kind == "pmid":
+        return resolve_pmid(norm, client=client)
+    raise ValueError(f"Unsupported or unrecognized identifier: {identifier}")
+
+
+# ---------------------------------------------------------------------------
+# RIS & BibTeX parsing
+# ---------------------------------------------------------------------------
+
+_RIS_TYPE_TO_BIB: dict[str, str] = {
+    "JOUR": "article",
+    "EJOUR": "article",
+    "CONF": "inproceedings",
+    "CPAPER": "inproceedings",
+    "BOOK": "book",
+    "CHAP": "incollection",
+    "THES": "phdthesis",
+    "RPRT": "techreport",
+    "ELEC": "misc",
+}
+
+_BIB_TYPE_TO_RIS: dict[str, str] = {
+    "article": "JOUR",
+    "inproceedings": "CONF",
+    "conference": "CONF",
+    "proceedings": "CONF",
+    "book": "BOOK",
+    "incollection": "CHAP",
+    "inbook": "CHAP",
+    "phdthesis": "THES",
+    "mastersthesis": "THES",
+    "techreport": "RPRT",
+    "misc": "GEN",
+}
+
+
+def parse_ris_text(ris_text: str) -> list[dict[str, Any]]:
+    """Parse Zotero/EndNote-compatible RIS text into normalized metadata dicts."""
+    entries: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    last_tag = ""
+
+    def _new_record(ty: str = "JOUR") -> dict[str, Any]:
+        return {
+            "entry_type": _RIS_TYPE_TO_BIB.get(ty.upper(), "article"),
+            "title": "",
+            "authors": [],
+            "year": None,
+            "venue": "",
+            "doi": "",
+            "volume": "",
+            "number": "",
+            "pages": "",
+            "start_page": "",
+            "end_page": "",
+            "publisher": "",
+            "url": "",
+            "abstract": "",
+            "oa_pdf_url": "",
+            "bib_key": "",
+        }
+
+    def _finalize(rec: dict[str, Any]) -> None:
+        sp = rec.pop("start_page", "")
+        ep = rec.pop("end_page", "")
+        if sp and ep:
+            rec["pages"] = f"{sp}-{ep}"
+        elif sp:
+            rec["pages"] = sp
+        if rec.get("title") or rec.get("doi") or rec.get("authors"):
+            if not rec.get("title"):
+                rec["title"] = f"DOI {rec['doi']}" if rec.get("doi") else "Untitled"
+            entries.append(rec)
+
+    for raw_line in str(ris_text or "").splitlines():
+        line = raw_line.rstrip("\r\n")
+        match = _RIS_LINE_RE.match(line)
+        if match:
+            tag, val = match.group(1).upper(), match.group(2).strip()
+            last_tag = tag
+            if tag == "TY":
+                if current is not None:
+                    _finalize(current)
+                current = _new_record(val)
+                continue
+            if tag == "ER":
+                if current is not None:
+                    _finalize(current)
+                    current = None
+                last_tag = ""
+                continue
+            if current is None:
+                current = _new_record()
+
+            if tag in {"TI", "T1"} and not current["title"]:
+                current["title"] = val
+            elif tag in {"AU", "A1"} and val:
+                current["authors"].append(val)
+            elif tag in {"PY", "Y1", "DA"} and current["year"] is None:
+                ym = re.search(r"\b(19\d{2}|20\d{2})\b", val)
+                if ym:
+                    current["year"] = int(ym.group(1))
+            elif tag in {"JO", "JF", "T2", "JA"} and not current["venue"]:
+                current["venue"] = val
+            elif tag == "VL" and not current["volume"]:
+                current["volume"] = val
+            elif tag == "IS" and not current["number"]:
+                current["number"] = val
+            elif tag == "SP" and not current["start_page"]:
+                current["start_page"] = val
+            elif tag == "EP" and not current["end_page"]:
+                current["end_page"] = val
+            elif tag in {"DO", "DI"} and not current["doi"]:
+                current["doi"] = normalize_doi(val)
+            elif tag in {"AB", "N2"}:
+                current["abstract"] = f"{current['abstract']} {val}".strip() if current["abstract"] else val
+            elif tag == "UR" and not current["url"]:
+                current["url"] = val
+            elif tag in {"L1", "L2"} and not current["oa_pdf_url"]:
+                if val.lower().startswith(("http://", "https://")):
+                    current["oa_pdf_url"] = val
+            elif tag == "PB" and not current["publisher"]:
+                current["publisher"] = val
+            elif tag == "ID" and not current["bib_key"]:
+                current["bib_key"] = val
+        elif current is not None and line.strip() and last_tag in {"AB", "N2", "TI", "T1"}:
+            if last_tag in {"AB", "N2"}:
+                current["abstract"] = f"{current['abstract']} {line.strip()}".strip()
+            elif last_tag in {"TI", "T1"}:
+                current["title"] = f"{current['title']} {line.strip()}".strip()
+
+    if current is not None:
+        _finalize(current)
+    return entries
+
+
+def parse_bibtex_text(bib_text: str) -> list[dict[str, Any]]:
+    """Parse BibTeX text in-memory into normalized metadata dicts."""
+    text = str(bib_text or "")
+    entries: list[dict[str, Any]] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _ENTRY_HEAD_RE.search(text, pos)
+        if match is None:
+            break
+        ref_type = match.group(1).lower()
+        key = match.group(2).strip()
+        brace_pos = text.find("{", match.start())
+        if brace_pos == -1:
+            pos = match.end()
+            continue
+        scanned = _scan_braced_value(text, brace_pos)
+        if scanned is None:
+            fallback_end = _FALLBACK_ENTRY_END_RE.search(text, brace_pos)
+            if fallback_end is None:
+                pos = match.end()
+                continue
+            inner = text[brace_pos + 1 : fallback_end.start()]
+            next_pos = fallback_end.end()
+        else:
+            inner, next_pos = scanned
+        pos = next_pos
+        if ref_type in {"comment", "preamble", "string"}:
+            continue
+        comma_idx = inner.find(",")
+        body = inner[comma_idx + 1 :] if comma_idx != -1 else ""
+        fields = _parse_fields(body)
+
+        year: int | None = None
+        if fields.get("year"):
+            ym = re.search(r"\b(\d{4})\b", fields["year"])
+            if ym:
+                year = int(ym.group(1))
+
+        authors = _coerce_authors(fields.get("author", ""))
+        entries.append({
+            "entry_type": ref_type,
+            "bib_key": key,
+            "title": fields.get("title", "") or "Untitled",
+            "authors": authors,
+            "year": year,
+            "venue": fields.get("journal", "") or fields.get("booktitle", ""),
+            "doi": normalize_doi(fields.get("doi", "")),
+            "volume": fields.get("volume", ""),
+            "number": fields.get("number", "") or fields.get("issue", ""),
+            "pages": fields.get("pages", ""),
+            "publisher": fields.get("publisher", ""),
+            "url": fields.get("url", ""),
+            "abstract": fields.get("abstract", ""),
+            "oa_pdf_url": "",
+        })
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# OA PDF resolution & safe download
+# ---------------------------------------------------------------------------
+
+def resolve_oa_pdf_url(entry: dict[str, Any], *, client: httpx.Client | None = None) -> str:
+    """Resolve an Open-Access PDF URL from entry metadata or OpenAlex."""
+    direct = str(entry.get("oa_pdf_url") or "").strip()
+    if direct:
+        return direct
+    arxiv_id = str(entry.get("arxiv_id") or "").strip()
+    if arxiv_id:
+        return f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+    pmcid = str(entry.get("pmcid") or "").strip()
+    if pmcid:
+        return f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/pdf/"
+
+    doi = normalize_doi(str(entry.get("doi") or ""))
+    if doi:
+        http, should_close = _http_client(client)
+        try:
+            oa_url = f"https://api.openalex.org/works/https://doi.org/{quote(doi, safe='')}"
+            resp = http.get(oa_url)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict):
+                    best_oa = data.get("best_oa_location") or {}
+                    oa_info = data.get("open_access") or {}
+                    pdf = str(
+                        (best_oa.get("pdf_url") if isinstance(best_oa, dict) else "")
+                        or (oa_info.get("oa_url") if isinstance(oa_info, dict) else "")
+                        or ""
+                    ).strip()
+                    if pdf:
+                        return pdf
+        except Exception:
+            pass
+        finally:
+            if should_close:
+                http.close()
+    return ""
+
+
+def download_oa_pdf(
+    url: str,
+    dest_dir: Path,
+    *,
+    filename: str | None = None,
+    client: httpx.Client | None = None,
+) -> Path:
+    """Validate *url* against SSRF, follow safe redirects, verify PDF bytes, and save."""
+    current_url = validate_download_url(url)
+    http, should_close = _http_client(client)
+    try:
+        resp: httpx.Response | None = None
+        for _ in range(_MAX_REDIRECTS + 1):
+            resp = http.get(current_url, follow_redirects=False)
+            if resp.status_code in _REDIRECT_STATUSES:
+                location = resp.headers.get("location")
+                if not location:
+                    raise ValueError("Redirect missing Location header")
+                current_url = validate_download_url(urljoin(current_url, location))
+                continue
+            break
+        if resp is None or resp.status_code != 200:
+            status = resp.status_code if resp is not None else "no response"
+            raise ValueError(f"Failed to download PDF (HTTP {status})")
+
+        data = resp.content
+        if len(data) > _MAX_PDF_BYTES:
+            raise ValueError("Downloaded PDF exceeds 50 MB limit")
+        if b"%PDF-" not in data[:1024]:
+            raise ValueError("Downloaded resource is not a valid PDF")
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        raw_name = Path(str(filename or "paper.pdf").replace("\\", "/")).name
+        if not raw_name.lower().endswith(".pdf"):
+            raw_name = f"{raw_name}.pdf"
+        target = safe_resolve(dest_dir / raw_name, dest_dir)
+        target.write_bytes(data)
+        return target
+    finally:
+        if should_close:
+            http.close()
+
+
+# ---------------------------------------------------------------------------
+# BibTeX deduplication & RIS export
+# ---------------------------------------------------------------------------
+
+def _norm_title(title: str) -> str:
+    cleaned = re.sub(r"[{}]", "", str(title or ""))
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff ]|_", " ", cleaned.lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _coerce_year(year: Any) -> int:
+    try:
+        val = int(str(year or "").strip())
+        return val if val > 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _format_entry_bibtex(entry: dict[str, Any]) -> tuple[str, str]:
+    """Return (suggested_key, bibtex_text) for an entry dict."""
+    base_bib = format_result_as_bibtex(entry)
+    suggested = str(entry.get("bib_key") or "").strip() or _suggest_bib_key(entry)
+    entry_type = str(entry.get("entry_type") or "article").strip().lower() or "article"
+    if entry_type != "article" or entry.get("bib_key"):
+        base_bib = re.sub(
+            r"^@\w+\s*\{\s*[^,\s]+\s*,",
+            f"@{entry_type}{{{suggested},",
+            base_bib,
+            count=1,
+        )
+    return suggested, base_bib
+
+
+def sync_entries_to_bib(bib_path: Path, entries: list[dict[str, Any]]) -> list[tuple[str, bool]]:
+    """Deduplicate and append *entries* to *bib_path*, returning [(final_key, added)]."""
+    results: list[tuple[str, bool]] = []
+    with _BIB_WRITE_LOCK:
+        bib_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_refs = parse_bibtex(str(bib_path)) if bib_path.is_file() else []
+        existing_keys = {(ref.key or "").strip().lower() for ref in existing_refs if ref.key}
+
+        if bib_path.is_file():
+            prefix_raw, encoding, _ = _read_text_preserving(bib_path)
+            content_buf = prefix_raw.rstrip()
+        else:
+            encoding = "utf-8"
+            content_buf = ""
+
+        changed = False
+        for entry in entries:
+            bib_key, entry_text = _format_entry_bibtex(entry)
+            norm_doi = normalize_doi(str(entry.get("doi") or "")).lower()
+            matched_key: str | None = None
+
+            if norm_doi:
+                for ref in existing_refs:
+                    if normalize_doi(ref.doi).lower() == norm_doi:
+                        matched_key = ref.key or bib_key
+                        break
+
+            if matched_key is None:
+                nt = _norm_title(str(entry.get("title") or ""))
+                ny = _coerce_year(entry.get("year"))
+                if nt:
+                    for ref in existing_refs:
+                        if _norm_title(ref.title) == nt and _coerce_year(ref.year) == ny:
+                            matched_key = ref.key or bib_key
+                            break
+
+            if matched_key is not None:
+                results.append((matched_key, False))
+                continue
+
+            final_key = bib_key
+            idx = 2
+            while final_key.strip().lower() in existing_keys:
+                final_key = f"{bib_key}_{idx}"
+                idx += 1
+            existing_keys.add(final_key.strip().lower())
+
+            entry_to_write = entry_text.strip()
+            if final_key != bib_key:
+                entry_to_write = re.sub(
+                    r"^(@\w+\s*\{)\s*[^,\s]+\s*,",
+                    rf"\g<1>{final_key},",
+                    entry_to_write,
+                    count=1,
+                )
+            content_buf = f"{content_buf}\n\n{entry_to_write}" if content_buf else entry_to_write
+            existing_refs.append(
+                Reference(
+                    key=final_key,
+                    authors=" and ".join(_coerce_authors(entry.get("authors"))),
+                    title=str(entry.get("title") or ""),
+                    year=_coerce_year(entry.get("year")),
+                    journal=str(entry.get("venue") or entry.get("journal") or ""),
+                    doi=norm_doi,
+                )
+            )
+            changed = True
+            results.append((final_key, True))
+
+        if changed:
+            final_text = content_buf.rstrip() + "\n"
+            try:
+                final_text.encode(encoding)
+            except UnicodeEncodeError:
+                encoding = "utf-8"
+            atomic_write_text(bib_path, final_text, encoding=encoding, newline="")
+    return results
+
+
+def format_entries_as_ris(entries: Sequence[dict[str, Any] | Reference]) -> str:
+    """Format a list of entry dicts or Reference objects into Zotero-compatible RIS."""
+    blocks: list[str] = []
+    for item in entries:
+        if isinstance(item, Reference):
+            entry_type = item.ref_type
+            title = item.title
+            authors = _coerce_authors(item.authors)
+            year = str(item.year) if item.year else ""
+            venue = item.journal or item.booktitle
+            volume = item.volume
+            number = item.issue
+            pages = item.pages
+            doi = normalize_doi(item.doi)
+            url = item.url
+            publisher = item.publisher
+            abstract = ""
+            bib_key = item.key
+        else:
+            entry_type = str(item.get("entry_type") or "article")
+            title = str(item.get("title") or "")
+            authors = _coerce_authors(item.get("authors"))
+            raw_y = item.get("year")
+            year = str(raw_y).strip() if raw_y not in (None, "", 0, "0") else ""
+            venue = str(item.get("venue") or item.get("journal") or "")
+            volume = str(item.get("volume") or "")
+            number = str(item.get("number") or item.get("issue") or "")
+            pages = str(item.get("pages") or "")
+            doi = normalize_doi(str(item.get("doi") or ""))
+            url = str(item.get("url") or "")
+            publisher = str(item.get("publisher") or "")
+            abstract = str(item.get("abstract") or "")
+            bib_key = str(item.get("bib_key") or "")
+
+        ris_type = _BIB_TYPE_TO_RIS.get(entry_type.lower(), "JOUR")
+        lines = [f"TY  - {ris_type}"]
+        if title:
+            lines.append(f"TI  - {title}")
+        for author in authors:
+            lines.append(f"AU  - {author}")
+        if year:
+            lines.append(f"PY  - {year}")
+        if venue:
+            lines.append(f"JO  - {venue}")
+        if volume:
+            lines.append(f"VL  - {volume}")
+        if number:
+            lines.append(f"IS  - {number}")
+        if pages:
+            parts = re.split(r"\s*[-–—]+\s*", pages.strip(), maxsplit=1)
+            lines.append(f"SP  - {parts[0]}")
+            if len(parts) == 2 and parts[1]:
+                lines.append(f"EP  - {parts[1]}")
+        if doi:
+            lines.append(f"DO  - {doi}")
+        if url:
+            lines.append(f"UR  - {url}")
+        if publisher:
+            lines.append(f"PB  - {publisher}")
+        if abstract:
+            lines.append(f"AB  - {abstract}")
+        if bib_key:
+            lines.append(f"ID  - {bib_key}")
+        lines.append("ER  - ")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
