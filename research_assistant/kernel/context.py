@@ -30,6 +30,7 @@ COMPACTION_TRIGGER_FRACTION = 0.7
 KEEP_RECENT_MESSAGES = 12
 MIN_SPAN_MESSAGES = 6
 SUMMARY_MAX_TOKENS = 4_096
+IMAGE_BLOCK_TOKEN_ESTIMATE = 1_200
 
 # 窗口数据已收敛到 model_registry（P2-5）：新增/核实模型只改那一处。
 # 匹配语义（first-match）与 env 覆盖统一在 model_registry.context_window_for。
@@ -60,13 +61,37 @@ def _estimate_text_tokens(text: str) -> float:
     return cjk_count / 1.5 + non_cjk_count / 4.0
 
 
+def _is_image_block(block: Any) -> bool:
+    """Return True if *block* is a multimodal image payload (base64 / data:image URL)."""
+    if not isinstance(block, dict):
+        return False
+    btype = str(block.get("type") or "").lower()
+    if btype in ("image", "image_url"):
+        return True
+    source = block.get("source")
+    if isinstance(source, dict) and str(source.get("type") or "").lower() == "base64":
+        return True
+    image_url = block.get("image_url")
+    if isinstance(image_url, dict):
+        url = str(image_url.get("url") or "")
+        if url.startswith("data:image/") or "base64" in url:
+            return True
+    elif isinstance(image_url, str) and (image_url.startswith("data:image/") or "base64" in image_url):
+        return True
+    return False
+
+
 def _message_tokens(msg: dict) -> float:
     tokens = 0.0
     content = msg.get("content")
     if isinstance(content, str):
         tokens += _estimate_text_tokens(content)
     elif isinstance(content, list):
-        tokens += sum(_estimate_text_tokens(json.dumps(b, ensure_ascii=False)) for b in content)
+        for block in content:
+            if _is_image_block(block):
+                tokens += IMAGE_BLOCK_TOKEN_ESTIMATE
+            else:
+                tokens += _estimate_text_tokens(json.dumps(block, ensure_ascii=False))
     for tc in msg.get("tool_calls") or []:
         tokens += _estimate_text_tokens(json.dumps(tc.get("arguments", {}), ensure_ascii=False))
     return tokens
@@ -204,7 +229,11 @@ def render_span_for_summary(span: list[dict]) -> str:
         role = msg.get("role", "?")
         content = msg.get("content") or ""
         if isinstance(content, list):
-            content = json.dumps(content)[:1500]
+            sanitized = [
+                {"type": "image", "omitted": True} if _is_image_block(b) else b
+                for b in content
+            ]
+            content = json.dumps(sanitized, ensure_ascii=False)[:1500]
         lines.append(f"[{role}] {content}".rstrip())
         for tc in msg.get("tool_calls") or []:
             args = json.dumps(tc.get("arguments", {}), ensure_ascii=False)[:600]
@@ -222,7 +251,11 @@ def _fallback_summary(span: list[dict], max_chars: int = 3200) -> str:
         role = msg.get("role", "?")
         content = msg.get("content") or ""
         if isinstance(content, list):
-            content = json.dumps(content, ensure_ascii=False)
+            sanitized = [
+                {"type": "image", "omitted": True} if _is_image_block(b) else b
+                for b in content
+            ]
+            content = json.dumps(sanitized, ensure_ascii=False)
         text = " ".join(str(content).split())
         if role == "user" and text:
             user_notes.append(f"- {text[:240]}")

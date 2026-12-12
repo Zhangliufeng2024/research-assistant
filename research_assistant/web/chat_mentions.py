@@ -57,6 +57,7 @@ PROMOTE_CONTEXT_CHARS = 6000
 BRIEF_LLM_TIMEOUT_S = 20
 
 _SOURCE_MENTION_RE = re.compile(r"@\[source:([^\]]+)\]")
+_SOURCE_PAGE_SUFFIX_RE = re.compile(r"^(?P<target>.+?)\s*#p(?P<page>\d+)$", re.IGNORECASE)
 _CLAIM_MENTION_RE = re.compile(r"@\[claim:([^\]]+)\]")
 
 _ORIG_GENERATE_PAPER = generate_paper
@@ -165,19 +166,42 @@ def _resolve_mention_context(
     if source_refs and source_store is not None:
         all_sources = source_store.list_sources(limit=500)
         for ref in source_refs[:8]:
-            src = source_store.get_source(ref)
-            if src is None:
-                ref_low = ref.lower()
-                src = next((s for s in all_sources if str(s.get("name") or "") == ref), None)
-                if src is None:
-                    src = next(
-                        (s for s in all_sources if ref_low in str(s.get("name") or "").lower()),
+            page_match = _SOURCE_PAGE_SUFFIX_RE.match(ref)
+            target_page: int | None = None
+            lookup_ref = ref
+            if page_match:
+                candidate_ref = page_match.group("target").strip()
+                parsed_page = int(page_match.group("page"))
+                if candidate_ref:
+                    lookup_ref = candidate_ref
+                    if parsed_page >= 1:
+                        target_page = parsed_page
+
+            def _find_source(query_ref: str) -> dict[str, Any] | None:
+                found = source_store.get_source(query_ref)
+                if found is not None:
+                    return found
+                q_low = query_ref.lower()
+                found = next(
+                    (s for s in all_sources if str(s.get("name") or "") == query_ref),
+                    None,
+                )
+                if found is None:
+                    found = next(
+                        (s for s in all_sources if q_low in str(s.get("name") or "").lower()),
                         None,
                     )
+                return found
+
+            src = _find_source(lookup_ref)
+            if src is None and lookup_ref != ref:
+                src = _find_source(ref)
+                if src is not None:
+                    target_page = None
             if src is None:
                 continue
             src_id = str(src["id"])
-            src_name = str(src.get("name") or ref)
+            src_name = str(src.get("name") or lookup_ref)
 
             def _search_for_source(q: str, target_source_id: str = src_id) -> list[dict[str, Any]]:
                 if not q.strip():
@@ -189,23 +213,52 @@ def _resolve_mention_context(
                     if str((h.get("anchor") or {}).get("source_id") or "") == target_source_id
                 ][:3]
 
-            hits = _search_for_source(clean_query or src_name)
-            if not hits and clean_query:
-                hits = _search_for_source(src_name)
-            if not hits:
-                hits = _search_for_source("the a of in")
-            if not hits and hasattr(source_store, "get_source_page"):
+            hits: list[dict[str, Any]] = []
+            if target_page is not None and hasattr(source_store, "get_source_page"):
                 try:
-                    page_data = source_store.get_source_page(src_id, 1, workspace_root=cwd)
+                    page_data = source_store.get_source_page(
+                        src_id, target_page, workspace_root=cwd,
+                    )
                     if isinstance(page_data, dict) and page_data.get("text"):
-                        hits = [
-                            {
-                                "anchor": {"source_id": src_id, "page": page_data.get("page")},
-                                "snippet": str(page_data.get("text") or ""),
-                            }
-                        ]
+                        hits.append({
+                            "anchor": {
+                                "source_id": src_id,
+                                "page": page_data.get("page") or target_page,
+                            },
+                            "snippet": str(page_data.get("text") or ""),
+                            "_explicit_page": True,
+                        })
                 except Exception:  # noqa: BLE001
                     pass
+
+            if hits:
+                if clean_query:
+                    extra_hits = [
+                        h
+                        for h in _search_for_source(clean_query)
+                        if (h.get("anchor") or {}).get("page") != target_page
+                    ][:2]
+                    hits.extend(extra_hits)
+            else:
+                hits = _search_for_source(clean_query or src_name)
+                if not hits and clean_query:
+                    hits = _search_for_source(src_name)
+                if not hits:
+                    hits = _search_for_source("the a of in")
+                if not hits and hasattr(source_store, "get_source_page"):
+                    try:
+                        page_data = source_store.get_source_page(
+                            src_id, target_page or 1, workspace_root=cwd,
+                        )
+                        if isinstance(page_data, dict) and page_data.get("text"):
+                            hits = [
+                                {
+                                    "anchor": {"source_id": src_id, "page": page_data.get("page")},
+                                    "snippet": str(page_data.get("text") or ""),
+                                }
+                            ]
+                    except Exception:  # noqa: BLE001
+                        pass
 
             title = src_name
             doi = ""
@@ -246,7 +299,8 @@ def _resolve_mention_context(
                     anchor = hit.get("anchor") or {}
                     page = anchor.get("page") if isinstance(anchor, dict) else hit.get("page")
                     page_label = f"p.{page}" if page is not None else "p.?"
-                    excerpt = " ".join(str(hit.get("snippet") or hit.get("text") or "").split())[:400]
+                    limit = 1200 if hit.get("_explicit_page") else 400
+                    excerpt = " ".join(str(hit.get("snippet") or hit.get("text") or "").split())[:limit]
                     lines.append(f"  - [{page_label}] {excerpt}")
             blocks.append("\n".join(lines))
 

@@ -10,9 +10,37 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..core import safe_resolve
 from .platform_schema import PROJECT_OS_VERSION, SCHEMA_VERSION
 from .store_base import StoreMixinBase
 from .store_tasks import _escape_like
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if *path* is a symlink or Windows directory junction."""
+    if path.is_symlink():
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    return bool(callable(is_junc) and is_junc())
+
+
+def _decode_manifest_json(raw: Any, *, default_list: bool = False) -> Any:
+    """Decode ``*_json`` columns without coercing JSON arrays into ``{}``."""
+    fallback: Any = [] if default_list else {}
+    if raw is None:
+        return fallback
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if not text:
+        return fallback
+    try:
+        value = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return fallback
+    if value is None:
+        return fallback
+    return value
 
 if TYPE_CHECKING:
     class _ManifestStoreBase(StoreMixinBase):
@@ -106,7 +134,10 @@ class ResearchManifestMixin(_ManifestStoreBase):
                     continue
                 for key in list(item):
                     if key.endswith(json_suffix):
-                        decoded = self._json_value(item.pop(key))
+                        decoded = _decode_manifest_json(
+                            item.pop(key),
+                            default_list=(key == "depends_on_json"),
+                        )
                         item[key.removesuffix("_json")] = decoded
                 payload = item.get("payload")
                 if isinstance(payload, dict):
@@ -142,6 +173,9 @@ class ResearchManifestMixin(_ManifestStoreBase):
             "agent_items": {"thread_id"},
             "agent_runs": {"task_id"},
             "evidence_links": {"claim_id", "evidence_id"},
+        }
+        fk_empty_fallbacks: dict[tuple[str, str], str] = {
+            ("rebuttal_comments", "linked_claim_id"): "",
         }
         poly_type_map = {
             "task": "tasks",
@@ -264,7 +298,10 @@ class ResearchManifestMixin(_ManifestStoreBase):
                                 if fk_col in non_null_fks.get(table, set()):
                                     skip_row = True
                                     break
-                                item[fk_col] = None
+                                if (table, fk_col) in fk_empty_fallbacks:
+                                    item[fk_col] = fk_empty_fallbacks[(table, fk_col)]
+                                else:
+                                    item[fk_col] = None
                     if skip_row:
                         continue
 
@@ -309,6 +346,9 @@ class ResearchManifestMixin(_ManifestStoreBase):
                             item["status"] = "cancelled"
                     elif table == "workflow_triggers":
                         item["enabled"] = 0
+                    elif table == "rebuttal_comments":
+                        if "linked_claim_id" in item and item["linked_claim_id"] is None:
+                            item["linked_claim_id"] = ""
                     for column in columns:
                         if not column.endswith("_json"):
                             continue
@@ -349,39 +389,58 @@ class ResearchManifestMixin(_ManifestStoreBase):
         if project is None:
             return []
         root = Path(str(project["root"])).resolve()
-        target = Path(output_dir).resolve()
+        raw_target = Path(output_dir)
+        if _is_link_or_junction(raw_target):
+            return []
         try:
-            target.relative_to(root)
-        except ValueError:
+            target = safe_resolve(raw_target, root)
+        except (ValueError, OSError):
             return []
         if not target.is_dir():
             return []
+        ignored = {".ra", ".git", "__pycache__"}
         gate_report: dict[str, Any] = {}
         report_path = target / "gates_report.json"
-        if report_path.is_file():
+        if report_path.exists() and not _is_link_or_junction(report_path):
             try:
-                decoded = json.loads(report_path.read_text(encoding="utf-8"))
-                if isinstance(decoded, dict):
-                    gate_report = decoded
-            except (OSError, json.JSONDecodeError):
+                resolved_report = safe_resolve(report_path, root)
+                report_parts = resolved_report.relative_to(root).parts
+                if resolved_report.is_file() and not any(
+                    part in ignored or part.startswith(".") for part in report_parts
+                ):
+                    decoded = json.loads(resolved_report.read_text(encoding="utf-8"))
+                    if isinstance(decoded, dict):
+                        gate_report = decoded
+            except (ValueError, OSError, json.JSONDecodeError):
                 gate_report = {}
         candidates: list[tuple[str, dict[str, Any]]] = []
-        ignored = {".ra", ".git", "__pycache__"}
         capped = max(1, min(int(max_files), 1000))
         # 工程债：有界惰性遍历替代 sorted(rglob) 全量物化；文件哈希在事务外完成。
         for path in target.rglob("*"):
             if len(candidates) >= capped:
                 break
-            if not path.is_file() or any(part in ignored or part.startswith(".") for part in path.relative_to(root).parts):
+            if _is_link_or_junction(path):
                 continue
-            rel = path.relative_to(root).as_posix()
-            digest = self.file_sha256(path)
+            try:
+                resolved = safe_resolve(path, root)
+                lexical_parts = path.relative_to(root).parts
+                resolved_parts = resolved.relative_to(root).parts
+            except (ValueError, OSError):
+                continue
+            if (
+                not resolved.is_file()
+                or any(part in ignored or part.startswith(".") for part in lexical_parts)
+                or any(part in ignored or part.startswith(".") for part in resolved_parts)
+            ):
+                continue
+            rel = resolved.relative_to(root).as_posix()
+            digest = self.file_sha256(resolved)
             if digest is None:
                 continue
             metadata: dict[str, Any] = {
                 "sha256": digest,
-                "size": path.stat().st_size,
-                "artifact_type": path.suffix.lower().lstrip(".") or "file",
+                "size": resolved.stat().st_size,
+                "artifact_type": resolved.suffix.lower().lstrip(".") or "file",
                 "quality_gate_status": (
                     "passed" if gate_report.get("passed") is True
                     else "failed" if gate_report.get("passed") is False else "pending"
@@ -507,7 +566,7 @@ class ResearchManifestMixin(_ManifestStoreBase):
         return {"items": items, "next_cursor": next_cursor}
 
     def project_home(self, project_id: str) -> dict[str, Any]:
-        with self.transaction() as conn:
+        with self.read_transaction() as conn:
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             if row is None:
                 return {}

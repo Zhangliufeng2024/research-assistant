@@ -15,6 +15,10 @@ type AnalysisRun = {
   parameters: Record<string, unknown>;
   environment: Record<string, unknown>;
   outputs: Record<string, unknown>;
+  stdout_preview?: string | null;
+  stderr_preview?: string | null;
+  stdout?: string | null;
+  stderr?: string | null;
   exit_code?: number | null;
   started_at: number;
   finished_at?: number | null;
@@ -212,6 +216,17 @@ export function AnalysisRunsView() {
     };
   }, [refresh]);
 
+  useEffect(() => {
+    const hasActive = runs.some(
+      (r) => r.status === "running" || r.status === "queued" || r.status === "stopping",
+    );
+    if (!hasActive) return;
+    const timer = window.setInterval(() => {
+      void refresh().catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [runs, refresh]);
+
   const panels: Array<[string, Record<string, unknown>]> = selected
     ? [
         ["输入", selected.inputs],
@@ -231,6 +246,22 @@ export function AnalysisRunsView() {
       setComparison(diff);
     } catch (e) {
       toast.error(`比较运行失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopRun(target: AnalysisRun) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.post(`/api/analysis/runs/${encodeURIComponent(target.id)}/stop`, {});
+      const text = `已停止分析运行 ${target.id.slice(0, 8)}`;
+      setMessage(text);
+      toast.success(text);
+      await refresh();
+    } catch (e) {
+      toast.error(`停止分析失败：${e instanceof Error ? e.message : "未知错误"}`);
     } finally {
       setBusy(false);
     }
@@ -374,6 +405,12 @@ export function AnalysisRunsView() {
     return items;
   })();
   const quickTabularPaths = extractTabularInputs(selected?.inputs);
+  const selectedIsRunning =
+    selected?.status === "running" ||
+    selected?.status === "queued" ||
+    selected?.status === "stopping";
+  const runStdout = selected ? (selected.stdout_preview ?? selected.stdout ?? "") : "";
+  const runStderr = selected ? (selected.stderr_preview ?? selected.stderr ?? "") : "";
 
   return (
     <div className="flex h-full min-h-0">
@@ -443,6 +480,16 @@ export function AnalysisRunsView() {
                 >
                   复现运行
                 </button>
+                {selectedIsRunning && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void stopRun(selected)}
+                    className="rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-50"
+                  >
+                    停止运行
+                  </button>
+                )}
                 <select
                   aria-label="选择比较运行"
                   value={compareWith}
@@ -484,6 +531,25 @@ export function AnalysisRunsView() {
             <div className="mt-4 rounded-xl border border-edge bg-surface p-4 text-xs text-ink-2">
               退出码：{selected.exit_code ?? "未结束"} · 状态：{selected.status}
             </div>
+
+            <section className="mt-4 grid gap-4 md:grid-cols-2" aria-label="运行日志">
+              <div className="rounded-xl border border-edge bg-surface p-4">
+                <h3 className="text-xs font-semibold">标准输出 (stdout)</h3>
+                <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2 p-2.5 font-mono text-[11px] text-ink-2">
+                  {runStdout || "（无标准输出）"}
+                </pre>
+              </div>
+              <div className="rounded-xl border border-edge bg-surface p-4">
+                <h3 className="text-xs font-semibold">错误输出 (stderr)</h3>
+                <pre
+                  className={`mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2 p-2.5 font-mono text-[11px] ${
+                    runStderr ? "text-danger" : "text-ink-3"
+                  }`}
+                >
+                  {runStderr || "（无错误输出）"}
+                </pre>
+              </div>
+            </section>
 
             {comparison && (
               <section className="mt-4 rounded-xl border border-edge bg-surface p-4">

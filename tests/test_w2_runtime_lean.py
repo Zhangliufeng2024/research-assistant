@@ -6,6 +6,7 @@ import ast
 import sqlite3
 import time
 from collections import deque
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ from research_assistant.web.routes import router as api_router
 def test_schema_v13_fresh_and_legacy_migration(tmp_path: Path) -> None:
     db_path = tmp_path / "legacy.sqlite3"
     # Simulate a pre-v13 DB missing source_session_id index and project_id/usage_json cols.
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.executescript(
             """
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -37,7 +38,7 @@ def test_schema_v13_fresh_and_legacy_migration(tmp_path: Path) -> None:
 
     PlatformStore(db_path)
     assert SCHEMA_VERSION >= 13
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         ver = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
         assert ver == str(SCHEMA_VERSION)
         indexes = {

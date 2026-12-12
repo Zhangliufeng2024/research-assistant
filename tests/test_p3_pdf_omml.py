@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import sys
+from contextlib import closing
 
 import fitz
 from docx.oxml.ns import qn
@@ -44,25 +45,22 @@ def _make_table_pdf(path):
     doc.close()
 
 
-async def test_doc_reader_pdf_preserves_two_column_order_with_fitz(tmp_path, monkeypatch):
+async def test_doc_reader_pdf_preserves_two_column_order_with_fitz(tmp_path):
     pdf_path = tmp_path / "two_col.pdf"
     _make_two_column_pdf(pdf_path)
 
-    sort_flags: list[bool] = []
-    orig_get_text = fitz.Page.get_text
-
-    def _wrapped_get_text(self, *g_args, **g_kwargs):
-        sort_flags.append(bool(g_kwargs.get("sort")))
-        return orig_get_text(self, *g_args, **g_kwargs)
-
-    monkeypatch.setattr(fitz.Page, "get_text", _wrapped_get_text)
     result = await read_document(str(pdf_path), sandbox=str(tmp_path))
 
-    assert sort_flags and sort_flags[0] is True
     assert "LEFT_COL_LINE_1" in result
     assert "LEFT_COL_LINE_2" in result
     assert "RIGHT_COL_LINE_1" in result
     assert "RIGHT_COL_LINE_2" in result
+    assert (
+        result.index("LEFT_COL_LINE_1")
+        < result.index("LEFT_COL_LINE_2")
+        < result.index("RIGHT_COL_LINE_1")
+        < result.index("RIGHT_COL_LINE_2")
+    )
     assert "[共 1 页，已显示 1-1]" in result
 
 
@@ -106,7 +104,7 @@ def test_sources_removed_128_dim_pseudo_vector_and_uses_fts_mode(tmp_path, monke
     store = SourceStore(tmp_path / "sources.sqlite3")
     store.ingest_file(doc)
 
-    with sqlite3.connect(store.path) as conn:
+    with closing(sqlite3.connect(store.path)) as conn, conn:
         rows = conn.execute("SELECT embedding_json FROM source_chunks").fetchall()
     assert rows == [("",)]
 

@@ -475,8 +475,8 @@ def process_data_files(
 ) -> dict[str, Any] | None:
     """
     Process data files by copying them to the paper output folder.
-    Manuscript files (.tex) go to drafts/,
-    Source files (.md, .docx, .pdf) go to sources/,
+    Manuscript files (.tex, .docx) go to drafts/,
+    Source files (.md, .pdf) go to sources/,
     images go to figures/,
     data files (csv, json, etc.) go to data/,
     everything else goes to sources/.
@@ -523,11 +523,11 @@ def process_data_files(
         file_name = file_path.name
 
         # Determine destination based on file type
-        # Priority: manuscript (.tex) → drafts/, images → figures/,
-        # data files → data/, source files → sources/, everything else → sources/
+        # Priority: manuscript (.tex, .docx) → drafts/, images → figures/,
+        # data files → data/, source files (.md, .pdf) → sources/, everything else → sources/
 
         if file_ext in manuscript_extensions:
-            # CRITICAL: Only .tex files go to drafts/ folder for editing workflow
+            # .tex and .docx manuscript files go to drafts/ folder for editing workflow
             destination = drafts_output / file_name
             file_type = 'manuscript'
             processed_info['manuscript_files'].append({
@@ -553,7 +553,7 @@ def process_data_files(
                 'original': str(file_path)
             })
         else:
-            # Source files (.md, .docx, .pdf) and everything else go to sources/
+            # Source files (.md, .pdf) and everything else go to sources/
             destination = sources_output / file_name
             file_type = 'source'
             processed_info['source_files'].append({
@@ -612,9 +612,16 @@ def create_data_context_message(processed_info: dict[str, Any] | None) -> str:
 
     context_parts = ["\n[DATA FILES AVAILABLE]"]
 
-    # CRITICAL: If manuscript files (.tex) are present, this is an EDITING task
+    # CRITICAL: If manuscript files (.tex / .docx) are present, this is an EDITING task
     if processed_info.get('manuscript_files'):
-        context_parts.append("\n⚠️  EDITING MODE - Manuscript files (.tex) detected!")
+        exts_label = "/".join(
+            sorted({
+                str(f.get('extension', '')).strip()
+                for f in processed_info['manuscript_files']
+                if f.get('extension')
+            })
+        ) or ".tex/.docx"
+        context_parts.append(f"\n⚠️  EDITING MODE - Manuscript files ({exts_label}) detected!")
         context_parts.append("\nManuscript files (in drafts/ folder for editing):")
         for file_info in processed_info['manuscript_files']:
             context_parts.append(f"  - {file_info['name']} ({file_info['extension']}): {file_info['path']}")

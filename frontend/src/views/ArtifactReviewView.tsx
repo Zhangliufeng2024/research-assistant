@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "@/lib/api";
 import { diffStats, parseUnifiedDiff } from "@/lib/diff";
 import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
+import { Markdown } from "@/components/Markdown";
 import { toast } from "@/stores/toastStore";
 
 type QualityGateItem = {
@@ -123,6 +124,7 @@ export function ArtifactReviewView() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [diff, setDiff] = useState<DiffChange[]>([]);
   const [busy, setBusy] = useState(false);
+  const [dispatchNotice, setDispatchNotice] = useState<{ kind: "warn" | "ok"; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
     const [reviewItems, changeItems] = await Promise.all([
@@ -166,6 +168,7 @@ export function ArtifactReviewView() {
   useEffect(() => {
     if (!selectedReview) return;
     setComment(selectedReview.comment || "");
+    setDispatchNotice(null);
     let active = true;
     Promise.all([
       api.get<Inspector>(`/api/artifacts/reviews/${selectedReview.id}`),
@@ -189,7 +192,7 @@ export function ArtifactReviewView() {
     };
   }, [selectedReview]);
 
-  const binaryUrl = preview?.kind !== "text" && preview?.url ? preview.url : null;
+  const binaryUrl = preview?.kind === "binary" && preview?.url ? preview.url : null;
   const binaryBlob = useAuthedBlobUrl(binaryUrl);
   const isImageBinary = Boolean(preview?.mime?.startsWith("image/") && preview.mime !== "image/svg+xml");
   const isPdfBinary = preview?.mime === "application/pdf";
@@ -250,9 +253,26 @@ export function ArtifactReviewView() {
   async function requestChanges() {
     if (!selectedReview || busy) return;
     setBusy(true);
+    setDispatchNotice(null);
     try {
-      await api.post(`/api/artifacts/reviews/${selectedReview.id}/request-changes`, { comment });
-      toast.success("已提交修改要求");
+      const res = await api.post<{
+        dispatched?: boolean;
+        task_id?: string | null;
+        reason?: string | null;
+      }>(`/api/artifacts/reviews/${selectedReview.id}/request-changes`, { comment });
+      if (res?.dispatched === false) {
+        const msg = res.reason
+          ? `审阅状态已记录，但修订任务未派发：${res.reason}`
+          : "审阅状态已记录，但修订任务未派发";
+        setDispatchNotice({ kind: "warn", text: msg });
+        toast.error(msg);
+      } else {
+        const msg = res?.task_id
+          ? `已提交修改要求并派发修订任务（${res.task_id.slice(0, 8)}）`
+          : "已提交修改要求";
+        setDispatchNotice({ kind: "ok", text: msg });
+        toast.success(msg);
+      }
       await refresh();
     } catch (err) {
       toast.error(`提交修改要求失败：${err instanceof Error ? err.message : "未知错误"}`);
@@ -469,7 +489,20 @@ export function ArtifactReviewView() {
             <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
               <section className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
                 <h3 className="text-sm font-semibold">文件预览</h3>
-                {preview?.kind === "text" ? (
+                {preview === null ? (
+                  <div className="mt-3 rounded-xl bg-canvas p-8 text-center text-xs text-ink-3">
+                    加载预览中…
+                  </div>
+                ) : preview.kind === "markdown" ? (
+                  <div className="mt-3 max-h-[28rem] overflow-auto rounded-xl bg-canvas p-4 text-xs text-ink">
+                    <Markdown>{preview.content || ""}</Markdown>
+                    {preview.truncated && (
+                      <div className="mt-2 text-center text-[11px] text-ink-3">
+                        …（已截断）
+                      </div>
+                    )}
+                  </div>
+                ) : preview.kind === "text" ? (
                   <pre className="mt-3 max-h-[28rem] overflow-auto whitespace-pre-wrap rounded-xl bg-canvas p-3 font-mono text-xs text-ink-2">
                     {preview.content}
                     {preview.truncated ? "\n…（已截断）" : ""}
@@ -569,6 +602,18 @@ export function ArtifactReviewView() {
                       拒绝
                     </button>
                   </div>
+                  {dispatchNotice && (
+                    <div
+                      role="status"
+                      className={`mt-3 rounded-xl border px-3 py-2 text-xs ${
+                        dispatchNotice.kind === "warn"
+                          ? "border-warn/40 bg-warn/10 text-warn"
+                          : "border-ok/40 bg-ok/10 text-ok"
+                      }`}
+                    >
+                      {dispatchNotice.text}
+                    </div>
+                  )}
                 </section>
               </aside>
             </div>

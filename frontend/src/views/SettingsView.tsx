@@ -484,6 +484,10 @@ export function SettingsView() {
     setBusy("image-models");
     setImageFetchNote({ kind: "", text: "" });
     try {
+      const imgKey =
+        overrideKey !== undefined
+          ? overrideKey.trim()
+          : secretPayloadValue("image_api_key", imageKey);
       const r = await api.post<{
         ok: boolean;
         models?: string[];
@@ -493,9 +497,8 @@ export function SettingsView() {
       }>(
         "/api/settings/models",
         {
-          llm_api_key: (overrideKey ?? imageKey).trim(),
-          llm_base_url: (overrideBase ?? imageBase).trim(),
-          llm_provider: "openai",
+          image_api_key: imgKey,
+          image_base_url: (overrideBase ?? imageBase).trim(),
           target: "image",
         },
         18_000,

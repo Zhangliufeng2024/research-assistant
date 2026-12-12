@@ -28,7 +28,7 @@ import logging
 from typing import Any
 
 from .base import LLMClient, LLMResponse, OnChunkCallback
-from .errors import AuthError, ContextLimitError
+from .errors import AuthError
 
 LOG = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ class FallbackLLMClient(LLMClient):
                 # / SystemExit 同理——它们不是「这个 provider 不行」的信号。
                 if not isinstance(exc, Exception):
                     raise
-                if isinstance(exc, (AuthError, ContextLimitError)):
+                if isinstance(exc, AuthError):
                     raise
                 last_error = exc
                 if published:

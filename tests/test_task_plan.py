@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+from contextlib import closing
 
 from research_assistant.runtime import PlatformStore
 
@@ -22,7 +23,7 @@ def test_task_steps_persist_status_and_dependencies(tmp_path):
 def test_platform_store_migrates_project_instructions_column(tmp_path):
     db = tmp_path / ".ra" / "platform.sqlite3"
     db.parent.mkdir(parents=True)
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
             "CREATE TABLE projects (id TEXT PRIMARY KEY, root TEXT NOT NULL UNIQUE, "
             "name TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL)"
@@ -78,7 +79,7 @@ def test_task_metrics_uses_dag_critical_path_for_parallel_nodes(tmp_path):
         {"id": "assemble", "title": "Assemble", "depends_on": ["research", "figures"]},
     ])
     # Use deterministic timestamps to make the expected longest path clear.
-    with sqlite3.connect(store.path) as conn:
+    with closing(sqlite3.connect(store.path)) as conn, conn:
         conn.execute("UPDATE task_steps SET started_at=0, finished_at=1 WHERE task_id='t4'")
         conn.execute("UPDATE task_steps SET started_at=0, finished_at=2 WHERE task_id='t4' AND id='research'")
         conn.execute("UPDATE task_steps SET started_at=0, finished_at=3 WHERE task_id='t4' AND id='figures'")

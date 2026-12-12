@@ -24,6 +24,8 @@ from .exec_provider import sanitized_exec_env
 LOG = logging.getLogger(__name__)
 
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+_SUBPROCESS_STREAM_LIMIT = 16 * 1024 * 1024
+_STDERR_RING_BYTES = 64 * 1024
 WORKER_CLI_FLAG = "--ra-py-kernel-worker"
 
 _KERNEL_WORKER_SCRIPT = r"""
@@ -251,8 +253,9 @@ def _memory_limit_bytes() -> int:
     return max(64, mem_mb) * 1024 * 1024
 
 
-def _attach_windows_job(pid: int, timeout: int) -> Any:
+def _attach_windows_job(pid: int, timeout: int = 0) -> Any:
     """Attach a Windows child process (by PID) to a bounded Job Object."""
+    del timeout  # Cumulative job CPU limit is intentionally disabled for persistent kernels.
     if sys.platform != "win32":
         return None
     try:
@@ -306,8 +309,7 @@ def _attach_windows_job(pid: int, timeout: int) -> Any:
         if not job:
             return None
         limits = EXTENDED_LIMITS()
-        limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0004 | 0x0008 | 0x0100 | 0x0200
-        limits.BasicLimitInformation.PerJobUserTimeLimit = max(1, timeout) * 10_000_000
+        limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0008 | 0x0100 | 0x0200
         limits.BasicLimitInformation.ActiveProcessLimit = int(os.getenv("RA_EXEC_PIDS", "128"))
         memory = _memory_limit_bytes()
         limits.ProcessMemoryLimit = memory
@@ -369,6 +371,8 @@ class PersistentPythonKernel:
         self.restricted = bool(restricted)
         self._proc: asyncio.subprocess.Process | None = None
         self._win_job: Any = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_buf = bytearray()
         self._lock = asyncio.Lock()
         self._restart_count = 0
 
@@ -415,7 +419,6 @@ class PersistentPythonKernel:
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         elif self.restricted:
-            timeout_limit = max(1, self.default_timeout)
             mem_limit = _memory_limit_bytes()
 
             def _restrict_child() -> None:
@@ -426,7 +429,6 @@ class PersistentPythonKernel:
                     hard = value if cur_hard == resource.RLIM_INFINITY else min(value, cur_hard)
                     resource.setrlimit(limit, (hard, hard))
 
-                _set_clamped(resource.RLIMIT_CPU, timeout_limit)
                 _set_clamped(resource.RLIMIT_FSIZE, 256 * 1024 * 1024)
                 _set_clamped(resource.RLIMIT_CORE, 0)
                 _set_clamped(resource.RLIMIT_AS, mem_limit)
@@ -434,17 +436,53 @@ class PersistentPythonKernel:
             kwargs["start_new_session"] = True
             kwargs["preexec_fn"] = _restrict_child
 
+        self._stderr_buf.clear()
         self._proc = await asyncio.create_subprocess_exec(
             *self._worker_command(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=_SUBPROCESS_STREAM_LIMIT,
             cwd=self.cwd,
             env=child_env,
             **kwargs,
         )
+        if self._proc.stderr is not None:
+            self._stderr_task = asyncio.create_task(self._drain_stderr(self._proc.stderr))
         if sys.platform == "win32" and self.restricted and self._proc.pid:
-            self._win_job = _attach_windows_job(self._proc.pid, self.default_timeout)
+            self._win_job = _attach_windows_job(self._proc.pid)
+
+    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
+        """Continuously drain worker stderr into a bounded ring buffer to prevent pipe deadlock."""
+        try:
+            while True:
+                chunk = await stream.read(8192)
+                if not chunk:
+                    break
+                self._stderr_buf.extend(chunk)
+                if len(self._stderr_buf) > _STDERR_RING_BYTES:
+                    del self._stderr_buf[: len(self._stderr_buf) - _STDERR_RING_BYTES]
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+    def _consume_stderr(self) -> str:
+        if not self._stderr_buf:
+            return ""
+        text = self._stderr_buf.decode("utf-8", errors="replace").strip()
+        self._stderr_buf.clear()
+        return text
+
+    async def _stop_stderr_task(self) -> None:
+        task = self._stderr_task
+        self._stderr_task = None
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await asyncio.wait_for(task, timeout=1.0)
 
     async def _kill_proc(self) -> None:
         proc = self._proc
@@ -453,6 +491,7 @@ class PersistentPythonKernel:
         self._win_job = None
         _close_windows_job(job)
         if proc is None:
+            await self._stop_stderr_task()
             return
         if proc.returncode is None:
             try:
@@ -463,6 +502,7 @@ class PersistentPythonKernel:
                 await asyncio.wait_for(proc.wait(), timeout=3.0)
             except Exception:
                 pass
+        await self._stop_stderr_task()
 
     async def _send_request(self, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
         restarted = False
@@ -484,71 +524,112 @@ class PersistentPythonKernel:
         try:
             proc.stdin.write(line)
             await proc.stdin.drain()
-            raw_resp = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except Exception as exc:
             await self._kill_proc()
+            extra_err = self._consume_stderr()
+            err_msg = f"Error: Python kernel write failed ({type(exc).__name__}: {exc})"
+            if extra_err:
+                err_msg = f"{err_msg}\n{extra_err}"
             return {
                 "stdout": "",
-                "stderr": f"Error: Python code timed out after {timeout} seconds",
+                "stderr": err_msg,
                 "exit_code": -1,
                 "variables": {},
                 "generated_images": [],
                 "seed": self.seed,
                 "packages": {},
-                "timed_out": True,
                 "restarted": restarted,
             }
-        except Exception as exc:
-            await self._kill_proc()
-            # One automatic crash-recovery retry for transient broken pipe / EOF.
-            self._restart_count += 1
-            await self.start()
-            proc = self._proc
-            assert proc is not None and proc.stdin is not None and proc.stdout is not None
-            try:
-                proc.stdin.write(line)
-                await proc.stdin.drain()
-                raw_resp = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
-                restarted = True
-            except Exception as retry_exc:
+
+        deadline = asyncio.get_running_loop().time() + timeout
+        data: Any = None
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
                 await self._kill_proc()
                 return {
                     "stdout": "",
-                    "stderr": f"Error: Python kernel crashed ({exc}; retry failed: {retry_exc})",
+                    "stderr": f"Error: Python code timed out after {timeout} seconds",
                     "exit_code": -1,
                     "variables": {},
                     "generated_images": [],
                     "seed": self.seed,
                     "packages": {},
-                    "restarted": True,
+                    "timed_out": True,
+                    "restarted": restarted,
+                }
+            try:
+                raw_resp = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+            except asyncio.TimeoutError:
+                await self._kill_proc()
+                return {
+                    "stdout": "",
+                    "stderr": f"Error: Python code timed out after {timeout} seconds",
+                    "exit_code": -1,
+                    "variables": {},
+                    "generated_images": [],
+                    "seed": self.seed,
+                    "packages": {},
+                    "timed_out": True,
+                    "restarted": restarted,
+                }
+            except Exception as exc:
+                # Never replay user code after it has been sent (e.g. >limit output ValueError).
+                await self._kill_proc()
+                extra_err = self._consume_stderr()
+                err_msg = f"Error: Python kernel failed ({type(exc).__name__}: {exc})"
+                if extra_err:
+                    err_msg = f"{err_msg}\n{extra_err}"
+                return {
+                    "stdout": "",
+                    "stderr": err_msg,
+                    "exit_code": -1,
+                    "variables": {},
+                    "generated_images": [],
+                    "seed": self.seed,
+                    "packages": {},
+                    "restarted": restarted,
                 }
 
-        if not raw_resp:
-            await self._kill_proc()
-            return {
-                "stdout": "",
-                "stderr": "Error: Python kernel exited unexpectedly (EOF)",
-                "exit_code": -1,
-                "variables": {},
-                "generated_images": [],
-                "seed": self.seed,
-                "packages": {},
-                "restarted": restarted,
-            }
+            if not raw_resp:
+                await self._kill_proc()
+                extra_err = self._consume_stderr()
+                err_msg = "Error: Python kernel exited unexpectedly (EOF)"
+                if extra_err:
+                    err_msg = f"{err_msg}\n{extra_err}"
+                return {
+                    "stdout": "",
+                    "stderr": err_msg,
+                    "exit_code": -1,
+                    "variables": {},
+                    "generated_images": [],
+                    "seed": self.seed,
+                    "packages": {},
+                    "restarted": restarted,
+                }
 
-        try:
-            data = json.loads(raw_resp.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError as exc:
-            return {
-                "stdout": "",
-                "stderr": f"Error: Invalid JSON from Python kernel: {exc}",
-                "exit_code": -1,
-                "variables": {},
-                "generated_images": [],
-                "seed": self.seed,
-                "packages": {},
-                "restarted": restarted,
-            }
+            try:
+                data = json.loads(raw_resp.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError as exc:
+                return {
+                    "stdout": "",
+                    "stderr": f"Error: Invalid JSON from Python kernel: {exc}",
+                    "exit_code": -1,
+                    "variables": {},
+                    "generated_images": [],
+                    "seed": self.seed,
+                    "packages": {},
+                    "restarted": restarted,
+                }
+
+            if isinstance(data, dict) and data.get("id") != req_id:
+                LOG.warning(
+                    "Discarding stale kernel response id=%r (expected %r)",
+                    data.get("id"),
+                    req_id,
+                )
+                continue
+            break
 
         if isinstance(data, dict) and restarted:
             data["restarted"] = True

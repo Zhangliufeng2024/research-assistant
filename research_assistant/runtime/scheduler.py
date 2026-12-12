@@ -122,21 +122,37 @@ class DurableScheduler:
         self._active.clear()
 
     async def run(self) -> None:
+        consecutive_errors = 0
         while not self._stop.is_set():
             self._active = {task for task in self._active if not task.done()}
             _prune_detached()
-            await asyncio.to_thread(self.store.release_due_triggers)
-            await asyncio.to_thread(self.store.recover_expired_jobs)
-            await asyncio.to_thread(self.store.recover_expired_resource_leases)
-            await self._maybe_run_janitor()
-            while len(self._active) < self.max_concurrency:
-                job = await asyncio.to_thread(self.store.claim_job, worker_id=self.worker_id)
-                if job is None:
-                    break
-                task = asyncio.create_task(self._run_claimed(job))
-                self._active.add(task)
+            wait_seconds = self.poll_seconds
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=self.poll_seconds)
+                await asyncio.to_thread(self.store.release_due_triggers)
+                await asyncio.to_thread(self.store.recover_expired_jobs)
+                await asyncio.to_thread(self.store.recover_expired_resource_leases)
+                await self._maybe_run_janitor()
+                while len(self._active) < self.max_concurrency:
+                    job = await asyncio.to_thread(self.store.claim_job, worker_id=self.worker_id)
+                    if job is None:
+                        break
+                    task = asyncio.create_task(self._run_claimed(job))
+                    self._active.add(task)
+                consecutive_errors = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                consecutive_errors += 1
+                wait_seconds = min(
+                    self.poll_seconds * (2 ** min(consecutive_errors - 1, 5)),
+                    60.0,
+                )
+                logger.warning(
+                    "调度器轮询异常（连续第 %d 次，%.2fs 后重试）: %s",
+                    consecutive_errors, wait_seconds, exc,
+                )
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=wait_seconds)
             except asyncio.TimeoutError:
                 pass  # 控制流：轮询超时即进入下一轮 claim，属正常调度节奏
         # 循环退出收尾：drain=True 等待全部活跃流水线；drain=False 转存引用
@@ -194,10 +210,12 @@ class DurableScheduler:
         raw_payload = job.get("payload")
         payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         resource = str(job.get("resource_key") or payload.get("provider") or payload.get("model") or "default")
+        # 任务租约与资源租约统一取同一时长（默认 300s），避免崩溃后资源槽位长时间空转。
+        lease_seconds = float(payload.get("_lease_seconds") or 300.0)
         lease = await asyncio.to_thread(
             self.store.acquire_resource_lease,
             resource_key=resource, worker_id=self.worker_id, job_id=str(job["id"]),
-            max_slots=self.max_per_resource,
+            max_slots=self.max_per_resource, lease_seconds=lease_seconds,
         )
         if lease is None:
             # Resource contention is back-pressure, not a failed attempt. Put
@@ -208,35 +226,53 @@ class DurableScheduler:
                 reason=f"资源 {resource} 达到并发上限，等待空闲槽位",
             )
             return
-        # 任务租约长度取 claim 时记录值（旧数据回退 300s）；心跳节奏取
-        # min(lease/3, 60s)，保证连续错过两次心跳也不会在轮询周期被回收。
+        # 心跳节奏取 min(lease/3, 60s)，保证连续错过两次心跳也不会在轮询周期被回收。
         # 下限仅防脏数据导致忙转：实际租约写入时 store 会自行抬到 ≥10s。
-        lease_seconds = float(payload.get("_lease_seconds") or 300.0)
         renew_interval = min(max(lease_seconds / 3.0, 0.1), 60.0)
         lease_lost = asyncio.Event()
+        max_renew_failures = 3
 
         async def renew() -> None:
+            consecutive_failures = 0
             try:
                 while True:
-                    await asyncio.sleep(renew_interval)
-                    job_ok = await asyncio.to_thread(
-                        self.store.renew_job_lease, str(job["id"]),
-                        worker_id=self.worker_id, lease_seconds=lease_seconds,
+                    delay = (
+                        renew_interval
+                        if consecutive_failures == 0
+                        else min(0.5 * consecutive_failures, renew_interval)
                     )
-                    resource_ok = await asyncio.to_thread(
-                        self.store.renew_resource_lease, lease["id"],
-                    )
+                    await asyncio.sleep(delay)
+                    try:
+                        job_ok = await asyncio.to_thread(
+                            self.store.renew_job_lease, str(job["id"]),
+                            worker_id=self.worker_id, lease_seconds=lease_seconds,
+                        )
+                        resource_ok = await asyncio.to_thread(
+                            self.store.renew_resource_lease, lease["id"],
+                            lease_seconds=lease_seconds,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        consecutive_failures += 1
+                        if consecutive_failures >= max_renew_failures:
+                            # 连续多次失败后仍触发租约丢失保护，防租约过期造成双 worker 执行。
+                            logger.warning(
+                                "作业 %s 租约续租连续失败 %d 次，将触发租约丢失保护: %s",
+                                job.get("id"), consecutive_failures, exc,
+                            )
+                            lease_lost.set()
+                            return
+                        logger.warning(
+                            "作业 %s 租约续租瞬态失败（第 %d/%d 次），将重试: %s",
+                            job.get("id"), consecutive_failures, max_renew_failures, exc,
+                        )
+                        continue
+                    consecutive_failures = 0
                     if not job_ok or not resource_ok:
                         # 租约丢失：作业已被回收（可能被其它 worker 重领）。
                         lease_lost.set()
                         return
             except asyncio.CancelledError:
                 return
-            except Exception as exc:  # noqa: BLE001
-                # 续租过程中的任何临时错误（SQLite busy、磁盘抖动）都不能让
-                # 续租协程静默死亡——否则租约到期后同一作业会被双 worker 执行。
-                logger.warning("作业 %s 租约续租失败，将触发租约丢失保护: %s", job.get("id"), exc)
-                lease_lost.set()
 
         lease_renewer = asyncio.create_task(renew())
         lost_watcher = asyncio.create_task(lease_lost.wait())

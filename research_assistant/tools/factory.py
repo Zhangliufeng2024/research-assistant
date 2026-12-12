@@ -78,8 +78,8 @@ def resolve_vision_tool_results(
         return False
     if raw in _TRUE_ENV_VALUES:
         return True
-    if model and supports_vision_model(model):
-        return True
+    if model and model.strip():
+        return supports_vision_model(model)
     return True
 
 

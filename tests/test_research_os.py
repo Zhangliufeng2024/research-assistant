@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fastapi import FastAPI
@@ -104,7 +105,7 @@ class TestImportDecompressionGuard:
 
 def test_v4_database_migrates_idempotently(tmp_path):
     db = tmp_path / "platform.sqlite3"
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.executescript(
             """
             CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -118,7 +119,7 @@ def test_v4_database_migrates_idempotently(tmp_path):
         )
     PlatformStore(db)
     PlatformStore(db)
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         meta = dict(conn.execute("SELECT key, value FROM meta"))
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert meta["schema_version"] == str(SCHEMA_VERSION)

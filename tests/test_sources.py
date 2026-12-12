@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 
 import research_assistant.context.sources as sources_module
 from research_assistant.context import SourceStore
@@ -34,7 +35,7 @@ class _BrokenEmbedder:
 
 
 def _stored_embeddings(store: SourceStore) -> list[list[float]]:
-    with sqlite3.connect(store.path) as conn:
+    with closing(sqlite3.connect(store.path)) as conn, conn:
         rows = conn.execute("SELECT embedding_json FROM source_chunks").fetchall()
     return [json.loads(row[0]) if row[0] else [] for row in rows]
 
@@ -90,7 +91,7 @@ def test_dimension_mismatch_is_skipped_not_mis_scored(tmp_path, monkeypatch):
     doc.write_text("solar cell degradation mechanisms", encoding="utf-8")
     store = _store(tmp_path)
     store.ingest_file(doc)
-    with sqlite3.connect(store.path) as conn:
+    with closing(sqlite3.connect(store.path)) as conn, conn:
         conn.execute("UPDATE source_chunks SET embedding_json = ?", (json.dumps([0.1] * 128),))
 
     monkeypatch.setattr(sources_module, "_get_embedder", lambda: _FakeEmbedder())
@@ -181,7 +182,7 @@ def test_source_store_migrates_embedding_column(tmp_path):
     import sqlite3
 
     db = tmp_path / "legacy.sqlite3"
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.executescript(
             "CREATE TABLE sources (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, "
             "created_at REAL NOT NULL, chunk_count INTEGER NOT NULL DEFAULT 0);"

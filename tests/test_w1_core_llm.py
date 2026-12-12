@@ -262,12 +262,13 @@ async def test_no_fallback_on_context_limit_error(tmp_path: Path) -> None:
     backup = _Backup()
     chain = FallbackLLMClient([_ErrPrimary(), backup])
 
-    # Direct FallbackLLMClient.chat must not fail over on ContextLimitError
-    with pytest.raises(ContextLimitError):
-        await chain.chat([{"role": "user", "content": "hi"}])
-    assert backup.calls == 0
+    # Direct FallbackLLMClient.chat fails over on ContextLimitError (short -> long window)
+    res = await chain.chat([{"role": "user", "content": "hi"}])
+    assert res.content == "ok"
+    assert backup.calls == 1
 
-    # run_agent / _llm_call_with_retry must not fail over on ContextLimitError either
+    # run_agent / _llm_call_with_retry still guards against ContextLimitError (compaction boundary)
+    backup.calls = 0
     with pytest.raises(ContextLimitError):
         await run_agent(
             prompt="hi",

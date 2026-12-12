@@ -9,14 +9,18 @@ import asyncio
 import hashlib
 import importlib.util
 import json
+import os
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from ..agent import AgentResult as LoopResult
 from ..config import get_fast_model, get_writing_model
+from ..kernel.budget import BudgetExceededError
+from ..llm.errors import AuthError, ContextLimitError, ModelConfigError
 from ..models import ProgressStage, ProgressUpdate, TextUpdate
+from ..retry import _is_retryable
 from .artifacts import ArtifactStore
 from .plan import OrchestrationPlan, SectionPlan, _sanitize_filename
 from .prompts import _ANALYSIS_PROMPT, _FIGURE_PROMPT, _RESEARCH_PROMPT
@@ -149,6 +153,111 @@ def _stage_write_reminder_turn(stage_name: str) -> int | None:
     if stage_name == "assemble":
         return 6
     return None
+
+
+_DEFAULT_STAGE_TIMEOUT_SECONDS = 600.0
+_DEFAULT_STAGE_TIMEOUTS: dict[str, float] = {
+    "plan": 300.0,
+    "analysis": 600.0,
+    "research": 600.0,
+    "figures": 600.0,
+    "assemble": 900.0,
+    "gates": 300.0,
+    "revision": 900.0,
+    "review": 300.0,
+}
+
+
+def _stage_category(stage_name: str) -> str:
+    if stage_name == "research" or stage_name.startswith("research_"):
+        return "research"
+    if stage_name in ("figure", "figures") or stage_name.startswith("figure_"):
+        return "figures"
+    if stage_name == "revision" or stage_name.startswith("revision_"):
+        return "revision"
+    return stage_name
+
+
+def _parse_positive_float(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0.0 else None
+
+
+def _stage_timeout_seconds(
+    stage_name: str,
+    overrides: Mapping[str, float] | None = None,
+) -> float:
+    """Resolve configurable per-stage timeout in seconds."""
+    cat = _stage_category(stage_name)
+    if overrides:
+        for key in (stage_name, cat, "figure" if cat == "figures" else ""):
+            if key and key in overrides:
+                parsed = _parse_positive_float(overrides[key])
+                if parsed is not None:
+                    return parsed
+    env_keys = [f"RA_STAGE_TIMEOUT_{cat.upper()}"]
+    if cat == "figures":
+        env_keys.append("RA_STAGE_TIMEOUT_FIGURE")
+    env_keys.append("RA_STAGE_TIMEOUT_SECONDS")
+    for env_key in env_keys:
+        parsed = _parse_positive_float(os.getenv(env_key))
+        if parsed is not None:
+            return parsed
+    return _DEFAULT_STAGE_TIMEOUTS.get(cat, _DEFAULT_STAGE_TIMEOUT_SECONDS)
+
+
+def _stage_max_retries(explicit: int | None = None) -> int:
+    """Resolve max transient retries per pipeline stage."""
+    if explicit is not None:
+        return max(0, int(explicit))
+    raw = os.getenv("RA_STAGE_MAX_RETRIES")
+    if raw is not None:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return 2
+
+
+def _stage_retry_delay(explicit: float | None = None) -> float:
+    """Resolve base exponential backoff delay (seconds) for stage retries."""
+    if explicit is not None:
+        return max(0.0, float(explicit))
+    raw = os.getenv("RA_STAGE_RETRY_DELAY_SECONDS")
+    if raw is not None:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return 1.0
+
+
+def _is_stage_transient_error(exc: BaseException) -> bool:
+    """Return True if *exc* is a transient failure eligible for stage-level retry."""
+    if isinstance(
+        exc,
+        (
+            asyncio.CancelledError,
+            KeyboardInterrupt,
+            SystemExit,
+            AuthError,
+            ModelConfigError,
+            ContextLimitError,
+            BudgetExceededError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ),
+    ):
+        return False
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return True
+    return _is_retryable(exc)
 
 
 def _sync_allowed_tools(registry: Any, *, stage_name: str | None = None) -> None:
@@ -636,13 +745,24 @@ async def run_research_figures_stage(
             retrieval_text,
             data_text,
         ) + hygiene_note + instructions_for(f"research_{safe}")
-        r = await run_stage_fn(
-            f"research_{safe}",
-            research_prompt,
-            "You are a research agent. Find REAL papers. Write BibTeX. Never fabricate.",
-            auto_continue=False,
-            max_continuations=3,
-        )
+        try:
+            r = await run_stage_fn(
+                f"research_{safe}",
+                research_prompt,
+                "You are a research agent. Find REAL papers. Write BibTeX. Never fabricate.",
+                auto_continue=False,
+                max_continuations=3,
+            )
+        except Exception as exc:
+            store.invalidate(summary_key, bib_key)
+            out_sum.unlink(missing_ok=True)
+            out_bib.unlink(missing_ok=True)
+            return (
+                s.name,
+                False,
+                f"{type(exc).__name__}: {exc}",
+                time.time() - started,
+            )
         ok = out_sum.exists() and out_bib.exists() and r.success
         if ok:
             store.register(summary_key, out_sum, stage="research")
@@ -676,12 +796,22 @@ async def run_research_figures_stage(
             data_text,
             analysis_block,
         ) + fig_inst
-        r = await run_stage_fn(
-            f"figure_{fg.name}",
-            figure_prompt,
-            "You are a figure generation agent. Generate figures using scripts.",
-            auto_continue=False, max_continuations=5,
-        )
+        try:
+            r = await run_stage_fn(
+                f"figure_{fg.name}",
+                figure_prompt,
+                "You are a figure generation agent. Generate figures using scripts.",
+                auto_continue=False, max_continuations=5,
+            )
+        except Exception as exc:
+            store.invalidate(key)
+            out.unlink(missing_ok=True)
+            return (
+                fg.name,
+                False,
+                f"{type(exc).__name__}: {exc}",
+                time.time() - started,
+            )
         ok = out.exists() and out.stat().st_size > 0 and r.success
         if ok:
             store.register(key, out, stage="figures")

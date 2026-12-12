@@ -404,9 +404,11 @@ class OpenAICompatClient(LLMClient):
             async for line in resp.aiter_lines():
                 if on_activity is not None:
                     on_activity()
-                if not line.startswith("data: "):
+                if not line.startswith("data:"):
                     continue
-                data_str = line[6:].strip()
+                data_str = line[5:].lstrip(" ").strip()
+                if not data_str:
+                    continue
                 if data_str == "[DONE]":
                     saw_done = True
                     break

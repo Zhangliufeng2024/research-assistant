@@ -117,8 +117,10 @@ describe("SettingsView · Magpie 网关自动探测、主模型与生图模型�
     await waitFor(() => {
       expect(postCalls).toHaveLength(1);
     });
-    expect(postCalls[0].body.llm_base_url).toBe("http://127.0.0.1:3425/v1");
-    expect(postCalls[0].body.llm_api_key).toBe("magpie");
+    expect(postCalls[0].body.image_base_url).toBe("http://127.0.0.1:3425/v1");
+    expect(postCalls[0].body.image_api_key).toBe("magpie");
+    expect(postCalls[0].body.llm_base_url).toBeUndefined();
+    expect(postCalls[0].body.llm_api_key).toBeUndefined();
     expect(postCalls[0].body.target).toBe("image");
 
     const picker = await screen.findByTestId("image-models-picker");

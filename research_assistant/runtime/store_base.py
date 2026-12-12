@@ -30,6 +30,9 @@ class StoreBase:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         active_conn = getattr(self._tx_local, "conn", None)
         if active_conn is not None:
+            if getattr(self._tx_local, "read_only", False):
+                yield active_conn
+                return
             depth = int(getattr(self._tx_local, "depth", 0))
             sp_name = f"sp_connect_{depth}"
             self._tx_local.depth = depth + 1
@@ -47,24 +50,49 @@ class StoreBase:
             return
 
         conn = sqlite3.connect(self.path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        # busy_timeout 与 timeout=30.0 等价，显式写出以说明意图：多线程
-        # （scheduler/janitor/UI 线程）并发写时等锁而不是立刻抛 SQLITE_BUSY。
-        # 注：未采用线程本地持久连接——那会让 sqlite 文件句柄常驻，Windows
-        # 上 pytest tmp_path 清理会因文件被锁而失败（影响 200+ 用例）。
-        # 降低建连开销的正解是调用方合并事务（见 task_hub._persist_frame）。
-        conn.execute("PRAGMA busy_timeout = 30000")
-        conn.execute("PRAGMA synchronous = NORMAL")
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            # busy_timeout 与 timeout=30.0 等价，显式写出以说明意图：多线程
+            # （scheduler/janitor/UI 线程）并发写时等锁而不是立刻抛 SQLITE_BUSY。
+            # 注：未采用线程本地持久连接——那会让 sqlite 文件句柄常驻，Windows
+            # 上 pytest tmp_path 清理会因文件被锁而失败（影响 200+ 用例）。
+            # 降低建连开销的正解是调用方合并事务（见 task_hub._persist_frame）。
+            conn.execute("PRAGMA busy_timeout = 30000")
+            conn.execute("PRAGMA synchronous = NORMAL")
             yield conn
         except BaseException:
-            conn.rollback()
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.ProgrammingError:
+                pass  # 连接可能已被 store.close() 提前关闭
             raise
         else:
-            conn.commit()
+            try:
+                if conn.in_transaction:
+                    conn.commit()
+            except sqlite3.ProgrammingError:
+                pass  # 连接可能已被 store.close() 提前关闭
         finally:
             conn.close()
+
+    def close(self) -> None:
+        """Close any active thread-local SQLite connection held on this thread."""
+        active_conn = getattr(self._tx_local, "conn", None)
+        if active_conn is not None:
+            try:
+                active_conn.close()
+            finally:
+                self._tx_local.conn = None
+                self._tx_local.depth = 0
+                self._tx_local.read_only = False
+
+    def __enter__(self) -> StoreBase:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     def _initialize(self) -> None:
         """DDL 与迁移见 platform_schema.initialize_schema（P2-4 拆分）。"""
@@ -134,11 +162,37 @@ class StoreBase:
                 conn.execute("BEGIN IMMEDIATE")
                 self._tx_local.conn = conn
                 self._tx_local.depth = 1
+                self._tx_local.read_only = False
                 try:
                     yield conn
                 finally:
                     self._tx_local.conn = None
                     self._tx_local.depth = 0
+                    self._tx_local.read_only = False
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[sqlite3.Connection]:
+        """复用单连接的纯读快照事务（不持 _lock、不执行 BEGIN IMMEDIATE）。
+
+        用于 ``project_home()`` 等跨越十余次子查询的纯读路径：保持单次建连
+        与 WAL 一致性读快照，避免独占写锁阻塞并发流式落盘。
+        """
+        active_conn = getattr(self._tx_local, "conn", None)
+        if active_conn is not None:
+            yield active_conn
+            return
+
+        with self._connect() as conn:
+            conn.execute("BEGIN DEFERRED")
+            self._tx_local.conn = conn
+            self._tx_local.depth = 1
+            self._tx_local.read_only = True
+            try:
+                yield conn
+            finally:
+                self._tx_local.conn = None
+                self._tx_local.depth = 0
+                self._tx_local.read_only = False
 
     def purge_old_db_events(self, days: float) -> dict[str, int]:
         """P2-6：清理超过保留期的 DB 行，返回各表删除行数。

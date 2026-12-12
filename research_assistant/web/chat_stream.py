@@ -60,6 +60,7 @@ from .chat_protocol import (
 )
 from .chat_state import (
     _ACTIVE,
+    _LIVE,
     _SESSIONS,
     _SINKS,
     _outputs_root,
@@ -122,9 +123,18 @@ class _ChatSessionConn:
     tools_closed: bool = False
     pump_task: asyncio.Task[None] | None = None
     heartbeat_task: asyncio.Task[None] | None = None
+    pump_failed: asyncio.Event = field(default_factory=asyncio.Event)
+    pump_error: BaseException | None = None
+    _main_task: asyncio.Task[Any] | None = field(default=None, repr=False)
 
     def make_sink(self) -> Any:
         conn = self
+        try:
+            cur = asyncio.current_task()
+        except RuntimeError:
+            cur = None
+        if cur is not None and getattr(cur.get_coro(), "__name__", "") == "ws_chat":
+            self._main_task = cur
 
         def _post(frame: dict) -> None:
             conn.post(frame)
@@ -159,6 +169,10 @@ class _ChatSessionConn:
                 )
 
     async def send(self, frame: dict) -> None:
+        if frame.get("type") == "connected" and "status" not in frame and self.sid:
+            active = _ACTIVE.get_scoped(self.ws_key, self.sid)
+            if active is not None and not (active.task is not None and active.task.done()):
+                frame = {**frame, "status": active.status or "running"}
         self.post(frame)
 
     async def emit(self, handle: _TurnHandle, frame: dict) -> None:
@@ -182,7 +196,46 @@ class _ChatSessionConn:
                     self.resync_gap["dropped"] = 0
                     await self.websocket.send_json(gap_notice)
                 await self.websocket.send_json(frame)
-            except Exception:
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.ws_closed = True
+                self.pump_error = exc
+                self.pump_failed.set()
+                LOG.warning(
+                    "WS 出站泵发送失败，主动关闭连接 sid=%s: %s",
+                    self.sid,
+                    str(exc)[:200],
+                )
+                if self.sid and _LIVE.get_scoped(self.ws_key, self.sid) is self.websocket:
+                    _LIVE.pop_scoped(self.ws_key, self.sid, None)
+                if self.sink_fn is not None and _SINKS.get_scoped(self.ws_key, self.sid) is self.sink_fn:
+                    _SINKS.pop_scoped(self.ws_key, self.sid, None)
+                if self.heartbeat_task is not None and not self.heartbeat_task.done():
+                    self.heartbeat_task.cancel()
+                close_ok = False
+                try:
+                    await asyncio.wait_for(
+                        self.websocket.close(code=1011, reason="outbound send failed"),
+                        timeout=2.0,
+                    )
+                    close_ok = True
+                except Exception:
+                    pass
+                main_task = self._main_task
+                if (
+                    main_task is not None
+                    and not main_task.done()
+                    and main_task is not asyncio.current_task()
+                ):
+                    if not close_ok:
+                        main_task.cancel()
+                    else:
+                        def _wake_main_loop(t: asyncio.Task[Any] = main_task) -> None:
+                            if not t.done():
+                                t.cancel()
+
+                        asyncio.get_running_loop().call_later(0.25, _wake_main_loop)
                 break
 
     async def heartbeat(self) -> None:

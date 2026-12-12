@@ -211,6 +211,7 @@ def _is_allowed_ra_read(rel: Path, *, allow_tree_dir: bool = False) -> bool:
     Permits:
     (a) ``.ra/outputs/<valid_session_id>/...`` (and ``.ra/outputs`` for tree).
     (b) ``<run_dir>/.ra/artifacts/plan.json`` (and ``<run_dir>/.ra/artifacts`` for tree).
+    (c) ``.ra/analysis_runs/<valid_run_id>/...`` (and ``.ra/analysis_runs`` for tree).
     """
     parts = rel.parts
     if not parts:
@@ -231,6 +232,17 @@ def _is_allowed_ra_read(rel: Path, *, allow_tree_dir: bool = False) -> bool:
         return not _has_protected_part(parts[:-3])
     if allow_tree_dir and len(parts) >= 3 and parts_lower[-2:] == [".ra", "artifacts"]:
         return not _has_protected_part(parts[:-2])
+
+    # (c) .ra/analysis_runs/<valid_run_id>/...
+    if len(parts) >= 2 and parts_lower[0] == ".ra" and parts_lower[1] == "analysis_runs":
+        if len(parts) == 2:
+            return allow_tree_dir
+        run_id = parts[2]
+        if not _valid_session_id(run_id) or run_id.startswith("."):
+            return False
+        if len(parts) == 3:
+            return allow_tree_dir and not _has_protected_part((run_id,))
+        return not _has_protected_part(parts[2:])
 
     return False
 

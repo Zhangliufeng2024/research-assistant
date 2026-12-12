@@ -3,7 +3,6 @@ import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api, createResearchEvidence } from "@/lib/api";
 import { useChatStore } from "@/stores/chatStore";
-import { useSessionStore } from "@/stores/sessionStore";
 import { toast } from "@/stores/toastStore";
 
 export interface SourcePageResponse {
@@ -157,12 +156,9 @@ export function PdfReaderDrawer({
       });
       return;
     }
-    const store = useSessionStore.getState();
-    const key = useChatStore.getState().chat.sessionId ?? null;
-    const prev = store.getDraft(key);
     const refTag = `@[source:${displayName}#p${page}]`;
     const quoteLine = excerpt ? `${refTag}\n> ${excerpt.replace(/\n+/g, " ")}\n` : `${refTag} `;
-    store.setDraft(key, prev.trim() ? `${prev.trimEnd()}\n\n${quoteLine}` : quoteLine);
+    useChatStore.getState().appendQuoteToDraft(quoteLine);
     toast.success("已引用到对话草稿");
   }
 

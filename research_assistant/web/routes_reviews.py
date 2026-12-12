@@ -20,6 +20,7 @@ from ..config import resolve_model
 from ..core import safe_resolve
 from .routes_export import _project_root
 from .routes_papers import _routes_override
+from .workspace import _docx_preview
 
 if TYPE_CHECKING:
     from ..runtime.platform_store import PlatformStore
@@ -133,6 +134,18 @@ async def preview_artifact_review(review_id: str, request: Request):
                 "kind": "text", "path": review["artifact_path"],
                 "content": data.decode("utf-8", errors="replace"),
                 "truncated": size > len(data), "size": size,
+            }
+        if suffix == ".docx":
+            docx_res = _docx_preview(target, size)
+            if isinstance(docx_res, dict):
+                return {**docx_res, "path": review["artifact_path"]}
+            encoded_path = quote(str(review["artifact_path"]), safe="")
+            return {
+                "kind": "binary",
+                "path": review["artifact_path"],
+                "size": size,
+                "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "url": f"/api/workspace/file?path={encoded_path}&download=1",
             }
         mime, _ = mimetypes.guess_type(str(target))
         inline_preview = mime is not None and (

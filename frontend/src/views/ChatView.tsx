@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "@/lib/api";
@@ -40,6 +40,9 @@ import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
  * 费用指标、过程详细度等诊断项收进顶栏「···」菜单，空会话默认不占右侧栏。 */
 export function ChatView({ active = true }: { active?: boolean }) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   const {
     conn,
     reconnectGaveUp,
@@ -48,6 +51,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
     sessions,
     pendingAttachments,
     attaching,
+    storeDraftSyncTick,
     send,
     attachFiles,
     removePendingAttachment,
@@ -72,6 +76,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
       sessions: s.sessions,
       pendingAttachments: s.pendingAttachments,
       attaching: s.attaching,
+      storeDraftSyncTick: s.draftSyncTick,
       send: s.send,
       attachFiles: s.attachFiles,
       removePendingAttachment: s.removePendingAttachment,
@@ -135,6 +140,33 @@ export function ChatView({ active = true }: { active?: boolean }) {
     modelOptions,
     refreshSettings,
   } = useChatBootstrap(refreshSessions, active);
+
+  useEffect(() => {
+    const onWorkspaceSwitched = () => {
+      setPreviewPaths(null);
+      setExecuteOpen(false);
+      useTaskStore.getState().reset();
+      useChatStore.getState().newSession();
+      useChatStore.setState({ sessions: [] });
+      refreshSessions().catch((err) => {
+        toast.error(`刷新会话列表失败：${err instanceof Error ? err.message : String(err)}`);
+      });
+      void api
+        .get<NonNullable<typeof wsInfo>>("/api/workspace")
+        .then((info) => {
+          if (info?.root) setWsInfo(info);
+        })
+        .catch(() => {});
+      refreshSettings();
+      void useTaskStore.getState().refreshRuns().catch(() => {});
+      void useTaskStore.getState().refreshDurableTasks().catch(() => {});
+      if (pathnameRef.current.startsWith("/chat/")) {
+        navigate("/chat", { replace: true });
+      }
+    };
+    window.addEventListener("ra:workspace-switched", onWorkspaceSwitched);
+    return () => window.removeEventListener("ra:workspace-switched", onWorkspaceSwitched);
+  }, [navigate, refreshSessions, refreshSettings, setWsInfo]);
   useChatSessionRouting(
     chat.sessionId,
     openSession,
@@ -313,7 +345,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
     running: chat.phase === "running",
     disabled: conn === "connecting" || conn === "reconnecting",
     focusSignal: composerFocusTick,
-    draftSyncTick,
+    draftSyncTick: draftSyncTick + storeDraftSyncTick,
     draftKey: chat.sessionId ?? NEW_DRAFT_KEY,
     pendingAttachments,
     attaching,
@@ -561,16 +593,9 @@ export function ChatView({ active = true }: { active?: boolean }) {
           onSwitched={(next) => {
             setWsInfo(next);
             setWsOpen(false);
-            setPreviewPaths(null);
-            useTaskStore.getState().reset();
-            newSession();
+            window.dispatchEvent(new CustomEvent("ra:workspace-switched"));
             navigate("/chat");
             toast.success(`已切换到「${next.name}」`);
-            refreshSessions().catch((err) => {
-              toast.error(`刷新会话列表失败：${err instanceof Error ? err.message : String(err)}`);
-            });
-            void useTaskStore.getState().refreshRuns().catch(() => {});
-            void useTaskStore.getState().refreshDurableTasks().catch(() => {});
           }}
         />
       )}

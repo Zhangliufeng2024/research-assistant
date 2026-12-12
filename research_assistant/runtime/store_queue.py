@@ -312,7 +312,7 @@ class QueueMixin(StoreMixinBase):
 
     def acquire_resource_lease(
         self, *, resource_key: str, worker_id: str, job_id: str,
-        max_slots: int, lease_seconds: float = 3600.0,
+        max_slots: int, lease_seconds: float = 300.0,
     ) -> dict[str, Any] | None:
         """Atomically reserve one cross-process resource slot.
 
@@ -338,7 +338,7 @@ class QueueMixin(StoreMixinBase):
             )
         return {"id": lease_id, "resource_key": resource_key, "worker_id": str(worker_id), "job_id": str(job_id), "lease_until": now + max(10.0, float(lease_seconds))}
 
-    def renew_resource_lease(self, lease_id: str, *, lease_seconds: float = 3600.0) -> bool:
+    def renew_resource_lease(self, lease_id: str, *, lease_seconds: float = 300.0) -> bool:
         now = time.time()
         with self._lock, self._connect() as conn:
             cursor = conn.execute(

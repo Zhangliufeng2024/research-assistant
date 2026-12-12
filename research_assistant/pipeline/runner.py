@@ -23,7 +23,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -68,10 +68,14 @@ from .stages import (
     _inputs_digest,
     _is_accidental_abstract_section,
     _is_research_stage,
+    _is_stage_transient_error,
     _p,
     _scale_budget_snapshot,
+    _stage_max_retries,
     _stage_max_turns,
     _stage_model,
+    _stage_retry_delay,
+    _stage_timeout_seconds,
     _stage_write_reminder_turn,
     _sync_allowed_tools,
     _t,
@@ -121,14 +125,18 @@ __all__ = [
     "_inputs_digest",
     "_is_accidental_abstract_section",
     "_is_research_stage",
+    "_is_stage_transient_error",
     "_p",
     "_parse_plan",
     "_run_pipeline_impl",
     "_run_stage_agent",
     "_sanitize_filename",
     "_scale_budget_snapshot",
+    "_stage_max_retries",
     "_stage_max_turns",
     "_stage_model",
+    "_stage_retry_delay",
+    "_stage_timeout_seconds",
     "_stage_write_reminder_turn",
     "_sync_allowed_tools",
     "_t",
@@ -272,6 +280,9 @@ async def run_pipeline(
     source_store: Any | None = None,
     task_id: str | None = None,
     data_files: Sequence[str | Path] | None = None,
+    stage_timeouts: Mapping[str, float] | None = None,
+    stage_max_retries: int | None = None,
+    stage_retry_delay: float | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute the full generation pipeline, yielding progress updates.
 
@@ -314,6 +325,9 @@ async def run_pipeline(
             source_store=source_store,
             task_id=task_id,
             data_files=data_files,
+            stage_timeouts=stage_timeouts,
+            stage_max_retries=stage_max_retries,
+            stage_retry_delay=stage_retry_delay,
         ):
             yield frame
     finally:
@@ -357,6 +371,9 @@ async def _run_pipeline_impl(
     source_store: Any | None = None,
     task_id: str | None = None,
     data_files: Sequence[str | Path] | None = None,
+    stage_timeouts: Mapping[str, float] | None = None,
+    stage_max_retries: int | None = None,
+    stage_retry_delay: float | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     from ..api import usage_ticks  # lazy: api 与本模块互相延迟导入避免循环
     from ..constants import OUTPUT_SUBDIRS
@@ -448,15 +465,55 @@ async def _run_pipeline_impl(
         async def _run_stage(
             stage: str, prompt: str, system_prompt: str, **kw: Any,
         ) -> LoopResult:
-            result = await _run_stage_agent(
-                stage, prompt, system_prompt + project_context, **_stage_kwargs(stage, **kw),
-            )
-            session.log_event(f"stage_{stage}", {
-                "stop_reason": result.stop_reason, "turns": result.turns,
-                "tokens": result.token_usage.input_tokens + result.token_usage.output_tokens,
-                "duration_seconds": round(result.duration_seconds, 3),
-            })
-            return result
+            timeout_s = _stage_timeout_seconds(stage, overrides=stage_timeouts)
+            max_retries = _stage_max_retries(stage_max_retries)
+            base_delay = _stage_retry_delay(stage_retry_delay)
+            last_exc: Exception | None = None
+            for attempt in range(max_retries + 1):
+                if _cancelled():
+                    raise asyncio.CancelledError
+                try:
+                    coro = _run_stage_agent(
+                        stage,
+                        prompt,
+                        system_prompt + project_context,
+                        **_stage_kwargs(stage, **kw),
+                    )
+                    if timeout_s > 0:
+                        result = await asyncio.wait_for(coro, timeout=timeout_s)
+                    else:
+                        result = await coro
+                    session.log_event(f"stage_{stage}", {
+                        "stop_reason": result.stop_reason, "turns": result.turns,
+                        "tokens": result.token_usage.input_tokens + result.token_usage.output_tokens,
+                        "duration_seconds": round(result.duration_seconds, 3),
+                        "attempts": attempt + 1,
+                    })
+                    return result
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    if _cancelled() or attempt >= max_retries or not _is_stage_transient_error(exc):
+                        if isinstance(exc, asyncio.TimeoutError):
+                            raise TimeoutError(
+                                f"Stage '{stage}' timed out after {timeout_s}s"
+                            ) from exc
+                        raise
+                    delay = base_delay * (2 ** attempt)
+                    LOG.warning(
+                        "Stage %s attempt %d/%d failed (%s: %s); retrying in %.2fs",
+                        stage, attempt + 1, max_retries + 1, type(exc).__name__, exc, delay,
+                    )
+                    session.log_event(f"stage_{stage}_retry", {
+                        "attempt": attempt + 1,
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "delay_seconds": delay,
+                    })
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+            assert last_exc is not None
+            raise last_exc
 
         async def _agent(
             stage: str, prompt: str, system_prompt: str, out: list, **kw: Any,

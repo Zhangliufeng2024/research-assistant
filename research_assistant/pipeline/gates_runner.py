@@ -30,6 +30,7 @@ from .stages import (
     _append_context_blocks,
     _inputs_digest,
     _p,
+    _stage_timeout_seconds,
     _t,
 )
 
@@ -39,6 +40,15 @@ _BIB_KEY_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,")
 _FIG_REF_NUM_RE = re.compile(r"(?:图|Figure|Fig\.)\s*(\d+)", re.IGNORECASE)
 _TAB_REF_NUM_RE = re.compile(r"(?:表|Table|Tab\.)\s*(\d+)", re.IGNORECASE)
 _UNVERIFIED_KEY_RE = re.compile(r"UNVERIFIED\s+\[([^\]]+)\]")
+_DRAFT_VERSION_RE = re.compile(r"^v(\d+)_draft\.docx$", re.IGNORECASE)
+
+
+def _draft_revision_round(docx_path: Path) -> int:
+    """Infer completed revision round count from versioned draft filenames like ``v2_draft.docx``."""
+    m = _DRAFT_VERSION_RE.match(docx_path.name)
+    if not m:
+        return 0
+    return max(0, int(m.group(1)) - 1)
 
 
 def _create_llm_client_compat(**kwargs: Any) -> LLMClient:
@@ -141,7 +151,10 @@ def _build_vision_inspect_hook(
     """Build the FigureGate vision hook only when vision is explicitly configured."""
     if os.getenv("RA_VISION_DISABLED", "0") == "1":
         return None
-    vision_model = (os.getenv("RA_VISION_MODEL") or "").strip()
+    vision_model = (
+        (os.getenv("RA_VISION_MODEL") or "").strip()
+        or (os.getenv("IMAGE_REVIEW_MODEL") or "").strip()
+    )
     if not vision_model:
         return None
     from ..gates.figure_gate import build_vision_inspect_fn
@@ -244,10 +257,23 @@ async def run_gates_and_revision_loop(
                     inspect_fn=figure_inspect_fn,
                 ).run({}),
             ))
-        raw_results = await asyncio.gather(
-            *(coro for _, coro in gate_specs),
-            return_exceptions=True,
-        )
+        gates_timeout = _stage_timeout_seconds("gates")
+        try:
+            raw_results = await asyncio.wait_for(
+                asyncio.gather(
+                    *(coro for _, coro in gate_specs),
+                    return_exceptions=True,
+                ),
+                timeout=gates_timeout,
+            )
+        except asyncio.TimeoutError:
+            for _, coro in gate_specs:
+                if hasattr(coro, "close"):
+                    coro.close()
+            raw_results = [
+                TimeoutError(f"Gate '{gate_name}' timed out after {gates_timeout}s")
+                for gate_name, _ in gate_specs
+            ]
         for item in raw_results:
             if isinstance(item, asyncio.CancelledError):
                 raise item
@@ -287,6 +313,7 @@ async def run_gates_and_revision_loop(
     gates_entry = store.get("gates_report.json")
     gates_resumed = False
     resumed_gate_report: GateReport | None = None
+    prior_failed_gate_report: GateReport | None = None
     if (
         assemble_resumed
         and store.is_valid("gates_report.json")
@@ -298,6 +325,8 @@ async def run_gates_and_revision_loop(
             if loaded_gate.passed:
                 resumed_gate_report = loaded_gate
                 gates_resumed = True
+            else:
+                prior_failed_gate_report = loaded_gate
         except (json.JSONDecodeError, OSError, TypeError, KeyError, ValueError):
             resumed_gate_report = None
 
@@ -312,8 +341,16 @@ async def run_gates_and_revision_loop(
     else:
         session.mark_stage("gates", "running")
         yield _p("[Phase 3b] Running citation and document quality gates...", "gates")
-        gate_report = await _run_gates(round_no=0)
-        revision_round = 0
+        resumed_round = _draft_revision_round(current_docx) if assemble_resumed else 0
+        if prior_failed_gate_report is not None:
+            resumed_round = max(
+                resumed_round,
+                max(0, int(prior_failed_gate_report.revision_round)),
+            )
+            gate_report = prior_failed_gate_report
+        else:
+            gate_report = await _run_gates(round_no=resumed_round)
+        revision_round = resumed_round
 
         while not gate_report.passed and revision_round < max_revision_rounds:
             if cancelled_fn():
@@ -515,9 +552,27 @@ async def run_assemble_stage(
                 parts.append(f"### {s.title}\nFile: {entry.path}\n{body}")
         return "\n\n".join(parts) or "(no summaries found)"
 
+    assemble_dep_keys = [
+        *(f"summary_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
+        *(f"bib_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
+        *(
+            f"figure_{_sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
+            for fg in plan.figures
+        ),
+        *analysis_dep_keys,
+    ]
+    assemble_inputs_hash, assemble_deps = _inputs_digest(store, assemble_dep_keys)
+
     draft_entry = store.get("draft_docx")
     candidate_docx = Path(draft_entry.path) if draft_entry is not None else docx_file
-    assemble_resumed = bool(store.is_valid("draft_docx") and candidate_docx.exists())
+    assemble_resumed = bool(
+        store.is_valid("draft_docx")
+        and candidate_docx.exists()
+        and draft_entry is not None
+        and draft_entry.inputs_hash == assemble_inputs_hash
+    )
+    if not assemble_resumed and draft_entry is not None:
+        store.invalidate("draft_docx", "references_bib", "gates_report.json")
 
     if assemble_resumed:
         docx_file = candidate_docx
@@ -648,16 +703,6 @@ async def run_assemble_stage(
         out_state["terminated"] = True
         return
 
-    assemble_dep_keys = [
-        *(f"summary_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
-        *(f"bib_{_sanitize_filename(s.name, default='section')}" for s in plan.sections),
-        *(
-            f"figure_{_sanitize_filename(fg.filename or f'{fg.name}.png', default='figure.png')}"
-            for fg in plan.figures
-        ),
-        *analysis_dep_keys,
-    ]
-    assemble_inputs_hash, assemble_deps = _inputs_digest(store, assemble_dep_keys)
     if not assemble_resumed:
         store.register(
             "draft_docx",

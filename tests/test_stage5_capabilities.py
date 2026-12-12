@@ -280,7 +280,10 @@ class TestFactoryFallbackConfig:
         assert not isinstance(client, FallbackLLMClient)
 
     def test_fallback_env_builds_chain(self, monkeypatch):
+        monkeypatch.delenv("LLM_PROVIDER", raising=False)
+        monkeypatch.delenv("LLM_BASE_URL", raising=False)
         monkeypatch.setenv("LLM_API_KEY", "sk-ant-test")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
         monkeypatch.setenv("RA_MODEL_FALLBACK", "openai:gpt-4o,anthropic:claude-sonnet-5")
         chain = create_llm_client()
         assert isinstance(chain, FallbackLLMClient)
@@ -303,8 +306,10 @@ class TestFactoryFallbackConfig:
         assert isinstance(chain.clients[1], AnthropicClient)
 
     def test_blank_segments_are_skipped(self, monkeypatch):
+        monkeypatch.delenv("LLM_PROVIDER", raising=False)
+        monkeypatch.delenv("LLM_BASE_URL", raising=False)
         monkeypatch.setenv("LLM_API_KEY", "sk-ant-test")
-        monkeypatch.setenv("RA_MODEL_FALLBACK", " , openai:gpt-4o , ")
+        monkeypatch.setenv("RA_MODEL_FALLBACK", " , anthropic:claude-sonnet-5 , ")
         chain = create_llm_client()
         assert isinstance(chain, FallbackLLMClient)
         assert len(chain.clients) == 2

@@ -14,6 +14,7 @@ import { api } from "@/lib/api";
 import {
   applyUserMessage,
   emptyChat,
+  historyToItems,
   isResyncGapFrame,
   reduceChat,
 } from "@/lib/protocolChat";
@@ -22,6 +23,7 @@ import type {
   ChatItem,
   ChatState,
   ConnStatus,
+  HistoryMessage,
   ServerFrame,
   SessionSummary,
 } from "@/lib/types";
@@ -32,6 +34,7 @@ import {
 } from "@/lib/messageOps";
 import { isCommand, parseCommand } from "@/lib/commands";
 import { wsClose, wsConnect, wsConnected, wsSend } from "@/lib/ws";
+import { useSessionStore } from "@/stores/sessionStore";
 import {
   applyApprovalQueueResponse,
   applyCoalescedTextFrame,
@@ -46,7 +49,6 @@ import {
   createDeltaCoalescer,
   extractCoalescableText,
   fetchResyncItems,
-  fetchSessionHistoryItems,
   fetchSessionListApi,
   isReplayHistoryGap,
   MAX_ATTACHMENTS,
@@ -117,6 +119,11 @@ interface ChatStore {
   pendingAttachments: AttachmentRef[];
   /** 附件批量上传进行中（Composer 据此禁发送钮） */
   attaching: boolean;
+  /** 引用等外部动作触发草稿同步递增游标（常驻 ChatView 据此刷新 Composer） */
+  draftSyncTick: number;
+
+  appendQuoteToDraft(quoteText: string): void;
+  bumpDraftSync(): void;
 
   send(
     text: string,
@@ -188,6 +195,7 @@ function connectSocket(
   opts: { attachAfter?: number } = {},
 ): Promise<void> {
   activeQuery = query;
+  let attachedThisConn = opts.attachAfter !== undefined;
   return new Promise((resolve, reject) => {
     let opened = false;
     wsConnect({
@@ -196,6 +204,26 @@ function connectSocket(
       onMessage: (msg: ServerFrame) => {
         if (typeof msg.seq === "number" && msg.seq > lastSeq) {
           lastSeq = msg.seq;
+        }
+        if (msg.type === "connected") {
+          const connStatus = (msg as { status?: unknown }).status;
+          if (connStatus === "running") {
+            useChatStore.setState((s) =>
+              s.chat.phase === "running"
+                ? s
+                : {
+                    chat: {
+                      ...s.chat,
+                      phase: "running",
+                      startedAt: s.chat.startedAt || Date.now(),
+                    },
+                  },
+            );
+            if (!attachedThisConn) {
+              attachedThisConn = true;
+              wsSend({ action: "attach", after: lastSeq }, "chat");
+            }
+          }
         }
         if (isResyncGapFrame(msg)) {
           deltaCoalescer.flush();
@@ -208,7 +236,11 @@ function connectSocket(
           if (sid) void resyncSessionAfterGap(sid, openToken);
           return;
         }
-        if (isReplayHistoryGap(msg, opts.attachAfter)) {
+        if (
+          opts.attachAfter !== undefined &&
+          opts.attachAfter > 0 &&
+          isReplayHistoryGap(msg, opts.attachAfter)
+        ) {
           useChatStore.setState({ historyGap: true });
         }
         const coalescable = extractCoalescableText(msg, useChatStore.getState().chat.phase);
@@ -319,6 +351,20 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
   sessionsLoading: false,
   pendingAttachments: [],
   attaching: false,
+  draftSyncTick: 0,
+
+  appendQuoteToDraft: (quoteText) => {
+    const key = get().chat.sessionId ?? null;
+    const sessionStore = useSessionStore.getState();
+    const prev = sessionStore.getDraft(key);
+    const next = prev.trim() ? `${prev.trimEnd()}\n\n${quoteText}` : quoteText;
+    sessionStore.setDraft(key, next);
+    set((s) => ({ draftSyncTick: s.draftSyncTick + 1 }));
+  },
+
+  bumpDraftSync: () => {
+    set((s) => ({ draftSyncTick: s.draftSyncTick + 1 }));
+  },
 
   send: async (text, opts) => {
     const v = text.trim();
@@ -562,8 +608,26 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     if (get().chat.sessionId === id && wsConnected("chat")) return;
     const token = ++openToken;
     resetInFlightTokens();
-    const items = await fetchSessionHistoryItems(id);
+    const prevChat = get().chat;
+    const wasSameRunning = prevChat.sessionId === id && prevChat.phase === "running";
+    const summary = get().sessions.find((s) => s.id === id) as
+      | (SessionSummary & { status?: string; running?: boolean })
+      | undefined;
+    const hist = await api.get<{
+      messages?: HistoryMessage[];
+      status?: string;
+      running?: boolean;
+      active?: boolean;
+    }>(`/api/chat/sessions/${encodeURIComponent(id)}`);
     if (token !== openToken) return;
+    const items = historyToItems(hist?.messages || []);
+    const isRunning =
+      wasSameRunning ||
+      hist?.status === "running" ||
+      hist?.running === true ||
+      hist?.active === true ||
+      summary?.status === "running" ||
+      summary?.running === true;
     deltaCoalescer.discard();
     cancelReconnect();
     wsClose("chat");
@@ -572,12 +636,20 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
       conn: "connecting",
       reconnectGaveUp: false,
       historyGap: false,
-      chat: { ...emptyChat(), sessionId: id, items },
+      chat: {
+        ...emptyChat(),
+        sessionId: id,
+        items,
+        ...(isRunning ? { phase: "running" as const, startedAt: Date.now() } : {}),
+      },
       pendingAttachments: [],
       attaching: false,
     });
     try {
-      await connectSocket(`session=${encodeURIComponent(id)}`);
+      await connectSocket(
+        `session=${encodeURIComponent(id)}`,
+        isRunning ? { attachAfter: 0 } : {},
+      );
       if (token !== openToken) return;
     } catch {
       /* conn 已由 onStatus 置 error；横幅呈现 */
@@ -632,6 +704,14 @@ export function activeChatQuery() {
 }
 
 if (typeof window !== "undefined") {
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("ra:workspace-switched", () => {
+      const st = useChatStore.getState();
+      st.newSession();
+      useChatStore.setState({ sessions: [] });
+      void st.refreshSessions().catch(() => {});
+    });
+  }
   (window as unknown as Record<string, unknown>).__chatDebug = () => ({
     conn: useChatStore.getState().conn,
     phase: useChatStore.getState().chat.phase,

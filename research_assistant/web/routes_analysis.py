@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import csv
 import json
 import logging
@@ -464,6 +465,10 @@ async def _run_reproduce_script_frozen(
 
 
 _ORIG_RUN_REPRODUCE_SCRIPT_FROZEN = _run_reproduce_script_frozen
+_ORIG_SUBPROCESS_RUN = subprocess.run
+_ANALYSIS_RUN_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_ANALYSIS_RUN_CTX", default=None,
+)
 
 
 async def _run_reproduce_script(
@@ -481,6 +486,63 @@ async def _run_reproduce_script(
             _ORIG_RUN_REPRODUCE_SCRIPT_FROZEN,
         )
         return await frozen_runner(script=script, cwd=cwd, env=env, timeout=timeout)
+    ctx = _ANALYSIS_RUN_CTX.get(None)
+    cancel_event = ctx.get("cancel_event") if isinstance(ctx, dict) else None
+    if isinstance(cancel_event, asyncio.Event) and subprocess.run is _ORIG_SUBPROCESS_RUN:
+        proc = subprocess.Popen(
+            [sys.executable, str(script)],
+            cwd=str(cwd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert ctx is not None
+        ctx["proc"] = proc
+        comm_task = asyncio.ensure_future(asyncio.to_thread(proc.communicate, timeout=timeout))
+        cancel_task = asyncio.ensure_future(cancel_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {comm_task, cancel_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancel_task in done and comm_task not in done:
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                try:
+                    await asyncio.wait_for(comm_task, timeout=1.0)
+                except Exception:
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                    comm_task.cancel()
+                raise asyncio.CancelledError()
+            cancel_task.cancel()
+            try:
+                stdout_str, stderr_str = await comm_task
+            except subprocess.TimeoutExpired:
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                try:
+                    await asyncio.to_thread(proc.communicate, timeout=2.0)
+                except Exception:
+                    pass
+                raise
+            return _ScriptResult(proc.returncode or 0, stdout_str or "", stderr_str or "")
+        finally:
+            cancel_task.cancel()
+            ctx["proc"] = None
     completed = await asyncio.to_thread(
         subprocess.run,
         [sys.executable, str(script)],
@@ -619,8 +681,24 @@ async def _reproduce_analysis(
         recorded_runtime: dict[str, Any] = raw_recorded_rt if isinstance(raw_recorded_rt, dict) else {}
         current_runtime = runtime_environment(root)
         environment_changes = schema_changes(recorded_runtime, current_runtime)
+        figure_exts = {".png", ".jpg", ".jpeg", ".svg", ".webp"}
+        generated_figures: list[str] = []
+        generated_files: list[str] = []
+        if output_dir.is_dir():
+            for fp in sorted(output_dir.rglob("*")):
+                if not fp.is_file():
+                    continue
+                try:
+                    rel_ws = str(fp.relative_to(root)).replace("\\", "/")
+                except ValueError:
+                    continue
+                generated_files.append(rel_ws)
+                if fp.suffix.lower() in figure_exts:
+                    generated_figures.append(rel_ws)
         outputs: dict[str, Any] = {
             "artifact_dir": str(output_dir.relative_to(root)).replace("\\", "/"),
+            "figures": generated_figures,
+            "files": generated_files,
             "input_schema_changes": changes,
             "input_file_changes": file_changes,
             "environment_changes": environment_changes,
@@ -703,6 +781,21 @@ async def _reproduce_analysis(
             object_type="analysis_run",
             object_id=run_id,
         )
+    except asyncio.CancelledError:
+        try:
+            await asyncio.shield(
+                asyncio.to_thread(
+                    store.finish_analysis_run,
+                    run_id,
+                    status="cancelled",
+                    outputs={},
+                    stderr="分析运行已停止",
+                    exit_code=-1,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     except Exception as exc:
         await asyncio.to_thread(
             store.finish_analysis_run,
@@ -736,6 +829,58 @@ def _is_analysis_confirmed(request: Request, body: dict[str, Any] | None) -> boo
     if header in {"1", "true"}:
         return True
     return isinstance(body, dict) and body.get("confirm") is True
+
+
+def _spawn_analysis_task(
+    request: Request,
+    *,
+    repro_fn: Any,
+    store: Any,
+    run: dict[str, Any],
+    project_id: str,
+    script: Path,
+    root: Path,
+) -> asyncio.Task[Any]:
+    """Launch an analysis reproduction task and register its stop handle on app.state."""
+    run_id = str(run["id"])
+    cancel_event = asyncio.Event()
+    handle: dict[str, Any] = {
+        "run_id": run_id,
+        "project_id": project_id,
+        "cancel_event": cancel_event,
+        "proc": None,
+        "task": None,
+    }
+    handles = getattr(request.app.state, "analysis_run_handles", None)
+    if not isinstance(handles, dict):
+        handles = {}
+        request.app.state.analysis_run_handles = handles
+    handles[run_id] = handle
+
+    async def _runner_wrapper() -> None:
+        tok = _ANALYSIS_RUN_CTX.set(handle)
+        try:
+            await repro_fn(
+                store=store,
+                run_id=run_id,
+                project_id=project_id,
+                script=script,
+                root=root,
+                inputs=run.get("inputs") or {},
+                parameters=run.get("parameters") or {},
+                environment=run.get("environment") or {},
+            )
+        finally:
+            _ANALYSIS_RUN_CTX.reset(tok)
+            if handles.get(run_id) is handle:
+                handles.pop(run_id, None)
+
+    task = asyncio.create_task(_runner_wrapper())
+    handle["task"] = task
+    request.app.state.analysis_tasks = getattr(request.app.state, "analysis_tasks", set())
+    request.app.state.analysis_tasks.add(task)
+    task.add_done_callback(request.app.state.analysis_tasks.discard)
+    return task
 
 
 @router.post("/analysis/runs/{run_id}/rerun")
@@ -792,22 +937,59 @@ async def rerun_analysis_run(run_id: str, request: Request):
         _reproduce_analysis,
         _ORIG_REPRODUCE_ANALYSIS,
     )
-    task = asyncio.create_task(
-        repro_fn(
-            store=store,
-            run_id=fresh["id"],
-            project_id=project_id,
-            script=script,
-            root=root,
-            inputs=fresh.get("inputs") or {},
-            parameters=fresh.get("parameters") or {},
-            environment=fresh.get("environment") or {},
-        )
+    _spawn_analysis_task(
+        request,
+        repro_fn=repro_fn,
+        store=store,
+        run=fresh,
+        project_id=project_id,
+        script=script,
+        root=root,
     )
-    request.app.state.analysis_tasks = getattr(request.app.state, "analysis_tasks", set())
-    request.app.state.analysis_tasks.add(task)
-    task.add_done_callback(request.app.state.analysis_tasks.discard)
     return {"run": fresh, "source_run_id": run_id, "status": "queued"}
+
+
+@router.post("/analysis/runs/{run_id}/stop")
+async def stop_analysis_run(run_id: str, request: Request):
+    """Cooperatively stop a running analysis run and terminate its subprocess."""
+    from . import routes as _routes
+
+    store, project_id = _routes._research_store(request)
+    run = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="分析运行不存在")
+
+    handles = getattr(request.app.state, "analysis_run_handles", None) or {}
+    handle = handles.get(run_id)
+    if handle is not None:
+        cancel_ev = handle.get("cancel_event")
+        if isinstance(cancel_ev, asyncio.Event):
+            cancel_ev.set()
+        proc = handle.get("proc")
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        task = handle.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=1.0)
+
+    latest = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
+    if latest is not None and latest.get("status") in {"running", "queued", "stopping"}:
+        latest = await asyncio.to_thread(
+            store.finish_analysis_run,
+            run_id,
+            status="cancelled",
+            outputs=latest.get("outputs") if isinstance(latest.get("outputs"), dict) else {},
+            stdout=str(latest.get("stdout_preview") or ""),
+            stderr=str(latest.get("stderr_preview") or "") or "分析运行已停止",
+            exit_code=-1,
+        )
+    elif handle is None and run.get("status") not in {"running", "queued", "stopping"}:
+        raise HTTPException(status_code=409, detail="该分析运行已结束，无法停止")
+    return {"ok": True, "run": latest, "status": (latest or {}).get("status", "cancelled")}
 
 
 @router.post("/analysis/runs/start")
@@ -855,19 +1037,13 @@ async def start_analysis_run(request: Request):
         _reproduce_analysis,
         _ORIG_REPRODUCE_ANALYSIS,
     )
-    task = asyncio.create_task(
-        repro_fn(
-            store=store,
-            run_id=run["id"],
-            project_id=project_id,
-            script=script,
-            root=root,
-            inputs=run.get("inputs") or {},
-            parameters=run.get("parameters") or {},
-            environment=run.get("environment") or {},
-        )
+    _spawn_analysis_task(
+        request,
+        repro_fn=repro_fn,
+        store=store,
+        run=run,
+        project_id=project_id,
+        script=script,
+        root=root,
     )
-    request.app.state.analysis_tasks = getattr(request.app.state, "analysis_tasks", set())
-    request.app.state.analysis_tasks.add(task)
-    task.add_done_callback(request.app.state.analysis_tasks.discard)
     return {"run": run, "status": "queued"}

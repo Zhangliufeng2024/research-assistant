@@ -1,6 +1,7 @@
 """Factory for creating LLM clients based on configuration."""
 
 import ipaddress
+import logging
 import os
 from urllib.parse import urlparse
 
@@ -12,6 +13,39 @@ from .openai_compat import OpenAICompatClient
 
 MAGPIE_DEFAULT_BASE_URL = "http://127.0.0.1:3425/v1"
 MAGPIE_DEFAULT_API_KEY = "magpie"
+LOG = logging.getLogger(__name__)
+
+
+def _resolve_cross_provider_credentials(
+    fb_provider: str,
+    *,
+    primary_key: str,
+    primary_url: str,
+    raw_primary_provider: str,
+) -> tuple[str, str] | None:
+    """Resolve (api_key, base_url) for a cross-provider fallback candidate.
+
+    Prevents leaking the primary provider's API key to another vendor's default
+    endpoint when no explicit credentials/endpoint exist for that provider.
+    Mixed-protocol gateways (``magpie``) share a single local/custom gateway.
+    """
+    if raw_primary_provider == "magpie":
+        return primary_key, primary_url
+
+    if fb_provider == "openai":
+        fb_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+        fb_url = (os.getenv("OPENAI_BASE_URL") or "").strip()
+    elif fb_provider == "anthropic":
+        fb_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
+        fb_url = (os.getenv("ANTHROPIC_BASE_URL") or "").strip()
+    else:
+        return None
+
+    if fb_key:
+        return fb_key, fb_url
+    if fb_url and is_loopback_base_url(fb_url):
+        return MAGPIE_DEFAULT_API_KEY, fb_url
+    return None
 
 
 def is_loopback_base_url(base_url: str) -> bool:
@@ -153,9 +187,30 @@ def create_llm_client(
                 fb_prov_norm = "openai" if detected == "magpie" else detected
             else:
                 fb_prov_norm = wire_prov
+
+        if fb_prov_norm == wire_prov:
+            fb_key, fb_url = key, url
+        else:
+            resolved = _resolve_cross_provider_credentials(
+                fb_prov_norm,
+                primary_key=key,
+                primary_url=url,
+                raw_primary_provider=raw_prov,
+            )
+            if resolved is None:
+                LOG.warning(
+                    "跳过跨 provider 备选模型 %s:%s：未配置独立密钥或本地端点，禁止复用主 provider 密钥",
+                    fb_prov_norm,
+                    fb_mdl_norm,
+                )
+                continue
+            fb_key, fb_url = resolved
+
         clients.append(_build_client(
-            api_key=key, base_url=url,
+            api_key=fb_key, base_url=fb_url,
             provider=fb_prov_norm, model=fb_mdl_norm,
         ))
         labels.append(f"{fb_prov_norm}:{fb_mdl_norm}")
+    if len(clients) == 1:
+        return primary
     return FallbackLLMClient(clients, labels=labels)

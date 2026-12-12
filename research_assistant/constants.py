@@ -81,7 +81,7 @@ IMAGE_EXTENSIONS: frozenset[str] = frozenset({
     '.tiff', '.tif', '.svg', '.webp', '.ico',
 })
 
-MANUSCRIPT_EXTENSIONS: frozenset[str] = frozenset({'.tex'})
+MANUSCRIPT_EXTENSIONS: frozenset[str] = frozenset({'.tex', '.docx'})
 
 SOURCE_EXTENSIONS: frozenset[str] = frozenset({'.md', '.docx', '.pdf'})
 

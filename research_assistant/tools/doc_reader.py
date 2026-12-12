@@ -100,8 +100,137 @@ def _extract_pdf_page_tables_fitz(page: Any) -> list[str]:
     return table_blocks
 
 
+def _extract_pdf_page_text_fitz(page: Any) -> str:
+    """Extract PDF page text preserving two-column reading order without cross-column interleaving."""
+    text_units: list[tuple[float, float, float, float, str]] = []
+    try:
+        raw_dict = page.get_text("dict")
+    except Exception:  # noqa: BLE001
+        raw_dict = None
+
+    if isinstance(raw_dict, dict) and isinstance(raw_dict.get("blocks"), list):
+        for block in raw_dict["blocks"]:
+            if not isinstance(block, dict) or block.get("type", 0) != 0:
+                continue
+            for line in block.get("lines") or ():
+                if not isinstance(line, dict):
+                    continue
+                spans = [s for s in (line.get("spans") or ()) if isinstance(s, dict) and str(s.get("text") or "")]
+                if not spans:
+                    continue
+                # Split a line if PyMuPDF grouped two distant column spans into one line.
+                groups: list[list[dict[str, Any]]] = [[spans[0]]]
+                for sp in spans[1:]:
+                    prev_bbox = groups[-1][-1].get("bbox")
+                    cur_bbox = sp.get("bbox")
+                    if (
+                        isinstance(prev_bbox, (list, tuple))
+                        and isinstance(cur_bbox, (list, tuple))
+                        and len(prev_bbox) >= 4
+                        and len(cur_bbox) >= 4
+                        and float(cur_bbox[0]) - float(prev_bbox[2]) > 40.0
+                    ):
+                        groups.append([sp])
+                    else:
+                        groups[-1].append(sp)
+                for grp in groups:
+                    txt = "".join(str(s.get("text") or "") for s in grp).strip()
+                    if not txt:
+                        continue
+                    bboxes: list[tuple[float, float, float, float]] = []
+                    for sp in grp:
+                        bb = sp.get("bbox")
+                        if isinstance(bb, (list, tuple)) and len(bb) >= 4:
+                            bboxes.append((float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])))
+                    if bboxes:
+                        x0 = min(bb[0] for bb in bboxes)
+                        y0 = min(bb[1] for bb in bboxes)
+                        x1 = max(bb[2] for bb in bboxes)
+                        y1 = max(bb[3] for bb in bboxes)
+                    else:
+                        lbb = line.get("bbox") or block.get("bbox") or (0.0, 0.0, 0.0, 0.0)
+                        x0, y0, x1, y1 = float(lbb[0]), float(lbb[1]), float(lbb[2]), float(lbb[3])
+                    text_units.append((x0, y0, x1, y1, txt))
+
+    if not text_units:
+        try:
+            raw_blocks = page.get_text("blocks")
+        except Exception:  # noqa: BLE001
+            raw_blocks = None
+        if isinstance(raw_blocks, (list, tuple)):
+            for block in raw_blocks:
+                if not isinstance(block, (list, tuple)) or len(block) < 5:
+                    continue
+                if len(block) >= 7 and int(block[6]) != 0:
+                    continue
+                txt = str(block[4] or "").strip()
+                if not txt:
+                    continue
+                text_units.append((float(block[0]), float(block[1]), float(block[2]), float(block[3]), txt))
+
+    if not text_units:
+        return (page.get_text("text") or "").strip()
+
+    rect = getattr(page, "rect", None)
+    rect_w = float(getattr(rect, "width", 0.0) or 0.0)
+    page_width = rect_w if rect_w > 0.0 else max(b[2] for b in text_units)
+    mid_x = page_width / 2.0
+    gutter_tol = max(4.0, page_width * 0.02)
+
+    left: list[tuple[float, float, float, float, str]] = []
+    right: list[tuple[float, float, float, float, str]] = []
+    span: list[tuple[float, float, float, float, str]] = []
+    for blk in text_units:
+        x0, _y0, x1, _y1, _txt = blk
+        x_mid = (x0 + x1) / 2.0
+        if x1 <= mid_x + gutter_tol and x_mid <= mid_x:
+            left.append(blk)
+        elif x0 >= mid_x - gutter_tol and x_mid > mid_x:
+            right.append(blk)
+        else:
+            span.append(blk)
+
+    span.sort(key=lambda b: (b[1], b[0]))
+    ordered: list[tuple[float, float, float, float, str]] = []
+
+    def _emit_band(
+        band_left: list[tuple[float, float, float, float, str]],
+        band_right: list[tuple[float, float, float, float, str]],
+    ) -> None:
+        if not band_left and not band_right:
+            return
+        if band_left and band_right:
+            has_overlap = any(
+                lb[1] < rb[3] and rb[1] < lb[3]
+                for lb in band_left
+                for rb in band_right
+            )
+            if has_overlap or (len(band_left) >= 2 and len(band_right) >= 2):
+                ordered.extend(sorted(band_left, key=lambda b: (b[1], b[0])))
+                ordered.extend(sorted(band_right, key=lambda b: (b[1], b[0])))
+                return
+        ordered.extend(sorted(band_left + band_right, key=lambda b: (b[1], b[0])))
+
+    prev_y = float("-inf")
+    for sblk in span:
+        band_top = prev_y
+        band_bottom = sblk[1]
+        _emit_band(
+            [b for b in left if band_top <= (b[1] + b[3]) / 2.0 < band_bottom],
+            [b for b in right if band_top <= (b[1] + b[3]) / 2.0 < band_bottom],
+        )
+        ordered.append(sblk)
+        prev_y = max(prev_y, sblk[3])
+
+    _emit_band(
+        [b for b in left if (b[1] + b[3]) / 2.0 >= prev_y],
+        [b for b in right if (b[1] + b[3]) / 2.0 >= prev_y],
+    )
+    return "\n".join(b[4] for b in ordered)
+
+
 def _parse_pdf_sync(path: Path) -> tuple[list[str], str | None]:
-    """逐页抽取文本（优先 PyMuPDF ``fitz`` + ``sort=True``，回退 ``pypdf``）；返回 ``(页文本列表, 中文错误)``。"""
+    """逐页抽取文本（优先 PyMuPDF ``fitz`` 分栏块排序，回退 ``pypdf``）；返回 ``(页文本列表, 中文错误)``。"""
     try:
         import fitz
     except ImportError:
@@ -113,7 +242,7 @@ def _parse_pdf_sync(path: Path) -> tuple[list[str], str | None]:
             with fitz.open(str(path)) as doc:
                 for page in doc:
                     try:
-                        text = (page.get_text("text", sort=True) or "").strip()
+                        text = _extract_pdf_page_text_fitz(page)
                         table_blocks = _extract_pdf_page_tables_fitz(page)
                         if table_blocks:
                             combined = "\n\n".join([text, *table_blocks] if text else table_blocks)
@@ -143,24 +272,135 @@ def _parse_pdf_sync(path: Path) -> tuple[list[str], str | None]:
         return [], f"解析 PDF 失败: {e}"
 
 
-def _extract_oxml_text(element: Any, *, w_t: str, m_t: str, w_tab: str, w_br: str) -> str:
-    """Extract inline text and OMML equation text from an OOXML element in document order."""
-    parts: list[str] = []
-    for node in element.iter():
-        tag = node.tag
-        if tag in (w_t, m_t):
-            if node.text:
-                parts.append(node.text)
-        elif tag == w_tab:
-            parts.append("\t")
-        elif tag == w_br:
-            parts.append("\n")
-    return "".join(parts).strip()
-
-
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 _MAX_COMMENT_ANCHOR_CHARS = 160
+
+
+def _m_tag(local: str) -> str:
+    return f"{{{_M_NS}}}{local}"
+
+
+_OMML_SSUP = _m_tag("sSup")
+_OMML_SSUB = _m_tag("sSub")
+_OMML_SSUBSUP = _m_tag("sSubSup")
+_OMML_SPRE = _m_tag("sPre")
+_OMML_FRAC = _m_tag("f")
+_OMML_RAD = _m_tag("rad")
+_OMML_NARY = _m_tag("nary")
+_OMML_LIM_LOW = _m_tag("limLow")
+_OMML_LIM_UPP = _m_tag("limUpp")
+_OMML_DELIM = _m_tag("d")
+_OMML_MATRIX = _m_tag("m")
+_OMML_EQ_ARR = _m_tag("eqArr")
+_OMML_E = _m_tag("e")
+_OMML_SUP = _m_tag("sup")
+_OMML_SUB = _m_tag("sub")
+_OMML_NUM = _m_tag("num")
+_OMML_DEN = _m_tag("den")
+_OMML_DEG = _m_tag("deg")
+_OMML_LIM = _m_tag("lim")
+_OMML_MR = _m_tag("mr")
+_OMML_NARY_PR = _m_tag("naryPr")
+_OMML_D_PR = _m_tag("dPr")
+_OMML_CHR = _m_tag("chr")
+_OMML_BEG_CHR = _m_tag("begChr")
+_OMML_END_CHR = _m_tag("endChr")
+_OMML_VAL = _m_tag("val")
+
+
+def _extract_oxml_text(element: Any, *, w_t: str, m_t: str, w_tab: str, w_br: str) -> str:
+    """Extract inline text and semantic OMML equation text from an OOXML element."""
+
+    def _child_text(parent: Any, child_tag: str) -> str:
+        child = parent.find(child_tag)
+        return _render(child) if child is not None else ""
+
+    def _render(node: Any) -> str:
+        tag = node.tag
+        if tag in (w_t, m_t):
+            return node.text or ""
+        if tag == w_tab:
+            return "\t"
+        if tag == w_br:
+            return "\n"
+        if isinstance(tag, str) and tag.endswith("Pr"):
+            return ""
+        if tag == _OMML_SSUP:
+            base = _child_text(node, _OMML_E)
+            sup = _child_text(node, _OMML_SUP)
+            return f"{base}^{{{sup}}}" if sup else base
+        if tag == _OMML_SSUB:
+            base = _child_text(node, _OMML_E)
+            sub = _child_text(node, _OMML_SUB)
+            return f"{base}_{{{sub}}}" if sub else base
+        if tag == _OMML_SSUBSUP:
+            base = _child_text(node, _OMML_E)
+            sub = _child_text(node, _OMML_SUB)
+            sup = _child_text(node, _OMML_SUP)
+            out = base
+            if sub:
+                out += f"_{{{sub}}}"
+            if sup:
+                out += f"^{{{sup}}}"
+            return out
+        if tag == _OMML_SPRE:
+            sub = _child_text(node, _OMML_SUB)
+            sup = _child_text(node, _OMML_SUP)
+            base = _child_text(node, _OMML_E)
+            prefix = (f"_{{{sub}}}" if sub else "") + (f"^{{{sup}}}" if sup else "")
+            return f"{prefix}{base}"
+        if tag == _OMML_FRAC:
+            num = _child_text(node, _OMML_NUM)
+            den = _child_text(node, _OMML_DEN)
+            return f"({num})/({den})"
+        if tag == _OMML_RAD:
+            deg = _child_text(node, _OMML_DEG)
+            expr = _child_text(node, _OMML_E)
+            return f"sqrt[{deg}]({expr})" if deg else f"sqrt({expr})"
+        if tag == _OMML_NARY:
+            nary_pr = node.find(_OMML_NARY_PR)
+            chr_el = nary_pr.find(_OMML_CHR) if nary_pr is not None else None
+            sym = (chr_el.get(_OMML_VAL) if chr_el is not None else None) or "\u2211"
+            sub = _child_text(node, _OMML_SUB)
+            sup = _child_text(node, _OMML_SUP)
+            expr = _child_text(node, _OMML_E)
+            out = sym
+            if sub:
+                out += f"_{{{sub}}}"
+            if sup:
+                out += f"^{{{sup}}}"
+            if expr:
+                out += f" {expr}"
+            return out
+        if tag == _OMML_LIM_LOW:
+            base = _child_text(node, _OMML_E)
+            lim = _child_text(node, _OMML_LIM)
+            return f"{base}_{{{lim}}}" if lim else base
+        if tag == _OMML_LIM_UPP:
+            base = _child_text(node, _OMML_E)
+            lim = _child_text(node, _OMML_LIM)
+            return f"{base}^{{{lim}}}" if lim else base
+        if tag == _OMML_DELIM:
+            d_pr = node.find(_OMML_D_PR)
+            beg_el = d_pr.find(_OMML_BEG_CHR) if d_pr is not None else None
+            end_el = d_pr.find(_OMML_END_CHR) if d_pr is not None else None
+            beg = beg_el.get(_OMML_VAL, "(") if beg_el is not None else "("
+            end = end_el.get(_OMML_VAL, ")") if end_el is not None else ")"
+            items = [_render(c) for c in node if c.tag == _OMML_E]
+            return f"{beg}{', '.join(items)}{end}"
+        if tag == _OMML_MATRIX:
+            rows = [
+                ", ".join(_render(e) for e in mr.findall(_OMML_E))
+                for mr in node.findall(_OMML_MR)
+            ]
+            return "; ".join(rows)
+        if tag == _OMML_EQ_ARR:
+            items = [_render(c) for c in node if c.tag == _OMML_E]
+            return "; ".join(item for item in items if item)
+        return "".join(_render(child) for child in node)
+
+    return _render(element).strip()
 
 
 def _extract_docx_comment_anchors(doc_xml_bytes: bytes) -> dict[str, str]:

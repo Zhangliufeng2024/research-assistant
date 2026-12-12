@@ -436,6 +436,7 @@ class TestTaskBudgetAndStopEscalation:
     @pytest.mark.asyncio
     async def test_task_hub_no_shadow_table_writes(self, tmp_path):
         import sqlite3
+        from contextlib import closing
 
         from research_assistant.runtime import BackgroundTaskHub
 
@@ -464,7 +465,7 @@ class TestTaskBudgetAndStopEscalation:
         assert "research_run_id" not in (task.get("metadata") or {})
         assert len(store.read_events(handle.task_id)) >= 2
 
-        with sqlite3.connect(store.path) as conn:
+        with closing(sqlite3.connect(store.path)) as conn, conn:
             for table in ("threads", "turns", "agent_items", "research_runs"):
                 count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 assert count == 0, f"expected 0 shadow rows in {table}, got {count}"

@@ -440,9 +440,9 @@ class AnthropicClient(LLMClient):
             async for line in resp.aiter_lines():
                 if on_activity is not None:
                     on_activity()
-                if not line.startswith("data: "):
+                if not line.startswith("data:"):
                     continue
-                data_str = line[6:]
+                data_str = line[5:].lstrip(" ")
                 if not data_str or data_str.strip() == "[DONE]":
                     continue
                 try:

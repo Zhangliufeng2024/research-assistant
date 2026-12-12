@@ -7,6 +7,7 @@
 import json
 import sqlite3
 import time
+from contextlib import closing
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -115,7 +116,7 @@ def test_overview_artifacts_match_table(tmp_path):
     assert data["artifacts"]["sessions"] == 1
     assert data["artifacts"]["by_ext"] == {".docx": 1, ".png": 1}
     # 与 SQLite 落库数据逐行核对
-    with sqlite3.connect(tmp_path / "platform.sqlite3") as conn:
+    with closing(sqlite3.connect(tmp_path / "platform.sqlite3")) as conn, conn:
         rows = conn.execute("SELECT COUNT(*), COUNT(DISTINCT session_id) FROM artifacts").fetchone()
     assert (data["artifacts"]["total"], data["artifacts"]["sessions"]) == tuple(rows)
 
@@ -142,7 +143,7 @@ def test_overview_is_read_only(tmp_path):
     client, store, project = _make_app(tmp_path)
     store.create_task(task_id="t1", project_id=project["id"], query="任务", mode="chat")
     _make_session(tmp_path, "20260801_000000_会话", "问题")
-    with sqlite3.connect(tmp_path / "platform.sqlite3") as conn:
+    with closing(sqlite3.connect(tmp_path / "platform.sqlite3")) as conn, conn:
         before = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
         ).fetchall()
@@ -150,7 +151,7 @@ def test_overview_is_read_only(tmp_path):
     first = client.get("/api/research/overview").json()
     second = client.get("/api/research/overview").json()
     assert first == second
-    with sqlite3.connect(tmp_path / "platform.sqlite3") as conn:
+    with closing(sqlite3.connect(tmp_path / "platform.sqlite3")) as conn, conn:
         after = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
         ).fetchall()
