@@ -28,7 +28,43 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 REPO = Path(__file__).resolve().parents[1]
-EDGE = Path(os.environ.get("EDGE_EXE") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+
+
+def _find_browser_executable() -> str | None:
+    for env_key in ("EDGE_EXE", "RA_E2E_BROWSER", "CHROME_EXE"):
+        val = os.environ.get(env_key)
+        if val and Path(val).is_file():
+            return val
+    for name in ("msedge", "microsoft-edge", "microsoft-edge-stable", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if sys.platform == "win32":
+        candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+    elif sys.platform == "darwin":
+        candidates = [
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    else:
+        candidates = [
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+        ]
+    for path in candidates:
+        if Path(path).is_file():
+            return path
+    return None
 
 APP_PORT = 18801
 MOCK_PORT = 18802
@@ -100,8 +136,7 @@ def start_mock_llm() -> ThreadingHTTPServer:
 
 
 def main() -> None:
-    if not EDGE.is_file():
-        raise RuntimeError(f"Edge executable not found: {EDGE}")
+    browser_exe = _find_browser_executable()
     _require_free_port(APP_PORT, "app")
     _require_free_port(MOCK_PORT, "mock-llm")
 
@@ -131,12 +166,15 @@ def main() -> None:
         )
 
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, executable_path=str(EDGE), args=["--no-sandbox"])
+            launch_kwargs: dict[str, object] = {"headless": True, "args": ["--no-sandbox"]}
+            if browser_exe:
+                launch_kwargs["executable_path"] = browser_exe
+            browser = playwright.chromium.launch(**launch_kwargs)
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             deadline = time.time() + 30
             while time.time() < deadline:
                 try:
-                    if page.request.get(f"{BASE}/api/status", timeout=2000).ok:
+                    if page.request.get(f"{BASE}/healthz", timeout=2000).ok:
                         break
                 except Exception:
                     pass

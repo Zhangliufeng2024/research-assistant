@@ -33,12 +33,62 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 from playwright.sync_api import expect, sync_playwright
 from websockets.sync.client import connect as ws_connect
 
 REPO = Path(__file__).resolve().parents[1]
-EDGE = Path(os.environ.get("EDGE_EXE") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+
+
+def _find_browser_executable() -> str | None:
+    for env_key in ("EDGE_EXE", "RA_E2E_BROWSER", "CHROME_EXE"):
+        val = os.environ.get(env_key)
+        if val and Path(val).is_file():
+            return val
+    for name in ("msedge", "microsoft-edge", "microsoft-edge-stable", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if sys.platform == "win32":
+        candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+    elif sys.platform == "darwin":
+        candidates = [
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    else:
+        candidates = [
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+        ]
+    for path in candidates:
+        if Path(path).is_file():
+            return path
+    return None
+
+
+def _extract_api_token(page, url: str) -> str:
+    try:
+        resp = page.request.get(f"{url}/", timeout=5000)
+        if resp.ok:
+            m = re.search(r'window\.__RA_API_TOKEN__\s*=\s*("[^"]*"|\'[^\']*\')', resp.text())
+            if m:
+                raw = m.group(1)
+                return str(json.loads(raw) if raw.startswith('"') else raw[1:-1])
+    except Exception:
+        pass
+    return os.environ.get("RA_API_TOKEN", "")
 
 APP_PORT = 18803
 MOCK_PORT = 18804
@@ -160,8 +210,7 @@ def _drain_server_log(proc: subprocess.Popen) -> None:
 
 
 def main() -> None:
-    if not EDGE.is_file():
-        raise RuntimeError(f"Edge executable not found: {EDGE}")
+    browser_exe = _find_browser_executable()
     _require_free_port(APP_PORT, "app")
     _require_free_port(MOCK_PORT, "mock-llm")
 
@@ -193,7 +242,10 @@ def main() -> None:
         threading.Thread(target=_drain_server_log, args=(server,), daemon=True).start()
 
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, executable_path=str(EDGE), args=["--no-sandbox"])
+            launch_kwargs: dict[str, object] = {"headless": True, "args": ["--no-sandbox"]}
+            if browser_exe:
+                launch_kwargs["executable_path"] = browser_exe
+            browser = playwright.chromium.launch(**launch_kwargs)
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             # 诊断探针：WS 生命周期与帧序（断连回放是否真的发生、attach 发了什么）
             page.on("websocket", lambda ws: (
@@ -218,13 +270,16 @@ def main() -> None:
             deadline = time.time() + 30
             while time.time() < deadline:
                 try:
-                    if page.request.get(f"{BASE}/api/status", timeout=2000).ok:
+                    if page.request.get(f"{BASE}/healthz", timeout=2000).ok:
                         break
                 except Exception:
                     pass
                 time.sleep(0.2)
             else:
                 raise RuntimeError("server did not become ready")
+            api_token = _extract_api_token(page, BASE)
+            auth_headers = {"X-RA-Token": api_token} if api_token else {}
+            token_qs = f"&token={quote(api_token)}" if api_token else ""
 
             # --- 启动 + 首启向导 ---
             page.goto(f"{BASE}/#/", wait_until="domcontentloaded")
@@ -245,7 +300,7 @@ def main() -> None:
             expect(page.get_by_text(rx_first)).to_be_visible(timeout=30000)
 
             def session_id() -> str:
-                res = page.request.get(f"{BASE}/api/chat/sessions")
+                res = page.request.get(f"{BASE}/api/chat/sessions", headers=auth_headers)
                 assert res.ok, f"GET /api/chat/sessions failed: {res.status} {res.text()}"
                 data = res.json()
                 rows = data if isinstance(data, list) else data.get("sessions") or []
@@ -262,7 +317,7 @@ def main() -> None:
             # 抢占连接：服务端「后连者踢前者」，浏览器 socket 被 close 4001；
             # 回合本身不受影响（R16 核心契约）。抢完立刻退出让位给重连。
             sid = session_id()
-            with ws_connect(f"ws://127.0.0.1:{APP_PORT}/ws/chat?session={sid}", open_timeout=10) as rogue:
+            with ws_connect(f"ws://127.0.0.1:{APP_PORT}/ws/chat?session={sid}{token_qs}", open_timeout=10) as rogue:
                 rogue.recv(timeout=5)  # connected 帧
             print("[kick] rogue client attached and left")
 
@@ -296,7 +351,7 @@ def main() -> None:
                 probe_status = "未执行"
                 try:
                     with ws_connect(
-                        f"ws://127.0.0.1:{APP_PORT}/ws/chat?session={sid}",
+                        f"ws://127.0.0.1:{APP_PORT}/ws/chat?session={sid}{token_qs}",
                         open_timeout=5,
                     ) as probe:
                         probe.recv(timeout=3)
@@ -346,7 +401,7 @@ def main() -> None:
             rx_third = re.compile(r"^收到\[第三问带附件\]·第\d+次应答$")
             expect(page.get_by_text(rx_third)).to_be_visible(timeout=30000)
 
-            res = page.request.get(f"{BASE}/api/chat/sessions/{sid}")
+            res = page.request.get(f"{BASE}/api/chat/sessions/{sid}", headers=auth_headers)
             assert res.ok, f"GET /api/chat/sessions/{sid} failed: {res.status} {res.text()}"
             detail = res.json()
             msgs = detail.get("messages") or []
@@ -370,7 +425,7 @@ def main() -> None:
                 0, timeout=30000
             )
             expect(page.get_by_text(rx_third)).to_have_count(1)
-            res2 = page.request.get(f"{BASE}/api/chat/sessions/{sid}")
+            res2 = page.request.get(f"{BASE}/api/chat/sessions/{sid}", headers=auth_headers)
             assert res2.ok, f"GET /api/chat/sessions/{sid} failed: {res2.status} {res2.text()}"
             detail2 = res2.json()
             msgs2 = detail2.get("messages") or []

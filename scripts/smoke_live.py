@@ -4,6 +4,7 @@
 """
 import asyncio
 import json
+import os
 import re
 import sys
 import threading
@@ -36,12 +37,17 @@ def main() -> int:
             line += " | " + str(detail)[:200]
         print(line, flush=True)
 
+    api_token = ""
+
     def req(method, path, body=None, raw=False, timeout=15):
+        headers = {"Content-Type": "application/json"}
+        if api_token and path.startswith("/api"):
+            headers["X-RA-Token"] = api_token
         r = urllib.request.Request(
             B + path,
             method=method,
             data=json.dumps(body).encode() if body is not None else None,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
         )
         try:
             with urllib.request.urlopen(r, timeout=timeout) as resp:
@@ -62,6 +68,7 @@ def main() -> int:
         if not server.started:
             check("server started", False, f"uvicorn failed to start on port {PORT}")
             return 1
+        api_token = getattr(app.state, "api_token", "") or os.environ.get("RA_API_TOKEN", "")
 
         # ============ 1. 静态资源（React 构建产物，R7 起） ============
         s, html, _ = req("GET", "/", raw=True)
@@ -162,8 +169,10 @@ def main() -> int:
             check("chat session gone", req("GET", f"/api/chat/sessions/{sid}")[0] == 404)
 
         # ============ 3. WS chat：真实一轮 ============
+        ws_token_qs = f"?token={quote(api_token)}" if api_token else ""
+
         async def chat_roundtrip():
-            async with websockets.connect(f"ws://127.0.0.1:{PORT}/ws/chat") as w:
+            async with websockets.connect(f"ws://127.0.0.1:{PORT}/ws/chat{ws_token_qs}") as w:
                 f = json.loads(await asyncio.wait_for(w.recv(), 10))
                 check("chat ws connected", f.get("type") == "connected" and bool(f.get("session_id")))
                 await w.send(json.dumps({"action": "user", "text": "请只回复两个字：收到"}))
@@ -208,7 +217,7 @@ def main() -> int:
 
         # ============ 4. WS generate：受控启动 → 停止 ============
         async def generate_bounded():
-            async with websockets.connect(f"ws://127.0.0.1:{PORT}/ws/generate") as w:
+            async with websockets.connect(f"ws://127.0.0.1:{PORT}/ws/generate{ws_token_qs}") as w:
                 # 该端点是 start 驱动：先发 start 再收 connected 回执（与 chat 端点不同，见 protocol.md §5）
                 await w.send(
                     json.dumps(

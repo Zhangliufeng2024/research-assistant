@@ -8,7 +8,9 @@ uses only project-scoped REST calls to seed deterministic non-LLM fixtures.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,14 +23,50 @@ from playwright.sync_api import expect, sync_playwright
 from research_assistant.runtime import PlatformStore
 
 REPO = Path(__file__).resolve().parents[1]
-EDGE = Path(os.environ.get("EDGE_EXE") or r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+
+
+def _find_browser_executable() -> str | None:
+    for env_key in ("EDGE_EXE", "RA_E2E_BROWSER", "CHROME_EXE"):
+        val = os.environ.get(env_key)
+        if val and Path(val).is_file():
+            return val
+    for name in ("msedge", "microsoft-edge", "microsoft-edge-stable", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if sys.platform == "win32":
+        candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+    elif sys.platform == "darwin":
+        candidates = [
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    else:
+        candidates = [
+            "/usr/bin/microsoft-edge",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+        ]
+    for path in candidates:
+        if Path(path).is_file():
+            return path
+    return None
 
 
 def wait_for_server(page, url: str) -> None:
     deadline = time.time() + 30
     while time.time() < deadline:
         try:
-            if page.request.get(f"{url}/api/status", timeout=2000).ok:
+            if page.request.get(f"{url}/healthz", timeout=2000).ok:
                 return
         except Exception:
             pass
@@ -36,9 +74,21 @@ def wait_for_server(page, url: str) -> None:
     raise RuntimeError("server did not become ready")
 
 
+def _extract_api_token(page, url: str) -> str:
+    try:
+        resp = page.request.get(f"{url}/", timeout=5000)
+        if resp.ok:
+            m = re.search(r'window\.__RA_API_TOKEN__\s*=\s*("[^"]*"|\'[^\']*\')', resp.text())
+            if m:
+                raw = m.group(1)
+                return str(json.loads(raw) if raw.startswith('"') else raw[1:-1])
+    except Exception:
+        pass
+    return os.environ.get("RA_API_TOKEN", "")
+
+
 def main() -> None:
-    if not EDGE.is_file():
-        raise RuntimeError(f"Edge executable not found: {EDGE}")
+    browser_exe = _find_browser_executable()
     root = Path(tempfile.mkdtemp(prefix="ra-browser-e2e-"))
     server = None
     try:
@@ -65,9 +115,14 @@ def main() -> None:
         )
         base = "http://127.0.0.1:18765"
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, executable_path=str(EDGE), args=["--no-sandbox"])
+            launch_kwargs: dict[str, object] = {"headless": True, "args": ["--no-sandbox"]}
+            if browser_exe:
+                launch_kwargs["executable_path"] = browser_exe
+            browser = playwright.chromium.launch(**launch_kwargs)
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             wait_for_server(page, base)
+            api_token = _extract_api_token(page, base)
+            auth_headers = {"X-RA-Token": api_token} if api_token else {}
 
             # Live polling/WebSocket traffic means networkidle never settles.
             page.goto(f"{base}/#/library", wait_until="domcontentloaded")
@@ -92,7 +147,11 @@ def main() -> None:
             expect(page.get_by_text("已导入 1 份资料", exact=False)).to_be_visible(timeout=10000)
             expect(page.get_by_text("source.md", exact=True)).to_be_visible()
 
-            analysis = page.request.post(f"{base}/api/analysis/runs", data={"script_path": str(script), "input_files": ["input.csv"], "parameters": {"seed": 7}})
+            analysis = page.request.post(
+                f"{base}/api/analysis/runs",
+                data={"script_path": str(script), "input_files": ["input.csv"], "parameters": {"seed": 7}},
+                headers=auth_headers,
+            )
             assert analysis.ok, analysis.text()
             page.goto(f"{base}/#/analysis", wait_until="domcontentloaded")
             expect(page.get_by_text("analysis.py", exact=False).first).to_be_visible()
