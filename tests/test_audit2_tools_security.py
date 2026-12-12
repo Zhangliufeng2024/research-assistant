@@ -168,8 +168,8 @@ class TestCitationVerifyAuthorsConflict:
             (r"M\"uller, Hans", [{"display_name": "Hans Muller"}]),
             (r"Garc\'{\i}a, Mar\'{\i}a", [{"given": "María", "family": "García"}]),
             ("Smith, John", [{"display_name": "John Smith Jr."}]),
-            ("Alice Smith and Bob Jones", [{"display_name": "Bob Jones"}]),
-            ("张三 and 李四", [{"display_name": "李四"}]),
+            ("Alice Smith and Bob Jones", [{"display_name": "Alice Smith"}, {"display_name": "Bob Jones"}]),
+            ("张三 and 李四", [{"display_name": "张三"}, {"display_name": "李四"}]),
         ],
     )
     def test_valid_author_variants_do_not_conflict(self, expected: str, candidates: list):
@@ -183,6 +183,8 @@ class TestCitationVerifyAuthorsConflict:
             ("Alice Smith and Bob Jones", [{"family": "And"}]),
             ("Alice Smith", [{"family": "Alice"}]),
             ("张三", [{"display_name": "王五"}]),
+            ("Alice Smith and Bob Jones", [{"display_name": "Bob Jones"}]),
+            ("张三 and 李四", [{"display_name": "李四"}]),
         ],
     )
     def test_non_overlapping_surnames_detected_as_conflict(self, expected: str, candidates: list):

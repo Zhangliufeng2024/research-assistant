@@ -279,9 +279,9 @@ class TestSourcesKeywordAndMixedTerms:
         store.ingest_file(doc)
 
         def fail_query_vectors(_query: str):
-            raise AssertionError("_query_vectors must not be called in keyword mode")
+            raise AssertionError("_query_vector must not be called in keyword mode")
 
-        monkeypatch.setattr(sources_module, "_query_vectors", fail_query_vectors)
+        monkeypatch.setattr(sources_module, "_query_vector", fail_query_vectors)
 
         real_connect = store._connect
 

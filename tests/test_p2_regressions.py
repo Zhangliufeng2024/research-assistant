@@ -110,7 +110,13 @@ class TestCitationCacheRobustness:
         assert cv_mod._cache_entry_fresh(entry, time.time()) is False
 
     def test_cache_entry_fresh_accepts_valid_entry(self) -> None:
-        assert cv_mod._cache_entry_fresh({"cached_at": time.time()}, time.time()) is True
+        assert (
+            cv_mod._cache_entry_fresh(
+                {"cached_at": time.time(), "schema_version": cv_mod._CACHE_SCHEMA_VERSION},
+                time.time(),
+            )
+            is True
+        )
 
     def test_academic_search_corrupted_disk_cache_falls_through(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
