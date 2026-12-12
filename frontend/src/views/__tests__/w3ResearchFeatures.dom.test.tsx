@@ -363,6 +363,13 @@ describe("W3 Task 4: ResearchView full CRUD, clickable anchor & Rebuttal matrix"
       if (url === "/api/sources") {
         return jsonResp([{ id: "s1", name: "paper.pdf" }]);
       }
+      if (url === "/api/research/rebuttal" && method === "GET") {
+        return jsonResp([]);
+      }
+      if (url === "/api/research/rebuttal" && method === "POST") {
+        const payload = (body ?? {}) as Record<string, unknown>;
+        return jsonResp({ id: "reb-1", ...payload });
+      }
       if (url === "/api/sources/s1/pages/3") {
         return jsonResp({ source_id: "s1", page: 3, total_pages: 10, text: "Anchor page 3 text" });
       }

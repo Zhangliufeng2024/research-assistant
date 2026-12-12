@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 PROJECT_OS_VERSION = 1
 
 
@@ -388,6 +388,22 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_artifacts_name
                 ON artifacts(name);
+            CREATE TABLE IF NOT EXISTS rebuttal_comments (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                reviewer TEXT NOT NULL DEFAULT 'R1',
+                severity TEXT NOT NULL DEFAULT 'Major',
+                status TEXT NOT NULL DEFAULT 'open',
+                comment TEXT NOT NULL,
+                linked_claim_id TEXT NOT NULL DEFAULT '',
+                change_summary TEXT NOT NULL DEFAULT '',
+                response TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_rebuttal_comments_project
+                ON rebuttal_comments(project_id, updated_at DESC);
             """
         )
         # ``CREATE TABLE IF NOT EXISTS`` does not evolve an existing

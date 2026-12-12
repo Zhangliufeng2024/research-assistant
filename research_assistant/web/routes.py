@@ -1666,6 +1666,75 @@ async def delete_research_decision(decision_id: str, request: Request):
     return {"deleted": True, "id": decision_id}
 
 
+@router.get("/research/rebuttal")
+async def list_research_rebuttals(request: Request, limit: int = 200):
+    store, project_id = _research_store(request)
+    return await asyncio.to_thread(store.list_rebuttal_comments, project_id, limit=limit)
+
+
+@router.post("/research/rebuttal")
+async def create_research_rebuttal(request: Request):
+    body = await _json_dict(request)
+    if not str(body.get("comment") or "").strip():
+        raise HTTPException(status_code=422, detail="comment 不能为空")
+    store, project_id = _research_store(request)
+    linked_claim_id = body.get("linked_claim_id") if body.get("linked_claim_id") is not None else body.get("linkedClaimId")
+    change_summary = body.get("change_summary") if body.get("change_summary") is not None else body.get("changeSummary")
+    try:
+        return await asyncio.to_thread(
+            store.create_rebuttal_comment,
+            project_id=project_id,
+            comment=str(body["comment"]),
+            reviewer=str(body.get("reviewer") or "R1"),
+            severity=str(body.get("severity") or "Major"),
+            status=str(body.get("status") or "open"),
+            linked_claim_id=str(linked_claim_id or ""),
+            change_summary=str(change_summary or ""),
+            response=str(body.get("response") or ""),
+            metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {},
+            comment_id=str(body["id"]) if body.get("id") else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/research/rebuttal/{comment_id}")
+async def update_research_rebuttal(comment_id: str, request: Request):
+    body = await _json_dict(request)
+    store, project_id = _research_store(request)
+    linked_claim_id = body.get("linked_claim_id") if "linked_claim_id" in body else body.get("linkedClaimId")
+    change_summary = body.get("change_summary") if "change_summary" in body else body.get("changeSummary")
+    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
+    try:
+        item = await asyncio.to_thread(
+            store.update_rebuttal_comment,
+            comment_id,
+            project_id=project_id,
+            reviewer=body.get("reviewer"),
+            severity=body.get("severity"),
+            status=body.get("status"),
+            comment=body.get("comment"),
+            linked_claim_id=linked_claim_id,
+            change_summary=change_summary,
+            response=body.get("response"),
+            metadata=metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="审稿返修条目不存在")
+    return item
+
+
+@router.delete("/research/rebuttal/{comment_id}")
+async def delete_research_rebuttal(comment_id: str, request: Request):
+    store, project_id = _research_store(request)
+    deleted = await asyncio.to_thread(store.delete_rebuttal_comment, comment_id, project_id=project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="审稿返修条目不存在")
+    return {"deleted": True, "id": comment_id}
+
+
 @router.get("/scheduler/jobs")
 async def list_scheduler_jobs(request: Request, status: str | None = None, limit: int = 100):
     store, project_id = _research_store(request)

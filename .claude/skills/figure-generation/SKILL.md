@@ -100,12 +100,20 @@ plt.rcParams.update({
     "axes.spines.right": False,
     "legend.frameon": False,
     "pdf.fonttype": 42,
+    "svg.fonttype": "none",
     "axes.prop_cycle": plt.cycler(color=["#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#000000"]),
 })
 fig, ax = plt.subplots(figsize=(3.5, 2.8))
 # ... plot your data ...
-fig.savefig("output.pdf", dpi=300, bbox_inches="tight")
+fig.savefig("figures/output.svg", bbox_inches="tight")
+fig.savefig("figures/output.pdf", dpi=300, bbox_inches="tight")
 ```
+
+## Deterministic Editable Vector Output & Source Preservation (MANDATORY)
+
+1. **Prefer editable vector formats**: Export publication figures as **SVG** (`svg.fonttype="none"` so text stays editable in Illustrator/Inkscape) and/or **PDF** (`pdf.fonttype=42`), plus a high-DPI PNG preview only when needed for vision inspection.
+2. **Preserve reproducible `.py` source scripts**: Every generated figure MUST keep its deterministic Python script in `figures/src/<figure_name>.py` (or alongside `figures/`), using fixed random seeds (`np.random.default_rng(42)`) and explicit relative paths so the figure can be regenerated identically.
+3. **Deterministic schematics via code**: For structured diagrams (flowcharts, architecture blocks, state graphs), prefer deterministic vector generation via **Matplotlib patches/arrows**, **Graphviz (`dot -Tsvg`)**, or **Mermaid (`mmdc -o ...svg`)** over non-deterministic raster AI images whenever exact labels, alignment, and editability matter.
 
 ### Size Presets
 
