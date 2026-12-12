@@ -249,6 +249,18 @@ def extract_citation_style(bib_file: str | None) -> str:
     return "BibTeX"
 
 
+_CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+
+
+def _count_multilingual_words(text: str) -> int:
+    """Count words across both CJK (1 char = 1 word) and whitespace-delimited scripts."""
+    if not text:
+        return 0
+    cjk_count = len(_CJK_CHAR_RE.findall(text))
+    non_cjk = _CJK_CHAR_RE.sub(" ", text)
+    return cjk_count + len(non_cjk.split())
+
+
 def count_words_in_tex(tex_file: str | None) -> int | None:
     """
     Estimate word count in a LaTeX file.
@@ -266,19 +278,20 @@ def count_words_in_tex(tex_file: str | None) -> int | None:
         with open(tex_file, encoding='utf-8') as f:
             content = f.read()
 
-            # Remove comments first
-            content = re.sub(r'%.*', '', content)
-            # Iteratively remove LaTeX commands with arguments until stable
-            # (handles nesting like \textbf{\textit{word}})
-            prev = None
-            while prev != content:
-                prev = content
-                content = re.sub(r'\\[a-zA-Z]+(\*)?(\[.*?\])?(\{[^{}]*\})?', '', content)
-            # Remove remaining braces and special chars
-            content = re.sub(r'[{}$\\]', '', content)
+            # Remove comments first (preserving escaped \%)
+            content = re.sub(r'(?<!\\)%.*', '', content)
+            # Strip non-prose commands whose arguments are keys/paths/environments
+            content = re.sub(
+                r'\\(?:documentclass|usepackage|begin|end|cite[pt]?|eqref|pageref|ref|label|includegraphics|bibliography|bibliographystyle|input|include)\*?(\[[^\]]*\])?(\{[^{}]*\})?',
+                ' ',
+                content,
+            )
+            # Strip remaining command names & optional [...] args, keeping {prose} content
+            content = re.sub(r'\\[a-zA-Z]+\*?(\[[^\]]*\])?', ' ', content)
+            # Remove remaining braces and math/escape delimiters
+            content = re.sub(r'[{}$\\]', ' ', content)
 
-            words = content.split()
-            return len(words)
+            return _count_multilingual_words(content)
     except Exception:
         return None
 
@@ -328,8 +341,13 @@ def count_words_in_docx(docx_file: str | None) -> int | None:
     try:
         from docx import Document
         doc = Document(docx_file)
-        text = " ".join(p.text for p in doc.paragraphs)
-        return len(text.split())
+        parts = [p.text for p in doc.paragraphs if p.text]
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    if cell.text:
+                        parts.append(cell.text)
+        return _count_multilingual_words(" ".join(parts))
     except Exception:
         return None
 

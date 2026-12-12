@@ -47,24 +47,36 @@ def window_for(model: str) -> int:
     return context_window_for(model)
 
 
-def _message_chars(msg: dict) -> int:
-    n = 0
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+
+
+def _estimate_text_tokens(text: str) -> float:
+    """Estimate tokens for *text*, weighting CJK at ~1.5 chars/token and Latin at ~4."""
+    if not text:
+        return 0.0
+    cjk_count = len(_CJK_RE.findall(text))
+    non_cjk_count = len(text) - cjk_count
+    return cjk_count / 1.5 + non_cjk_count / 4.0
+
+
+def _message_tokens(msg: dict) -> float:
+    tokens = 0.0
     content = msg.get("content")
     if isinstance(content, str):
-        n += len(content)
+        tokens += _estimate_text_tokens(content)
     elif isinstance(content, list):
-        n += sum(len(json.dumps(b)) for b in content)
+        tokens += sum(_estimate_text_tokens(json.dumps(b, ensure_ascii=False)) for b in content)
     for tc in msg.get("tool_calls") or []:
-        n += len(json.dumps(tc.get("arguments", {})))
-    return n
+        tokens += _estimate_text_tokens(json.dumps(tc.get("arguments", {}), ensure_ascii=False))
+    return tokens
 
 
 def estimate_tokens(messages: list[dict], system: str = "") -> int:
-    """Rough token estimate (~4 chars/token) good enough for trigger decisions."""
-    total = len(system)
+    """Rough token estimate (~1.5 chars/token for CJK, ~4 chars/token otherwise)."""
+    total = _estimate_text_tokens(system)
     for msg in messages:
-        total += _message_chars(msg)
-    return total // 4
+        total += _message_tokens(msg)
+    return int(total)
 
 
 # ---------------------------------------------------------------------------

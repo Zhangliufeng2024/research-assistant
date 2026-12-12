@@ -49,6 +49,40 @@ def _unquote_path(file_path: str) -> str:
     return text
 
 
+def _resolve_anchored_path(
+    raw: str | Path,
+    sandbox: str | None,
+    write_anchor: str | None,
+    prefer_anchor: bool = False,
+) -> Path:
+    """Resolve *raw* against *sandbox* and optional *write_anchor*.
+
+    - Absolute paths are resolved directly (within *sandbox* if set).
+    - Relative paths with *sandbox* and *write_anchor*:
+      - When ``prefer_anchor=True`` (``write_file``), always target
+        ``<write_anchor>/<raw>``.
+      - When ``prefer_anchor=False`` (``read_file``, ``edit_file``,
+        ``apply_patch``), check ``<write_anchor>/<raw>`` first and use it if
+        it exists; otherwise fall back to ``<sandbox>/<raw>``.
+    """
+    raw_path = Path(_unquote_path(raw)) if isinstance(raw, str) else raw
+    relative = not raw_path.is_absolute()
+    if sandbox:
+        sandbox_path = Path(sandbox)
+        if not relative:
+            return safe_resolve(raw_path, sandbox_path)
+        if write_anchor is not None:
+            anchor_candidate = safe_resolve(Path(write_anchor) / raw_path, sandbox_path)
+            if prefer_anchor or anchor_candidate.exists():
+                return anchor_candidate
+        return safe_resolve(sandbox_path / raw_path, sandbox_path)
+    if relative and write_anchor is not None:
+        anchor_candidate = (Path(write_anchor) / raw_path).resolve()
+        if prefer_anchor or anchor_candidate.exists():
+            return anchor_candidate
+    return raw_path.resolve()
+
+
 async def read_file(
     file_path: str,
     offset: int = 0,
@@ -63,31 +97,15 @@ async def read_file(
         offset: Line number to start reading from (0-based).
         limit: Maximum number of lines to read.
         sandbox: If set, restricts access to this directory tree.
-        write_anchor: 双轨回退（修复 G）：相对路径在 sandbox 根下不存在而
-            anchor 下存在时读 anchor 副本；绝对路径行为完全不变。
+        write_anchor: Anchor-first precedence for relative paths: reads
+            from ``write_anchor`` if the file exists there, else falls back
+            to ``sandbox`` root.
     """
-    clean = _unquote_path(file_path)
-    raw = Path(clean)
-    relative = not raw.is_absolute()
-    p: Path
-    if sandbox:
-        try:
-            sandbox_path = Path(sandbox)
-            p = safe_resolve(
-                raw if not relative else sandbox_path / raw,
-                sandbox_path,
-            )
-            # 相对路径双轨回退：根下没有、anchor 下有 → 读 anchor 副本，
-            # 避免「写进 anchor、读到根」的会话内不一致。
-            if relative and write_anchor is not None and not p.exists():
-                anchor_candidate = safe_resolve(
-                    Path(write_anchor) / raw, sandbox_path)
-                if anchor_candidate.exists():
-                    p = anchor_candidate
-        except ValueError as e:
-            return f"Error: {e}"
-    else:
-        p = raw.resolve()
+    raw = Path(_unquote_path(file_path))
+    try:
+        p = _resolve_anchored_path(raw, sandbox, write_anchor, prefer_anchor=False)
+    except ValueError as e:
+        return f"Error: {e}"
 
     if not p.exists():
         return f"Error: File does not exist: {file_path}"
@@ -201,32 +219,15 @@ async def write_file(
     if hazard is not None:
         return hazard
 
-    p = Path(file_path)
-    if sandbox:
-        try:
-            # Resolve against sandbox — parent must also be inside sandbox
-            sandbox_path = Path(sandbox)
-            raw = Path(_unquote_path(file_path))
-            if not raw.is_absolute():
-                base = Path(write_anchor) if write_anchor is not None else sandbox_path
-                raw = base / raw
-            # A+ 阶段 1 / F-5：对**完整路径** resolve，与 read_file /
-            # edit_file / glob / grep 保持同一口径。
-            #
-            # 修复前只 resolve 了父目录，再把原始文件名裸拼回去
-            # （`resolved_parent / raw.name`）。若工作区内存在指向沙箱外
-            # 的符号链接（用户自己的软链、或 bash 工具先建一个），
-            # resolved_parent 的校验会通过，随后 write_text 沿链接写出去
-            # ——路径围栏被绕过。读写口径不一致本身即证明这是遗漏而非设计。
-            p = safe_resolve(raw, sandbox_path)
-        except ValueError as e:
-            return f"Error: {e}"
-    else:
-        p = p.resolve()
+    raw = Path(_unquote_path(file_path))
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
-        return f"Successfully wrote {len(content)} bytes to {p}"
+        p = _resolve_anchored_path(raw, sandbox, write_anchor, prefer_anchor=True)
+    except ValueError as e:
+        return f"Error: {e}"
+    try:
+        atomic_write_text(p, content, encoding="utf-8")
+        byte_len = len(content.encode("utf-8"))
+        return f"Successfully wrote {byte_len} bytes to {p}"
     except Exception as e:
         return f"Error writing file: {e}"
 
@@ -249,8 +250,7 @@ async def edit_file(
             时编辑 anchor 副本（与 write_file 同一落点），否则退回 sandbox 根
             （共享文件编辑兼容）；绝对路径行为完全不变。
     """
-    clean = _unquote_path(file_path)
-    raw = Path(clean)
+    raw = Path(_unquote_path(file_path))
     # P1-4：edit 通道此前漏了 Windows 危险名校验——write_file 与 apply_patch
     # 都在入口处拦（CON/NUL 等保留设备名、NTFS ADS 冒号路径），唯独 edit_file
     # 没有，模型可以用 edit 绕过这两个通道的校验写设备文件。必须在 resolve
@@ -258,24 +258,10 @@ async def edit_file(
     hazard = _reject_windows_hazard(file_path)
     if hazard is not None:
         return hazard
-    relative = not raw.is_absolute()
-    p: Path
-    if sandbox:
-        try:
-            sandbox_path = Path(sandbox)
-            if not relative:
-                p = safe_resolve(raw, sandbox_path)
-            else:
-                p = safe_resolve(sandbox_path / raw, sandbox_path)
-                if write_anchor is not None:
-                    anchor_candidate = safe_resolve(
-                        Path(write_anchor) / raw, sandbox_path)
-                    if anchor_candidate.exists():
-                        p = anchor_candidate
-        except ValueError as e:
-            return f"Error: {e}"
-    else:
-        p = raw.resolve()
+    try:
+        p = _resolve_anchored_path(raw, sandbox, write_anchor, prefer_anchor=False)
+    except ValueError as e:
+        return f"Error: {e}"
 
     if not p.exists():
         return f"Error: File does not exist: {file_path}"
@@ -307,34 +293,13 @@ def _resolve_edit_target(
     sandbox: str | None,
     write_anchor: str | None,
 ) -> tuple[Path | None, str | None]:
-    """Resolve an edit target path with the same dual-track anchor semantics as
-    :func:`edit_file` (修复 G 口径一致).
-
-    Returns ``(path, None)`` on success or ``(None, error)`` when resolution
-    fails / escapes the sandbox. Kept as a pure helper so ``apply_patch`` can
-    reuse the exact same resolution rule without disturbing the fully-tested
-    :func:`edit_file`.
-    """
-    clean = _unquote_path(file_path)
-    raw = Path(clean)
-    relative = not raw.is_absolute()
-    p: Path
-    if sandbox:
-        try:
-            sandbox_path = Path(sandbox)
-            if not relative:
-                p = safe_resolve(raw, sandbox_path)
-            else:
-                p = safe_resolve(sandbox_path / raw, sandbox_path)
-                if write_anchor is not None:
-                    anchor_candidate = safe_resolve(
-                        Path(write_anchor) / raw, sandbox_path)
-                    if anchor_candidate.exists():
-                        p = anchor_candidate
-        except ValueError as e:
-            return None, f"Error: {e}"
-    else:
-        p = raw.resolve()
+    """Resolve an edit target path using :func:`_resolve_anchored_path`."""
+    try:
+        p = _resolve_anchored_path(
+            file_path, sandbox, write_anchor, prefer_anchor=False,
+        )
+    except ValueError as e:
+        return None, f"Error: {e}"
     return p, None
 
 

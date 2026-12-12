@@ -163,11 +163,11 @@ class RepeatToolCallGuard:
                     ),
                 )
 
-        if (
-            event.tool_name == "bash"
-            and self.max_search_calls > 0
-            and is_search_bash_command(raw_cmd)
-        ):
+        is_search_call = (
+            event.tool_name == "academic_search"
+            or (event.tool_name == "bash" and is_search_bash_command(raw_cmd))
+        )
+        if is_search_call and self.max_search_calls > 0:
             self._search_calls += 1
             if self._search_calls > self.max_search_calls:
                 return HookVerdict(

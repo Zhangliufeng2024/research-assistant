@@ -31,7 +31,8 @@ from .kernel.context import externalize_tool_result, maybe_compact
 from .kernel.events import AgentEvent, EventKind, HookBus
 from .kernel.guards import is_search_bash_command, repeat_guard_from_env
 from .llm.base import LLMClient, LLMResponse, OnChunkCallback
-from .llm.errors import HeartbeatTimeoutError, LLMError
+from .llm.errors import AuthError, HeartbeatTimeoutError, LLMError
+from .llm.fallback import FallbackLLMClient
 from .models import TokenUsage
 from .retry import (
     ContextLimitError,
@@ -281,17 +282,24 @@ def _is_completion_loop(recent_texts: list[str]) -> bool:
     """Detect if the LLM is stuck repeating similar completion messages.
 
     Compares the last two text-only responses (no tool calls) using
-    word-level Jaccard similarity.  A score above 0.6 means the model
-    is almost certainly saying the same thing again.
+    character n-gram Jaccard similarity so both Latin and CJK texts are
+    handled uniformly.  A score above 0.6 means the model is almost
+    certainly saying the same thing again.
     """
     if len(recent_texts) < 2:
         return False
-    a, b = recent_texts[-2], recent_texts[-1]
-    words_a = set(a.lower().split())
-    words_b = set(b.lower().split())
-    if not words_a or not words_b:
+    na = " ".join(recent_texts[-2].lower().split())
+    nb = " ".join(recent_texts[-1].lower().split())
+    if not na or not nb:
         return False
-    jaccard = len(words_a & words_b) / len(words_a | words_b)
+    if na == nb:
+        return True
+    n = min(3, len(na), len(nb))
+    grams_a = {na[i : i + n] for i in range(len(na) - n + 1)}
+    grams_b = {nb[i : i + n] for i in range(len(nb) - n + 1)}
+    if not grams_a or not grams_b:
+        return False
+    jaccard = len(grams_a & grams_b) / len(grams_a | grams_b)
     return jaccard > 0.6
 
 
@@ -792,6 +800,7 @@ async def run_agent(
         agent_id=cfg.agent_id,
         agent_role=cfg.agent_role,
         structured_output=state.structured_output,
+        budget_snapshot=cfg.budget.snapshot() if cfg.budget is not None else {},
     )
 
 
@@ -856,6 +865,7 @@ class _RunState:
     schema_fix_attempts: int = 0
     schema_error: str | None = None
     run_end_emitted: bool = False
+    seen_version_ids: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -981,6 +991,16 @@ def _prepare_run(
         on_steer_injected=on_steer_injected,
     )
     state = _RunState(messages=messages, mirror=mirror)
+    version_store = getattr(tools, "version_store", None)
+    if version_store is not None:
+        try:
+            state.seen_version_ids = {
+                r["id"]
+                for r in version_store.list(limit=200)
+                if isinstance(r, dict) and r.get("id")
+            }
+        except Exception:
+            pass
     return env, state
 
 
@@ -1233,7 +1253,9 @@ async def _emit_tool_start(
     env: _RunEnv, state: _RunState, turn: int, tc: Any,
 ) -> None:
     """Fire pre-execution start callbacks, event hook, and timing log for *tc*."""
-    if tc.name == "bash" and is_search_bash_command(str(tc.arguments.get("command") or "")):
+    if tc.name == "academic_search" or (
+        tc.name == "bash" and is_search_bash_command(str(tc.arguments.get("command") or ""))
+    ):
         state.search_calls += 1
     await _maybe_await(env.on_tool_start, tc.name, tc.arguments)
     await env.emit(
@@ -1284,12 +1306,34 @@ async def _append_tool_outcome(
 ) -> None:
     """Invoke on_tool_use, track written files, and append tool result message."""
     await _maybe_await(env.on_tool_use, tc.name, tc.arguments, result_text)
-    if tc.name in ("write_file",) and (
-        not result_text.startswith(("Error", "[DENIED"))
-    ):
-        fp = tc.arguments.get("file_path", "")
-        if fp:
-            state.files_written.append(fp)
+    if not result_text.startswith(("Error", "[DENIED")):
+        if tc.name in ("write_file", "edit_file"):
+            fp = tc.arguments.get("file_path", "")
+            if fp and fp not in state.files_written:
+                state.files_written.append(fp)
+        elif tc.name == "apply_patch":
+            for patch in (tc.arguments.get("patches") or []):
+                if isinstance(patch, dict):
+                    fp = patch.get("file_path", "")
+                    if fp and fp not in state.files_written:
+                        state.files_written.append(fp)
+        elif tc.name == "run_python":
+            version_store = getattr(env.tools, "version_store", None)
+            if version_store is not None:
+                try:
+                    for rec in reversed(version_store.list(limit=50)):
+                        if not isinstance(rec, dict):
+                            continue
+                        rid = rec.get("id")
+                        if not rid or rid in state.seen_version_ids:
+                            continue
+                        state.seen_version_ids.add(rid)
+                        if rec.get("tool") == "run_python" and rec.get("after_exists", True):
+                            fp = rec.get("path", "")
+                            if fp and fp not in state.files_written:
+                                state.files_written.append(fp)
+                except Exception:
+                    pass
 
     state.messages.append({
         "role": "tool",
@@ -1586,64 +1630,103 @@ async def _llm_call_with_retry(
     last_exc: BaseException | None = None
     extra_kwargs = extra_kwargs or {}
 
-    for attempt in range(max_retries + 1):
-        # 记录本次尝试是否已经向调用方发布过流式 chunk（外部可见、不可回滚）。
-        published = [False]
+    if isinstance(client, FallbackLLMClient):
+        candidates: list[LLMClient] = list(client.clients)
+    else:
+        candidates = [client]
 
-        attempt_callback: OnChunkCallback | None = None
-        if on_chunk is not None:
+    for index, candidate in enumerate(candidates):
+        has_next = index < len(candidates) - 1
+        for attempt in range(max_retries + 1):
+            # 记录本次尝试是否已经向调用方发布过流式 chunk（外部可见、不可回滚）。
+            published = [False]
 
-            def _tracked_chunk(text: str, _flag: list[bool] = published, _cb: OnChunkCallback = on_chunk) -> Awaitable[None] | None:
-                _flag[0] = True
-                return _cb(text)
+            attempt_callback: OnChunkCallback | None = None
+            if on_chunk is not None:
 
-            attempt_callback = _tracked_chunk
+                def _tracked_chunk(text: str, _flag: list[bool] = published, _cb: OnChunkCallback = on_chunk) -> Awaitable[None] | None:
+                    _flag[0] = True
+                    return _cb(text)
 
-        def _one_attempt(attempt_callback=attempt_callback) -> Any:
-            return client.chat(
-                messages,
-                system=system,
-                tools=tools,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                on_chunk=attempt_callback,
-                **extra_kwargs,
-            )
+                attempt_callback = _tracked_chunk
 
-        try:
-            if watchdog is not None:
-                response = await watchdog.call(_one_attempt)
-            else:
-                response = await _one_attempt()
-            return response
-        except Exception as exc:
-            last_exc = exc
+            def _one_attempt(
+                _cand: LLMClient = candidate,
+                attempt_callback: OnChunkCallback | None = attempt_callback,
+            ) -> Any:
+                return _cand.chat(
+                    messages,
+                    system=system,
+                    tools=tools,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    on_chunk=attempt_callback,
+                    **extra_kwargs,
+                )
 
-            # Typed, non-retryable errors propagate as-is (no re-wrapping,
-            # no duplicated messages). Retryable ones fall through below.
-            if isinstance(exc, LLMError) and not exc.retryable:
+            try:
+                if watchdog is not None:
+                    response = await watchdog.call(_one_attempt)
+                else:
+                    response = await _one_attempt()
+                if isinstance(client, FallbackLLMClient):
+                    if index != client.active_index:
+                        label = client.labels[index] if index < len(client.labels) else type(candidate).__name__
+                        logger.warning("已切换到备选模型 %s（第 %d 个候选）", label, index + 1)
+                    client.active_index = index
+                return response
+            except Exception as exc:
+                last_exc = exc
+
+                if _is_context_limit(exc):
+                    raise ContextLimitError(exc) from exc
+                if _is_model_error(exc):
+                    raise ModelConfigError(exc) from exc
+
+                # AuthError, ContextLimitError, and other non-retryable LLMError
+                # subclasses must never be retried or failed over.
+                if isinstance(exc, (AuthError, ContextLimitError)):
+                    raise
+                if isinstance(exc, LLMError) and not exc.retryable:
+                    raise
+
+                retryable = _is_retryable(exc) or isinstance(exc, HeartbeatTimeoutError)
+                if not retryable:
+                    raise
+
+                if attempt < max_retries:
+                    # 本次尝试已流出过正文才需要标注；首块之前的失败保持无痕重试。
+                    if on_chunk is not None and published[0]:
+                        await _maybe_await(on_chunk, "\n\n[生成中断，正在自动重试…]\n\n")
+
+                    delay = base_delay * (2 ** attempt)
+                    retry_after = getattr(exc, "retry_after", None)
+                    if retry_after:
+                        delay = max(delay, float(retry_after))
+                    # Add ±25 % jitter to prevent concurrent agents thundering-herd on retry.
+                    delay *= 0.75 + random.random() * 0.5
+                    await asyncio.sleep(delay)
+                    continue
+
+                # Retries exhausted on this candidate: fail over only if no chunks
+                # were published yet and there is a next candidate.
+                if not published[0] and has_next:
+                    label = (
+                        client.labels[index]
+                        if isinstance(client, FallbackLLMClient) and index < len(client.labels)
+                        else type(candidate).__name__
+                    )
+                    next_label = (
+                        client.labels[index + 1]
+                        if isinstance(client, FallbackLLMClient) and index + 1 < len(client.labels)
+                        else type(candidates[index + 1]).__name__
+                    )
+                    logger.warning(
+                        "主模型 %s 重试耗尽（%s: %s），切换备选 %s",
+                        label, type(exc).__name__, exc, next_label,
+                    )
+                    break
                 raise
-
-            if _is_context_limit(exc):
-                raise ContextLimitError(exc) from exc
-            if _is_model_error(exc):
-                raise ModelConfigError(exc) from exc
-
-            retryable = _is_retryable(exc) or isinstance(exc, HeartbeatTimeoutError)
-            if not retryable or attempt >= max_retries:
-                raise
-
-            # 本次尝试已流出过正文才需要标注；首块之前的失败保持无痕重试。
-            if on_chunk is not None and published[0]:
-                await _maybe_await(on_chunk, "\n\n[生成中断，正在自动重试…]\n\n")
-
-            delay = base_delay * (2 ** attempt)
-            retry_after = getattr(exc, "retry_after", None)
-            if retry_after:
-                delay = max(delay, float(retry_after))
-            # Add ±25 % jitter to prevent concurrent agents thundering-herd on retry.
-            delay *= 0.75 + random.random() * 0.5
-            await asyncio.sleep(delay)
 
     if last_exc is not None:
         raise last_exc

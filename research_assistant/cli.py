@@ -406,7 +406,7 @@ MID-EXECUTION STEERING:
                         pass
 
                     if current_paper_path:
-                        processed_info = process_data_files(cwd, data_files, current_paper_path, delete_originals=True)
+                        processed_info = process_data_files(cwd, data_files, current_paper_path, delete_originals=False)
                         if processed_info:
                             data_context = create_data_context_message(processed_info)
                             print("Files processed. Starting paper generation...\n")
@@ -416,7 +416,7 @@ MID-EXECUTION STEERING:
 {user_input}"""
 
                 elif data_files and current_paper_path and not is_new_paper_request:
-                    processed_info = process_data_files(cwd, data_files, current_paper_path, delete_originals=True)
+                    processed_info = process_data_files(cwd, data_files, current_paper_path, delete_originals=False)
                     if processed_info:
                         data_context = create_data_context_message(processed_info)
                     contextual_prompt = f"""[CONTEXT: You are currently working on a paper in: {current_paper_path}]

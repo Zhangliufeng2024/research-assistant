@@ -827,9 +827,9 @@ class TestDualTrackConsistency:
         # 会话副本被编辑；根下共享文件原样未动
         assert (anchor / "draft.md").read_text(encoding="utf-8") == "session draft v2"
         assert root_draft.read_text(encoding="utf-8") == "root version\n"
-        # read 按规格是「根优先、根缺失才回退 anchor」——此处读到根副本
+        # read 与 write/edit 一致：anchor 存在时优先读 anchor 副本
         r = await reg.execute("read_file", {"file_path": "draft.md"})
-        assert "root version" in r
+        assert "session draft v2" in r
 
     @pytest.mark.asyncio
     async def test_read_relative_root_hit_unchanged(self, tmp_path):

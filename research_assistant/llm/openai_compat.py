@@ -336,6 +336,29 @@ class OpenAICompatClient(LLMClient):
                 raise
         raise LLMError("unreachable: streaming retry loop exited")
 
+    @staticmethod
+    def _raise_stream_error(err: dict | str) -> None:
+        if isinstance(err, dict):
+            error_type = str(err.get("type") or "")
+            error_code = str(err.get("code") or "")
+            message = str(err.get("message") or "") or json.dumps(
+                err, ensure_ascii=False,
+            )
+        else:
+            error_type = ""
+            error_code = ""
+            message = str(err)
+        exc_cls = (
+            _STREAM_ERROR_TYPES.get(error_type)
+            or _STREAM_ERROR_TYPES.get(error_code)
+            or BadRequestError
+        )
+        raise exc_cls(
+            f"OpenAI stream error ({error_type or error_code or 'error'}): {message[:300]}",
+            provider_type=error_type,
+            provider_code=error_code,
+        )
+
     async def _chat_stream_once(
         self,
         url: str,
@@ -351,12 +374,32 @@ class OpenAICompatClient(LLMClient):
         synthetic_index_by_id: dict[str, int] = {}
         last_synthetic_index: int | None = None
         stop_reason = "end_turn"
+        saw_finish_reason = False
+        saw_done = False
         usage = TokenUsage()
 
         async with self._client.stream("POST", url, headers=headers, json=body) as resp:
             if resp.status_code != 200:
                 await resp.aread()
                 raise classify_response(resp.status_code, dict(resp.headers), resp.text)
+
+            content_type = (resp.headers.get("content-type") or "").lower()
+            if "application/json" in content_type:
+                await resp.aread()
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    raise ServerError(
+                        f"Non-JSON response body (HTTP 200): {resp.text[:300]}"
+                    ) from exc
+                if isinstance(data, dict) and isinstance(data.get("error"), (dict, str)):
+                    self._raise_stream_error(data["error"])
+                parsed = self._parse_response(data)
+                if parsed.content and on_chunk is not None:
+                    result = on_chunk(parsed.content)
+                    if asyncio.iscoroutine(result):
+                        await result
+                return parsed
 
             async for line in resp.aiter_lines():
                 if on_activity is not None:
@@ -365,6 +408,7 @@ class OpenAICompatClient(LLMClient):
                     continue
                 data_str = line[6:].strip()
                 if data_str == "[DONE]":
+                    saw_done = True
                     break
                 try:
                     chunk = json.loads(data_str)
@@ -374,27 +418,7 @@ class OpenAICompatClient(LLMClient):
                     continue
 
                 if isinstance(chunk.get("error"), (dict, str)):
-                    err = chunk["error"]
-                    if isinstance(err, dict):
-                        error_type = str(err.get("type") or "")
-                        error_code = str(err.get("code") or "")
-                        message = str(err.get("message") or "") or json.dumps(
-                            err, ensure_ascii=False,
-                        )
-                    else:
-                        error_type = ""
-                        error_code = ""
-                        message = str(err)
-                    exc_cls = (
-                        _STREAM_ERROR_TYPES.get(error_type)
-                        or _STREAM_ERROR_TYPES.get(error_code)
-                        or BadRequestError
-                    )
-                    raise exc_cls(
-                        f"OpenAI stream error ({error_type or error_code or 'error'}): {message[:300]}",
-                        provider_type=error_type,
-                        provider_code=error_code,
-                    )
+                    self._raise_stream_error(chunk["error"])
 
                 if chunk.get("usage"):
                     usage = _parse_openai_usage(chunk["usage"])
@@ -470,7 +494,11 @@ class OpenAICompatClient(LLMClient):
 
                 finish = choice.get("finish_reason")
                 if finish:
+                    saw_finish_reason = True
                     stop_reason = OPENAI_FINISH_REASON_MAP.get(finish, finish)
+
+        if not saw_finish_reason and not saw_done:
+            raise ServerError("Premature EOF in OpenAI stream (missing finish_reason)")
 
         tool_calls: list[ToolCall] = []
         for idx in sorted(tool_calls_by_index):
