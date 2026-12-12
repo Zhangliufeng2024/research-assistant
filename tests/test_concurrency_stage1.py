@@ -412,15 +412,15 @@ class TestOutboxBackpressure:
     def test_ws_chat_applies_the_bound(self):
         import research_assistant.web.chat as chat_mod
 
-        src = inspect.getsource(chat_mod.ws_chat)
+        src = inspect.getsource(chat_mod._ChatSessionConn)
         assert "maxsize=OUTBOX_MAXSIZE" in src, "出站队列未套用上限（C-7 回归）"
 
     def test_post_goes_through_bounded_put(self):
         """_post 必须走有界入队，不能退回裸 put_nowait。"""
         import research_assistant.web.chat as chat_mod
 
-        src = inspect.getsource(chat_mod.ws_chat)
-        assert "bounded_put(outbox" in src, "出站入队绕过了背压（C-7 回归）"
+        src = inspect.getsource(chat_mod._ChatSessionConn)
+        assert "bounded_put(self.outbox" in src, "出站入队绕过了背压（C-7 回归）"
 
 
 class TestBoundedPut:

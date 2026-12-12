@@ -1006,7 +1006,16 @@ class ToolRegistry:
         for path in sorted(set(before) | set(after)):
             b_stat = before.get(path)
             a_stat = after.get(path)
-            if b_stat == a_stat or a_stat is None:
+            if b_stat == a_stat:
+                continue
+            if a_stat is None:
+                try:
+                    if self.version_store.record(
+                        path, b"", None, tool=tool, before_unknown=True,
+                    ) is not None:
+                        changed += 1
+                except Exception:  # noqa: BLE001
+                    logging.getLogger(__name__).warning("记录脚本删除失败 path=%s", path, exc_info=True)
                 continue
             try:
                 after_bytes = await asyncio.to_thread(path.read_bytes)

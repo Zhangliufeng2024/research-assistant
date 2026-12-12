@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import subprocess
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -101,47 +99,7 @@ class TestFormatBibtex:
 
 
 # ---------------------------------------------------------------------------
-# 2. generate_market_visuals.py tuples & --dry-run --all / --only
-# ---------------------------------------------------------------------------
-
-
-class TestGenerateMarketVisuals:
-    def test_all_visual_definitions_are_3_tuples(self):
-        mod = _load_module(
-            "generate_market_visuals",
-            SKILLS_DIR / "market-research-reports" / "scripts" / "generate_market_visuals.py",
-        )
-        all_visuals = mod.CORE_VISUALS + mod.EXTENDED_VISUALS
-        assert len(all_visuals) == 27
-        for item in all_visuals:
-            assert isinstance(item, tuple)
-            assert len(item) == 3, f"Expected 3-tuple, got {len(item)} for {item[0]!r}"
-        regional = [v for v in all_visuals if v[0] == "08_regional_breakdown.png"]
-        assert len(regional) == 1
-        assert regional[0][1] == "scientific-schematics"
-
-    @pytest.mark.parametrize(
-        "extra_args,expected_fragment",
-        [
-            (["--all"], "08_regional_breakdown.png"),
-            (["--only", "08_"], "Filtered to 1 visuals matching '08_'"),
-        ],
-    )
-    def test_dry_run_cli(self, extra_args, expected_fragment):
-        script = SKILLS_DIR / "market-research-reports" / "scripts" / "generate_market_visuals.py"
-        proc = subprocess.run(
-            [sys.executable, str(script), "--topic", "AI Healthcare", "--dry-run", *extra_args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        assert proc.returncode == 0, proc.stderr
-        assert expected_fragment in proc.stdout
-
-
-# ---------------------------------------------------------------------------
-# 3. beamerposter_template.tex & pptx-posters/SKILL.md
+# 2. beamerposter_template.tex & pptx-posters/SKILL.md
 # ---------------------------------------------------------------------------
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
@@ -16,10 +15,6 @@ import research_assistant.web.chat as chat_mod  # noqa: E402
 from research_assistant.agent import AgentResult  # noqa: E402
 from research_assistant.llm.base import LLMResponse  # noqa: E402
 from research_assistant.web.chat import router  # noqa: E402
-from research_assistant.web.chat_protocol import (  # noqa: E402
-    ALLOWED_IDEA_WORKFLOWS,
-    parse_brief_json,
-)
 from research_assistant.workflows import get_workflow_registry  # noqa: E402
 
 

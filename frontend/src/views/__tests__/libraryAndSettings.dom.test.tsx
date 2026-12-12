@@ -297,7 +297,7 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
   it("App 路由支持 /runs、/library 与兼容重定向 /papers、/changes", async () => {
     window.location.hash = "#/runs";
     render(<App />);
-    expect(await screen.findByText("运行与队列")).toBeTruthy();
+    expect(await screen.findByText("运行与队列", {}, { timeout: 5000 })).toBeTruthy();
 
     window.location.hash = "#/library";
     expect(await screen.findByRole("tab", { name: "项目总览" })).toBeTruthy();

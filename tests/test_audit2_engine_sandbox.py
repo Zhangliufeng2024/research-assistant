@@ -21,7 +21,6 @@ from research_assistant.session.store import SessionStore
 from research_assistant.tools.registry import ToolRegistry
 from research_assistant.workflows import get_workflow_registry
 
-
 # ---------------------------------------------------------------------------
 # 1. agent.py: Anthropic cache-aware compaction + FallbackLLMClient budget sync
 # ---------------------------------------------------------------------------
