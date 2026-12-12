@@ -1,6 +1,6 @@
-# Research Assistant 使用与配置说明书（v3.9.0）
+# Research Assistant 使用与配置说明书（v3.10.0）
 
-> 适用于 **Research Assistant v3.9.0**（Windows 安装包 `ResearchAssistant_setup_3.9.0.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
+> 适用于 **Research Assistant v3.10.0**（Windows 安装包 `ResearchAssistant_setup_3.10.0.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
 > 本应用是一款以**工作区为边界**的 AI 科研与写作平台：支持对话探索、可复现数据分析、学术文献检索与核验、多阶段论文流水线、声明式多 Agent 工作流与可审计科研台账。
 >
 > - **运行形态**：Windows 单窗口桌面应用（`pywebview` / Edge WebView2），无需单独安装 Python 即可运行内置科学计算沙箱。
@@ -10,7 +10,7 @@
 
 ## 目录
 
-1. [产品定位与 v3.9.0 核心能力](#1-产品定位与-v390-核心能力)
+1. [产品定位与 v3.10.0 核心能力](#1-产品定位与-v3100-核心能力)
 2. [安装、启动与工作区管理](#2-安装启动与工作区管理)
 3. [完整配置指南（从零配通到进阶调优）](#3-完整配置指南从零配通到进阶调优)
 4. [界面总览与 10 分钟首轮验收](#4-界面总览与-10-分钟首轮验收)
@@ -23,7 +23,7 @@
 
 ---
 
-## 1. 产品定位与 v3.9.0 核心能力
+## 1. 产品定位与 v3.10.0 核心能力
 
 | 能力模块 | 核心功能 | 关键保障机制 |
 |---|---|---|
@@ -39,7 +39,7 @@
 
 ### 2.1 安装包方式（推荐）
 
-1. 双击运行 `ResearchAssistant_setup_3.9.0.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
+1. 双击运行 `ResearchAssistant_setup_3.10.0.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
 2. 安装完成后从开始菜单或桌面图标启动 **Research Assistant**。
 3. **无需安装 Python**：解释器及 `numpy`、`pandas`、`scipy`、`matplotlib`、`python-docx` 等科学计算与文档依赖均已打包内置。
 4. **WebView2 运行时**：Windows 11 通常已内置 Edge WebView2；若系统缺失，首次启动会弹出指引链接，安装后重新打开即可。
@@ -235,7 +235,7 @@ RA_PERMISSION_MODE=deny_dangerous
 
 ### 4.1 三工作面信息架构
 
-v3.9.0 采用简洁的三工作面侧栏导航与底部工具簇：
+v3.10.0 采用简洁的三工作面侧栏导航与底部工具簇：
 
 | 导航区 | 页面 / 入口 | 核心功能 |
 |---|---|---|

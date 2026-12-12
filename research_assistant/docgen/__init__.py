@@ -32,6 +32,9 @@ from .builder import (
     _set_east_asia_font,
     _strip_caption_prefix,
 )
+from .csl import CSLFormatter, compress_numeric_ranges, sort_references
+from .docx_diff import DocxDiffResult, diff_docx
+from .latex_builder import LatexPaperBuilder, LatexVenueConfig, resolve_latex_venue
 from .omml import (
     _append_omml_children,
     _apply_style_to_nodes,
@@ -58,13 +61,21 @@ from .templates import (
 )
 
 __all__ = [
+    "CSLFormatter",
     "CrossReferenceManager",
     "DocumentTemplate",
+    "DocxDiffResult",
+    "LatexPaperBuilder",
+    "LatexVenueConfig",
     "PaperBuilder",
     "Reference",
     "TEMPLATES",
+    "compress_numeric_ranges",
+    "diff_docx",
     "get_template",
     "latex_to_omml_element",
     "list_templates",
     "parse_bibtex",
+    "resolve_latex_venue",
+    "sort_references",
 ]

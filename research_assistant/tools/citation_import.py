@@ -16,7 +16,6 @@ import httpx
 
 from ..core import atomic_write_text, safe_resolve
 from ..docgen.bibtex import (
-    _ENTRY_HEAD_RE,
     _FALLBACK_ENTRY_END_RE,
     Reference,
     _parse_fields,
@@ -26,6 +25,8 @@ from ..docgen.bibtex import (
 from .academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
 from .citation_verify import normalize_doi
 from .file_ops import _read_text_preserving
+
+_ENTRY_HEAD_RE = re.compile(r"@(\w+)\s*\{\s*([^,\s}]+)\s*,", re.DOTALL)
 
 _BIB_WRITE_LOCK = threading.Lock()
 _MAX_PDF_BYTES = 50 * 1024 * 1024

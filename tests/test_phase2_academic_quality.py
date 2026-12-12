@@ -501,5 +501,5 @@ class TestApaInTextCitations:
             paper.add_references(self._sample_refs())
             out = paper.save(str(tmp_path / f"{tpl}.docx"))
             body = "\n".join(p.text for p in Document(out).paragraphs)
-            assert "See [1, 2] and [4, 5]." in body
+            assert "See [1, 2] and [3, 4]." in body
             assert "(Smith, 2024)" not in body

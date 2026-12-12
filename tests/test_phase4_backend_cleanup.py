@@ -132,12 +132,12 @@ class TestDocxMarkdownPreview:
 
 
 class TestPhase4LegacyRemovals:
-    def test_tex_gate_removed(self):
+    def test_tex_gate_available(self):
         import research_assistant.gates as gates
 
-        assert not hasattr(gates, "TexGate")
-        with pytest.raises(ModuleNotFoundError):
-            importlib.import_module("research_assistant.gates.tex_gate")
+        assert hasattr(gates, "TexGate")
+        mod = importlib.import_module("research_assistant.gates.tex_gate")
+        assert hasattr(mod, "TexGate")
 
     def test_export_latex_removed(self):
         import research_assistant.docgen as docgen

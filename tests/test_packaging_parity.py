@@ -220,7 +220,7 @@ class TestDeployCiAndEnvExampleParity:
         readme = (REPO_ROOT / ".deploy" / "README-部署说明.md").read_text(encoding="utf-8")
 
         for text in (deploy_sh, dockerfile, readme):
-            assert "3.9.0" in text
+            assert "3.10.0" in text
             assert "APP_VERSION" in text
             assert "3.7.4" not in text
             assert "10.88.112.46" not in text

@@ -1,6 +1,14 @@
 # PROJECT_STATUS — 研究助手 (research-assistant-v3)
 
-> **当前版本 v3.9.0（Wave 2 收敛与架构对齐）** — 统一版本号至 `3.9.0`，并完成技能、前端视图、工作流与文档的收口对齐：
+> **当前版本 v3.10.0（Wave 3 科研核心能力升级）** — 在 `v3.9.0` 底座之上完成六大科研核心能力落地：
+> - **文献阅读与一键导入**：支持 DOI / arXiv / PMID / RIS / Zotero `.bib` 一键抓取元数据与开放获取 PDF，PyMuPDF 页码级文本提取、内嵌 PDF 阅读抽屉与聊天 `@` 引用上下文。
+> - **引文网络与声明核验**：新增前/后向引文滚雪球（`snowball_citations`）、PubMed/DBLP 检索、预印本已发表版本检测与 `ClaimGroundingGate`，前端提供交互式引文核查工作台。
+> - **原生 LaTeX + 纯 Python CSL + `TexGate`**：新增 `CSLFormatter`（IEEE / APA 7 / GB/T 7714 / Nature / Springer）、`LatexPaperBuilder`、`docx_diff` 段落表格比对与 `TexGate`（完整离线静态检查 + 本机存在 `tectonic`/`latexmk`/`xelatex`/`pdflatex` 时可选编译校验）。
+> - **持久化 Python 内核与多模态看图**：新增 `PersistentPythonKernel`、`MultimodalToolResult` 图表自检、多轮实验对比矩阵、表格数据集预览与一键启动分析。
+> - **研究账本 CRUD 与 Rebuttal 矩阵**：补齐 `ResearchView` 完整增删改查、可点击来源页码跳转与结构化审稿返修矩阵。
+> - **科研技能与多学科评测**：新增 `rebuttal-response`、`statistical-analysis`、`nsfc-grants`、`prisma-synthesis` 4 项技能，评测基线扩展至 8 个跨学科任务。
+
+> **历史：v3.9.0（Wave 2 收敛与架构对齐）** — 统一版本号至 `3.9.0`，并完成技能、前端视图、工作流与文档的收口对齐：
 > - **核心能力与工具**：17 个内建核心工具（文件操作、受限/容器执行、Playwright 浏览器、学术检索与引用核验、科研台账）；`ExecProvider` 默认采用 `RestrictedProcessExecProvider`（Windows Job Object / POSIX rlimit），支持 `RA_EXEC_PROVIDER=docker` 隔离容器。
 > - **工作流与技能收口**：移除实验性动态 Python 编排（`dynamic_runner.py` / `workflow_tool.py`），统一为论文流水线 + 声明式 `WorkflowRegistry`；精简非核心技能，保留 20 个科研核心技能并修复全量引用契约。
 > - **前端三工作面架构**：`/`（Chat-first 对话工作台与产出 Dock）、`/runs`（任务监控与分析运行）、`/library`（统一项目资料库、研究台账与产物审阅/变更对比）；移除冗余视图并保留路由兼容重定向。

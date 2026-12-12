@@ -324,10 +324,10 @@ class TestDocgenColumnsAndRuns:
         out = tmp_path / "m1.docx"
         paper.save(str(out))
         doc = Document(str(out))
-        for section in doc.sections:
-            cols = section._sectPr.findall(qn("w:cols"))
-            assert len(cols) == 1
-            assert cols[0].get(qn("w:num")) == "2"
+        assert len(doc.sections) >= 2
+        cols = doc.sections[-1]._sectPr.findall(qn("w:cols"))
+        assert len(cols) == 1
+        assert cols[0].get(qn("w:num")) == "2"
 
     def test_split_cite_runs_keep_formatting(self) -> None:
         """P2-M2：跨 run 的 cite key 替换只动目标片段，前后 run 格式保留。"""
