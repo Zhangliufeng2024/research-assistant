@@ -111,6 +111,49 @@ _DANGEROUS_RES: tuple[re.Pattern, ...] = tuple(
     re.compile(p, re.IGNORECASE) for p in _DANGEROUS_PATTERNS
 )
 
+#: High-risk Python code patterns in ``run_python``: not hard-blocked, but
+#: routed to the run's approver via ``HookVerdict(allowed=True, ask=True)``.
+_PYTHON_HIGH_RISK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "recursive directory deletion (shutil.rmtree)",
+        re.compile(r"\bshutil\.rmtree\s*\("),
+    ),
+    (
+        "file deletion outside workspace (os.remove/unlink)",
+        re.compile(
+            r"(?:\bos\.(?:remove|unlink)\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))"
+            r"|Path\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))[^)]*\)\s*\.unlink\s*\()"
+        ),
+    ),
+    (
+        "reading .env secrets",
+        re.compile(
+            r"(?:['\"](?:[^'\"]*[\\/])?\.env(?:\.[a-z0-9_-]+)?['\"]"
+            r"|\b(?:load_dotenv|dotenv_values)\s*\()",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "outbound network access (urllib/requests/httpx/socket)",
+        re.compile(
+            r"(?:^\s*(?:import|from)\s+(?:urllib|requests|httpx|socket|http\.client)\b"
+            r"|\b(?:urllib\.request|requests\.(?:get|post|put|delete|patch|head|request|Session)"
+            r"|httpx\.(?:get|post|put|delete|patch|head|Client|AsyncClient)"
+            r"|socket\.(?:socket|create_connection)"
+            r"|http\.client\.(?:HTTPConnection|HTTPSConnection))\b)",
+            re.MULTILINE,
+        ),
+    ),
+)
+
+
+def _check_python_high_risk(code: str) -> str | None:
+    """Return a human-readable risk label if *code* matches a high-risk pattern."""
+    for label, pattern in _PYTHON_HIGH_RISK_PATTERNS:
+        if pattern.search(code):
+            return label
+    return None
+
 #: 明确只读的工具：既无副作用，也不需要跑命令黑名单。
 _READ_ONLY_TOOLS = frozenset({"read_file", "read_document", "glob_files", "grep_search"})
 
@@ -364,12 +407,23 @@ class PermissionPolicy:
                         f"`{pattern.pattern}` (policy={self.mode})"
                     ),
                 )
+        if tool_name == "run_python":
+            risk_label = _check_python_high_risk(text)
+            if risk_label is not None:
+                return HookVerdict(
+                    allowed=True,
+                    ask=True,
+                    reason=(
+                        f"high-risk python operation ({risk_label}) "
+                        f"requires approval (policy={self.mode})"
+                    ),
+                )
         return HookVerdict()
 
     async def as_hook(self, event: AgentEvent) -> HookVerdict | None:
         """Adapter for HookBus PRE_TOOL_USE."""
         verdict = self.check(event.tool_name, event.payload.get("arguments", {}))
-        return verdict if not verdict.allowed else None
+        return verdict if (not verdict.allowed or verdict.ask) else None
 
 
 def policy_from_env() -> PermissionPolicy | None:

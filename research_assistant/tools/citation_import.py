@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
-import socket
 import threading
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin
 
 import httpx
 
@@ -25,6 +23,7 @@ from ..docgen.bibtex import (
 from .academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
 from .citation_verify import normalize_doi
 from .file_ops import _read_text_preserving
+from .ssrf import build_pinned_request_target, validate_public_url
 
 _ENTRY_HEAD_RE = re.compile(r"@(\w+)\s*\{\s*([^,\s}]+)\s*,", re.DOTALL)
 
@@ -56,43 +55,7 @@ _RIS_LINE_RE = re.compile(r"^([A-Z0-9]{2})\s{1,2}-\s?(.*)$")
 
 def validate_download_url(url: str) -> str:
     """Validate that *url* is a public http/https URL (SSRF-safe)."""
-    parsed = urlparse(str(url or "").strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("URL must be a valid http/https address")
-    host = parsed.hostname.rstrip(".").lower()
-    if not host:
-        raise ValueError("URL must be a valid http/https address")
-    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
-        raise ValueError(f"Blocked private/localhost host: {host}")
-
-    addresses: set[str] = set()
-    try:
-        ipaddress.ip_address(host)
-        addresses.add(host)
-    except ValueError:
-        try:
-            addresses.add(socket.inet_ntoa(socket.inet_aton(host)))
-        except OSError:
-            try:
-                addresses = {
-                    str(item[4][0]).split("%", 1)[0]
-                    for item in socket.getaddrinfo(host, parsed.port or 443)
-                }
-            except OSError as exc:
-                raise ValueError(f"Cannot resolve host: {host}") from exc
-
-    for addr in addresses:
-        ip = ipaddress.ip_address(addr)
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
-            raise ValueError(f"Blocked non-public IP address: {addr}")
-    return parsed.geturl()
+    return validate_public_url(url).url
 
 
 # ---------------------------------------------------------------------------
@@ -708,17 +671,23 @@ def download_oa_pdf(
     client: httpx.Client | None = None,
 ) -> Path:
     """Validate *url* against SSRF, follow safe redirects, verify PDF bytes, and save."""
-    current_url = validate_download_url(url)
+    validated = validate_public_url(url)
     http, should_close = _http_client(client)
     try:
         resp: httpx.Response | None = None
         for _ in range(_MAX_REDIRECTS + 1):
-            resp = http.get(current_url, follow_redirects=False)
+            pinned_url, req_headers, req_extensions = build_pinned_request_target(validated)
+            resp = http.get(
+                pinned_url,
+                headers=req_headers or None,
+                extensions=req_extensions or None,
+                follow_redirects=False,
+            )
             if resp.status_code in _REDIRECT_STATUSES:
                 location = resp.headers.get("location")
                 if not location:
                     raise ValueError("Redirect missing Location header")
-                current_url = validate_download_url(urljoin(current_url, location))
+                validated = validate_public_url(urljoin(validated.url, location))
                 continue
             break
         if resp is None or resp.status_code != 200:

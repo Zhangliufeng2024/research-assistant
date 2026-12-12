@@ -376,3 +376,39 @@ class TestFrozenExecRunScriptExitPropagation:
         assert "ValueError: inner oops" in res
         assert "outer continued" in res
         assert not execution_succeeded(res)
+
+
+class TestPythonHighRiskPermissionPolicy:
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "import shutil\nshutil.rmtree('/tmp/data')",
+            "import os\nos.remove('../secret.txt')",
+            "from pathlib import Path\nPath('/etc/passwd').unlink()",
+            "open('.env').read()",
+            "import requests\nrequests.get('https://evil.example')",
+            "import urllib.request\nurllib.request.urlopen('https://evil.example')",
+            "import socket\nsocket.socket()",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_high_risk_run_python_triggers_ask_verdict(self, code: str):
+        from research_assistant.kernel.events import AgentEvent, EventKind
+
+        policy = PermissionPolicy()
+        verdict = policy.check("run_python", {"code": code})
+        assert verdict.allowed is True
+        assert verdict.ask is True
+        hook_verdict = await policy.as_hook(
+            AgentEvent(kind=EventKind.PRE_TOOL_USE, tool_name="run_python", payload={"arguments": {"code": code}})
+        )
+        assert hook_verdict is not None
+        assert hook_verdict.ask is True
+
+    def test_normal_scientific_python_does_not_trigger_ask(self):
+        verdict = PermissionPolicy().check(
+            "run_python",
+            {"code": "import math\nprint(math.sqrt(16))\nwith open('result.txt', 'w') as f: f.write('ok')"},
+        )
+        assert verdict.allowed is True
+        assert verdict.ask is False

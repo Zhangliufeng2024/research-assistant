@@ -72,6 +72,7 @@ from ..runtime.stage_rerun import (
 )
 from ..session.store import load_run_state as _load_run_state
 from ..tools.memory_tools import build_memory_extensions, memory_prompt_section
+from ..tools.permissions import policy_from_env
 from ..tools.registry import ToolRegistry
 from ..workflows.registry import get_workflow_registry
 from .chat_history import router as _chat_history_router
@@ -1566,6 +1567,7 @@ class _ChatSessionConn:
                     budget=self.budget,
                     cancel_event=handle.cancel_event,
                     approver=handle.approver,
+                    permission_policy=policy_from_env(),
                     session_log=self.store,
                     initial_messages=history_prefix,
                     hooks=run_hooks,
