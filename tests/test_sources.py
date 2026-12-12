@@ -36,7 +36,7 @@ class _BrokenEmbedder:
 def _stored_embeddings(store: SourceStore) -> list[list[float]]:
     with sqlite3.connect(store.path) as conn:
         rows = conn.execute("SELECT embedding_json FROM source_chunks").fetchall()
-    return [json.loads(row[0]) for row in rows]
+    return [json.loads(row[0]) if row[0] else [] for row in rows]
 
 
 def test_ingest_and_search_use_configured_provider(tmp_path, monkeypatch):
@@ -54,7 +54,7 @@ def test_ingest_and_search_use_configured_provider(tmp_path, monkeypatch):
     assert store.search("solar", mode="semantic")
 
 
-def test_ingest_without_provider_keeps_128_dim_hash_vectors(tmp_path, monkeypatch):
+def test_ingest_without_provider_skips_pseudo_vectors_and_uses_fts(tmp_path, monkeypatch):
     monkeypatch.setattr(sources_module, "_get_embedder", lambda: None)
     doc = tmp_path / "offline.txt"
     doc.write_text("graphene thermal conductivity", encoding="utf-8")
@@ -62,32 +62,36 @@ def test_ingest_without_provider_keeps_128_dim_hash_vectors(tmp_path, monkeypatc
     store.ingest_file(doc)
 
     vectors = _stored_embeddings(store)
-    assert vectors and all(len(vector) == sources_module.EMBEDDING_DIMENSIONS for vector in vectors)
-    assert store.search("graphene")
+    assert vectors == [[]]
+    hits = store.search("graphene")
+    assert hits and hits[0]["mode"] == "fts"
 
 
-def test_provider_failure_falls_back_without_raising(tmp_path, monkeypatch):
+def test_provider_failure_falls_back_to_fts_without_raising(tmp_path, monkeypatch):
     monkeypatch.setattr(sources_module, "_get_embedder", lambda: _BrokenEmbedder())
     doc = tmp_path / "broken.txt"
     doc.write_text("perovskite solar cell stability", encoding="utf-8")
     store = _store(tmp_path)
     store.ingest_file(doc)
 
-    # 写入侧失败 → 哈希向量；查询侧失败 → 哈希查询向量，检索照常返回。
+    # 写入侧失败 → 不写伪向量；查询侧失败 → 降级 FTS5 + BM25，检索照常返回。
     vectors = _stored_embeddings(store)
-    assert vectors and all(len(vector) == sources_module.EMBEDDING_DIMENSIONS for vector in vectors)
-    for mode in ("keyword", "semantic", "hybrid"):
+    assert vectors == [[]]
+    for mode, expected_mode in (("keyword", "keyword"), ("semantic", "fts"), ("hybrid", "fts")):
         hits = store.search("perovskite solar", mode=mode)
-        assert hits, f"mode={mode} 应在 provider 故障时仍有兜底召回"
+        assert hits, f"mode={mode} 应在 provider 故障时仍有 FTS5 召回"
+        assert hits[0]["mode"] == expected_mode
 
 
 def test_dimension_mismatch_is_skipped_not_mis_scored(tmp_path, monkeypatch):
-    # 先用离线哈希向量建库（128 维），再切换到 4 维 provider 查询。
+    # 模拟旧库遗留的 128 维向量，再切换到 4 维 provider 查询。
     monkeypatch.setattr(sources_module, "_get_embedder", lambda: None)
     doc = tmp_path / "legacy.txt"
     doc.write_text("solar cell degradation mechanisms", encoding="utf-8")
     store = _store(tmp_path)
     store.ingest_file(doc)
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("UPDATE source_chunks SET embedding_json = ?", (json.dumps([0.1] * 128),))
 
     monkeypatch.setattr(sources_module, "_get_embedder", lambda: _FakeEmbedder())
     hits = store.search("solar", mode="hybrid")
@@ -152,15 +156,16 @@ def test_json_roundtrip_of_anchor(tmp_path):
     assert parsed["anchor"]["hash"] == hit["anchor"]["hash"]
 
 
-def test_search_modes_return_ranked_anchors(tmp_path):
+def test_search_modes_return_ranked_anchors(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources_module, "_get_embedder", lambda: None)
     doc = tmp_path / "semantic.txt"
     doc.write_text("solar photovoltaic cell efficiency and degradation", encoding="utf-8")
     store = _store(tmp_path)
     store.ingest_file(doc)
-    for mode in ("keyword", "semantic", "hybrid"):
+    for mode, expected_mode in (("keyword", "keyword"), ("semantic", "fts"), ("hybrid", "fts")):
         hits = store.search("photovoltaic efficiency", mode=mode)
         assert hits and hits[0]["anchor"]["file"] == "semantic.txt"
-        assert hits[0]["mode"] == mode
+        assert hits[0]["mode"] == expected_mode
         assert isinstance(hits[0]["score"], float)
 
 

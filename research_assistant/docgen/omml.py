@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # LaTeX to Word OMML converter
@@ -224,19 +227,25 @@ _SPACE_OP_COMMANDS: frozenset[str] = frozenset({
 _OMML_R_TAG = qn("m:r")
 _OMML_RPR_TAG = qn("m:rPr")
 _OMML_T_TAG = qn("m:t")
+_OMML_SCR_TAG = qn("m:scr")
 _OMML_STY_TAG = qn("m:sty")
 _OMML_VAL_ATTR = qn("m:val")
 _XML_SPACE_ATTR = qn("xml:space")
 
 
-def _make_m_run(text: str, style: str | None = None) -> Any:
+def _make_m_run(text: str, style: str | None = None, *, script: str | None = None) -> Any:
     """Build an OMML ``<m:r>`` run element containing ``<m:t>text</m:t>``."""
     r = OxmlElement("m:r")
-    if style is not None:
+    if style is not None or script is not None:
         rpr = OxmlElement("m:rPr")
-        sty = OxmlElement("m:sty")
-        sty.set(_OMML_VAL_ATTR, style)
-        rpr.append(sty)
+        if script is not None:
+            scr = OxmlElement("m:scr")
+            scr.set(_OMML_VAL_ATTR, script)
+            rpr.append(scr)
+        if style is not None:
+            sty = OxmlElement("m:sty")
+            sty.set(_OMML_VAL_ATTR, style)
+            rpr.append(sty)
         r.append(rpr)
     t = OxmlElement("m:t")
     t.text = text
@@ -246,12 +255,16 @@ def _make_m_run(text: str, style: str | None = None) -> Any:
     return r
 
 
-def _run_style(el: Any) -> str | None:
+def _run_style(el: Any) -> tuple[str | None, str | None]:
     rpr = el.find(_OMML_RPR_TAG)
     if rpr is None:
-        return None
+        return None, None
     sty = rpr.find(_OMML_STY_TAG)
-    return sty.get(_OMML_VAL_ATTR) if sty is not None else None
+    scr = rpr.find(_OMML_SCR_TAG)
+    return (
+        sty.get(_OMML_VAL_ATTR) if sty is not None else None,
+        scr.get(_OMML_VAL_ATTR) if scr is not None else None,
+    )
 
 
 def _coalesce_omml_runs(nodes: list[Any]) -> list[Any]:
@@ -281,13 +294,18 @@ def _append_omml_children(parent: Any, nodes: list[Any]) -> None:
         parent.append(child)
 
 
-def _apply_style_to_nodes(nodes: list[Any], style: str) -> list[Any]:
+def _apply_style_to_nodes(
+    nodes: list[Any],
+    style: str | None = None,
+    *,
+    script: str | None = None,
+) -> list[Any]:
     out: list[Any] = []
     for node in nodes:
-        if node.tag == _OMML_R_TAG and _run_style(node) is None:
+        if node.tag == _OMML_R_TAG and _run_style(node) == (None, None):
             t_el = node.find(_OMML_T_TAG)
             txt = (t_el.text or "") if t_el is not None else ""
-            out.append(_make_m_run(txt, style=style))
+            out.append(_make_m_run(txt, style=style, script=script))
         else:
             out.append(node)
     return out
@@ -638,7 +656,10 @@ class _LatexOmmlParser:
             while self.pos < self.n and self.src[self.pos].isalpha():
                 self.pos += 1
             cmd = self.src[start:self.pos]
-            return _LATEX_SYMBOL_MAP.get(cmd, cmd)
+            if cmd in _LATEX_SYMBOL_MAP:
+                return _LATEX_SYMBOL_MAP[cmd]
+            logger.warning("Unrecognized LaTeX delimiter command in OMML conversion: \\%s", cmd)
+            return cmd
         self.pos += 1
         return ch
 
@@ -737,7 +758,7 @@ class _LatexOmmlParser:
                 inner = self._parse_arg()
                 return _apply_style_to_nodes(inner, "p"), False, False
 
-            if cmd in ("mathbf", "boldsymbol", "textbf"):
+            if cmd in ("mathbf", "boldsymbol", "bm", "textbf"):
                 inner = self._parse_arg()
                 return _apply_style_to_nodes(inner, "b"), False, False
 
@@ -746,7 +767,11 @@ class _LatexOmmlParser:
                 mapped = "".join(_BLACKBOARD_BOLD.get(c, c) for c in raw)
                 return ([_make_m_run(mapped)] if mapped else []), False, False
 
-            if cmd in ("mathcal", "mathit", "emph", "textit"):
+            if cmd == "mathcal":
+                inner = self._parse_arg()
+                return _apply_style_to_nodes(inner, script="script"), False, False
+
+            if cmd in ("mathit", "emph", "textit"):
                 return self._parse_arg(), False, False
 
             if cmd in ("left", "right"):
@@ -782,10 +807,10 @@ class _LatexOmmlParser:
                 bar.append(e_el)
                 return [bar], False, False
 
-            if cmd in ("overset", "underset"):
+            if cmd in ("overset", "underset", "stackrel"):
                 lim_nodes = self._parse_arg()
                 base_nodes = self._parse_arg()
-                tag = "m:limUpp" if cmd == "overset" else "m:limLow"
+                tag = "m:limUpp" if cmd in ("overset", "stackrel") else "m:limLow"
                 el = OxmlElement(tag)
                 e_el = OxmlElement("m:e")
                 _append_omml_children(e_el, base_nodes)
@@ -794,6 +819,57 @@ class _LatexOmmlParser:
                 el.append(e_el)
                 el.append(lim_el)
                 return [el], False, False
+
+            if cmd in ("xrightarrow", "xleftarrow"):
+                saved = self.pos
+                self._skip_ws()
+                below_nodes: list[Any] | None = None
+                if self.pos < self.n and self.src[self.pos] == "[":
+                    self.pos += 1
+                    below_nodes = self._parse_sequence(stop_at="]")
+                else:
+                    self.pos = saved
+                above_nodes = self._parse_arg()
+                arrow_char = "\u2192" if cmd == "xrightarrow" else "\u2190"
+                cur: list[Any] = [_make_m_run(arrow_char)]
+                if below_nodes:
+                    low_el = OxmlElement("m:limLow")
+                    e_el = OxmlElement("m:e")
+                    _append_omml_children(e_el, cur)
+                    lim_el = OxmlElement("m:lim")
+                    _append_omml_children(lim_el, below_nodes)
+                    low_el.append(e_el)
+                    low_el.append(lim_el)
+                    cur = [low_el]
+                if above_nodes:
+                    upp_el = OxmlElement("m:limUpp")
+                    e_el = OxmlElement("m:e")
+                    _append_omml_children(e_el, cur)
+                    lim_el = OxmlElement("m:lim")
+                    _append_omml_children(lim_el, above_nodes)
+                    upp_el.append(e_el)
+                    upp_el.append(lim_el)
+                    cur = [upp_el]
+                return cur, False, True
+
+            if cmd in ("underbrace", "overbrace"):
+                inner = self._parse_arg()
+                gc = OxmlElement("m:groupChr")
+                gc_pr = OxmlElement("m:groupChrPr")
+                gc_pr.append(
+                    _omml_val("m:chr", "\u23df" if cmd == "underbrace" else "\u23de")
+                )
+                gc_pr.append(
+                    _omml_val("m:pos", "bot" if cmd == "underbrace" else "top")
+                )
+                gc_pr.append(
+                    _omml_val("m:vertJc", "top" if cmd == "underbrace" else "bot")
+                )
+                gc.append(gc_pr)
+                e_el = OxmlElement("m:e")
+                _append_omml_children(e_el, inner)
+                gc.append(e_el)
+                return [gc], False, False
 
             if cmd == "begin":
                 env_name = self._read_braced_literal().strip()
@@ -830,6 +906,7 @@ class _LatexOmmlParser:
             if cmd in _MATH_FUNCTIONS:
                 return [_make_m_run(cmd, style="p")], True, False
 
+            logger.warning("Unrecognized LaTeX command in OMML conversion: \\%s", cmd)
             return [_make_m_run(cmd)], True, False
 
         if ch.isdigit():

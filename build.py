@@ -62,7 +62,7 @@ def _fail_if_inconsistent(versions: dict[str, str | None]) -> None:
             print(f"  - {k}")
         sys.exit(1)
 
-    distinct = sorted(set(versions.values()))
+    distinct = sorted({v for v in versions.values() if v})
     print("  Version sources:")
     for k, v in versions.items():
         print(f"    - {k}: {v}")
@@ -285,20 +285,17 @@ HIDDEN_IMPORTS = _THIRD_PARTY_HIDDEN_IMPORTS + _discover_package_submodules()
 # 冻结版 run_python 走进程内执行器（tools/frozen_exec.py），会话里能真正
 # 画图与跑数据分析。代价是体积增加约 60-90MB（压缩后）。cv2/深度
 # 学习框架仍然排除（体积失控且研究助手场景极少用到）。
-HIDDEN_IMPORTS += ["numpy", "pandas", "matplotlib", "PIL", "scipy"]
+HIDDEN_IMPORTS += ["numpy", "pandas", "matplotlib", "PIL", "scipy", "fitz", "pymupdf"]
 
-# R13 打包瘦身：
+# R13 打包瘦身（P3 升级：重新保留 pymupdf/fitz）：
 # - scipy 已保留（不再排除），供打包版统计检验与科学数据分析使用；
+# - pymupdf/fitz 已重新保留，供桌面打包版高精度解析双栏学术论文与表格提取；
 # - llvmlite/numba/shap 在全代码库零真实 import（此前的 grep 命中均为
-#   "shape" 单词误匹配），是 PyInstaller 依赖分析误卷入的死重（约 ~102MB）；
-# - pymupdf/fitz 仅 .claude 技能脚本（pdf_to_images.py）可选使用，缺库时
-#   自带降级分支；核心 PDF 文本处理走 pypdf。打包版不含 pymupdf，需要
-#   PDF→图片转换时在开发环境安装，或使用 pyproject 的 [pdf-images] extra。
+#   "shape" 单词误匹配），是 PyInstaller 依赖分析误卷入的死重（约 ~102MB）。
 EXCLUDES = [
     "cv2",
     "torch", "tensorflow", "pytest", "IPython", "notebook", "jupyter",
     "llvmlite", "numba", "shap",
-    "pymupdf", "fitz",
 ]
 
 

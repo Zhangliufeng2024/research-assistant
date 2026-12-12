@@ -5,7 +5,7 @@ searchable.  Every chunk carries a stable anchor (file, page, index, hash) so
 agents and the UI can cite exactly where evidence came from.
 
 向量检索：配置 ``RA_EMBEDDING_MODEL`` 时使用 OpenAI-compatible 真实向量，
-未配置或服务不可用时回退到本地确定性哈希向量（128 维），旧库数据仍可检索。
+未配置或服务不可用时直接走 SQLite FTS5 + BM25（含中文 bigram 切词），返回 ``mode="fts"``。
 """
 
 from __future__ import annotations
@@ -33,29 +33,48 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-EMBEDDING_DIMENSIONS = 128
-MAX_VECTOR_CANDIDATES = 8_000
-
+_MAX_REAL_VECTOR_CANDIDATES = 8_000
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _MIXED_TOKEN_RE = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9._-]+")
-
-
-def _embedding(text: str) -> list[float]:
-    """Build a deterministic local lexical embedding without extra packages."""
-    vector = [0.0] * EMBEDDING_DIMENSIONS
-    tokens = [part.lower() for part in text.split() if part.strip()]
-    for run in _CJK_RE.findall(text):
-        if len(run) == 1:
-            tokens.append(run)
-        else:
-            tokens.extend(run[i : i + 2] for i in range(len(run) - 1))
-    for term in tokens:
-        digest = hashlib.sha256(term.encode("utf-8")).digest()
-        index = int.from_bytes(digest[:4], "big") % EMBEDDING_DIMENSIONS
-        vector[index] += 1.0 if digest[4] & 1 else -1.0
-    norm = math.sqrt(sum(value * value for value in vector))
-    return [round(value / norm, 6) for value in vector] if norm else vector
+_MD_HEADING_RE = re.compile(r"^#{1,6}\s+\S")
+_NUM_HEADING_RE = re.compile(r"^(?:\d+(?:\.\d+)*\.?|[IVXLCDM]+\.)\s+\S")
+_ZH_HEADING_RE = re.compile(
+    r"^(?:[一二三四五六七八九十]+[、.]|第[一二三四五六七八九十\d]+[章节])\s*\S"
+)
+_KNOWN_SECTION_TITLES = frozenset({
+    "abstract",
+    "introduction",
+    "related work",
+    "background",
+    "methods",
+    "methodology",
+    "materials and methods",
+    "experimental",
+    "experiments",
+    "results",
+    "discussion",
+    "results and discussion",
+    "conclusion",
+    "conclusions",
+    "acknowledgments",
+    "acknowledgements",
+    "references",
+    "appendix",
+    "摘要",
+    "引言",
+    "研究背景",
+    "相关工作",
+    "实验方法",
+    "材料与方法",
+    "方法",
+    "结果",
+    "讨论",
+    "结果与讨论",
+    "结论",
+    "致谢",
+    "参考文献",
+})
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -68,10 +87,10 @@ _EMBEDDER_CACHE: list[EmbeddingProvider | None] = []
 
 
 def _get_embedder() -> EmbeddingProvider | None:
-    """Return the configured real-vector provider, or ``None`` for offline mode.
+    """Return the configured real-vector provider, or ``None`` when unconfigured.
 
     ``embedding_provider_from_env()`` 只在首次调用时执行；初始化异常（缺依赖、
-    配置写错等）按「无 provider」缓存，检索继续走本地哈希向量。
+    配置写错等）按「无 provider」缓存，检索直接走 FTS5 + BM25。
     """
     if _EMBEDDER_CACHE:
         return _EMBEDDER_CACHE[0]
@@ -80,7 +99,7 @@ def _get_embedder() -> EmbeddingProvider | None:
             try:
                 _EMBEDDER_CACHE.append(embedding_provider_from_env())
             except Exception as exc:  # pragma: no cover - 防御性兜底
-                logger.warning("向量 provider 初始化失败，回退本地哈希向量: %s", exc)
+                logger.warning("向量 provider 初始化失败，降级为 FTS5 检索: %s", exc)
                 _EMBEDDER_CACHE.append(None)
     return _EMBEDDER_CACHE[0]
 
@@ -92,62 +111,47 @@ def _reset_embedder_cache() -> None:
 
 
 def _embed_texts(texts: list[str]) -> list[list[float]]:
-    """批量生成 chunk 向量；provider 不可用或调用失败时整体回退哈希向量。"""
+    """批量生成真实 chunk 向量；未配置或调用失败时返回空列表（不写伪向量）。"""
     items = list(texts)
     if not items:
         return []
     embedder = _get_embedder()
-    if embedder is not None:
-        try:
-            vectors = embedder.embed_many(items)
-            if len(vectors) == len(items) and all(vector for vector in vectors):
-                return [[float(value) for value in vector] for vector in vectors]
-            logger.warning("向量服务返回结果数量不匹配，回退本地哈希向量")
-        except Exception as exc:
-            logger.warning("批量向量生成失败，回退本地哈希向量: %s", exc)
-    return [_embedding(text) for text in items]
+    if embedder is None:
+        return []
+    try:
+        vectors = embedder.embed_many(items)
+        if len(vectors) == len(items) and all(vector for vector in vectors):
+            return [[float(value) for value in vector] for vector in vectors]
+        logger.warning("向量服务返回结果数量不匹配，跳过向量写入")
+    except Exception as exc:
+        logger.warning("批量向量生成失败，跳过向量写入: %s", exc)
+    return []
 
 
-def _query_vectors(query: str) -> list[list[float]]:
-    """查询向量候选：优先真实向量，同时保留哈希向量兜底补召回。
-
-    旧库里 128 维哈希向量与真实向量维度通常不同，余弦计算前必须校验
-    维度一致，否则会被静默错配。这里返回多个候选，由检索侧按维度匹配。
-    """
-    vectors: list[list[float]] = []
+def _query_vector(query: str) -> list[float] | None:
+    """生成真实查询向量；未配置或调用失败时返回 ``None``（走 FTS5 + BM25）。"""
     embedder = _get_embedder()
-    if embedder is not None:
-        try:
-            vector = embedder.embed(query)
-        except Exception as exc:
-            logger.warning("查询向量生成失败，回退本地哈希向量: %s", exc)
-        else:
-            if vector:
-                vectors.append([float(value) for value in vector])
-    hashed = _embedding(query)
-    if not any(len(vector) == len(hashed) for vector in vectors):
-        vectors.append(hashed)
-    return vectors
-
-
-def _best_semantic_score(vectors: list[list[float]], stored: list[float]) -> float | None:
-    """Pick the best normalized cosine among dimension-compatible query vectors.
-
-    真实 provider 不保证返回单位向量，这里统一归一化，避免向量模长把混合
-    排序的分值抬到失真。
-    """
-    stored_norm = math.sqrt(sum(float(value) ** 2 for value in stored))
-    if not stored_norm:
+    if embedder is None:
         return None
-    scores: list[float] = []
-    for vector in vectors:
-        if len(vector) != len(stored):
-            continue  # 维度不一致 → 跳过该候选，避免余弦错配
-        norm = math.sqrt(sum(value * value for value in vector))
-        if not norm:
-            continue
-        scores.append(_cosine(vector, stored) / (norm * stored_norm))
-    return max(scores) if scores else None
+    try:
+        vector = embedder.embed(query)
+    except Exception as exc:
+        logger.warning("查询向量生成失败，降级为 FTS5 检索: %s", exc)
+        return None
+    if not vector:
+        return None
+    return [float(value) for value in vector]
+
+
+def _best_semantic_score(query_vector: list[float], stored: list[float]) -> float | None:
+    """Compute normalized cosine similarity when vector dimensions match."""
+    if len(query_vector) != len(stored):
+        return None  # 维度不一致（如旧库遗留向量）→ 跳过该候选，避免余弦错配
+    stored_norm = math.sqrt(sum(float(value) ** 2 for value in stored))
+    query_norm = math.sqrt(sum(value * value for value in query_vector))
+    if not stored_norm or not query_norm:
+        return None
+    return _cosine(query_vector, stored) / (query_norm * stored_norm)
 
 
 def query_terms(text: str, *, max_terms: int = 24) -> list[str]:
@@ -188,32 +192,60 @@ def query_terms(text: str, *, max_terms: int = 24) -> list[str]:
     return unique[:max_terms]
 
 
-def _chunk_units(units: list[tuple[int | None, str]]) -> list[tuple[int | None, str]]:
-    """Merge paragraph/page units into ~1500-char chunks (no mid-sentence cuts)."""
-    chunks: list[tuple[int | None, str]] = []
+def _is_heading(line: str) -> bool:
+    """Return True when *line* looks like a section or subsection heading."""
+    stripped = line.strip()
+    if not stripped or len(stripped) > 100:
+        return False
+    if _MD_HEADING_RE.match(stripped):
+        return True
+    if stripped.endswith((".", "。", ";", "；", ",", "，")):
+        return False
+    if _NUM_HEADING_RE.match(stripped) or _ZH_HEADING_RE.match(stripped):
+        return True
+    normalized = stripped.rstrip(":：").strip().lower()
+    return normalized in _KNOWN_SECTION_TITLES
+
+
+def _chunk_units(
+    units: list[tuple[int | None, str]],
+) -> list[tuple[int | None, int | None, str]]:
+    """Merge paragraph/page units into ~1500-char chunks with heading context and page spans."""
+    chunks: list[tuple[int | None, int | None, str]] = []
     buf: list[str] = []
-    buf_page: int | None = None
+    buf_page_start: int | None = None
+    buf_page_end: int | None = None
+    current_heading: str | None = None
     size = 0
 
     def flush() -> None:
-        nonlocal size
+        nonlocal size, buf_page_start, buf_page_end
         if buf:
-            chunks.append((buf_page, "\n".join(buf)))
+            chunks.append((buf_page_start, buf_page_end, "\n".join(buf)))
             buf.clear()
             size = 0
+            buf_page_start = None
+            buf_page_end = None
 
     for page, text in units:
         for para in text.split("\n"):
             para = para.strip()
             if not para:
                 continue
+            is_heading = _is_heading(para)
             if size + len(para) > 1500 and size > 0:
                 flush()
-                buf_page = page
-            if buf_page is None:
-                buf_page = page
+            if not buf and current_heading and not is_heading:
+                buf.append(current_heading)
+                size += len(current_heading)
+            if page is not None:
+                if buf_page_start is None:
+                    buf_page_start = page
+                buf_page_end = page
             buf.append(para)
             size += len(para)
+            if is_heading:
+                current_heading = para
     flush()
     return chunks
 
@@ -260,6 +292,7 @@ class SourceStore:
                     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
                     idx INTEGER NOT NULL,
                     page INTEGER,
+                    page_end INTEGER,
                     text TEXT NOT NULL,
                     hash TEXT NOT NULL,
                     embedding_json TEXT NOT NULL DEFAULT ''
@@ -275,6 +308,10 @@ class SourceStore:
             if "embedding_json" not in columns:
                 conn.execute(
                     "ALTER TABLE source_chunks ADD COLUMN embedding_json TEXT NOT NULL DEFAULT ''"
+                )
+            if "page_end" not in columns:
+                conn.execute(
+                    "ALTER TABLE source_chunks ADD COLUMN page_end INTEGER"
                 )
             source_columns = {
                 str(row[1]) for row in conn.execute("PRAGMA table_info(sources)")
@@ -328,7 +365,7 @@ class SourceStore:
         source_id = source_id or uuid.uuid4().hex
         source_name = name or path.name
         now = time.time()
-        embeddings = _embed_texts([text for _page, text in chunks])
+        embeddings = _embed_texts([text for _ps, _pe, text in chunks])
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN")
             if replace:
@@ -347,22 +384,24 @@ class SourceStore:
                 "VALUES(?,?,?,?,?,?)",
                 (source_id, source_name, kind, now, len(chunks), file_rel_path),
             )
-            for idx, (page, text) in enumerate(chunks):
+            for idx, (page_start, page_end, text) in enumerate(chunks):
+                emb_json = json.dumps(embeddings[idx]) if idx < len(embeddings) else ""
                 conn.execute(
-                    "INSERT INTO source_chunks(source_id, idx, page, text, hash, embedding_json) "
-                    "VALUES(?,?,?,?,?,?)",
+                    "INSERT INTO source_chunks(source_id, idx, page, page_end, text, hash, embedding_json) "
+                    "VALUES(?,?,?,?,?,?,?)",
                     (
                         source_id,
                         idx,
-                        page,
+                        page_start,
+                        page_end,
                         text,
                         _sha(text),
-                        json.dumps(embeddings[idx] if idx < len(embeddings) else _embedding(text)),
+                        emb_json,
                     ),
                 )
                 conn.execute(
                     "INSERT INTO source_fts(text, source_id, idx, page) VALUES(?,?,?,?)",
-                    (text, source_id, idx, page),
+                    (text, source_id, idx, page_start),
                 )
         return {
             "id": source_id,
@@ -445,13 +484,12 @@ class SourceStore:
         mode: str = "hybrid",
         lexical_weight: float = 0.65,
     ) -> list[dict[str, Any]]:
-        """Search with keyword, local semantic, or hybrid ranking.
+        """Search with FTS5 + BM25 and optional real-vector semantic/hybrid ranking.
 
-        The local hashed vector keeps semantic retrieval available offline; when
-        ``RA_EMBEDDING_MODEL`` is configured the same provider used at ingest time
-        produces the query vector.  Chunks written with a different vector
-        dimensionality are skipped rather than mis-scored, and the hashed query
-        vector stays as a recall fallback for pre-existing 128-d chunks.
+        When ``RA_EMBEDDING_MODEL`` is not configured (or the embedding provider
+        fails), retrieval cleanly falls back to SQLite FTS5 + BM25 (including
+        Chinese bigram tokenization) without full-table JSON vector scans and
+        reports ``mode="fts"`` in returned hits.
         """
         query = (query or "").strip()
         if not query:
@@ -461,7 +499,12 @@ class SourceStore:
             raise ValueError("search mode must be keyword, semantic, or hybrid")
         limit = max(1, min(int(limit), 50))
         lexical_weight = max(0.0, min(1.0, float(lexical_weight)))
-        query_vectors = [] if mode == "keyword" else _query_vectors(query)
+        query_vector = None if mode == "keyword" else _query_vector(query)
+        effective_mode = (
+            "keyword"
+            if mode == "keyword"
+            else (mode if query_vector is not None else "fts")
+        )
         with self._lock, self._connect() as conn:
             terms = query_terms(query)
             safe_query = " OR ".join(
@@ -471,6 +514,7 @@ class SourceStore:
                 lexical_rows = conn.execute(
                     """
                     SELECT f.source_id AS sid, f.idx AS cidx, f.page AS page,
+                        c.page_end AS page_end,
                         snippet(source_fts, 0, '[', ']', '…', 24) AS snip,
                         s.name AS name, s.kind AS kind, c.hash AS hash
                     FROM source_fts f
@@ -489,6 +533,7 @@ class SourceStore:
                 lexical_rows = conn.execute(
                     """
                     SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
+                        c.page_end AS page_end,
                         substr(c.text, max(1, instr(lower(c.text), lower(?)) - 60), 400) AS snip,
                         s.name AS name, s.kind AS kind, c.hash AS hash
                     FROM source_chunks c JOIN sources s ON s.id = c.source_id
@@ -502,64 +547,77 @@ class SourceStore:
                 params = [f"%{term}%" for term in terms[:12]]
                 lexical_rows = conn.execute(
                     "SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page, "
+                    "c.page_end AS page_end, "
                     "substr(c.text, 1, 400) AS snip, s.name AS name, "
                     "s.kind AS kind, c.hash AS hash "
                     "FROM source_chunks c JOIN sources s ON s.id = c.source_id "
                     f"WHERE {clauses} LIMIT ?",
                     (*params, max(limit * 4, 24)),
                 ).fetchall()
-            if mode == "keyword":
+            if query_vector is None:
                 vector_rows = []
             else:
                 vector_rows = conn.execute(
                     """
                     SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
+                        c.page_end AS page_end,
                         c.text AS text, c.hash AS hash, c.embedding_json AS embedding,
                         s.name AS name, s.kind AS kind
                     FROM source_chunks c JOIN sources s ON s.id = c.source_id
                     WHERE c.embedding_json != '' LIMIT ?""",
-                    (MAX_VECTOR_CANDIDATES,),
+                    (_MAX_REAL_VECTOR_CANDIDATES,),
                 ).fetchall()
 
         candidates: dict[tuple[str, int], dict[str, Any]] = {}
         for rank, row in enumerate(lexical_rows):
             candidates[(row["sid"], int(row["cidx"]))] = {
                 "anchor": {
-                    "file": row["name"], "source_id": row["sid"], "kind": row["kind"],
-                    "page": row["page"], "chunk": row["cidx"], "hash": row["hash"],
+                    "file": row["name"],
+                    "source_id": row["sid"],
+                    "kind": row["kind"],
+                    "page": row["page"],
+                    "page_end": row["page_end"],
+                    "chunk": row["cidx"],
+                    "hash": row["hash"],
                 },
                 "snippet": row["snip"],
                 "lexical_score": 1.0 / (rank + 1),
             }
-        for row in vector_rows:
-            key = (row["sid"], int(row["cidx"]))
-            try:
-                stored = json.loads(row["embedding"])
-                if not isinstance(stored, list):
+        if query_vector is not None:
+            for row in vector_rows:
+                key = (row["sid"], int(row["cidx"]))
+                try:
+                    stored = json.loads(row["embedding"])
+                    if not isinstance(stored, list):
+                        continue
+                    semantic_score = _best_semantic_score(query_vector, stored)
+                except (TypeError, ValueError, json.JSONDecodeError):
                     continue
-                semantic_score = _best_semantic_score(query_vectors, stored)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            if semantic_score is None:
-                # 维度不一致（例如库里是 128 维哈希向量、当前 provider 返回别的
-                # 维度）时跳过该候选，避免余弦错配；哈希词法召回仍然保留。
-                continue
-            item = candidates.setdefault(key, {
-                "anchor": {
-                    "file": row["name"], "source_id": row["sid"], "kind": row["kind"],
-                    "page": row["page"], "chunk": row["cidx"], "hash": row["hash"],
-                },
-                "snippet": str(row["text"])[:400],
-                "lexical_score": 0.0,
-            })
-            item["semantic_score"] = semantic_score
+                if semantic_score is None:
+                    # 维度不一致（例如旧库遗留向量）时跳过该候选，避免余弦错配。
+                    continue
+                item = candidates.setdefault(key, {
+                    "anchor": {
+                        "file": row["name"],
+                        "source_id": row["sid"],
+                        "kind": row["kind"],
+                        "page": row["page"],
+                        "page_end": row["page_end"],
+                        "chunk": row["cidx"],
+                        "hash": row["hash"],
+                    },
+                    "snippet": str(row["text"])[:400],
+                    "lexical_score": 0.0,
+                })
+                item["semantic_score"] = semantic_score
 
-        if mode == "keyword":
+        if effective_mode in {"keyword", "fts"}:
             ranked = sorted(
                 (item for item in candidates.values() if item.get("lexical_score", 0) > 0),
-                key=lambda item: item.get("lexical_score", 0), reverse=True,
+                key=lambda item: item.get("lexical_score", 0),
+                reverse=True,
             )
-        elif mode == "semantic":
+        elif effective_mode == "semantic":
             ranked = sorted(
                 (item for item in candidates.values() if item.get("semantic_score", 0) > 0),
                 key=lambda item: item.get("semantic_score", 0),
@@ -582,16 +640,16 @@ class SourceStore:
             )
         results: list[dict[str, Any]] = []
         for item in ranked[:limit]:
-            if mode == "keyword":
+            if effective_mode in {"keyword", "fts"}:
                 score = item.get("lexical_score", 0)
-            elif mode == "semantic":
+            elif effective_mode == "semantic":
                 score = max(0.0, item.get("semantic_score", 0))
             else:
                 score = lexical_weight * item.get("lexical_score", 0) + (
                     1 - lexical_weight
                 ) * max(0.0, item.get("semantic_score", 0))
             item["score"] = round(score, 6)
-            item["mode"] = mode
+            item["mode"] = effective_mode
             item.pop("lexical_score", None)
             item.pop("semantic_score", None)
             results.append(item)
@@ -644,16 +702,26 @@ class SourceStore:
 
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT page, text FROM source_chunks WHERE source_id = ? ORDER BY idx ASC",
+                "SELECT page, page_end, text FROM source_chunks WHERE source_id = ? ORDER BY idx ASC",
                 (source_id,),
             ).fetchall()
 
-        paged_nums = [int(r["page"]) for r in rows if r["page"] is not None]
+        paged_nums: list[int] = []
+        for r in rows:
+            if r["page"] is not None:
+                paged_nums.append(int(r["page"]))
+            if r["page_end"] is not None:
+                paged_nums.append(int(r["page_end"]))
         if paged_nums:
             total_pages = max(paged_nums)
             if page > total_pages:
                 raise ValueError(f"Page {page} out of range (1..{total_pages})")
-            text = "\n\n".join(str(r["text"]) for r in rows if r["page"] == page)
+            text = "\n\n".join(
+                str(r["text"])
+                for r in rows
+                if r["page"] is not None
+                and int(r["page"]) <= page <= int(r["page_end"] if r["page_end"] is not None else r["page"])
+            )
         else:
             total_pages = 1
             if page > 1:
@@ -689,7 +757,12 @@ class SourceStore:
                     continue
                 seen.add(key)
                 a = hit["anchor"]
-                loc = f"p.{a['page']}" if a.get("page") else f"chunk#{a['chunk']}"
+                if a.get("page") and a.get("page_end") and a["page_end"] != a["page"]:
+                    loc = f"p.{a['page']}-{a['page_end']}"
+                elif a.get("page"):
+                    loc = f"p.{a['page']}"
+                else:
+                    loc = f"chunk#{a['chunk']}"
                 lines.append(f"- [{a['file']} {loc}] {hit['snippet']}")
                 if len(lines) >= cap:
                     break
