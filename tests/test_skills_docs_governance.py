@@ -111,8 +111,11 @@ def test_off_mission_and_consolidated_skills_removed() -> None:
 def test_no_anthropic_proprietary_license_files_in_repo() -> None:
     """Repository must contain zero Anthropic PBC / proprietary non-distributable license files."""
     offenders: list[str] = []
+    skip_dirs = {".git", ".venv", "node_modules", "dist", "build"}
     for path in sorted(REPO_ROOT.rglob("*")):
-        if not path.is_file() or ".git" in path.parts or ".venv" in path.parts or "node_modules" in path.parts:
+        if not path.is_file() or any(
+            part in skip_dirs or part.startswith(".pytest") for part in path.parts
+        ):
             continue
         if path.resolve() == Path(__file__).resolve():
             continue

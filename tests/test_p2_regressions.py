@@ -28,7 +28,12 @@ import pytest
 import research_assistant.tools.academic_search as acad_mod
 import research_assistant.tools.citation_verify as cv_mod
 from research_assistant.core import ensure_output_folder
-from research_assistant.docgen import PaperBuilder, _clean_bibtex_text, parse_bibtex
+from research_assistant.docgen import (
+    DocumentTemplate,
+    PaperBuilder,
+    _clean_bibtex_text,
+    parse_bibtex,
+)
 from research_assistant.gates.citation_gate import CitationGate
 from research_assistant.kernel.context import externalize_tool_result
 from research_assistant.llm.errors import ServerError
@@ -314,12 +319,13 @@ class TestBibtexDecodingAndCleaning:
 
 
 class TestDocgenColumnsAndRuns:
-    def test_ieee_template_has_single_w_cols_with_num_2(self, tmp_path: Path) -> None:
+    def test_two_column_template_has_single_w_cols_with_num_2(self, tmp_path: Path) -> None:
         """P2-M1：sectPr 下恰好一个 w:cols 且 num=2（重复 w:cols 修复）。"""
         from docx import Document
         from docx.oxml.ns import qn
 
-        paper = PaperBuilder("Two Column Check", template="ieee_journal")
+        two_col = DocumentTemplate(name="two_col", display_name="Two Column", columns=2)
+        paper = PaperBuilder("Two Column Check", template=two_col)
         paper.add_section("Introduction", "Body text.")
         out = tmp_path / "m1.docx"
         paper.save(str(out))

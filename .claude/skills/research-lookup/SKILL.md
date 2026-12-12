@@ -1,7 +1,7 @@
 ---
 name: research-lookup
 description: "Look up current research information using the Parallel Chat API (primary) or Perplexity sonar-pro-search (academic paper searches). Automatically routes queries to the best backend. Use for finding papers, gathering research data, and verifying scientific information."
-allowed-tools: [Read, Write, Edit, Bash]
+allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
 # Research Information Lookup
@@ -208,17 +208,17 @@ export LLM_API_KEY="your_LLM_API_KEY"
 ### Command-Line Usage
 
 ```bash
-# Auto-routed research (recommended) 閳?ALWAYS save to sources/
+# Auto-routed research (recommended) — ALWAYS save to sources/
 run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "-o", "sources/research_YYYYMMDD_HHMMSS_<topic>.md"])
 
-# Force specific backend 閳?ALWAYS save to sources/
+# Force specific backend — ALWAYS save to sources/
 run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--force-backend", "parallel", "-o", "sources/research_<topic>.md"])
 run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--force-backend", "perplexity", "-o", "sources/papers_<topic>.md"])
 
-# JSON output 閳?ALWAYS save to sources/
+# JSON output — ALWAYS save to sources/
 run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["your query", "--json", "-o", "sources/research_<topic>.json"])
 
-# Batch queries 閳?ALWAYS save to sources/
+# Batch queries — ALWAYS save to sources/
 run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["--batch", "query 1", "query 2", "query 3", "-o", "sources/batch_research_<topic>.md"])
 ```
 
@@ -245,25 +245,20 @@ This is non-negotiable. Research results are expensive to obtain and critical fo
 **CRITICAL: Saved files MUST preserve all citations, source URLs, and DOIs.** The default text output automatically includes a `Sources` section (with title, date, URL for each source) and an `Additional References` section (with DOIs and academic URLs extracted from the response text). For maximum citation metadata, use `--json`.
 
 ```bash
-# General research 閳?save to sources/ (includes Sources + Additional References sections)
-run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["Recent advances in CRISPR gene editing 2025"])
-  -o sources/research_20250217_143000_crispr_advances.md
+# General research — save to sources/ (includes Sources + Additional References sections)
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["Recent advances in CRISPR gene editing 2025", "-o", "sources/research_20250217_143000_crispr_advances.md"])
 
-# Academic paper search 閳?save to sources/ (includes paper citations with DOIs)
-run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["Find papers on transformer attention mechanisms in NeurIPS 2024"])
-  -o sources/papers_20250217_143500_transformer_attention.md
+# Academic paper search — save to sources/ (includes paper citations with DOIs)
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["Find papers on transformer attention mechanisms in NeurIPS 2024", "-o", "sources/papers_20250217_143500_transformer_attention.md"])
 
 # JSON format for maximum citation metadata (full citation objects with URLs, DOIs, snippets)
-run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["CRISPR clinical trials", "--json"])
-  -o sources/research_20250217_143000_crispr_trials.json
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["CRISPR clinical trials", "--json", "-o", "sources/research_20250217_143000_crispr_trials.json"])
 
-# Forced backend 閳?save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["AI regulation landscape", "--force-backend", "parallel"])
-  -o sources/research_20250217_144000_ai_regulation.md
+# Forced backend — save to sources/
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["AI regulation landscape", "--force-backend", "parallel", "-o", "sources/research_20250217_144000_ai_regulation.md"])
 
-# Batch queries 閳?save to sources/
-run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["--batch", "mRNA vaccines efficacy", "mRNA vaccines safety"])
-  -o sources/batch_research_20250217_144500_mrna_vaccines.md
+# Batch queries — save to sources/
+run_script(f"{WS}/.claude/skills/research-lookup/research_lookup.py", ["--batch", "mRNA vaccines efficacy", "mRNA vaccines safety", "-o", "sources/batch_research_20250217_144500_mrna_vaccines.md"])
 ```
 
 ### Citation Preservation in Saved Files
@@ -272,7 +267,7 @@ Each output format preserves citations differently:
 
 | Format | Citations Included | When to Use |
 |--------|-------------------|-------------|
-| Text (default) | `Sources (N):` section with `[title] (date) + URL` + `Additional References (N):` with DOIs and academic URLs | Standard use 閳?human-readable with all citations |
+| Text (default) | `Sources (N):` section with `[title] (date) + URL` + `Additional References (N):` with DOIs and academic URLs | Standard use — human-readable with all citations |
 | JSON (`--json`) | Full citation objects: `url`, `title`, `date`, `snippet`, `doi`, `type` | When you need maximum citation metadata |
 
 **For Parallel backend**, saved files include: research report + Sources list (title, URL) + Additional References (DOIs, academic URLs).
@@ -317,11 +312,11 @@ When saving research results, always log:
 
 This skill enhances scientific writing by providing:
 
-1. **Literature Review Support**: Gather current research for introduction and discussion 閳?**save to `sources/`**
-2. **Methods Validation**: Verify protocols against current standards 閳?**save to `sources/`**
-3. **Results Contextualization**: Compare findings with recent similar studies 閳?**save to `sources/`**
-4. **Discussion Enhancement**: Support arguments with latest evidence 閳?**save to `sources/`**
-5. **Citation Management**: Provide properly formatted citations 閳?**save to `sources/`**
+1. **Literature Review Support**: Gather current research for introduction and discussion — **save to `sources/`**
+2. **Methods Validation**: Verify protocols against current standards — **save to `sources/`**
+3. **Results Contextualization**: Compare findings with recent similar studies — **save to `sources/`**
+4. **Discussion Enhancement**: Support arguments with latest evidence — **save to `sources/`**
+5. **Citation Management**: Provide properly formatted citations — **save to `sources/`**
 
 ## Complementary Tools
 

@@ -59,6 +59,9 @@ from image_gen import (  # noqa: E402
 from image_gen import (  # noqa: E402
     extract_image_from_chat_response as _extract_image_from_chat_response,
 )
+from image_gen import (  # noqa: E402, F401
+    is_images_api_model as _is_images_api_model,
+)
 from image_gen import (  # noqa: E402
     is_loopback_url as _is_loopback_url,
 )
