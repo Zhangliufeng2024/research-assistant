@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ..core import safe_resolve
 from ..kernel.embeddings import EmbeddingProvider, embedding_provider_from_env
 
 logger = logging.getLogger(__name__)
@@ -891,6 +892,18 @@ class SourceStore:
             ).fetchone()
         return dict(row) if row is not None else None
 
+    def _allowed_source_roots(self, workspace_root: str | Path | None) -> list[Path]:
+        """Return resolved sandbox root(s) permitted for persisted source file access."""
+        roots: list[Path] = []
+        if workspace_root is not None:
+            roots.append(Path(workspace_root).resolve())
+        else:
+            store_dir = self.path.parent.resolve()
+            if store_dir.name == ".ra":
+                roots.append(store_dir.parent.resolve())
+            roots.append(store_dir)
+        return roots
+
     def get_source_page(
         self,
         source_id: str,
@@ -907,11 +920,28 @@ class SourceStore:
 
         rel_path = str(source.get("file_path") or "").strip()
         if rel_path and source.get("kind") == "pdf":
-            cand = Path(rel_path)
-            if workspace_root is not None and not cand.is_absolute():
-                cand = Path(workspace_root) / cand
-            if cand.is_file():
-                total_pages, text = self._read_pdf_page(cand, page)
+            if "\x00" in rel_path:
+                raise ValueError("Invalid source file path")
+            allowed_roots = self._allowed_source_roots(workspace_root)
+            primary_root = allowed_roots[0]
+            raw_cand = Path(rel_path)
+            cand = raw_cand if raw_cand.is_absolute() else (primary_root / raw_cand)
+            resolved_cand: Path | None = None
+            for root in allowed_roots:
+                try:
+                    resolved_cand = safe_resolve(cand, root)
+                    break
+                except (ValueError, OSError):
+                    continue
+            if resolved_cand is None:
+                logger.warning(
+                    "Blocked out-of-bounds source file_path for %s: %r",
+                    source_id,
+                    rel_path,
+                )
+                raise ValueError(f"Source file path escapes workspace boundary: {rel_path}")
+            if resolved_cand.is_file():
+                total_pages, text = self._read_pdf_page(resolved_cand, page)
                 return {
                     "source_id": source_id,
                     "page": page,

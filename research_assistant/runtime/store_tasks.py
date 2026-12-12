@@ -464,12 +464,20 @@ class TaskMixin(StoreMixinBase):
             stat = resolved.stat()
         except (ValueError, OSError):
             return False
+        pid = str(project_id or "")
         with self._lock, self._connect() as conn:
+            if not pid:
+                proj_row = conn.execute(
+                    "SELECT id FROM projects WHERE root = ?",
+                    (str(root),),
+                ).fetchone()
+                if proj_row is not None:
+                    pid = str(proj_row["id"])
             conn.execute(
                 "INSERT OR REPLACE INTO artifacts(session_id, project_id, path, name, ext, size, mtime) "
                 "VALUES(?, ?, ?, ?, ?, ?, ?)",
                 (
-                    session_id, str(project_id or ""), rel, resolved.name, resolved.suffix.lower(),
+                    session_id, pid, rel, resolved.name, resolved.suffix.lower(),
                     int(stat.st_size), float(stat.st_mtime),
                 ),
             )
@@ -505,31 +513,67 @@ class TaskMixin(StoreMixinBase):
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM artifacts WHERE session_id = ?", (session_id,))
 
-    def search_artifacts(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    def search_artifacts(
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        project_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         """产物文件名/路径子串检索（前端 Ctrl+K 与 /api/search 的 artifacts scope）。"""
         needle = f"%{_escape_like(query.strip())}%"
         limit = max(1, min(int(limit), 100))
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                "SELECT session_id, project_id, path, name, ext, size, mtime FROM artifacts "
-                "WHERE name LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' ORDER BY mtime DESC LIMIT ?",
-                (needle, needle, limit),
-            ).fetchall()
+            if project_id is not None:
+                rows = conn.execute(
+                    "SELECT session_id, project_id, path, name, ext, size, mtime FROM artifacts "
+                    "WHERE project_id = ? AND (name LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\') "
+                    "ORDER BY mtime DESC LIMIT ?",
+                    (str(project_id), needle, needle, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT session_id, project_id, path, name, ext, size, mtime FROM artifacts "
+                    "WHERE name LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' ORDER BY mtime DESC LIMIT ?",
+                    (needle, needle, limit),
+                ).fetchall()
         return [dict(r) for r in rows]
 
-    def artifacts_overview(self) -> dict[str, Any]:
+    def artifacts_overview(self, project_id: str | None = None) -> dict[str, Any]:
         """artifacts 表只读汇总：总数、去重会话数与按扩展名分布（overview 端点用）。"""
         with self._lock, self._connect() as conn:
-            total = int(conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0])
-            sessions = int(
-                conn.execute("SELECT COUNT(DISTINCT session_id) FROM artifacts").fetchone()[0]
-            )
-            by_ext = {
-                row["ext"] or "(none)": int(row["n"])
-                for row in conn.execute(
-                    "SELECT ext, COUNT(*) AS n FROM artifacts GROUP BY ext ORDER BY n DESC"
-                ).fetchall()
-            }
+            if project_id is not None:
+                pid = str(project_id)
+                total = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM artifacts WHERE project_id = ?",
+                        (pid,),
+                    ).fetchone()[0]
+                )
+                sessions = int(
+                    conn.execute(
+                        "SELECT COUNT(DISTINCT session_id) FROM artifacts WHERE project_id = ?",
+                        (pid,),
+                    ).fetchone()[0]
+                )
+                by_ext = {
+                    row["ext"] or "(none)": int(row["n"])
+                    for row in conn.execute(
+                        "SELECT ext, COUNT(*) AS n FROM artifacts WHERE project_id = ? GROUP BY ext ORDER BY n DESC",
+                        (pid,),
+                    ).fetchall()
+                }
+            else:
+                total = int(conn.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0])
+                sessions = int(
+                    conn.execute("SELECT COUNT(DISTINCT session_id) FROM artifacts").fetchone()[0]
+                )
+                by_ext = {
+                    row["ext"] or "(none)": int(row["n"])
+                    for row in conn.execute(
+                        "SELECT ext, COUNT(*) AS n FROM artifacts GROUP BY ext ORDER BY n DESC"
+                    ).fetchall()
+                }
         return {"total": total, "sessions": sessions, "by_ext": by_ext}
 
     def recent_project_events(self, project_id: str, *, limit: int = 10) -> list[dict[str, Any]]:

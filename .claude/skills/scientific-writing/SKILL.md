@@ -1,6 +1,6 @@
 ---
 name: scientific-writing
-description: "Core skill for the deep research and writing tool. Write scientific manuscripts in flowing prose by default, allowing venue-standard bullet points and structured abstracts where appropriate (e.g., ML contribution bullets, Cell Press Highlights, medical structured abstracts). Use two-stage process: (1) create section outlines with key points using academic_search/research-lookup, (2) convert to flowing prose. IMRAD structure, citations (APA/AMA/Vancouver), figures/tables, reporting guidelines (CONSORT/STROBE/PRISMA). Supports engineering domains: structural analysis, FEM, LCA, energy systems, AI-for-engineering - applies ASCE, Eurocode, ISO 14040, ASHRAE 90.1 standards as appropriate."
+description: "Core skill for the deep research and writing tool. Write scientific manuscripts in flowing prose by default, allowing venue-standard bullet points and structured abstracts where appropriate (e.g., ML contribution bullets, Cell Press Highlights, medical structured abstracts). Use two-stage process: (1) create section outlines with key points using academic_search, (2) convert to flowing prose. IMRAD structure, citations (APA/AMA/Vancouver), figures/tables, reporting guidelines (CONSORT/STROBE/PRISMA). Supports engineering domains: structural analysis, FEM, LCA, energy systems, AI-for-engineering - applies ASCE, Eurocode, ISO 14040, ASHRAE 90.1 standards as appropriate."
 allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_search, verify_citations]
 ---
 
@@ -8,7 +8,7 @@ allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_sea
 
 ## Overview
 
-**This is the core skill for the deep research and writing tool**—combining AI-driven deep research with well-formatted written outputs. Every document produced is backed by comprehensive literature search and verified citations through the research-lookup skill.
+**This is the core skill for the deep research and writing tool**—combining AI-driven deep research with well-formatted written outputs. Every document produced is backed by comprehensive literature search and verified citations through the built-in `academic_search` and `verify_citations` tools.
 
 Scientific writing is a process for communicating research with precision and clarity. Write manuscripts using IMRAD structure, citations (APA/AMA/Vancouver), figures/tables, and reporting guidelines (CONSORT/STROBE/PRISMA). Apply this skill for research papers and journal submissions.
 
@@ -248,7 +248,7 @@ Scientific papers should be written primarily in complete, flowing prose rather 
 **Stage 1: Create Section Outlines with Key Points**
 
 When starting a new section:
-1. Use the research-lookup skill to gather relevant literature and data
+1. Use the built-in `academic_search` tool to gather relevant literature and data
 2. Create a structured outline with bullet points marking:
    - Main arguments or findings to present
    - Key studies to cite
@@ -332,10 +332,10 @@ interpretability of the results.
 - ✅ Write as **flowing paragraph(s)** with natural transitions by default
 - ✅ Use **structured labeled abstracts** (`Background:`, `Methods:`, `Results:`, `Conclusions:`) where standard or explicitly requested by the target venue (e.g., medical journals)
 
-**Integration with Research Lookup:**
+**Integration with Literature Search (`academic_search`):**
 
-The research-lookup skill is essential for Stage 1 (creating outlines):
-1. Search for relevant papers using research-lookup
+The built-in `academic_search` tool is essential for Stage 1 (creating outlines):
+1. Search for relevant papers using `academic_search` (and `snowball_citations` when expanding seminal works)
 2. Extract key findings, methods, and data
 3. Organize findings as bullet points in your outline
 4. Then convert the outline to full paragraphs in Stage 2
@@ -574,7 +574,7 @@ Adapt language, terminology, and conventions to match the specific scientific di
 **Stage 2: Drafting** (Use two-stage writing process for each section)
 1. Start with figures and tables (the core data story)
 2. For each section below, follow the two-stage process:
-   - **First**: Create outline with bullet points using research-lookup
+   - **First**: Create outline with bullet points using `academic_search`
    - **Second**: Convert bullet points to full paragraphs with flowing prose
 3. Write Methods (often easiest to draft first)
 4. Draft Results (describing figures/tables objectively)

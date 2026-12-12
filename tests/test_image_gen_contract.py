@@ -361,24 +361,6 @@ def test_skill_runtime_no_dotenv_disables_all_disk_reads(monkeypatch, tmp_path):
     _assert_env_equals("RA_GLOBAL_KEY", None)
 
 
-def test_research_lookup_uses_skill_runtime_without_parent_traversal(monkeypatch, tmp_path):
-    """research_lookup.py must delegate to skill_runtime and never read parent .env."""
-    _isolate_global_env_dirs(monkeypatch, tmp_path)
-    parent_dir = tmp_path / "parent_repo"
-    nested_dir = parent_dir / "deep" / "sub"
-    nested_dir.mkdir(parents=True)
-    (parent_dir / ".env").write_text("RA_LOOKUP_PARENT_LEAK=should-not-load\n", encoding="utf-8")
-
-    monkeypatch.chdir(nested_dir)
-    monkeypatch.delenv("RA_CONFIG_DIR", raising=False)
-    monkeypatch.delenv("RA_SKILL_NO_DOTENV", raising=False)
-    monkeypatch.delenv("RA_LOOKUP_PARENT_LEAK", raising=False)
-
-    research_lookup = REPO / ".claude" / "skills" / "research-lookup" / "research_lookup.py"
-    _load_module(research_lookup, "research_lookup_security_test")
-    _assert_env_equals("RA_LOOKUP_PARENT_LEAK", None)
-
-
 def test_parallel_web_uses_requests_without_openai(monkeypatch):
     parallel_script = REPO / ".claude" / "skills" / "parallel-web" / "scripts" / "parallel_web.py"
     monkeypatch.setenv("PARALLEL_API_KEY", "pk-direct-test")
@@ -656,6 +638,8 @@ def test_chat_completions_modalities_400_fallback_only_on_param_error(no_throttl
 
 
 def test_download_image_url_retries_and_rejects_non_image(no_throttle, monkeypatch):
+    import socket
+
     shared_dir = REPO / ".claude" / "skills" / "_shared"
     if str(shared_dir) not in sys.path:
         sys.path.insert(0, str(shared_dir))
@@ -665,14 +649,29 @@ def test_download_image_url_retries_and_rejects_non_image(no_throttle, monkeypat
     png_bytes = _make_ihdr_png(128, 128)
     attempts = {"n": 0}
 
+    def fake_getaddrinfo(host, port, *_a, **_kw):
+        assert host == "example.com"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
     class _BinResp:
-        def __init__(self, code: int, content: bytes):
+        def __init__(self, code: int, content: bytes, headers: dict[str, str] | None = None):
             self.status_code = code
-            self.headers = {}
+            self.headers = dict(headers or {})
             self.content = content
             self.text = content.decode("utf-8", errors="replace")
 
-    def fake_get_retry(url, headers=None, timeout=None):
+        def iter_content(self, chunk_size: int = 65536):
+            for i in range(0, len(self.content), chunk_size):
+                yield self.content[i : i + chunk_size]
+
+        def close(self) -> None:
+            return None
+
+    def fake_get_retry(url, headers=None, timeout=None, stream=False, allow_redirects=True):
+        assert stream is True
+        assert allow_redirects is False
         attempts["n"] += 1
         if attempts["n"] == 1:
             return _BinResp(503, b"temporarily unavailable")
@@ -682,12 +681,151 @@ def test_download_image_url_retries_and_rejects_non_image(no_throttle, monkeypat
     assert image_gen.download_image_url("https://example.com/img.png", max_retries=2) == png_bytes
     assert attempts["n"] == 2
 
-    def fake_get_html(url, headers=None, timeout=None):
+    def fake_get_html(url, headers=None, timeout=None, stream=False, allow_redirects=True):
         return _BinResp(200, b"<html><body>Expired URL</body></html>")
 
     monkeypatch.setattr(requests, "get", fake_get_html)
     with pytest.raises(RuntimeError, match="Invalid image data"):
         image_gen.download_image_url("https://example.com/expired.png", max_retries=0)
+
+
+@pytest.mark.parametrize("disable_ra_ssrf", [False, True])
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://127.0.0.1/img.png",
+        "http://localhost/img.png",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://100.100.100.200/latest/meta-data/",
+        "http://100.64.0.1/img.png",
+        "http://10.0.0.5/img.png",
+        "http://192.168.1.1/img.png",
+        "http://[::1]/img.png",
+        "http://[::ffff:100.100.100.200]/img.png",
+        "file:///etc/passwd",
+        "ftp://93.184.216.34/img.png",
+    ],
+)
+def test_download_image_url_blocks_ssrf_targets(monkeypatch, disable_ra_ssrf, bad_url):
+    shared_dir = REPO / ".claude" / "skills" / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import image_gen
+    import requests
+
+    if disable_ra_ssrf:
+        monkeypatch.setitem(sys.modules, "research_assistant.tools.ssrf", None)
+
+    def forbid_get(*_a, **_kw):
+        raise AssertionError("HTTP GET must not execute for SSRF-blocked URLs")
+
+    monkeypatch.setattr(requests, "get", forbid_get)
+    with pytest.raises(ValueError, match="ERROR"):
+        image_gen.download_image_url(bad_url, max_retries=0)
+
+
+def test_download_image_url_blocks_private_dns_and_ssrf_redirect(monkeypatch):
+    import socket
+
+    shared_dir = REPO / ".claude" / "skills" / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import image_gen
+    import requests
+
+    # DNS resolving to Aliyun metadata IP must be blocked before connect
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.100.100.200", port))],
+    )
+    with pytest.raises(ValueError, match="100.100.100.200"):
+        image_gen.download_image_url("https://evil-rebind.example/img.png", max_retries=0)
+
+    # Redirect from public IP to cloud metadata IP must also be blocked
+    class _RedirectResp:
+        status_code = 302
+        headers = {"Location": "http://169.254.169.254/latest/meta-data/"}
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(requests, "get", lambda *_a, **_kw: _RedirectResp())
+    with pytest.raises(ValueError, match="ERROR"):
+        image_gen.download_image_url("https://93.184.216.34/start.png", max_retries=0)
+
+
+def test_download_image_url_enforces_streaming_size_limit(monkeypatch):
+    import io
+    import urllib.request
+
+    shared_dir = REPO / ".claude" / "skills" / "_shared"
+    if str(shared_dir) not in sys.path:
+        sys.path.insert(0, str(shared_dir))
+    import image_gen
+    import requests
+
+    # 1. Content-Length pre-check rejects oversized response immediately
+    class _LargeHeaderResp:
+        status_code = 200
+        headers = {"Content-Length": str(30 * 1024 * 1024)}
+
+        def iter_content(self, chunk_size: int = 65536):
+            raise AssertionError("Should reject via Content-Length before streaming")
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(requests, "get", lambda *_a, **_kw: _LargeHeaderResp())
+    with pytest.raises(RuntimeError, match="size limit"):
+        image_gen.download_image_url("https://93.184.216.34/huge.png", max_retries=0)
+
+    # 2. Chunked stream without Content-Length aborts as soon as max_bytes is exceeded
+    chunks_read = {"count": 0}
+
+    class _StreamOverflowResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def iter_content(self, chunk_size: int = 65536):
+            for _ in range(10):
+                chunks_read["count"] += 1
+                yield b"\x89PNG\r\n\x1a\n" + (b"A" * 500)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(requests, "get", lambda *_a, **_kw: _StreamOverflowResp())
+    with pytest.raises(RuntimeError, match="maximum size limit"):
+        image_gen.download_image_url("https://93.184.216.34/stream.png", max_retries=0, max_bytes=1024)
+    assert chunks_read["count"] < 10
+
+    # 3. urllib fallback also enforces chunked size cap
+    monkeypatch.setitem(sys.modules, "requests", None)
+
+    class _FakeUrllibStream:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __init__(self):
+            self._buf = io.BytesIO(b"\x89PNG\r\n\x1a\n" + (b"B" * 4096))
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            return _FakeUrllibStream()
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_a, **_kw: _FakeOpener())
+    with pytest.raises(RuntimeError, match="maximum size limit"):
+        image_gen.download_image_url("https://93.184.216.34/urllib.png", max_retries=0, max_bytes=1024)
 
 
 def test_preflight_check_warns_not_fails_when_drawer_model_not_in_models(monkeypatch, capsys):

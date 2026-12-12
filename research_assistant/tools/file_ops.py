@@ -9,6 +9,21 @@ from pathlib import Path
 
 from ..constants import BINARY_EXTENSIONS, GLOB_MAX_RESULTS, GREP_MAX_RESULTS
 from ..core import atomic_write_text, safe_resolve
+from .permissions import (
+    is_sensitive_credential_path,
+    reject_sensitive_credential_path,
+)
+
+
+def _is_sensitive_resolved_path(p: Path) -> bool:
+    """Check both the literal path and its resolved target (catches symlink aliases)."""
+    if is_sensitive_credential_path(p):
+        return True
+    try:
+        resolved = p.resolve()
+    except OSError:
+        return False
+    return is_sensitive_credential_path(resolved)
 
 
 def _read_text_preserving(p: Path) -> tuple[str, str, bytes]:
@@ -101,11 +116,17 @@ async def read_file(
             from ``write_anchor`` if the file exists there, else falls back
             to ``sandbox`` root.
     """
+    sensitive_err = reject_sensitive_credential_path(file_path)
+    if sensitive_err is not None:
+        return sensitive_err
     raw = Path(_unquote_path(file_path))
     try:
         p = _resolve_anchored_path(raw, sandbox, write_anchor, prefer_anchor=False)
     except ValueError as e:
         return f"Error: {e}"
+    sensitive_resolved_err = reject_sensitive_credential_path(p)
+    if sensitive_resolved_err is not None:
+        return sensitive_resolved_err
 
     if not p.exists():
         return f"Error: File does not exist: {file_path}"
@@ -215,6 +236,9 @@ async def write_file(
         sandbox: If set, restricts writes to this directory tree.
         write_anchor: 归巢目录（相对路径的确定性落点），须位于 sandbox 内。
     """
+    sensitive_err = reject_sensitive_credential_path(file_path)
+    if sensitive_err is not None:
+        return sensitive_err
     hazard = _reject_windows_hazard(file_path)
     if hazard is not None:
         return hazard
@@ -224,6 +248,9 @@ async def write_file(
         p = _resolve_anchored_path(raw, sandbox, write_anchor, prefer_anchor=True)
     except ValueError as e:
         return f"Error: {e}"
+    sensitive_resolved_err = reject_sensitive_credential_path(p)
+    if sensitive_resolved_err is not None:
+        return sensitive_resolved_err
     try:
         atomic_write_text(p, content, encoding="utf-8")
         byte_len = len(content.encode("utf-8"))
@@ -250,6 +277,9 @@ async def edit_file(
             时编辑 anchor 副本（与 write_file 同一落点），否则退回 sandbox 根
             （共享文件编辑兼容）；绝对路径行为完全不变。
     """
+    sensitive_err = reject_sensitive_credential_path(file_path)
+    if sensitive_err is not None:
+        return sensitive_err
     raw = Path(_unquote_path(file_path))
     # P1-4：edit 通道此前漏了 Windows 危险名校验——write_file 与 apply_patch
     # 都在入口处拦（CON/NUL 等保留设备名、NTFS ADS 冒号路径），唯独 edit_file
@@ -262,6 +292,9 @@ async def edit_file(
         p = _resolve_anchored_path(raw, sandbox, write_anchor, prefer_anchor=False)
     except ValueError as e:
         return f"Error: {e}"
+    sensitive_resolved_err = reject_sensitive_credential_path(p)
+    if sensitive_resolved_err is not None:
+        return sensitive_resolved_err
 
     if not p.exists():
         return f"Error: File does not exist: {file_path}"
@@ -342,6 +375,9 @@ async def apply_patch(
                 f"Error: apply_patch patch #{i} requires string fields "
                 f"'file_path', 'old_string', 'new_string'"
             )
+        sensitive_err = reject_sensitive_credential_path(file_path)
+        if sensitive_err is not None:
+            return f"Error: apply_patch patch #{i}: {sensitive_err}"
         hazard = _reject_windows_hazard(file_path)
         if hazard is not None:
             return f"Error: apply_patch patch #{i}: {hazard}"
@@ -352,6 +388,9 @@ async def apply_patch(
             return f"Error: apply_patch {file_path}: {resolve_err}"
         if resolved_target is None:
             return f"Error: apply_patch File does not exist: {file_path}"
+        sensitive_resolved_err = reject_sensitive_credential_path(resolved_target)
+        if sensitive_resolved_err is not None:
+            return f"Error: apply_patch patch #{i}: {sensitive_resolved_err}"
         # BUG-CORE-9: 按规范化真实路径分组，避免 "a.md" 与 "./a.md" 被当作两个文件
         # 各自读写、后写静默覆盖前写。
         key = os.path.normcase(str(resolved_target))
@@ -410,6 +449,12 @@ async def glob_files(
     sandbox: str | None = None,
 ) -> str:
     """Find files matching a glob pattern, optionally inside *sandbox*."""
+    sensitive_path_err = reject_sensitive_credential_path(path)
+    if sensitive_path_err is not None:
+        return sensitive_path_err
+    sensitive_pat_err = reject_sensitive_credential_path(pattern, is_glob=True)
+    if sensitive_pat_err is not None:
+        return sensitive_pat_err
     base = Path(path)
     if sandbox:
         try:
@@ -422,6 +467,9 @@ async def glob_files(
             return f"Error: {e}"
     else:
         base = base.resolve()
+    sensitive_base_err = reject_sensitive_credential_path(base)
+    if sensitive_base_err is not None:
+        return sensitive_base_err
     if not base.exists():
         return f"Error: Directory does not exist: {path}"
 
@@ -434,6 +482,8 @@ async def glob_files(
     def _bounded_glob() -> list[Path]:
         out: list[Path] = []
         for match in base.glob(pattern):
+            if _is_sensitive_resolved_path(match):
+                continue
             out.append(match)
             if len(out) >= GLOB_MAX_RESULTS:
                 break
@@ -444,11 +494,14 @@ async def glob_files(
         safe_matches: list[Path] = []
         for match in matches:
             try:
-                safe_matches.append(safe_resolve(match, Path(sandbox)))
+                resolved = safe_resolve(match, Path(sandbox))
             except ValueError:
                 # Do not expose paths outside the configured workspace. A
                 # pattern may contain ``..`` or traverse an external symlink.
                 continue
+            if _is_sensitive_resolved_path(resolved):
+                continue
+            safe_matches.append(resolved)
         matches = safe_matches
     if not matches:
         return f"No files matching '{pattern}' in {path}"
@@ -465,6 +518,8 @@ def _grep_scan(
 ) -> None:
     """同步扫描实现（在线程池中执行）：逐文件读入并按行匹配。"""
     for fp in files:
+        if _is_sensitive_resolved_path(fp):
+            continue
         if not fp.is_file():
             continue
         if fp.suffix in BINARY_EXTENSIONS:
@@ -489,6 +544,13 @@ async def grep_search(
     sandbox: str | None = None,
 ) -> str:
     """Search for a regex pattern in files, optionally inside *sandbox*."""
+    sensitive_path_err = reject_sensitive_credential_path(path)
+    if sensitive_path_err is not None:
+        return sensitive_path_err
+    if glob:
+        sensitive_glob_err = reject_sensitive_credential_path(glob, is_glob=True)
+        if sensitive_glob_err is not None:
+            return sensitive_glob_err
     base = Path(path)
     if sandbox:
         try:
@@ -501,6 +563,9 @@ async def grep_search(
             return f"Error: {e}"
     else:
         base = base.resolve()
+    sensitive_base_err = reject_sensitive_credential_path(base)
+    if sensitive_base_err is not None:
+        return sensitive_base_err
     if not base.exists():
         return f"Error: Path does not exist: {path}"
 

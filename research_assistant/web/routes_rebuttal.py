@@ -91,7 +91,7 @@ def _workspace_snapshot(request: Request, store: Any, project_id: str) -> dict:
         ],
     }
 
-    snapshot["artifacts"] = store.artifacts_overview()
+    snapshot["artifacts"] = store.artifacts_overview(project_id=project_id)
     snapshot["recent_events"] = store.recent_project_events(project_id, limit=10)
     return snapshot
 

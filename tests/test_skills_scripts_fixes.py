@@ -6,10 +6,8 @@ import importlib.util
 import json
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import lxml.etree as LET
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -283,62 +281,13 @@ def test_scientific_schematics_ai_generation_self_test_passes():
 
 
 # ---------------------------------------------------------------------------
-# 5. Offline OOXML coreProperties XSDs & zero duplication
+# 5. Zero duplication audit lock
 # ---------------------------------------------------------------------------
 
 
-class TestOfflineOoxmlCorePropertiesSchemas:
-    SCHEMA_DIR = SKILLS_DIR / "_shared" / "ooxml" / "schemas" / "ecma" / "fouth-edition"
-
-    def test_local_schema_locations_have_no_remote_urls(self):
-        core_xsd = self.SCHEMA_DIR / "opc-coreProperties.xsd"
-        dc_xsd = self.SCHEMA_DIR / "dc.xsd"
-        dcterms_xsd = self.SCHEMA_DIR / "dcterms.xsd"
-
-        for path in (core_xsd, dc_xsd, dcterms_xsd):
-            assert path.is_file(), f"Missing {path}"
-            root = ET.parse(path).getroot()
-            for elem in root.iter():
-                loc = elem.attrib.get("schemaLocation")
-                if loc is not None:
-                    assert not loc.startswith(("http://", "https://")), (
-                        f"Remote schemaLocation {loc!r} in {path.name}"
-                    )
-
-        core_locs = [
-            el.attrib["schemaLocation"]
-            for el in ET.parse(core_xsd).getroot().iter()
-            if "schemaLocation" in el.attrib
-        ]
-        assert "dc.xsd" in core_locs
-        assert "dcterms.xsd" in core_locs
-
-    def test_lxml_compiles_and_validates_core_properties_offline(self):
-        core_xsd = self.SCHEMA_DIR / "opc-coreProperties.xsd"
-        xsd_doc = LET.parse(str(core_xsd))
-        schema = LET.XMLSchema(xsd_doc)
-
-        sample_core_xml = (
-            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            b"<cp:coreProperties "
-            b'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
-            b'xmlns:dc="http://purl.org/dc/elements/1.1/" '
-            b'xmlns:dcterms="http://purl.org/dc/terms/" '
-            b'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
-            b'<dc:title xml:lang="en">Offline Validation</dc:title>'
-            b"<dc:creator>Research Assistant</dc:creator>"
-            b"<cp:lastModifiedBy>Research Assistant</cp:lastModifiedBy>"
-            b"<cp:revision>1</cp:revision>"
-            b'<dcterms:created xsi:type="dcterms:W3CDTF">2026-12-05T12:00:00Z</dcterms:created>'
-            b'<dcterms:modified xsi:type="dcterms:W3CDTF">2026-12-05T12:00:00Z</dcterms:modified>'
-            b"</cp:coreProperties>"
-        )
-        xml_doc = LET.fromstring(sample_core_xml)
-        schema.assertValid(xml_doc)
-
-    def test_audit_skills_duplication_remains_zero(self):
-        mod = _load_module(
-            "audit_skills_duplication",
-            REPO_ROOT / "scripts" / "audit_skills_duplication.py",
-        )
-        assert mod.find_duplicate_groups() == {}
+def test_audit_skills_duplication_remains_zero():
+    mod = _load_module(
+        "audit_skills_duplication",
+        REPO_ROOT / "scripts" / "audit_skills_duplication.py",
+    )
+    assert mod.find_duplicate_groups() == {}

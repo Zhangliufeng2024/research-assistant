@@ -14,6 +14,7 @@ import os
 import uuid
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit, urlunsplit
 
 # ---------------------------------------------------------------------------
 # A+ 阶段 5 / G-4（半解）：子进程环境净化
@@ -43,10 +44,29 @@ _SENSITIVE_ENV_KEYS = frozenset({
 #: 代理设置一并剔除：模型代码经它外联既绕过审计也可能被恶意代理截获。
 _SENSITIVE_ENV_SUBSTRINGS = ("API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "_PROXY")
 _PRESERVED_PROXY_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"})
+_PROXY_URL_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"})
+
+
+def _strip_proxy_credentials(value: str) -> str:
+    """Strip embedded ``user[:pass]@`` credentials from a proxy URL string."""
+    text = value.strip()
+    if not text:
+        return value
+    if "://" in text:
+        parts = urlsplit(text)
+        if "@" not in parts.netloc:
+            return value
+        clean_netloc = parts.netloc.rsplit("@", 1)[-1]
+        return urlunsplit((parts.scheme, clean_netloc, parts.path, parts.query, parts.fragment))
+    head, sep, tail = text.partition("/")
+    if "@" in head:
+        clean_head = head.rsplit("@", 1)[-1]
+        return f"{clean_head}{sep}{tail}" if sep else clean_head
+    return value
 
 
 def sanitized_exec_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    """返回适合交给模型代码子进程的环境变量副本（剔除疑似密钥，保留标准 HTTP 代理）。
+    """返回适合交给模型代码子进程的环境变量副本（剔除疑似密钥，保留无凭据的标准 HTTP 代理）。
 
     Args:
         base: 基底环境；None 表示 ``os.environ`` 的当前快照。
@@ -59,7 +79,7 @@ def sanitized_exec_env(base: dict[str, str] | None = None) -> dict[str, str]:
     for key, value in source.items():
         upper = key.upper()
         if upper in _PRESERVED_PROXY_KEYS:
-            cleaned[key] = value
+            cleaned[key] = _strip_proxy_credentials(value) if upper in _PROXY_URL_KEYS else value
             continue
         if upper in _SENSITIVE_ENV_KEYS:
             continue

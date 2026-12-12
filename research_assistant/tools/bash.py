@@ -1,6 +1,8 @@
 """Bash command execution tool."""
 
 import asyncio
+import base64
+import fnmatch
 import locale
 import os
 import re
@@ -31,6 +33,14 @@ _DOTENV_GUARD_MSG = (
     "如需文献检索，请直接调用内置 `academic_search` 工具；"
     "如需查看工作区文件，请使用 `glob_files` / `grep_search` / `read_file` / `read_document`。"
 )
+
+_ENCODED_PWSH_GUARD_MSG = (
+    "Error: 禁止通过 bash 执行 PowerShell 编码命令（-EncodedCommand / -enc / -ec），"
+    "以防止绕过凭据与安全策略校验。请改用明文命令或内置工具。"
+)
+
+#: Benign filenames used to distinguish generic globs (``*``, ``.*``) from ``.env`` wildcards (``.en?``).
+_DOTENV_GLOB_DECOYS = ("normal.txt", ".gitignore", ".foo", ".editorconfig", "abcd")
 
 #: 直接读取/检索文件内容的命令（用于拦截 .env 读取）。
 _DOTENV_READ_CMDS = frozenset({
@@ -84,7 +94,7 @@ _QUOTE_CHARS = "\"'"
 _SHELL_SUBCMD_TOOLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "cmd", "pwsh", "powershell"})
 _PWSH_VALUE_OPTS = frozenset({
     "-executionpolicy", "-ep", "-workingdirectory", "-wd", "-windowstyle",
-    "-inputformat", "-outputformat", "-encodedcommand", "-e", "-ec",
+    "-inputformat", "-outputformat",
 })
 _CMD_SUBST_RE = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
 
@@ -282,8 +292,48 @@ def _unwrap_outer_quotes(token: str) -> str:
     return s
 
 
+def _is_pwsh_encoded_opt(opt: str) -> bool:
+    """Match PowerShell ``-EncodedCommand`` and all abbreviations (``-e``, ``-ec``, ``-en``, ``-enc``, ...)."""
+    low = opt.strip().lower()
+    if not low or low[0] not in {"-", "/"}:
+        return False
+    flag = "-" + low[1:]
+    if flag == "-ec":
+        return True
+    return len(flag) >= 2 and "-encodedcommand".startswith(flag)
+
+
+def _decode_pwsh_encoded_arg(token: str) -> str | None:
+    """Best-effort decode of a PowerShell ``-EncodedCommand`` base64 argument."""
+    cleaned = _strip_quotes(token).strip()
+    if not cleaned:
+        return None
+    pad = (-len(cleaned)) % 4
+    padded = cleaned + ("=" * pad)
+    try:
+        raw = base64.b64decode(padded, validate=False)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    if len(raw) % 2 == 0:
+        try:
+            decoded = raw.decode("utf-16-le")
+            if decoded.strip() and "\x00" not in decoded:
+                return decoded
+        except UnicodeDecodeError:
+            pass
+    try:
+        decoded_utf8 = raw.decode("utf-8")
+        if decoded_utf8.strip():
+            return decoded_utf8
+    except UnicodeDecodeError:
+        pass
+    return None
+
+
 def _find_subcommand_arg(tokens: list[str], shell_idx: int, shell_exe: str) -> str | None:
-    """Locate the subcommand string after sh/bash/cmd/pwsh -c (/c, -Command)."""
+    """Locate the subcommand string after sh/bash/cmd/pwsh -c (/c, -Command, -EncodedCommand)."""
     j = shell_idx + 1
     while j < len(tokens):
         raw = _strip_quotes(tokens[j])
@@ -298,10 +348,16 @@ def _find_subcommand_arg(tokens: list[str], shell_idx: int, shell_exe: str) -> s
         if shell_exe in {"pwsh", "powershell"}:
             if low in {"-c", "-command"}:
                 return tokens[j + 1] if j + 1 < len(tokens) else None
+            if _is_pwsh_encoded_opt(low):
+                if j + 1 < len(tokens):
+                    decoded = _decode_pwsh_encoded_arg(tokens[j + 1])
+                    if decoded is not None:
+                        return decoded
+                return None
             if low in _PWSH_VALUE_OPTS:
                 j += 2
                 continue
-            if low.startswith("-"):
+            if low.startswith("-") or low.startswith("/"):
                 j += 1
                 continue
             break
@@ -414,7 +470,7 @@ def _scan_all_tokens_for_python(tokens: list[str], *, _depth: int = 0) -> bool:
 
 
 def _is_dotenv_path(token: str) -> bool:
-    """Return True if *token* refers to a ``.env`` config file (excluding example/sample templates)."""
+    """Return True if *token* refers to a ``.env`` config file or wildcard targeting it."""
     cleaned = _strip_quotes(token).strip()
     if not cleaned:
         return False
@@ -434,11 +490,56 @@ def _is_dotenv_path(token: str) -> bool:
             continue
         norm = stripped.replace("\\", "/")
         basename = norm.rsplit("/", 1)[-1].lower()
-        if basename == ".env":
+        if not basename or basename in _DOTENV_SAFE_TEMPLATES:
+            continue
+        if basename == ".env" or basename.startswith(".env") or basename.endswith(".env"):
             return True
-        if basename.startswith(".env.") and basename not in _DOTENV_SAFE_TEMPLATES:
+        if (
+            any(ch in basename for ch in "*?[")
+            and fnmatch.fnmatchcase(".env", basename)
+            and not any(fnmatch.fnmatchcase(decoy, basename) for decoy in _DOTENV_GLOB_DECOYS)
+        ):
             return True
     return False
+
+
+def _has_encoded_powershell_segment(segment: str, *, _depth: int = 0) -> bool:
+    """Return True if a command segment invokes PowerShell with ``-EncodedCommand``/``-enc``/``-ec``."""
+    tokens = _tokens(segment)
+    if not tokens:
+        return False
+    for idx, tok in enumerate(tokens):
+        stripped_tok = tok.strip()
+        if _depth < _PREFIX_MAX_DEPTH and not (
+            stripped_tok.startswith("'") and stripped_tok.endswith("'")
+        ):
+            for match in _CMD_SUBST_RE.finditer(stripped_tok):
+                inner = match.group(1) or match.group(2) or ""
+                if inner and any(
+                    _has_encoded_powershell_segment(seg, _depth=_depth + 1)
+                    for seg in _segments(inner)
+                ):
+                    return True
+        exe = _exe_basename(tok)
+        if exe in {"pwsh", "powershell"}:
+            for arg_tok in tokens[idx + 1:]:
+                if _is_pwsh_encoded_opt(_strip_quotes(arg_tok)):
+                    return True
+        if exe in _SHELL_SUBCMD_TOOLS and _depth < _PREFIX_MAX_DEPTH:
+            subcmd_tok = _find_subcommand_arg(tokens, idx, exe)
+            if subcmd_tok is not None:
+                subcmd = _unwrap_outer_quotes(subcmd_tok)
+                if any(
+                    _has_encoded_powershell_segment(seg, _depth=_depth + 1)
+                    for seg in _segments(subcmd)
+                ):
+                    return True
+    return False
+
+
+def _has_encoded_powershell(command: str) -> bool:
+    """Return True if any segment of *command* uses PowerShell encoded-command bypass flags."""
+    return any(_has_encoded_powershell_segment(seg) for seg in _segments(command))
 
 
 def _is_dotenv_read_segment(segment: str, *, _depth: int = 0) -> bool:
@@ -473,10 +574,7 @@ def _is_dotenv_read_segment(segment: str, *, _depth: int = 0) -> bool:
         exe = _exe_basename(tok)
         if exe in _SHELL_SUBCMD_TOOLS and _depth < _PREFIX_MAX_DEPTH:
             subcmd_tok = _find_subcommand_arg(tokens, idx, exe)
-            if subcmd_tok is not None and (
-                (subcmd_tok.startswith('"') and subcmd_tok.endswith('"'))
-                or (subcmd_tok.startswith("'") and subcmd_tok.endswith("'"))
-            ):
+            if subcmd_tok is not None:
                 subcmd = _unwrap_outer_quotes(subcmd_tok)
                 if any(
                     _is_dotenv_read_segment(seg, _depth=_depth + 1)
@@ -742,6 +840,9 @@ async def run_bash(
 
     if _is_dotenv_read(command):
         return _DOTENV_GUARD_MSG
+
+    if _has_encoded_powershell(command):
+        return _ENCODED_PWSH_GUARD_MSG
 
     if sys.platform == "win32" and ("\n" in command.strip() or "\r" in command.strip()):
         return (

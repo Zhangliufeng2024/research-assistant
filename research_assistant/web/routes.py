@@ -734,9 +734,13 @@ async def unified_search(request: Request, q: str = "", scope: str = "all", limi
             result["tasks"] = found["items"]
     if scope in {"all", "artifacts"}:
         store = getattr(request.app.state, "platform_store", None)
+        project_id = (getattr(request.app.state, "project", None) or {}).get("id")
         if store is not None:
             result["artifacts"] = await asyncio.to_thread(
-                store.search_artifacts, q, limit,
+                store.search_artifacts,
+                q,
+                limit,
+                project_id=str(project_id or ""),
             )
     return result
 

@@ -44,7 +44,6 @@ _ALLOWED_IMPORT_MODULES: frozenset[str] = frozenset({
     "asyncio",
     "dataclasses",
     "textwrap",
-    "time",
 })
 
 _MAX_WORKFLOW_STEPS: int = 200_000
@@ -356,8 +355,6 @@ _SAFE_MODULE_ALLOWLISTS: dict[str, frozenset[str]] = {
         "combinations",
         "combinations_with_replacement",
         "compress",
-        "count",
-        "cycle",
         "dropwhile",
         "filterfalse",
         "groupby",
@@ -365,7 +362,6 @@ _SAFE_MODULE_ALLOWLISTS: dict[str, frozenset[str]] = {
         "pairwise",
         "permutations",
         "product",
-        "repeat",
         "starmap",
         "takewhile",
         "tee",
@@ -408,11 +404,6 @@ _SAFE_MODULE_ALLOWLISTS: dict[str, frozenset[str]] = {
         "TypedDict",
         "Final",
         "cast",
-    }),
-    "time": frozenset({
-        "monotonic",
-        "perf_counter",
-        "sleep",
     }),
     "textwrap": frozenset({
         "dedent",
@@ -624,17 +615,47 @@ class _FencedPath:
     def read_bytes(self) -> bytes:
         return self._fence().read_bytes()
 
+    def _iter_fenced(
+        self,
+        paths: Iterable[Path],
+        *,
+        exclude_self: bool = False,
+        base: Path | None = None,
+    ) -> Iterable[_FencedPath]:
+        for child in paths:
+            try:
+                fenced = self._fence(child)
+            except ValueError:
+                continue
+            if exclude_self and base is not None and fenced == base:
+                continue
+            yield self._wrap(fenced)
+
     def iterdir(self) -> Iterable[_FencedPath]:
-        for child in self._fence().iterdir():
-            yield self._wrap(child)
+        base = self._fence()
+        yield from self._iter_fenced(base.iterdir())
 
     def glob(self, pattern: str, **kwargs: Any) -> Iterable[_FencedPath]:
-        for child in self._fence().glob(pattern, **kwargs):
-            yield self._wrap(child)
+        if Path(pattern).anchor:
+            raise ValueError(f"安全校验拒绝：glob 不允许绝对路径模式 '{pattern}'")
+        base = self._fence()
+        has_parent_ref = ".." in Path(pattern).parts
+        yield from self._iter_fenced(
+            base.glob(pattern, **kwargs),
+            exclude_self=has_parent_ref,
+            base=base,
+        )
 
     def rglob(self, pattern: str, **kwargs: Any) -> Iterable[_FencedPath]:
-        for child in self._fence().rglob(pattern, **kwargs):
-            yield self._wrap(child)
+        if Path(pattern).anchor:
+            raise ValueError(f"安全校验拒绝：rglob 不允许绝对路径模式 '{pattern}'")
+        base = self._fence()
+        has_parent_ref = ".." in Path(pattern).parts
+        yield from self._iter_fenced(
+            base.rglob(pattern, **kwargs),
+            exclude_self=has_parent_ref,
+            base=base,
+        )
 
     # -- writes (fenced on both ends) -------------------------------------
 
@@ -938,6 +959,26 @@ class _LoopGuardTransformer(ast.NodeTransformer):
         return self._guard_comp(node)
 
 
+_FORBIDDEN_ITERTOOLS_ATTRS: frozenset[str] = frozenset({"count", "cycle", "repeat"})
+
+
+def _extract_const_number(node: ast.AST) -> int | float | None:
+    """Extract a numeric literal (supporting unary ``+``/``-``); returns None otherwise."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return node.value
+        return None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        inner = node.operand
+        if (
+            isinstance(inner, ast.Constant)
+            and isinstance(inner.value, (int, float))
+            and not isinstance(inner.value, bool)
+        ):
+            return -inner.value if isinstance(node.op, ast.USub) else inner.value
+    return None
+
+
 def _check_reserved_identifier(name: str, lineno: int) -> None:
     if name.startswith(_INTERNAL_RESERVED_PREFIX):
         raise ValueError(
@@ -1050,6 +1091,14 @@ def _validate_ast_tree(tree: ast.Module) -> None:
                 raise ValueError(
                     f"安全校验拒绝：禁止调用危险属性 '{node.attr}'（第 {node.lineno} 行）"
                 )
+            if (
+                isinstance(node.value, ast.Name)
+                and node.value.id == "itertools"
+                and node.attr in _FORBIDDEN_ITERTOOLS_ATTRS
+            ):
+                raise ValueError(
+                    f"安全校验拒绝：禁止使用无限迭代器 'itertools.{node.attr}'（第 {node.lineno} 行）"
+                )
         elif isinstance(node, ast.Name):
             _check_reserved_identifier(node.id, node.lineno)
             if node.id in _FORBIDDEN_NAMES or node.id.startswith("__"):
@@ -1078,12 +1127,17 @@ def _validate_ast_tree(tree: ast.Module) -> None:
                     raise ValueError(
                         f"安全校验拒绝：禁止在模式匹配中访问危险属性 '{attr_name}'（第 {getattr(node, 'lineno', 0)} 行）"
                     )
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Pow, ast.LShift)):
-            if (
-                isinstance(node.right, ast.Constant)
-                and isinstance(node.right.value, (int, float))
-                and abs(node.right.value) > _MAX_POW_EXPONENT
-            ):
+        elif (
+            isinstance(node, (ast.BinOp, ast.AugAssign))
+            and isinstance(node.op, (ast.Pow, ast.LShift))
+        ):
+            rhs = node.right if isinstance(node, ast.BinOp) else node.value
+            rhs_val = _extract_const_number(rhs)
+            if rhs_val is None:
+                raise ValueError(
+                    f"安全校验拒绝：禁止非常量右操作数的幂或位移运算（第 {node.lineno} 行）"
+                )
+            if abs(rhs_val) > _MAX_POW_EXPONENT:
                 raise ValueError(
                     f"安全校验拒绝：禁止超大指数或位移运算（第 {node.lineno} 行）"
                 )
@@ -1369,7 +1423,7 @@ async def _execute_dynamic_workflow_inner(
     def agent(
         prompt: str,
         *,
-        role: str = "researcher",
+        role: str = "literature_researcher",
         model: str = "inherit",
         schema: dict[str, Any] | None = None,
         tools: Sequence[str] | None = None,
@@ -1378,13 +1432,21 @@ async def _execute_dynamic_workflow_inner(
         system_prompt: str | None = None,
     ) -> _AgentCall:
         nonlocal agent_counter
+        clean_role = str(role).strip() or "literature_researcher"
+        from .registry import get_workflow_registry
+
+        registered_roles = get_workflow_registry().roles
+        if clean_role not in registered_roles:
+            allowed_roles = ", ".join(sorted(registered_roles))
+            raise ValueError(
+                f"安全校验拒绝：未注册的 Agent 角色 '{clean_role}'（仅允许已注册角色: {allowed_roles}）"
+            )
         if agent_counter >= max_dynamic_agents:
             raise RuntimeError(
                 f"安全校验拒绝：单次动态编排子 Agent 数量超过上限 ({max_dynamic_agents})"
             )
         agent_counter += 1
         seq = agent_counter
-        clean_role = str(role).strip() or "researcher"
         agent_id = str(name).strip() or f"{clean_role}_{seq}"
 
         async def _run() -> Any:
@@ -1432,21 +1494,14 @@ async def _execute_dynamic_workflow_inner(
             from .registry import get_workflow_registry
 
             registered_role = get_workflow_registry().roles.get(clean_role)
+            if registered_role is None:
+                raise ValueError(
+                    f"安全校验拒绝：未注册的 Agent 角色 '{clean_role}'"
+                )
             if system_prompt is None:
                 from ..prompts import compose_role_system_prompt
 
-                if registered_role is not None:
-                    base_role_prompt = registered_role.system_prompt
-                else:
-                    base_role_prompt = (
-                        "<role_identity>\n"
-                        f"You are a specialist research worker acting as '{clean_role}'.\n"
-                        f"Workspace directory: {ctx.work_dir}\n"
-                        f"Output directory: {out_dir}\n"
-                        "Distinguish verified facts from inference, keep outputs reproducible, "
-                        "and be concise and rigorous.\n"
-                        "</role_identity>"
-                    )
+                base_role_prompt = registered_role.system_prompt
                 base_sys = compose_role_system_prompt(
                     base_role_prompt,
                     work_dir=ctx.work_dir,

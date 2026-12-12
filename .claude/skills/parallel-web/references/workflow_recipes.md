@@ -400,14 +400,14 @@ papers = searcher.search(
 
 ## Combining with Other Skills
 
-### With `research-lookup` (Academic Papers)
+### With Built-in `academic_search` (Academic Papers)
 
 ```python
-# Use parallel-web for general research
+# Use parallel-web for general web research
 researcher.research("Current state of quantum computing applications")
 
-# Use research-lookup for academic paper search (auto-routes to Perplexity)
-# run_script(f"{WS}/.claude/skills/parallel-web/references/research_lookup.py", ['find papers on quantum error correction in Nature and Science'])
+# Use the built-in academic_search tool for scholarly paper search and citation verification
+# academic_search(query="quantum error correction Nature Science", limit=15)
 ```
 
 ### With `citation-management` (BibTeX)
@@ -420,7 +420,7 @@ result = searcher.search(objective="Vaswani et al Attention Is All You Need pape
 doi = "10.48550/arXiv.1706.03762"
 
 # Step 3: Convert to BibTeX with citation-management skill
-# run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/doi_to_bibtex.py", ['10.48550/arXiv.1706.03762'])
+# run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.48550/arXiv.1706.03762'])
 ```
 
 ### With `scientific-schematics` (Diagrams)
@@ -430,7 +430,7 @@ doi = "10.48550/arXiv.1706.03762"
 result = researcher.research("How does the CRISPR-Cas9 gene editing mechanism work step by step")
 
 # Step 2: Use the research to inform a schematic
-# run_script(f"{WS}/.claude/skills/parallel-web/references/scripts/generate_schematic.py", ['CRISPR-Cas9 gene editing workflow: guide RNA design -> Cas9 binding -> DNA cleavage -> repair pathway', '-o', 'figures/crispr_mechanism.png'])
+# run_script(f"{WS}/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ['CRISPR-Cas9 gene editing workflow: guide RNA design -> Cas9 binding -> DNA cleavage -> repair pathway', '-o', 'figures/crispr_mechanism.png'])
 ```
 
 ---

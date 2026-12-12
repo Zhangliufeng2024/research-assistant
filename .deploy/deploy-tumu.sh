@@ -4,7 +4,8 @@
 # 用法：把本脚本与 research-assistant-${APP_VERSION}-image.tar 放在同一目录后执行
 #       bash deploy-tumu.sh
 #       宿主端口默认 8000，被占用时换端口：PORT=8001 bash deploy-tumu.sh
-#       可选环境变量：APP_VERSION（默认 3.10.2）、HOST_IP（默认自动检测或 127.0.0.1）
+#       可选环境变量：APP_VERSION（默认 3.10.2）、BIND_ADDR（默认 127.0.0.1）、
+#                    HOST_IP（默认自动检测或 127.0.0.1）
 
 set -euo pipefail
 
@@ -13,7 +14,8 @@ APP_VERSION="${APP_VERSION:-3.10.2}"
 APP_TAG="${APP_TAG:-$APP_VERSION}"
 IMAGE_TAR="${IMAGE_TAR:-research-assistant-${APP_VERSION}-image.tar}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/research-assistant}"
-# 宿主机映射端口（默认 8000；容器内固定 8000 不变，仅映射侧可换）
+# 宿主机映射地址与端口（默认仅绑定 127.0.0.1:8000；如需局域网暴露请显式设 BIND_ADDR=0.0.0.0 并配置反代鉴权）
+BIND_ADDR="${BIND_ADDR:-127.0.0.1}"
 PORT="${PORT:-8000}"
 # 宿主机访问 IP（默认自动检测本机首 IP，可通过 HOST_IP=... 显式指定）
 HOST_IP="${HOST_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
@@ -45,7 +47,9 @@ echo "[2/5] 准备工作区 ${INSTALL_DIR}/ ..."
 mkdir -p "$INSTALL_DIR/workspace" "$INSTALL_DIR/config"
 
 if [ ! -f "$INSTALL_DIR/.env" ]; then
-    cat > "$INSTALL_DIR/.env" << 'ENVEOF'
+    (
+        umask 077
+        cat > "$INSTALL_DIR/.env" << 'ENVEOF'
 # ==== 必填：写作模型（OpenAI 兼容接口，DeepSeek 已验证可连通）====
 LLM_API_KEY=
 LLM_PROVIDER=openai
@@ -69,10 +73,13 @@ LLM_MODEL=deepseek-chat
 # RA_ENABLE_DYNAMIC_WORKFLOW=false
 # RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}
 ENVEOF
-    echo "  已生成 $INSTALL_DIR/.env 模板 —— 请编辑填入真实 API Key！"
+    )
+    chmod 600 "$INSTALL_DIR/.env"
+    echo "  已生成 $INSTALL_DIR/.env 模板（权限已收紧为 600）—— 请编辑填入真实 API Key！"
     echo "    nano $INSTALL_DIR/.env"
 else
-    echo "  已存在 .env，跳过模板生成"
+    chmod 600 "$INSTALL_DIR/.env"
+    echo "  已存在 .env，跳过模板生成（已确保权限为 600）"
 fi
 
 # [user] 3. 停止并移除旧容器（保留数据卷/工作区）
@@ -83,11 +90,18 @@ docker rm -f "$APP_NAME" 2>/dev/null && echo "  旧容器已移除" || echo "  �
 # [user] 4. 启动容器
 echo ""
 echo "[4/5] 启动容器..."
+if [ "$BIND_ADDR" != "127.0.0.1" ] && [ "$BIND_ADDR" != "::1" ]; then
+    echo "  [安全提示] 当前 BIND_ADDR=${BIND_ADDR} 非本机回环地址："
+    echo "             1) 请前置 TLS 反向代理并配置身份鉴权，避免直接裸露到局域网/公网；"
+    echo "             2) 非回环访问默认不会向首页自动注入 API Token（未开启 RA_ALLOW_REMOTE_TOKEN_INJECTION），"
+    echo "                远端用户需手动输入 Token。"
+fi
 # RA_EXTRA_ORIGINS=${HOST_IP}：放行从指定/局域网 IP 访问 Web UI（Origin 守卫白名单扩展）
+# 默认仅映射 127.0.0.1:${PORT}:8000，不开启远程免密 Token 注入（RA_ALLOW_REMOTE_TOKEN_INJECTION）。
 docker run -d \
     --name "$APP_NAME" \
     --restart unless-stopped \
-    -p "${PORT}:8000" \
+    -p "${BIND_ADDR}:${PORT}:8000" \
     --env-file "$INSTALL_DIR/.env" \
     -v "$INSTALL_DIR/workspace:/app/workspace" \
     -v "$INSTALL_DIR/config:/home/appuser/.research-assistant" \
@@ -104,8 +118,16 @@ for i in 1 2 3 4 5; do
         echo "=============================================="
         echo " 部署成功！"
         echo "=============================================="
-        echo " Web UI:      http://${HOST_IP}:${PORT}"
-        echo "              （如走内网/VPN 请确保网络可达，或以 HOST_IP=... 指定）"
+        if [ "$BIND_ADDR" = "127.0.0.1" ] || [ "$BIND_ADDR" = "::1" ]; then
+            echo " Web UI:      http://127.0.0.1:${PORT}（默认仅本机回环可访问）"
+            echo " 安全提示:    推荐通过 SSH 端口转发或带鉴权的 TLS 反向代理访问；"
+            echo "              若需局域网暴露（BIND_ADDR=0.0.0.0），请务必配置反代鉴权并手动输入 Token，"
+            echo "              不要开启远程免密 Token 注入。"
+        else
+            echo " Web UI:      http://${HOST_IP}:${PORT}（绑定地址: ${BIND_ADDR}）"
+            echo " 安全提示:    局域网/公网暴露需配置反代鉴权与手动输入 Token（未开启远程免密 Token 注入）"
+        fi
+        echo " 配置文件:    $INSTALL_DIR/.env（权限 600）"
         echo " 工作区:      $INSTALL_DIR/workspace"
         echo " 日志:        docker logs -f $APP_NAME"
         echo " API Key 配置: nano $INSTALL_DIR/.env 后执行"

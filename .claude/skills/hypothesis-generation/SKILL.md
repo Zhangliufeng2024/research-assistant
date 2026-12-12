@@ -41,7 +41,7 @@ Start by clarifying the observation, question, or phenomenon that requires expla
 Search existing scientific literature to ground hypotheses in current evidence. Use academic databases and web search:
 
 **For academic literature:**
-- Use research-lookup to access relevant literature from Scopus, Web of Science, and Google Scholar
+- Use `academic_search` (and `snowball_citations`) to access relevant literature across OpenAlex, Semantic Scholar, Crossref, and PubMed
 - Search for recent reviews, meta-analyses, and primary research
 - Look for similar phenomena, related mechanisms, or analogous systems
 

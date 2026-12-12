@@ -138,12 +138,34 @@ ALL_KEYS: tuple[str, ...] = MANAGED_KEYS + tuple(EXTENDED_KEYS)
 #: /test 连接试探的超时秒数。
 TEST_TIMEOUT_S = 30
 
-#: /settings/test 禁止指向链路本地或云元数据网段（保留 localhost/私网以兼容本地 Ollama/vLLM）。
+#: /settings* 禁止指向链路本地、CGNAT 或云元数据网段（保留 localhost/私网以兼容本地 Ollama/vLLM）。
 _BLOCKED_METADATA_NETS = (
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("fe80::/10"),
-    ipaddress.ip_network("fd00:ec2::254/128"),
+    ipaddress.ip_network("169.254.0.0/16"),     # AWS/GCP/Azure link-local IMDS
+    ipaddress.ip_network("100.64.0.0/10"),      # RFC 6598 CGNAT / Alibaba Cloud IMDS (100.100.100.200)
+    ipaddress.ip_network("0.0.0.0/8"),          # Unspecified / "this network"
+    ipaddress.ip_network("fe80::/10"),          # IPv6 link-local
+    ipaddress.ip_network("fd00:ec2::254/128"),  # AWS IPv6 IMDS
+    ipaddress.ip_network("::/128"),             # IPv6 unspecified
 )
+
+_BLOCKED_METADATA_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+})
+
+
+def _base_url_host(base_url: str) -> str:
+    """Extract normalized lowercase hostname from *base_url* (empty string if blank)."""
+    text = (base_url or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return text.lower()
+    return (parsed.hostname or "").split("%", 1)[0].rstrip(".").lower()
 
 
 def _is_blocked_metadata_ip(addr: str) -> bool:
@@ -155,20 +177,22 @@ def _is_blocked_metadata_ip(addr: str) -> bool:
     return any(ip in net for net in _BLOCKED_METADATA_NETS)
 
 
-def _validate_test_base_url(base_url: str) -> str:
-    """Validate LLM Base URL for /settings/test (scheme, no credentials, no metadata/link-local IPs)."""
+def _validate_test_base_url(base_url: str, *, label: str = "LLM Base URL") -> str:
+    """Validate provider Base URL (scheme, no credentials, no metadata/link-local/CGNAT IPs)."""
     parsed = urlparse(base_url)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("LLM Base URL 必须是 http 或 https 地址")
+        raise ValueError(f"{label} 必须是 http 或 https 地址")
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-        raise ValueError("LLM Base URL 不能包含内嵌凭据（@）")
+        raise ValueError(f"{label} 不能包含内嵌凭据（@）")
     try:
         port = parsed.port
     except ValueError:
-        raise ValueError("LLM Base URL 端口无效") from None
+        raise ValueError(f"{label} 端口无效") from None
     host = parsed.hostname.split("%", 1)[0].rstrip(".").lower()
     if not host:
-        raise ValueError("LLM Base URL 主机名无效")
+        raise ValueError(f"{label} 主机名无效")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(f"{label} 禁止指向链路本地或云元数据地址")
     addresses: set[str] = set()
     try:
         ipaddress.ip_address(host)
@@ -191,7 +215,7 @@ def _validate_test_base_url(base_url: str) -> str:
         except ValueError:
             continue
         if blocked:
-            raise ValueError("LLM Base URL 禁止指向链路本地或云元数据地址")
+            raise ValueError(f"{label} 禁止指向链路本地或云元数据地址")
     return base_url
 
 
@@ -555,14 +579,15 @@ async def save_settings(payload: SettingsPayload, request: Request):
         return cleaned or current[env_key]
 
     try:
-        api_key = _secret_or_keep(payload.llm_api_key, "LLM_API_KEY")
+        raw_llm_key = _validate_env_value("LLM_API_KEY", payload.llm_api_key)
+        raw_image_key = (
+            _validate_env_value("IMAGE_API_KEY", payload.image_api_key)
+            if payload.image_api_key is not None
+            else ""
+        )
         managed_updates: dict[str, str] = {
-            "LLM_API_KEY": api_key,
             "PARALLEL_API_KEY": _secret_or_keep(
                 payload.parallel_api_key, "PARALLEL_API_KEY", allow_clear=True
-            ),
-            "IMAGE_API_KEY": _secret_or_keep(
-                payload.image_api_key, "IMAGE_API_KEY", allow_clear=True
             ),
         }
         for field_name, env_key in (
@@ -581,9 +606,39 @@ async def save_settings(payload: SettingsPayload, request: Request):
     if next_prov == "magpie" and not next_base:
         next_base = MAGPIE_DEFAULT_BASE_URL
         managed_updates["LLM_BASE_URL"] = next_base
-    if not api_key and (next_prov == "magpie" or is_loopback_base_url(next_base)):
-        api_key = MAGPIE_DEFAULT_API_KEY
-        managed_updates["LLM_API_KEY"] = api_key
+    if next_base:
+        try:
+            _validate_test_base_url(next_base, label="LLM Base URL")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    old_llm_host = _base_url_host(current["LLM_BASE_URL"])
+    new_llm_host = _base_url_host(next_base)
+    llm_host_changed = bool(new_llm_host and new_llm_host != old_llm_host)
+    explicit_llm_clear = raw_llm_key == CLEAR_SECRET_SENTINEL
+    explicit_llm_key = "" if explicit_llm_clear else raw_llm_key
+
+    if explicit_llm_key:
+        api_key = explicit_llm_key
+    elif explicit_llm_clear:
+        api_key = (
+            MAGPIE_DEFAULT_API_KEY
+            if (next_prov == "magpie" or is_loopback_base_url(next_base))
+            else ""
+        )
+    elif llm_host_changed and current["LLM_API_KEY"]:
+        if next_prov == "magpie" or is_loopback_base_url(next_base):
+            api_key = MAGPIE_DEFAULT_API_KEY
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="修改 LLM Base URL 时必须重新输入 API Key，不能沿用已保存的旧密钥",
+            )
+    else:
+        api_key = current["LLM_API_KEY"]
+        if not api_key and (next_prov == "magpie" or is_loopback_base_url(next_base)):
+            api_key = MAGPIE_DEFAULT_API_KEY
+    managed_updates["LLM_API_KEY"] = api_key
 
     if not api_key:
         raise HTTPException(status_code=422, detail="API Key 不能为空")
@@ -607,13 +662,34 @@ async def save_settings(payload: SettingsPayload, request: Request):
     next_image_base = (
         updates["IMAGE_BASE_URL"] if "IMAGE_BASE_URL" in updates else current["IMAGE_BASE_URL"]
     ).strip()
-    explicit_image_clear = (payload.image_api_key or "").strip() == CLEAR_SECRET_SENTINEL
-    if (
-        is_loopback_base_url(next_image_base)
-        and not managed_updates["IMAGE_API_KEY"]
-        and not explicit_image_clear
-    ):
-        managed_updates["IMAGE_API_KEY"] = MAGPIE_DEFAULT_API_KEY
+    if next_image_base:
+        try:
+            _validate_test_base_url(next_image_base, label="Image Base URL")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    old_image_host = _base_url_host(current["IMAGE_BASE_URL"])
+    new_image_host = _base_url_host(next_image_base)
+    image_host_changed = bool(new_image_host and new_image_host != old_image_host)
+    explicit_image_clear = raw_image_key == CLEAR_SECRET_SENTINEL
+    explicit_image_key = "" if explicit_image_clear else raw_image_key
+
+    if explicit_image_key:
+        managed_updates["IMAGE_API_KEY"] = explicit_image_key
+    elif explicit_image_clear:
+        managed_updates["IMAGE_API_KEY"] = ""
+    elif image_host_changed and current["IMAGE_API_KEY"]:
+        if is_loopback_base_url(next_image_base):
+            managed_updates["IMAGE_API_KEY"] = MAGPIE_DEFAULT_API_KEY
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="修改 Image Base URL 时必须重新输入 IMAGE_API_KEY 或显式清空（__CLEAR__），不能沿用已保存的旧密钥",
+            )
+    else:
+        managed_updates["IMAGE_API_KEY"] = current["IMAGE_API_KEY"]
+        if is_loopback_base_url(next_image_base) and not managed_updates["IMAGE_API_KEY"]:
+            managed_updates["IMAGE_API_KEY"] = MAGPIE_DEFAULT_API_KEY
 
     values = {k: current[k] for k in ALL_KEYS}
     values.update(managed_updates)

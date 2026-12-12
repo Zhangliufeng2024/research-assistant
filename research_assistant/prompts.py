@@ -36,15 +36,47 @@ Scientific & Epistemic Rigor:
 </research_rigor>"""
 
 
-TOOL_DECISION_TREE_BLOCK: str = """<tool_decision_tree>
-Tool Routing & Execution Discipline:
-1. Inspect-first: use built-in `glob_files`, `grep_search`, `read_file`, and `read_document` to inspect workspace files, schemas, column headers, and relevant SKILL.md docs before analyzing or editing. NEVER run POSIX commands (`ls`/`head`/`tail`/`pwd`/`cat`) via `bash` on Windows.
-2. Literature-first routing: for literature search or research survey tasks, call built-in `academic_search` on the first turn rather than probing the environment, reading `.env`, or testing third-party gateways.
-3. Clarify vs. execute: ask concise, targeted questions ONLY when objective, scope, or data is genuinely ambiguous; otherwise state a brief 2-3 step plan and execute end-to-end.
-4. Fan-out with run_workflow: invoke run_workflow (parallel/pipeline/phase) when >= 3 independent research, analysis, or review slices or staged pipelines are needed; do NOT over-orchestrate simple 1-step tasks.
-5. Security & failure circuit-breaker: NEVER attempt to read `.env` files. Diagnose root causes on errors and switch to documented fallbacks without hiding failures; if the same tool fails twice consecutively with a similar error, switch strategy immediately or report the blocker to the user instead of retrying in a loop.
-6. Pre-delivery <verification>: verify output files exist and are non-empty, table/prose numbers match script outputs, charts have no overlapping labels, and citations pass verify_citations.
-</tool_decision_tree>"""
+_TOOL_DECISION_TREE_CORE_ITEMS: tuple[str, ...] = (
+    "Inspect-first: use built-in `glob_files`, `grep_search`, `read_file`, and `read_document` to inspect workspace files, schemas, column headers, and relevant SKILL.md docs before analyzing or editing. NEVER run POSIX commands (`ls`/`head`/`tail`/`pwd`/`cat`) via `bash` on Windows.",
+    "Literature-first routing: for literature search or research survey tasks, call built-in `academic_search` on the first turn rather than probing the environment, reading `.env`, or testing third-party gateways.",
+    "Clarify vs. execute: ask concise, targeted questions ONLY when objective, scope, or data is genuinely ambiguous; otherwise state a brief 2-3 step plan and execute end-to-end.",
+)
+
+_TOOL_DECISION_TREE_DYNAMIC_WORKFLOW_ITEM: str = (
+    "Fan-out with run_workflow: invoke run_workflow (parallel/pipeline/phase) when >= 3 independent research, analysis, or review slices or staged pipelines are needed; do NOT over-orchestrate simple 1-step tasks."
+)
+
+_TOOL_DECISION_TREE_TAIL_ITEMS: tuple[str, ...] = (
+    "Security & failure circuit-breaker: NEVER attempt to read `.env` files. Diagnose root causes on errors and switch to documented fallbacks without hiding failures; if the same tool fails twice consecutively with a similar error, switch strategy immediately or report the blocker to the user instead of retrying in a loop.",
+    "Pre-delivery <verification>: verify output files exist and are non-empty, table/prose numbers match script outputs, charts have no overlapping labels, and citations pass verify_citations.",
+)
+
+
+def render_tool_decision_tree_block(
+    dynamic_workflow_enabled: bool | None = None,
+) -> str:
+    """Render ``<tool_decision_tree>``; include ``run_workflow`` guidance only when enabled."""
+    if dynamic_workflow_enabled is None:
+        from .config import is_dynamic_workflow_enabled
+
+        enabled = is_dynamic_workflow_enabled()
+    else:
+        enabled = bool(dynamic_workflow_enabled)
+
+    items = list(_TOOL_DECISION_TREE_CORE_ITEMS)
+    if enabled:
+        items.append(_TOOL_DECISION_TREE_DYNAMIC_WORKFLOW_ITEM)
+    items.extend(_TOOL_DECISION_TREE_TAIL_ITEMS)
+
+    lines = ["<tool_decision_tree>", "Tool Routing & Execution Discipline:"]
+    for idx, item in enumerate(items, start=1):
+        lines.append(f"{idx}. {item}")
+    lines.append("</tool_decision_tree>")
+    return "\n".join(lines)
+
+
+#: Default-safe static block (omits ``run_workflow`` so default-off callers never prompt for it).
+TOOL_DECISION_TREE_BLOCK: str = render_tool_decision_tree_block(dynamic_workflow_enabled=False)
 
 
 def _detect_runtime_os(platform: str | None = None) -> str:
@@ -336,7 +368,7 @@ def compose_role_system_prompt(
         prompt = _append_section(prompt, RESEARCH_RIGOR_BLOCK)
 
     if include_tool_tree and "<tool_decision_tree>" not in role_prompt:
-        prompt = _append_section(prompt, TOOL_DECISION_TREE_BLOCK)
+        prompt = _append_section(prompt, render_tool_decision_tree_block())
 
     if include_skills and "<available_skills>" not in role_prompt:
         skills_block = render_available_skills_block(work_dir)

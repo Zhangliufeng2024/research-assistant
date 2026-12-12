@@ -13,9 +13,12 @@ import shutil
 import sqlite3
 import tempfile
 import uuid
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from ..core import safe_resolve
 
 if TYPE_CHECKING:
     from .sources import SourceStore
@@ -23,6 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _NON_DOCUMENT_ITEM_TYPES = frozenset({"attachment", "note", "annotation"})
+_PDF_MAGIC = b"%PDF-"
 
 
 def resolve_zotero_data_dir(data_dir: str | Path | None = None) -> Path:
@@ -137,38 +141,140 @@ def list_zotero_collections(data_dir: str | Path | None = None) -> list[dict[str
         ]
 
 
+def _has_pdf_magic(path: Path) -> bool:
+    """Return True iff *path* is a readable regular file starting with ``%PDF-``."""
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as fh:
+            return fh.read(len(_PDF_MAGIC)) == _PDF_MAGIC
+    except OSError:
+        return False
+
+
+def _is_valid_attachment_key(attachment_key: str) -> bool:
+    """Validate a Zotero storage attachment key is a single safe path segment."""
+    key = str(attachment_key or "").strip()
+    if not key or "\x00" in key:
+        return False
+    if "/" in key or "\\" in key or ":" in key:
+        return False
+    if key in {".", ".."} or ".." in Path(key).parts:
+        return False
+    return True
+
+
+def _has_parent_traversal(raw: str) -> bool:
+    """Return True when *raw* contains NUL bytes or any ``..`` path component."""
+    if "\x00" in raw:
+        return True
+    return ".." in re.split(r"[/\\]", raw)
+
+
+def _resolve_within_roots(candidate: Path, roots: Sequence[Path]) -> Path | None:
+    """Return the resolved path if *candidate* stays inside any directory in *roots*."""
+    for root in roots:
+        try:
+            return safe_resolve(candidate, root)
+        except (ValueError, OSError):
+            continue
+    return None
+
+
 def _resolve_attachment_pdf(
     data_dir: Path,
     attachment_key: str,
     raw_path: str | None,
+    *,
+    allowed_linked_dirs: Sequence[str | Path] | None = None,
 ) -> Path | None:
-    """Resolve a Zotero PDF attachment path under ``storage/`` or linked path."""
+    """Resolve a Zotero PDF attachment safely under ``storage/`` or allowed linked dirs."""
     path_str = str(raw_path or "").strip()
+    data_root = data_dir.resolve()
+    storage_root = (data_root / "storage").resolve()
+
     if path_str.startswith("storage:"):
-        rel = path_str[len("storage:") :].lstrip("/\\")
-        if attachment_key and rel:
-            cand = data_dir / "storage" / attachment_key / rel
-            if cand.is_file():
-                return cand
-        if attachment_key:
-            folder = data_dir / "storage" / attachment_key
-            if folder.is_dir():
-                for pdf in sorted(folder.glob("*.pdf")):
-                    if pdf.is_file():
-                        return pdf
+        if not _is_valid_attachment_key(attachment_key):
+            logger.warning("Rejected unsafe Zotero attachment_key: %r", attachment_key)
+            return None
+        raw_rel = path_str[len("storage:") :]
+        if _has_parent_traversal(raw_rel):
+            logger.warning("Rejected Zotero storage traversal path: %r", path_str)
+            return None
+        rel = raw_rel.lstrip("/\\")
+        if rel:
+            rel_path = Path(rel)
+            if rel_path.is_absolute() or rel_path.drive:
+                logger.warning("Rejected absolute Zotero storage relative path: %r", path_str)
+                return None
+            try:
+                resolved = safe_resolve(storage_root / attachment_key / rel_path, storage_root)
+            except (ValueError, OSError):
+                logger.warning("Rejected Zotero storage path escaping storage root: %r", path_str)
+                return None
+            if not resolved.is_relative_to(storage_root):
+                return None
+            if resolved.is_file():
+                if not _has_pdf_magic(resolved):
+                    logger.warning("Rejected non-PDF Zotero attachment (missing %%PDF- header): %s", resolved)
+                    return None
+                return resolved
+        try:
+            folder = safe_resolve(storage_root / attachment_key, storage_root)
+        except (ValueError, OSError):
+            logger.warning("Rejected Zotero storage folder escaping storage root: %r", attachment_key)
+            return None
+        if folder.is_dir():
+            for pdf in sorted(folder.glob("*.pdf")):
+                try:
+                    resolved_pdf = safe_resolve(pdf, storage_root)
+                except (ValueError, OSError):
+                    continue
+                if resolved_pdf.is_relative_to(storage_root) and _has_pdf_magic(resolved_pdf):
+                    return resolved_pdf
         return None
 
     if path_str:
+        if "\x00" in path_str:
+            logger.warning("Rejected Zotero linked attachment containing NUL byte")
+            return None
+        allowed_roots: list[Path] = [data_root]
+        for extra in allowed_linked_dirs or ():
+            if str(extra).strip():
+                allowed_roots.append(Path(str(extra)).expanduser().resolve())
         cand = Path(path_str).expanduser()
-        if cand.is_file() and cand.suffix.lower() == ".pdf":
-            return cand
+        if not cand.is_absolute():
+            if _has_parent_traversal(path_str):
+                logger.warning("Rejected Zotero linked traversal path: %r", path_str)
+                return None
+            cand = data_root / cand
+        linked_resolved = _resolve_within_roots(cand, allowed_roots)
+        if linked_resolved is None:
+            logger.warning(
+                "Blocked unauthorized Zotero linked attachment outside allowed directories: %r",
+                path_str,
+            )
+            return None
+        if linked_resolved.is_file() and linked_resolved.suffix.lower() == ".pdf" and _has_pdf_magic(linked_resolved):
+            return linked_resolved
+        return None
 
     if attachment_key:
-        folder = data_dir / "storage" / attachment_key
+        if not _is_valid_attachment_key(attachment_key):
+            logger.warning("Rejected unsafe Zotero attachment_key: %r", attachment_key)
+            return None
+        try:
+            folder = safe_resolve(storage_root / attachment_key, storage_root)
+        except (ValueError, OSError):
+            return None
         if folder.is_dir():
             for pdf in sorted(folder.glob("*.pdf")):
-                if pdf.is_file():
-                    return pdf
+                try:
+                    resolved_pdf = safe_resolve(pdf, storage_root)
+                except (ValueError, OSError):
+                    continue
+                if resolved_pdf.is_relative_to(storage_root) and _has_pdf_magic(resolved_pdf):
+                    return resolved_pdf
     return None
 
 
@@ -178,6 +284,7 @@ def _fetch_zotero_items(
     *,
     collection_name: str | None = None,
     limit: int = 50,
+    allowed_linked_dirs: Sequence[str | Path] | None = None,
 ) -> list[dict[str, Any]]:
     """Query bibliographic items, metadata, tags, notes, and PDF attachments."""
     limit = max(1, min(int(limit), 500))
@@ -319,7 +426,12 @@ def _fetch_zotero_items(
             raw_path = str(r["path"] or "")
             if ctype and ctype != "application/pdf" and not raw_path.lower().endswith(".pdf"):
                 continue
-            resolved_pdf = _resolve_attachment_pdf(data_dir, str(r["att_key"] or ""), raw_path)
+            resolved_pdf = _resolve_attachment_pdf(
+                data_dir,
+                str(r["att_key"] or ""),
+                raw_path,
+                allowed_linked_dirs=allowed_linked_dirs,
+            )
             if resolved_pdf is not None:
                 pdfs_by_item[int(r["pid"])].append(resolved_pdf)
 
@@ -394,6 +506,7 @@ def import_zotero_collection(
     uploads_dir: str | Path | None = None,
     workspace_root: str | Path | None = None,
     source_type: str = "paper",
+    allowed_linked_dirs: Sequence[str | Path] | None = None,
 ) -> dict[str, Any]:
     """Import items (PDF attachments or metadata notes) from a Zotero library into *source_store*."""
     resolved_dir = resolve_zotero_data_dir(data_dir)
@@ -403,6 +516,7 @@ def import_zotero_collection(
             resolved_dir,
             collection_name=collection_name,
             limit=limit,
+            allowed_linked_dirs=allowed_linked_dirs,
         )
 
     imported: list[dict[str, Any]] = []
@@ -412,7 +526,9 @@ def import_zotero_collection(
     ws_root = Path(workspace_root).resolve() if workspace_root is not None else None
 
     for item in items:
-        pdf_paths: list[Path] = item.get("pdf_paths") or []
+        pdf_paths: list[Path] = [
+            p for p in (item.get("pdf_paths") or []) if _has_pdf_magic(p)
+        ]
         title = str(item.get("title") or "zotero_item")
         safe_title = _safe_filename(title, fallback=str(item.get("item_key") or "zotero_item"))
 

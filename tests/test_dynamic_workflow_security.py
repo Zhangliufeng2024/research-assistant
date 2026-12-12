@@ -125,9 +125,9 @@ async def test_sync_infinite_loop_aborts_quickly_without_hanging(tmp_path: Path)
     )
     assert not res_comp.success
 
-    # Deadline check catches slow sync loops within timeout_seconds
+    # Deadline check catches slow loops within timeout_seconds
     res_deadline = await execute_dynamic_workflow(
-        "import time\nwhile True:\n    time.sleep(0.05)\n",
+        "while True:\n    await asyncio.sleep(0.05)\n",
         ctx,
         timeout_seconds=0.15,
     )
@@ -166,7 +166,6 @@ import itertools
 import functools
 import dataclasses
 import typing
-import time
 import textwrap
 
 Item = collections.namedtuple("Item", ["name", "score"])
@@ -175,11 +174,10 @@ Item = collections.namedtuple("Item", ["name", "score"])
 def double(n: int) -> int:
     return n * 2
 
-t0 = time.monotonic()
 item = Item("alpha", math.sqrt(16))
 counts = collections.Counter(["a", "b", "a"])
 add_ten = functools.partial(lambda x, y: x + y, 10)
-total = functools.reduce(lambda a, b: a + b, itertools.islice(itertools.count(1), 4))
+total = functools.reduce(lambda a, b: a + b, itertools.islice(itertools.chain([1, 2], [3, 4, 5]), 4))
 result = {
     "item": {"name": item.name, "score": item.score},
     "has_dc": callable(dataclasses.dataclass) and callable(dataclasses.asdict),
@@ -192,7 +190,6 @@ result = {
     "total": total,
     "dedented": textwrap.dedent("  hi").strip(),
     "json": json.loads(json.dumps({"ok": True}))["ok"],
-    "elapsed_ok": time.monotonic() >= t0,
     "typed": typing.Optional[int] is not None,
 }
 """
@@ -210,7 +207,6 @@ result = {
         "total": 10,
         "dedented": "hi",
         "json": True,
-        "elapsed_ok": True,
         "typed": True,
     }
 

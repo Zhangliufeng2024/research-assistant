@@ -154,7 +154,7 @@ class TestParseSkillFrontmatter:
 
 def test_discover_skills_and_render_block_on_repo() -> None:
     entries = discover_skills(REPO_ROOT)
-    assert len(entries) >= 16
+    assert len(entries) >= 15
     for entry in entries:
         assert entry.name.strip()
         assert len(entry.description) >= 20

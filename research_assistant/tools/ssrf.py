@@ -59,17 +59,40 @@ class ValidatedURL:
         return urlunparse(parsed._replace(netloc=new_netloc))
 
 
+_NON_PUBLIC_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("100.64.0.0/10"),      # RFC 6598 CGNAT / Alibaba Cloud IMDS (100.100.100.200)
+    ipaddress.ip_network("192.0.0.0/24"),       # IETF Protocol Assignments
+    ipaddress.ip_network("192.0.2.0/24"),       # RFC 5737 TEST-NET-1
+    ipaddress.ip_network("198.18.0.0/15"),      # RFC 2544 Benchmarking
+    ipaddress.ip_network("198.51.100.0/24"),    # RFC 5737 TEST-NET-2
+    ipaddress.ip_network("203.0.113.0/24"),     # RFC 5737 TEST-NET-3
+    ipaddress.ip_network("240.0.0.0/4"),        # Reserved / Future use
+    ipaddress.ip_network("fd00:ec2::254/128"),  # AWS IPv6 IMDS
+    ipaddress.ip_network("64:ff9b::/96"),       # NAT64 Well-Known Prefix
+    ipaddress.ip_network("100::/64"),           # RFC 6666 Discard-Only
+    ipaddress.ip_network("2001:db8::/32"),      # RFC 3849 Documentation
+)
+
+
 def is_public_ip(addr: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True iff *addr* is a globally routable public IP address."""
+    if isinstance(addr, str):
+        addr = addr.split("%", 1)[0]
     ip = ipaddress.ip_address(addr) if isinstance(addr, str) else addr
-    return not (
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return is_public_ip(ip.ipv4_mapped)
+    if not ip.is_global:
+        return False
+    if (
         ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
-    )
+    ):
+        return False
+    return not any(ip in net for net in _NON_PUBLIC_NETWORKS)
 
 
 def strip_proxy_env(env: Mapping[str, str] | None = None) -> dict[str, str]:

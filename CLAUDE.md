@@ -5,7 +5,7 @@
 Research Assistant v3 is an AI-driven scientific research and manuscript-writing system. Runtime agent behavior for research and writing tasks is governed by [`.claude/WRITER.md`](.claude/WRITER.md) — **do not duplicate runtime writing rules here**.
 
 - **Default deliverable format**: Single-column Word (`.docx`) via `PaperBuilder` (`research_assistant/docgen/`) in `run_python`, with native OMML math equations, Word comment anchor inspection (`read_document`), and OOXML Track Changes (`w:ins` / `w:del`) diff export. (Legacy LaTeX paper output and journal template selectors were retired in Phase 0.)
-- **Primary literature & verification**: Built-in `academic_search`, `snowball_citations`, `verify_citations`, and `fix_bibtex` tools (with Zotero local read-only sync, OA PDF ingest, engineering standards clause lookup `lookup_standard_clause`, `parallel-web` / `research-lookup` for web synthesis, and `citation-management` for BibTeX formatting).
+- **Primary literature & verification**: Built-in `academic_search`, `snowball_citations`, `verify_citations`, and `fix_bibtex` tools (with Zotero local read-only sync, OA PDF ingest, engineering standards clause lookup `lookup_standard_clause`, `parallel-web` for web synthesis, and `citation-management` for BibTeX formatting).
 - **Dynamic workflows**: `run_workflow` (`RA_ENABLE_DYNAMIC_WORKFLOW`) is **disabled by default** for predictability and safety; users can opt in via Settings or environment variable.
 
 ## Repository Layout
@@ -17,22 +17,20 @@ Research Assistant v3 is an AI-driven scientific research and manuscript-writing
 ├── .claude/
 │   ├── WRITER.md             # Runtime writer system prompt (single source of truth)
 │   ├── settings.json         # Claude runtime settings
-│   └── skills/               # 17 domain & workflow skills (each with SKILL.md, scripts/, references/)
-│       ├── _shared/          # Shared helpers (skill_runtime.py, image_gen.py, ooxml/)
+│   └── skills/               # 15 domain & workflow skills (each with SKILL.md, scripts/, references/)
+│       ├── _shared/          # Shared helpers (skill_runtime.py, image_gen.py)
 │       ├── citation-management/
 │       ├── figure-generation/
 │       ├── generate-image/   # Retained AI visual generation skill
 │       ├── hypothesis-generation/
 │       ├── lca-carbon/       # Retained ISO 14040/14044 LCA & carbon accounting skill
 │       ├── literature-review/
-│       ├── markitdown/
 │       ├── nsfc-grants/
 │       ├── parallel-web/
 │       ├── peer-review/      # Consolidated peer review, critical thinking & ScholarEval
 │       ├── prisma-synthesis/
 │       ├── rebuttal-response/
 │       ├── research-grants/
-│       ├── research-lookup/
 │       ├── scientific-schematics/
 │       ├── scientific-writing/
 │       └── statistical-analysis/
@@ -41,7 +39,7 @@ Research Assistant v3 is an AI-driven scientific research and manuscript-writing
 └── docs/                     # User guide & release manuals
 ```
 
-> Note: Phase 0 pruned off-mission / deprecated skills (`document-skills`, `venue-templates`, `latex-posters`, `scientific-slides`, `pptx-posters`, and `_shared/posters/`) while retaining `lca-carbon` and `generate-image`.
+> Note: Phase 0 pruned off-mission / deprecated skills (`document-skills`, `venue-templates`, `latex-posters`, `scientific-slides`, `pptx-posters`, and `_shared/posters/`) while retaining `lca-carbon` and `generate-image`. Wave 1.3 further removed `research-lookup` (replaced by built-in `academic_search`), `markitdown` (covered by `read_document`), `_shared/ooxml/` (zero-reference dead assets), and obsolete `research-grants` NSFC/script stubs.
 
 ## Runtime & Skill Contracts
 

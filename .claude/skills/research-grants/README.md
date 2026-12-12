@@ -174,7 +174,7 @@ Typical success rates by agency:
 
 ### Understand Review Criteria
 - NSF: Intellectual Merit + Broader Impacts (equal weight)
-- NIH: Significance, Investigator, Innovation, Approach, Environment (scored 1-9)
+- NIH: Simplified Review Framework (Factor 1 Importance & Factor 2 Rigor/Feasibility scored 1-9; Factor 3 Expertise/Resources evaluated for sufficiency; Overall Impact 1-9)
 - DOE: Technical merit, qualifications, budget, relevance
 - DARPA: Innovation, impact, team, feasibility, transition
 
@@ -194,7 +194,7 @@ Typical success rates by agency:
 This skill works well with:
 - **Scientific Writing**: For clear, compelling prose
 - **Literature Review**: For background sections
-- **Research Lookup**: For finding relevant citations
+- **Built-in Literature Tools (`academic_search` / `verify_citations`)**: For finding and verifying relevant citations
 - **Peer Review**: For self-assessment before submission
 
 ## Updates and Additions

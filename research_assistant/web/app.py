@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import ipaddress
 import json
 import logging
 import os
@@ -36,7 +37,7 @@ LOG = logging.getLogger(__name__)
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 #: RA_EXTRA_ORIGINS：额外放行的 Origin 主机或完整 Origin（逗号分隔），供 Docker /
 #: 局域网 / TLS 反向代理部署使用。不设置（默认）→ 白名单与修复前完全一致（仅回环）；
-#: 支持裸主机名（如 ``10.88.112.46,research.example.com``）或完整 Origin
+#: 支持裸主机名（如 ``192.0.2.10,research.example.com``）或完整 Origin
 #: （如 ``https://research.example.com``）。命中显式白名单的完整 Origin，或经
 #: TLS 终止反代（Origin 为 https、后端收到 http/ws）的扩展主机名，直接放行，不再因
 #: ``origin_port(443) != request_port(80)`` 误拒 403。
@@ -101,8 +102,10 @@ TOKEN_BEARER_PREFIX = "bearer "
 TOKEN_QUERY_PARAM = "token"
 #: 显式关闭 token（仅供开发/排障）：置为 1 时 lifespan 不生成。
 _DISABLE_ENV = "RA_DISABLE_API_TOKEN"
-#: 显式关闭入口 HTML 的 token 注入（默认开启以兼容桌面 WebView 与前端）。
+#: 显式关闭入口 HTML 的 token 注入（默认仅对本机回环客户端开启以兼容桌面 WebView 与前端）。
 _DISABLE_HTML_INJECTION_ENV = "RA_DISABLE_HTML_TOKEN_INJECTION"
+#: 显式允许向非回环（局域网/反代透传）客户端自动注入入口 HTML token（默认关闭，防止远程未鉴权拿到 token）。
+_ALLOW_REMOTE_TOKEN_INJECTION_ENV = "RA_ALLOW_REMOTE_TOKEN_INJECTION"
 
 
 def generate_api_token() -> str:
@@ -118,6 +121,67 @@ def _html_token_injection_disabled() -> bool:
     return os.getenv(_DISABLE_HTML_INJECTION_ENV, "").strip().lower() in (
         "1", "true", "yes", "on",
     )
+
+
+def _allow_remote_token_injection() -> bool:
+    return os.getenv(_ALLOW_REMOTE_TOKEN_INJECTION_ENV, "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+def _is_loopback_host_or_ip(raw: str) -> bool:
+    """Return True iff *raw* is a loopback IP address or Starlette's ``testclient``."""
+    val = (raw or "").strip().strip('"').strip("'")
+    if not val:
+        return False
+    if val.lower() == "testclient":
+        return True
+    if val.startswith("["):
+        val, _, _ = val[1:].partition("]")
+    elif val.count(":") == 1:
+        host_part, _, port_part = val.partition(":")
+        if port_part.isdigit():
+            val = host_part
+    val = val.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(val)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
+
+
+def _is_loopback_client_scope(scope: Scope) -> bool:
+    """Return True iff the direct peer is loopback/testclient and not proxy-forwarded from remote."""
+    client = scope.get("client")
+    if not client or not isinstance(client, (tuple, list)) or not client[0]:
+        return False
+    if not _is_loopback_host_or_ip(str(client[0])):
+        return False
+
+    for key, value in scope.get("headers") or []:
+        name = key.decode("latin-1").lower()
+        val = value.decode("latin-1").strip()
+        if not val:
+            continue
+        if name == "x-forwarded-for":
+            parts = [p.strip() for p in val.split(",") if p.strip()]
+            if not parts or any(not _is_loopback_host_or_ip(p) for p in parts):
+                return False
+        elif name in ("x-real-ip", "cf-connecting-ip", "true-client-ip"):
+            if not _is_loopback_host_or_ip(val):
+                return False
+        elif name == "forwarded":
+            for_tokens: list[str] = []
+            for entry in val.split(","):
+                for param in entry.split(";"):
+                    k, sep, v = param.strip().partition("=")
+                    if sep and k.strip().lower() == "for":
+                        for_tokens.append(v.strip())
+            if not for_tokens or any(not _is_loopback_host_or_ip(tok) for tok in for_tokens):
+                return False
+    return True
 
 
 def _requires_token(scope: Scope) -> bool:
@@ -456,7 +520,11 @@ class TokenInjectingStatic:
         except OSError:
             await self._static(scope, receive, send)
             return
-        if _html_token_injection_disabled():
+        should_inject = (
+            not _html_token_injection_disabled()
+            and (_is_loopback_client_scope(scope) or _allow_remote_token_injection())
+        )
+        if not should_inject:
             body = html.encode("utf-8")
         else:
             body = self._inject(html, token).encode("utf-8")

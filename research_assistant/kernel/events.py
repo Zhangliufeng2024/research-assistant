@@ -115,8 +115,13 @@ class HookBus:
         """Dispatch *event* to all handlers of its kind.
 
         Returns the first denying verdict, or an allowing verdict when all
-        handlers approve (or have no opinion). Handler exceptions are caught
-        and treated as "no opinion" — hooks must never crash the loop.
+        handlers approve (or have no opinion).
+
+        Security contract: ``PRE_TOOL_USE`` hooks are **Fail-Closed** — if any
+        ``PRE_TOOL_USE`` handler raises an exception, an error is logged and
+        ``HookVerdict(allowed=False, reason=...)`` is returned immediately so
+        a crashing security policy can never silently allow a tool call.
+        Observer events (all other kinds) still log a warning and continue.
         """
         first_ask: HookVerdict | None = None
         for handler in self._handlers.get(event.kind, []):
@@ -127,6 +132,20 @@ class HookBus:
             except Exception as exc:  # noqa: BLE001 — hooks are untrusted
                 import logging
 
+                if event.kind is EventKind.PRE_TOOL_USE:
+                    logging.getLogger(__name__).error(
+                        "PRE_TOOL_USE hook %r failed (fail-closed): %s",
+                        handler,
+                        exc,
+                        exc_info=True,
+                    )
+                    return HookVerdict(
+                        allowed=False,
+                        reason=(
+                            f"PRE_TOOL_USE hook error (fail-closed): "
+                            f"{type(exc).__name__}: {exc}"
+                        ),
+                    )
                 logging.getLogger(__name__).warning(
                     "hook %r failed on %s: %s", handler, event.kind.value, exc
                 )

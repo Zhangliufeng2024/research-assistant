@@ -95,7 +95,7 @@ async def test_dynamic_workflow_phases_agents_parallel_and_pipeline(tmp_path, mo
     script = """
 phase("Discover")
 print("starting discovery")
-meta = await agent("JSON_TASK extract topic", role="extractor", model="fast", schema={
+meta = await agent("JSON_TASK extract topic", role="data_analyst", model="fast", schema={
     "type": "object",
     "required": ["topic", "score"],
     "properties": {"topic": {"type": "string"}, "score": {"type": "integer"}},
@@ -104,9 +104,9 @@ log("extracted", meta["topic"])
 
 async with phase("Analyze"):
     fan = await parallel([
-        agent("branch_a", role="researcher", model="inherit"),
-        agent("branch_b", role="researcher", model="writing"),
-        agent("branch_c", role="researcher", model="fast"),
+        agent("branch_a", role="literature_researcher", model="inherit"),
+        agent("branch_b", role="literature_researcher", model="writing"),
+        agent("branch_c", role="literature_researcher", model="fast"),
     ], max_concurrency=2)
 
 final = await pipeline([
@@ -231,7 +231,7 @@ async def test_dynamic_workflow_errors_cancel_and_recursion_guard(tmp_path):
     child_ctx = WorkflowContext(work_dir=tmp_path, model="m", llm_client_factory=_llm_factory)
     child_res = await execute_dynamic_workflow(
         """
-r = await agent("simple check", role="checker")
+r = await agent("simple check", role="reviewer")
 result = r
 """,
         child_ctx,

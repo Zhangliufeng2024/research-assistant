@@ -23,11 +23,21 @@ from typing import Any
 
 DEFAULT_IMAGE_REQUEST_INTERVAL = 4.0
 MAX_IMAGE_SIZE_MB = 20
+MAX_DOWNLOAD_IMAGE_BYTES = 25 * 1024 * 1024  # 25 MB streaming download cap
+DOWNLOAD_CHUNK_SIZE = 65536
+MAX_IMAGE_REDIRECTS = 5
 DEFAULT_REQUEST_TIMEOUT = 120
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_IMAGE_MODEL = "gpt-image-1"
 _last_image_request_time: float = 0.0
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_BLOCKED_IMAGE_HOSTS = frozenset({
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata",
+})
 
 ASPECT_RATIO_SIZES: dict[str, tuple[int, int]] = {
     "1:1": (1024, 1024),
@@ -498,30 +508,290 @@ def validate_and_inspect_image(data: bytes) -> dict[str, Any]:
     }
 
 
+def _is_safe_public_ip(addr: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True iff *addr* is a globally routable public IP (blocking CGNAT/IMDS/private)."""
+    ip = ipaddress.ip_address(addr) if isinstance(addr, str) else addr
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NETWORK:
+        return False
+    return bool(
+        ip.is_global
+        and not (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        )
+    )
+
+
+def _parse_literal_ip(host: str) -> str | None:
+    """Return canonical IP string if *host* is a literal IP (incl. non-canonical IPv4)."""
+    bare = host.split("%", 1)[0]
+    try:
+        ipaddress.ip_address(bare)
+        return bare
+    except ValueError:
+        pass
+    try:
+        return socket.inet_ntoa(socket.inet_aton(host))
+    except OSError:
+        return None
+
+
+def validate_image_download_url(url: str) -> str:
+    """Validate a remote image download URL against SSRF.
+
+    Prefers ``research_assistant.tools.ssrf.validate_public_url`` when importable,
+    and always enforces local public-IP checks (including ``100.64.0.0/10`` CGNAT /
+    cloud metadata addresses) as defense-in-depth and standalone fallback.
+    """
+    cleaned = (url or "").strip()
+    try:
+        from research_assistant.tools.ssrf import (
+            validate_public_url as _ra_validate_public_url,
+        )
+    except Exception:
+        _ra_validate_public_url = None
+
+    if _ra_validate_public_url is not None:
+        try:
+            validated = _ra_validate_public_url(cleaned, allow_private=False, strict_dns=True)
+        except ValueError as exc:
+            raise ValueError(f"[ERROR] Blocked or invalid image URL: {exc}") from exc
+        host_lower = (validated.host or "").rstrip(".").lower()
+        if host_lower in _BLOCKED_IMAGE_HOSTS or host_lower.endswith(".localhost"):
+            raise ValueError(f"[ERROR] Blocked private/metadata host for image URL: {host_lower}")
+        if not validated.ips:
+            raise ValueError(f"[ERROR] Cannot resolve host for image URL: {host_lower}")
+        for ip_str in validated.ips:
+            if not _is_safe_public_ip(ip_str):
+                raise ValueError(f"[ERROR] Blocked non-public IP address for image URL: {ip_str}")
+        return validated.url
+
+    # Local fallback when research_assistant package is not importable
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("[ERROR] Image URL must be a valid http/https address")
+    host = parsed.hostname.rstrip(".").lower()
+    if not host:
+        raise ValueError("[ERROR] Image URL must specify a host")
+    if host in _BLOCKED_IMAGE_HOSTS or host.endswith(".localhost"):
+        raise ValueError(f"[ERROR] Blocked private/metadata host for image URL: {host}")
+
+    literal = _parse_literal_ip(host)
+    if literal is not None:
+        if not _is_safe_public_ip(literal):
+            raise ValueError(f"[ERROR] Blocked non-public IP address for image URL: {literal}")
+        return parsed.geturl()
+
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        addrinfo = socket.getaddrinfo(host, port)
+    except OSError as exc:
+        raise ValueError(f"[ERROR] Cannot resolve host for image URL: {host}") from exc
+
+    ips: set[str] = set()
+    for item in addrinfo:
+        sockaddr = item[4]
+        if sockaddr:
+            ips.add(str(sockaddr[0]).split("%", 1)[0])
+    if not ips:
+        raise ValueError(f"[ERROR] Cannot resolve host for image URL: {host}")
+    for ip_str in sorted(ips):
+        if not _is_safe_public_ip(ip_str):
+            raise ValueError(f"[ERROR] Blocked non-public IP address for image URL: {ip_str}")
+    return parsed.geturl()
+
+
+def _get_header_ci(headers: dict[str, str], name: str) -> str | None:
+    target = name.lower()
+    for key, value in headers.items():
+        if key.lower() == target:
+            return value
+    return None
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Disable automatic urllib redirects so every redirect hop is SSRF-validated."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+def _stream_download_url(
+    url: str,
+    headers: dict[str, str],
+    timeout: int,
+    max_bytes: int,
+) -> SimpleHTTPResponse:
+    """Stream-download *url* with per-hop SSRF validation and strict size cap."""
+    current_url = validate_image_download_url(url)
+
+    try:
+        import requests
+    except ImportError:
+        requests = None  # type: ignore[assignment]
+
+    for hop in range(MAX_IMAGE_REDIRECTS + 1):
+        if requests is not None:
+            try:
+                resp = requests.get(
+                    current_url,
+                    headers=headers,
+                    timeout=timeout,
+                    stream=True,
+                    allow_redirects=False,
+                )
+            except requests.exceptions.Timeout as exc:
+                raise HttpTimeoutError(f"Request timed out after {timeout}s") from exc
+            except requests.exceptions.RequestException as exc:
+                raise HttpRequestError(str(exc)) from exc
+
+            try:
+                status = int(getattr(resp, "status_code", 200))
+                resp_headers = dict(getattr(resp, "headers", {}) or {})
+                if status in (301, 302, 303, 307, 308):
+                    location = _get_header_ci(resp_headers, "location")
+                    if not location:
+                        return SimpleHTTPResponse(status_code=status, headers=resp_headers, content=b"")
+                    if hop >= MAX_IMAGE_REDIRECTS:
+                        raise RuntimeError(
+                            f"[ERROR] Too many redirects (>{MAX_IMAGE_REDIRECTS}) while downloading image"
+                        )
+                    current_url = validate_image_download_url(
+                        urllib.parse.urljoin(current_url, location)
+                    )
+                    continue
+
+                if status != 200:
+                    return SimpleHTTPResponse(status_code=status, headers=resp_headers, content=b"")
+
+                cl_raw = _get_header_ci(resp_headers, "content-length")
+                if cl_raw is not None:
+                    try:
+                        cl_val = int(cl_raw)
+                    except ValueError:
+                        cl_val = -1
+                    if cl_val > max_bytes:
+                        raise RuntimeError(
+                            f"[ERROR] Image download exceeds size limit ({cl_val} > {max_bytes} bytes)"
+                        )
+
+                buf = bytearray()
+                iter_content = getattr(resp, "iter_content", None)
+                if callable(iter_content):
+                    for chunk in iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
+                        if not chunk:
+                            continue
+                        buf.extend(chunk)
+                        if len(buf) > max_bytes:
+                            raise RuntimeError(
+                                f"[ERROR] Image download exceeded maximum size limit ({max_bytes} bytes)"
+                            )
+                else:
+                    raw = getattr(resp, "content", b"") or b""
+                    if len(raw) > max_bytes:
+                        raise RuntimeError(
+                            f"[ERROR] Image download exceeded maximum size limit ({max_bytes} bytes)"
+                        )
+                    buf.extend(raw)
+                return SimpleHTTPResponse(status_code=status, headers=resp_headers, content=bytes(buf))
+            finally:
+                close_fn = getattr(resp, "close", None)
+                if callable(close_fn):
+                    close_fn()
+        else:
+            req = urllib.request.Request(current_url, headers=headers, method="GET")
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            try:
+                with opener.open(req, timeout=timeout) as resp:
+                    status = int(getattr(resp, "status", 200))
+                    resp_headers = {k: v for k, v in resp.headers.items()} if resp.headers else {}
+                    cl_raw = _get_header_ci(resp_headers, "content-length")
+                    if cl_raw is not None:
+                        try:
+                            cl_val = int(cl_raw)
+                        except ValueError:
+                            cl_val = -1
+                        if cl_val > max_bytes:
+                            raise RuntimeError(
+                                f"[ERROR] Image download exceeds size limit ({cl_val} > {max_bytes} bytes)"
+                            )
+                    buf = bytearray()
+                    while True:
+                        chunk = resp.read(DOWNLOAD_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        if len(buf) > max_bytes:
+                            raise RuntimeError(
+                                f"[ERROR] Image download exceeded maximum size limit ({max_bytes} bytes)"
+                            )
+                    return SimpleHTTPResponse(status_code=status, headers=resp_headers, content=bytes(buf))
+            except urllib.error.HTTPError as exc:
+                resp_headers = {k: v for k, v in exc.headers.items()} if exc.headers else {}
+                code = int(exc.code)
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+                if code in (301, 302, 303, 307, 308):
+                    location = _get_header_ci(resp_headers, "location")
+                    if not location:
+                        return SimpleHTTPResponse(status_code=code, headers=resp_headers, content=b"")
+                    if hop >= MAX_IMAGE_REDIRECTS:
+                        raise RuntimeError(
+                            f"[ERROR] Too many redirects (>{MAX_IMAGE_REDIRECTS}) while downloading image"
+                        ) from exc
+                    current_url = validate_image_download_url(
+                        urllib.parse.urljoin(current_url, location)
+                    )
+                    continue
+                return SimpleHTTPResponse(status_code=code, headers=resp_headers, content=b"")
+            except TimeoutError as exc:
+                raise HttpTimeoutError(f"Request timed out after {timeout}s") from exc
+            except (urllib.error.URLError, OSError) as exc:
+                reason = getattr(exc, "reason", exc)
+                if isinstance(reason, (TimeoutError, socket.timeout)):
+                    raise HttpTimeoutError(f"Request timed out after {timeout}s") from exc
+                raise HttpRequestError(str(reason)) from exc
+
+    raise RuntimeError(f"[ERROR] Too many redirects (>{MAX_IMAGE_REDIRECTS}) while downloading image")
+
+
 def download_image_url(
     url: str,
     timeout: int = 60,
     max_retries: int = 2,
     log_fn: Callable[[str], None] | None = None,
+    max_bytes: int = MAX_DOWNLOAD_IMAGE_BYTES,
 ) -> bytes:
-    """Download an image URL with retries and magic-byte validation."""
+    """Download an image URL with SSRF validation, streaming size cap, retries, and magic-byte validation."""
+    if max_bytes <= 0:
+        raise ValueError("[ERROR] max_bytes must be a positive integer")
+    validated_url = validate_image_download_url(url)
+
     last_error: Exception | None = None
     attempts = max(1, max_retries + 1)
 
     for attempt in range(attempts):
         try:
-            resp = http_request(
-                "GET",
-                url,
+            resp = _stream_download_url(
+                validated_url,
                 headers={"User-Agent": "ResearchAssistant/1.0"},
                 timeout=timeout,
+                max_bytes=max_bytes,
             )
             if resp.status_code == 200:
                 validate_and_inspect_image(resp.content)
                 return resp.content
             if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
                 wait = parse_retry_after(
-                    resp.headers.get("Retry-After"),
+                    _get_header_ci(resp.headers, "Retry-After"),
                     1.5 * (2 ** attempt) + random.uniform(0, 0.5),
                 )
                 if log_fn:

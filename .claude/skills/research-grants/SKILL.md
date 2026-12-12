@@ -13,8 +13,8 @@ Research grant writing is the process of developing competitive funding proposal
 **Critical Principle: Grants are persuasive documents that must simultaneously demonstrate scientific rigor, innovation, feasibility, and broader impact.** Each agency has distinct priorities, review criteria, formatting requirements, and strategic goals that must be addressed.
 
 > **Skill Scope & Cross-Reference with `nsfc-grants`**:
-> - Use **`research-grants`** (this skill) for international/US federal funding proposals (NSF, NIH, DOE, DARPA, DOT), agency budget calculations (`scripts/budget_calculator.py`), and English overview guidelines (`references/nsfc_guidelines.md`, `references/provincial_grants.md`).
-> - Use **`nsfc-grants`** (`.claude/skills/nsfc-grants/SKILL.md`) as the primary guide when drafting Chinese-language **国家自然科学基金（NSFC 面上项目 4 年 / 青年基金 3 年 / 重点项目 4–5 年）** proposals (立项依据、科学问题属性、关键科学问题、技术路线、创新点与预期成果).
+> - Use **`research-grants`** (this skill) for international/US federal funding proposals (NSF, NIH, DOE, DARPA, DOT) and provincial/municipal grant overviews (`references/provincial_grants.md`).
+> - Use **`nsfc-grants`** (`.claude/skills/nsfc-grants/SKILL.md`) as the single authoritative guide for all **国家自然科学基金（NSFC 面上项目 4 年 / 青年科学基金 3 年 / 重点项目 4–5 年）** proposals (现行学科代码、科学问题属性、立项依据、关键科学问题、技术路线、创新点、现行三类直接经费预算规范与预期成果).
 
 ## When to Use This Skill
 
@@ -50,7 +50,7 @@ This skill should be used when:
 
 **Key Features**:
 - Specific Aims (1 page) + Research Strategy (12 pages for R01)
-- Significance, Innovation, Approach as core review criteria
+- Simplified Review Framework (effective Jan 25, 2025): Factor 1 Importance of the Research (Significance & Innovation, scored 1-9), Factor 2 Rigor and Feasibility (Approach, scored 1-9), and Factor 3 Expertise and Resources (Investigator & Environment, evaluated for sufficiency)
 - Preliminary data typically required for R01s
 - Emphasis on rigor, reproducibility, and clinical relevance
 - Modular budgets ($250K increments) for most R01s
@@ -443,15 +443,15 @@ Develop realistic budgets that align with the proposed work and agency guideline
 
 **NSF**:
 - Full budget justification required
-- Cost sharing generally not required (but may strengthen proposal)
-- Up to 2 months summer salary for faculty
+- **Voluntary committed cost sharing is prohibited** under NSF PAPPG (cost sharing is neither evaluated in merit review nor permitted unless explicitly required by the program solicitation)
+- Up to 2 months total NSF salary support per year across all NSF grants (unless explicitly approved)
 - Graduate student support encouraged
 
 **NIH**:
 - Modular budgets for ≤$250K direct costs per year (R01)
 - Detailed budgets for >$250K or complex awards
-- Salary cap applies (~$221,900 for 2024)
-- Limited to 1 month (8.33% FTE) for most PIs
+- Executive Level II salary cap applies (verify current fiscal-year NIH Notice)
+- PI effort must be commensurate with project scope (no universal 1-month cap; follow NOFO requirements)
 
 **DOE**:
 - Often requires cost sharing (especially ARPA-E)
@@ -496,42 +496,32 @@ Understanding how proposals are evaluated is critical for writing competitive ap
 - Diversity and inclusion
 - Results from prior NSF support (if applicable)
 
-### NIH Review Criteria
+### NIH Review Criteria (Simplified Review Framework, Effective Jan 25, 2025)
 
-**Scored Criteria** (1-9 scale, 1 = exceptional, 9 = poor):
+Under the NIH Simplified Review Framework (NOT-OD-24-010 / NOT-OD-24-085) for most research project grants (including R01, R21, R03, R15), peer review is organized into **three factors** plus an **Overall Impact Score** (1-9 scale, 1 = exceptional, 9 = poor):
 
-1. **Significance**
-   - Addresses important problem or critical barrier
+1. **Factor 1: Importance of the Research (Significance & Innovation)** — *Scored 1-9*
+   - Addresses an important problem or critical barrier to progress
    - Improves scientific knowledge, technical capability, or clinical practice
+   - Novel concepts, approaches, methodologies, or interventions that challenge existing paradigms
    - Aligns with NIH mission
 
-2. **Investigator(s)**
-   - Well-suited to the project
-   - Track record of accomplishments
-   - Adequate training and expertise
+2. **Factor 2: Rigor and Feasibility (Approach)** — *Scored 1-9*
+   - Well-reasoned, appropriate, rigorous, and reproducible experimental/analytical design
+   - Adequately accounts for potential problems, biological variables, and alternative approaches
+   - Feasible within the proposed timeline and scope
 
-3. **Innovation**
-   - Novel concepts, approaches, methodologies, or interventions
-   - Challenges existing paradigms
-   - Addresses important problem in creative ways
+3. **Factor 3: Expertise and Resources (Investigator & Environment)** — *Evaluated as Sufficient / Gaps Identified (not individually scored; informs Overall Impact)*
+   - Investigator(s) have appropriate training, track record, and complementary expertise
+   - Institutional support, facilities, and scientific environment are adequate for project success
 
-4. **Approach**
-   - Well-reasoned and appropriate
-   - Rigorous and reproducible
-   - Adequately accounts for potential problems
-   - Feasible within timeline
-
-5. **Environment**
-   - Institutional support and resources
-   - Scientific environment contributes to probability of success
-
-**Additional Review Considerations** (not scored but discussed):
+**Additional Review Criteria & Considerations** (not individually scored; Additional Review Criteria factor into Overall Impact):
 - Protections for human subjects
-- Inclusion of women, minorities, and children
+- Inclusion of women, minorities, and individuals across the lifespan
 - Vertebrate animal welfare
 - Biohazards
-- Resubmission response (if applicable)
-- Budget and timeline appropriateness
+- Resubmission / Renewal / Revision response (if applicable)
+- Budget and period of support appropriateness (Additional Review Consideration)
 
 ### DOE Review Criteria
 
@@ -859,12 +849,11 @@ For detailed resubmission guidance, refer to `references/resubmission_strategies
 ## Integration with Other Skills
 
 This skill works effectively with:
-- **Scientific Writing**: For clear, compelling prose
+- **Scientific Writing**: For clear, compelling prose and manuscript preparation
 - **Literature Review**: For comprehensive background sections
 - **Peer Review**: For self-assessment before submission
-- **NSFC Grants**: Use `nsfc-grants` when writing Chinese-language NSFC (国家自然科学基金) proposals
-- **Scientific Writing**: For journal/conference manuscript preparation following target venue guidelines
-- **Research Lookup**: For finding relevant citations and prior work
+- **NSFC Grants**: Use `.claude/skills/nsfc-grants/SKILL.md` for all Chinese-language NSFC (国家自然科学基金) proposals
+- **Built-in Literature Tools (`academic_search` / `verify_citations`)**: For finding and verifying relevant citations and prior work
 - **Figure Generation**: For creating publication-quality data figures
 
 ## Resources
@@ -895,8 +884,6 @@ Load these references as needed when working on specific aspects of grant writin
 
 ## Scripts and Tools
 
-- `scripts/compliance_checker.py`: Verify formatting requirements
-- `scripts/budget_calculator.py`: Calculate budgets with inflation and fringe
 - `scripts/deadline_tracker.py`: Track submission deadlines and milestones
 
 ---

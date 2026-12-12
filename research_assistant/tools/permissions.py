@@ -29,6 +29,7 @@ True isolation is a separate concern (see docs/plans §8 deferred items).
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import posixpath
 import re
@@ -370,6 +371,184 @@ def _scan_text(tool_name: str, arguments: dict) -> str:
     return "\n".join(s for s in _iter_strings(arguments) if s)
 
 
+#: Allowed non-secret dotenv template filenames.
+_DOTENV_SAFE_TEMPLATES = frozenset({
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+})
+
+#: Private-key / keystore extensions denied across all file tools.
+_SENSITIVE_KEY_SUFFIXES = frozenset({
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".ppk",
+    ".jks",
+    ".keystore",
+})
+
+#: Exact credential / private-key filenames denied across all file tools.
+_SENSITIVE_EXACT_NAMES = frozenset({
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_ed25519_sk",
+    "id_ecdsa_sk",
+    ".netrc",
+    "_netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+})
+
+#: Private-key name prefixes (allowing public ``*.pub`` variants outside ``.ssh``).
+_SENSITIVE_KEY_PREFIXES = (
+    "id_rsa.",
+    "id_dsa.",
+    "id_ecdsa.",
+    "id_ed25519.",
+    "id_ed25519_sk.",
+    "id_ecdsa_sk.",
+)
+
+#: Credential directories denied regardless of child filename.
+_SENSITIVE_DIR_NAMES = frozenset({".ssh", ".gnupg", ".aws", ".kube"})
+
+#: Benign filenames used to distinguish generic globs (``*``, ``.*``) from targeted ``.env`` wildcards (``.en?``).
+_GLOB_DECOY_NAMES = ("normal.txt", ".gitignore", ".foo", ".editorconfig", "abcd")
+
+
+def _clean_path_str(path: str | os.PathLike[str]) -> str:
+    text = str(path).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+        text = text[1:-1].strip()
+    return text.replace("\\", "/")
+
+
+def is_sensitive_credential_path(path: str | os.PathLike[str]) -> bool:
+    """Return True if *path* targets ``.env`` secrets, private keys, or credential stores.
+
+    Safe templates (``.env.example``, ``.env.sample``, ``.env.template``) are allowed
+    unless located inside a sensitive credential directory such as ``.ssh``.
+    """
+    norm = _clean_path_str(path)
+    if not norm:
+        return False
+    parts = [seg for seg in norm.split("/") if seg and seg != "."]
+    if not parts:
+        return False
+    for seg in parts:
+        raw_low = seg.strip().lower()
+        trimmed_low = raw_low.rstrip(" .")
+        if not raw_low:
+            continue
+        if trimmed_low in _SENSITIVE_DIR_NAMES or raw_low in _SENSITIVE_DIR_NAMES:
+            return True
+        if raw_low in _DOTENV_SAFE_TEMPLATES:
+            continue
+        if trimmed_low == ".env" or raw_low == ".env" or raw_low.startswith(".env."):
+            return True
+        if trimmed_low in _SENSITIVE_EXACT_NAMES or raw_low in _SENSITIVE_EXACT_NAMES:
+            return True
+        if any(trimmed_low.startswith(prefix) for prefix in _SENSITIVE_KEY_PREFIXES) and not trimmed_low.endswith(".pub"):
+            return True
+        if any(trimmed_low.endswith(ext) for ext in _SENSITIVE_KEY_SUFFIXES):
+            return True
+    return False
+
+
+def is_sensitive_credential_glob(pattern: str) -> bool:
+    """Return True if a glob *pattern* explicitly targets ``.env`` or private-key files.
+
+    Generic workspace globs (``*``, ``**/*``, ``.*``, ``*.py``) return False so normal
+    directory browsing continues to work while individual sensitive matches are filtered.
+    """
+    if not pattern or not pattern.strip():
+        return False
+    if is_sensitive_credential_path(pattern):
+        return True
+    norm = _clean_path_str(pattern)
+    for seg in norm.split("/"):
+        low = seg.strip().lower()
+        if not low or low in _DOTENV_SAFE_TEMPLATES:
+            continue
+        if low in _SENSITIVE_DIR_NAMES:
+            return True
+        if ".env" in low:
+            return True
+        if any(low.endswith(ext) for ext in _SENSITIVE_KEY_SUFFIXES):
+            return True
+        if any(name in low for name in ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")) and not low.endswith(".pub"):
+            return True
+        if (
+            any(ch in low for ch in "*?[")
+            and fnmatch.fnmatchcase(".env", low)
+            and not any(fnmatch.fnmatchcase(decoy, low) for decoy in _GLOB_DECOY_NAMES)
+        ):
+            return True
+    return False
+
+
+def reject_sensitive_credential_path(
+    path: str | os.PathLike[str],
+    *,
+    is_glob: bool = False,
+) -> str | None:
+    """Return an ``Error: ...`` denial message if *path* targets sensitive credentials."""
+    blocked = (
+        is_sensitive_credential_glob(str(path))
+        if is_glob
+        else is_sensitive_credential_path(path)
+    )
+    if blocked:
+        return (
+            f"Error: 禁止访问敏感凭据路径: {path}（出于凭据与安全隔离要求，"
+            "模型不得读写或检索 .env 及私钥文件）。"
+        )
+    return None
+
+
+def _find_sensitive_tool_target(tool_name: str, arguments: dict) -> str | None:
+    """Return the offending path/pattern if a file tool targets sensitive credentials."""
+    if not isinstance(arguments, dict):
+        return None
+    if tool_name in {"read_file", "write_file", "edit_file", "read_document"}:
+        for key in ("file_path", "path"):
+            val = arguments.get(key)
+            if isinstance(val, str) and is_sensitive_credential_path(val):
+                return val
+        return None
+    if tool_name == "apply_patch":
+        patches = arguments.get("patches")
+        if isinstance(patches, list):
+            for patch in patches:
+                if isinstance(patch, dict):
+                    fp = patch.get("file_path")
+                    if isinstance(fp, str) and is_sensitive_credential_path(fp):
+                        return fp
+        return None
+    if tool_name == "glob_files":
+        path_val = arguments.get("path")
+        if isinstance(path_val, str) and is_sensitive_credential_path(path_val):
+            return path_val
+        pattern_val = arguments.get("pattern")
+        if isinstance(pattern_val, str) and is_sensitive_credential_glob(pattern_val):
+            return pattern_val
+        return None
+    if tool_name == "grep_search":
+        path_val = arguments.get("path")
+        if isinstance(path_val, str) and is_sensitive_credential_path(path_val):
+            return path_val
+        glob_val = arguments.get("glob")
+        if isinstance(glob_val, str) and is_sensitive_credential_glob(glob_val):
+            return glob_val
+        return None
+    return None
+
+
 class PermissionPolicy:
     """Decides whether a tool call may proceed."""
 
@@ -385,6 +564,18 @@ class PermissionPolicy:
     def check(self, tool_name: str, arguments: dict) -> HookVerdict:
         if self.mode == "off":
             return HookVerdict()
+
+        # 敏感凭据路径拦截：即便在 _READ_ONLY_TOOLS / _KNOWN_NON_EXEC_TOOLS 中
+        # 也绝不放行对 .env / 私钥等敏感路径的读写或检索。
+        sensitive_target = _find_sensitive_tool_target(tool_name, arguments)
+        if sensitive_target is not None:
+            return HookVerdict(
+                allowed=False,
+                reason=(
+                    f"sensitive credential path access denied: `{sensitive_target}` "
+                    f"(policy={self.mode})"
+                ),
+            )
 
         text = _scan_text(tool_name, arguments)
         if not text:

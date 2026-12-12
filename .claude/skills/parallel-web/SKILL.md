@@ -34,7 +34,7 @@ Use this skill for **ALL** of the following:
 - Special cases where you need raw content from a known URL
 
 **Do NOT use this skill for:**
-- Academic-specific paper searches (use `research-lookup` which routes to Perplexity for purely academic queries)
+- Academic-specific paper searches (use the built-in `academic_search` and `snowball_citations` tools for scholarly literature discovery)
 - Google Scholar / PubMed database searches (use `citation-management` skill)
 
 ---
@@ -304,7 +304,7 @@ The script handles errors gracefully and returns structured error responses:
 
 | Skill | Use For |
 |-------|---------|
-| `research-lookup` | Academic paper searches (routes to Perplexity for scholarly queries) |
+| `academic_search` (built-in tool) | Academic paper searches across scholarly databases (OpenAlex, Semantic Scholar, Crossref, PubMed) |
 | `citation-management` | Google Scholar, PubMed, CrossRef database searches |
 | `literature-review` | Systematic literature reviews across academic databases |
 | `scientific-schematics` | Generate diagrams from research findings |
