@@ -239,7 +239,7 @@ class TestFrozenExecAndAnalysisCapture:
         [
             ("42", True),
             ("(no output)", True),
-            ("Error: something failed", False),
+            ("Error: something failed", True),
             ("Error executing run_python: boom", False),
             ("Exit code: 2\nTraceback", False),
             ("[执行器] 子进程异常退出，exitcode=1", False),

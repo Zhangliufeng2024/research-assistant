@@ -237,8 +237,9 @@ def get_workflow_registry() -> WorkflowRegistry:
 </output_contract>""", model_tier="fast",
         max_total_tokens=35_000, max_turns=20,
         tool_allowlist=(
-            "read_file", "glob_files", "grep_search", "browser",
-            "academic_search", "verify_citations", "write_file", *_ledger_tools,
+            "read_file", "read_document", "glob_files", "grep_search", "browser",
+            "academic_search", "verify_citations", "write_file",
+            "search_project_sources", *_ledger_tools,
         ),
         approval_tools=(),
     ))
@@ -309,7 +310,8 @@ def get_workflow_registry() -> WorkflowRegistry:
         max_total_tokens=35_000, max_turns=20,
         tool_allowlist=(
             "read_file", "read_document", "glob_files", "grep_search",
-            "write_file", "edit_file", "apply_patch", "verify_citations", *_ledger_tools,
+            "write_file", "edit_file", "apply_patch", "run_python",
+            "verify_citations", *_ledger_tools,
         ),
         approval_tools=(),
     ))
@@ -335,7 +337,7 @@ def get_workflow_registry() -> WorkflowRegistry:
         max_total_tokens=25_000, max_turns=12,
         tool_allowlist=(
             "read_file", "read_document", "glob_files", "grep_search",
-            "verify_citations", *_ledger_tools,
+            "write_file", "verify_citations", *_ledger_tools,
         ),
         approval_tools=(),
     ))

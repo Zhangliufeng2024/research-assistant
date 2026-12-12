@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -24,6 +25,53 @@ from .registry import (
     resolve_role_model,
 )
 from .supervisor import AgentSupervisor, AgentTaskSpec
+
+_SECTION_SPLIT_RE = re.compile(r"\n\n(?=\[[^\n]+\]\n)")
+
+
+def _truncate_context_balanced(context: str, max_chars: int = 12_000) -> str:
+    """Truncate multi-parent upstream context with balanced per-parent budgets."""
+    if len(context) <= max_chars:
+        return context
+    sections = _SECTION_SPLIT_RE.split(context)
+    if len(sections) <= 1:
+        return context[-max_chars:]
+
+    sep_cost = 2 * (len(sections) - 1)
+    budget = max(0, max_chars - sep_cost)
+    lengths = [len(sec) for sec in sections]
+    allocations = [0] * len(sections)
+    remaining = set(range(len(sections)))
+
+    while remaining and budget > 0:
+        share = max(1, budget // len(remaining))
+        settled = [idx for idx in remaining if lengths[idx] <= share]
+        if not settled:
+            per = budget // len(remaining)
+            rem = budget % len(remaining)
+            for pos, idx in enumerate(sorted(remaining)):
+                allocations[idx] = per + (1 if pos < rem else 0)
+            break
+        for idx in settled:
+            allocations[idx] = lengths[idx]
+            budget -= lengths[idx]
+            remaining.remove(idx)
+
+    trimmed: list[str] = []
+    marker = "...[truncated]...\n"
+    for sec, alloc in zip(sections, allocations, strict=True):
+        if len(sec) <= alloc:
+            trimmed.append(sec)
+            continue
+        if "\n" in sec:
+            header, body = sec.split("\n", 1)
+            overhead = len(header) + 1 + len(marker)
+            if alloc > overhead + 16:
+                keep = alloc - overhead
+                trimmed.append(f"{header}\n{marker}{body[-keep:]}")
+                continue
+        trimmed.append(sec[:alloc])
+    return "\n\n".join(trimmed)
 
 
 def _progress(step: WorkflowStep, message: str, status: str = "running") -> dict[str, Any]:
@@ -175,15 +223,20 @@ async def _run_step(
     allowed_tools: tuple[str, ...] = (),
     approval_tools: tuple[str, ...] = (),
     extra_extensions: tuple[Any, ...] = (),
+    artifact_store: Any | None = None,
+    analysis_project_id: str | None = None,
+    analysis_task_id: str | None = None,
+    source_store: Any | None = None,
 ) -> AgentResult:
     client = create_llm_client(
         api_key=api_key, base_url=base_url, model=model, provider=provider,
     )
+    bounded_context = _truncate_context_balanced(context)
     prompt = (
         f"研究任务：{query}\n\n"
         f"当前工作流节点：{step.title}\n"
         f"节点要求：{step.prompt or '完成该节点并留下可审计的研究记录。'}\n\n"
-        f"上游节点结果（可能为空）：\n{context[-12_000:]}"
+        f"上游节点结果（可能为空）：\n{bounded_context}"
     )
     from ..kernel.memory import build_memory_store
     from ..mcp_client import attach_configured_mcp
@@ -217,12 +270,25 @@ async def _run_step(
             return None
         step_hooks.on(EventKind.PRE_TOOL_USE, _require_role_approval)
     step_tools = ToolRegistry(
-        work_dir=str(work_dir), write_anchor=str(output_dir),
+        work_dir=str(work_dir),
+        write_anchor=str(output_dir),
+        exec_cwd=str(output_dir),
         allowed_tools=allowed_tools or None,
+        artifact_store=artifact_store,
+        analysis_project_id=analysis_project_id,
+        analysis_task_id=analysis_task_id,
     )
+    if source_store is not None:
+        from ..tools.source_tools import build_source_store_extension
+
+        step_tools.register_extension(build_source_store_extension(source_store))
     for ext in extra_extensions:
         step_tools.register_extension(ext)
     await attach_configured_mcp(step_tools)
+    if step_tools.allowed_tools is not None:
+        mcp_names = [name for name in step_tools.extensions if name.startswith("mcp_")]
+        if mcp_names:
+            step_tools.allowed_tools = step_tools.allowed_tools | frozenset(mcp_names)
     try:
         result = await run_agent(
             prompt=prompt,
@@ -265,6 +331,10 @@ async def run_registered_workflow(
     steer_queue: asyncio.Queue | None = None,
     project_instructions: str = "",
     retrieval_block: str = "",
+    source_store: Any | None = None,
+    artifact_store: Any | None = None,
+    analysis_project_id: str | None = None,
+    analysis_task_id: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute any declarative workflow with parallel ready nodes.
 
@@ -275,6 +345,18 @@ async def run_registered_workflow(
     registry = get_workflow_registry()
     workflow.validate(registry.roles)
     output_dir.mkdir(parents=True, exist_ok=True)
+    if artifact_store is None or analysis_project_id is None:
+        platform_db = Path(work_dir) / ".ra" / "platform.sqlite3"
+        if platform_db.is_file():
+            try:
+                from ..runtime.platform_store import PlatformStore
+
+                platform_store = PlatformStore(platform_db)
+                project = platform_store.ensure_project(work_dir)
+                artifact_store = artifact_store or platform_store
+                analysis_project_id = analysis_project_id or str(project["id"])
+            except Exception:
+                pass
     budget = BudgetGuard(limits=budget_limits or BudgetLimits.from_env(), model=model)
     hooks = HookBus()
     completed: dict[str, str] = {}
@@ -407,6 +489,10 @@ async def run_registered_workflow(
                 allowed_tools=role.tool_allowlist,
                 approval_tools=role.approval_tools,
                 extra_extensions=extra_exts,
+                artifact_store=artifact_store,
+                analysis_project_id=analysis_project_id,
+                analysis_task_id=analysis_task_id,
+                source_store=source_store,
             )
             return step, result, time.monotonic() - started
 

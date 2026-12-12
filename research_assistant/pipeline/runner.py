@@ -500,6 +500,41 @@ def _inputs_digest(store: ArtifactStore, keys: list[str]) -> tuple[str, list[str
     return h.hexdigest(), deps
 
 
+def _budget_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Compute per-stage incremental budget usage from two cumulative snapshots."""
+    delta = dict(after)
+    for key in (
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_tokens",
+        "cache_read_tokens",
+        "total_tokens",
+        "turns",
+    ):
+        delta[key] = max(0, int(after.get(key) or 0) - int(before.get(key) or 0))
+    delta["cost_usd"] = round(
+        max(0.0, float(after.get("cost_usd") or 0.0) - float(before.get("cost_usd") or 0.0)),
+        6,
+    )
+    return delta
+
+
+def _scale_budget_snapshot(snap: dict[str, Any], ratio: float) -> dict[str, Any]:
+    """Scale a delta budget snapshot by *ratio* for parallel Phase 2 attribution."""
+    out = dict(snap)
+    for key in (
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_tokens",
+        "cache_read_tokens",
+        "total_tokens",
+        "turns",
+    ):
+        out[key] = int(round(int(snap.get(key) or 0) * ratio))
+    out["cost_usd"] = round(float(snap.get("cost_usd") or 0.0) * ratio, 6)
+    return out
+
+
 async def run_pipeline(
     query: str,
     model: str,
@@ -527,6 +562,7 @@ async def run_pipeline(
     pause_after_plan: bool = False,
     run_review: bool = True,
     source_store: Any | None = None,
+    task_id: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute the full generation pipeline, yielding progress updates.
 
@@ -567,6 +603,7 @@ async def run_pipeline(
             pause_after_plan=pause_after_plan,
             run_review=run_review,
             source_store=source_store,
+            task_id=task_id,
         ):
             yield frame
     finally:
@@ -608,6 +645,7 @@ async def _run_pipeline_impl(
     pause_after_plan: bool = False,
     run_review: bool = True,
     source_store: Any | None = None,
+    task_id: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     from ..api import usage_ticks  # lazy: api 与本模块互相延迟导入避免循环
     from ..constants import OUTPUT_SUBDIRS
@@ -724,10 +762,19 @@ async def _run_pipeline_impl(
             one-element list and read ``out[0]`` after the loop (an async generator
             cannot both yield frames and return the result cleanly).
             """
+            snap_before = budget.snapshot()
             task = asyncio.ensure_future(_run_stage(stage, prompt, system_prompt, **kw))
             async for frame in usage_ticks(task, budget):
                 yield frame
             out.append(task.result())
+            snap_after = budget.snapshot()
+            stage_agent_id = "gates" if stage == "revision" else stage
+            yield {
+                "type": "usage",
+                "agent_id": stage_agent_id,
+                "budget": _budget_delta(snap_before, snap_after),
+            }
+            yield {"type": "usage", "budget": snap_after}
 
         idea_block = idea_spec.to_prompt_block() if idea_spec is not None else ""
         retrieval_text = retrieval_block.strip()
@@ -1014,14 +1061,19 @@ async def _run_pipeline_impl(
                 "You are a figure generation agent. Generate figures using scripts.",
                 auto_continue=False, max_continuations=5,
             )
-            ok = out.exists()
+            ok = out.exists() and out.stat().st_size > 0 and r.success
             if ok:
                 store.register(key, out, stage="figures")
+            else:
+                store.invalidate(key)
+                out.unlink(missing_ok=True)
             return (fg.name, bool(ok), "ok" if ok else (r.error or "file missing"),
                     time.time() - started)
 
-        tasks = [asyncio.create_task(_limited(_research_one(s))) for s in plan.sections]
-        tasks += [asyncio.create_task(_limited(_figure_one(fg))) for fg in plan.figures]
+        phase2_before = budget.snapshot()
+        research_tasks = [asyncio.create_task(_limited(_research_one(s))) for s in plan.sections]
+        figure_tasks = [asyncio.create_task(_limited(_figure_one(fg))) for fg in plan.figures]
+        tasks = research_tasks + figure_tasks
         phase2_tasks.extend(tasks)
         partial = False
         # Report each completed agent immediately instead of making the UI wait for
@@ -1087,7 +1139,21 @@ async def _run_pipeline_impl(
                     "to preserve budget for assembly."
                 )
                 break
-        yield {"type": "usage", "budget": budget.snapshot()}
+        phase2_after = budget.snapshot()
+        phase2_delta = _budget_delta(phase2_before, phase2_after)
+        n_res = len(research_tasks)
+        n_fig = len(figure_tasks)
+        n_total = n_res + n_fig
+        if n_total > 0 and (phase2_delta.get("total_tokens", 0) > 0 or phase2_delta.get("cost_usd", 0.0) > 0.0):
+            if n_res > 0 and n_fig > 0:
+                res_ratio = n_res / n_total
+                yield {"type": "usage", "agent_id": "research", "budget": _scale_budget_snapshot(phase2_delta, res_ratio)}
+                yield {"type": "usage", "agent_id": "figures", "budget": _scale_budget_snapshot(phase2_delta, 1.0 - res_ratio)}
+            elif n_res > 0:
+                yield {"type": "usage", "agent_id": "research", "budget": phase2_delta}
+            else:
+                yield {"type": "usage", "agent_id": "figures", "budget": phase2_delta}
+        yield {"type": "usage", "budget": phase2_after}
         phase2_tasks.clear()
 
         session.mark_stage("research_figures", "partial" if partial else "done")
@@ -1195,7 +1261,8 @@ async def _run_pipeline_impl(
                 yield _t("Cancelled.")
                 return
 
-        # Robustness: merge per-section bibs when assembly didn't produce one.
+        # Robustness: merge per-section bibs (and project_library.bib) when assembly didn't produce one.
+        project_bib = work_dir / "references" / "project_library.bib"
         if not bib_file.exists():
             bib_file.parent.mkdir(parents=True, exist_ok=True)
             merged = []
@@ -1204,7 +1271,20 @@ async def _run_pipeline_impl(
                 p = sources_dir / f"bib_{safe}.bib"
                 if p.exists():
                     merged.append(p.read_text(encoding="utf-8"))
+            if project_bib.is_file():
+                merged.append(project_bib.read_text(encoding="utf-8"))
             bib_file.write_text("\n\n".join(merged), encoding="utf-8")
+        elif project_bib.is_file():
+            project_bib_text = project_bib.read_text(encoding="utf-8").strip()
+            if project_bib_text:
+                existing_bib = bib_file.read_text(encoding="utf-8")
+                existing_keys = {k.lower() for k in _BIB_KEY_RE.findall(existing_bib)}
+                project_keys = _BIB_KEY_RE.findall(project_bib_text)
+                if any(k.lower() not in existing_keys for k in project_keys):
+                    bib_file.write_text(
+                        f"{existing_bib.rstrip()}\n\n{project_bib_text}\n",
+                        encoding="utf-8",
+                    )
 
         if not docx_file.exists():
             assemble_err = assemble_result.error or (
@@ -1371,6 +1451,7 @@ async def _run_pipeline_impl(
 
         gates_entry = store.get("gates_report.json")
         gates_resumed = False
+        resumed_gate_report: GateReport | None = None
         if (
             assemble_resumed
             and store.is_valid("gates_report.json")
@@ -1378,14 +1459,15 @@ async def _run_pipeline_impl(
             and gates_entry.inputs_hash == gates_inputs_hash
         ):
             try:
-                saved_gate = json.loads(Path(gates_entry.path).read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                saved_gate = {}
-            if isinstance(saved_gate, dict) and saved_gate.get("passed") is True:
-                gates_resumed = True
+                loaded_gate = GateReport.load(gates_entry.path)
+                if loaded_gate.passed:
+                    resumed_gate_report = loaded_gate
+                    gates_resumed = True
+            except (json.JSONDecodeError, OSError, TypeError, KeyError, ValueError):
+                resumed_gate_report = None
 
-        if gates_resumed:
-            gate_report = GateReport(revision_round=0)
+        if gates_resumed and resumed_gate_report is not None:
+            gate_report = resumed_gate_report
             session.mark_stage("gates", "skipped")
             yield ProgressUpdate(
                 message="[resume] Quality gates passed in prior artifacts.",
@@ -1512,6 +1594,7 @@ async def _run_pipeline_impl(
                     platform_store,
                     str(project["id"]),
                     output_dir,
+                    task_id=task_id,
                 )
             except Exception as exc:
                 LOG.warning(

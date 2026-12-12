@@ -17,8 +17,15 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import importlib.metadata as importlib_metadata
+import inspect
 import logging
+import platform
+import re
+import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -29,12 +36,116 @@ _LOG = logging.getLogger(__name__)
 #: 留存脚本目录名（相对执行 cwd）。
 SCRIPTS_DIRNAME = "scripts"
 
-#: 与 ``display._is_error`` 同口径的成功判定前缀（含 frozen_exec 异常退出标记）。
-_ERROR_PREFIXES = ("Error", "Exit code: ", "[执行器] 子进程异常退出")
+_EXIT_CODE_RE = re.compile(r"^Exit code:\s*(-?\d+)", re.MULTILINE)
+_EXECUTOR_ERROR_RE = re.compile(r"^Error executing (?:run_python|bash):", re.MULTILINE)
+_FILE_LITERAL_RE = re.compile(
+    r"""['"]([^'"\n\r]+\.(?:csv|tsv|xlsx|xls|json|parquet|feather|npy|npz|bib|txt|md))['"]""",
+    re.IGNORECASE,
+)
+_CORE_PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "scikit-learn", "statsmodels", "python-docx")
 
 
 def _code_sha256(code: str) -> str:
     return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def _extract_imported_modules(code: str) -> set[str]:
+    modules: set[str] = set()
+    if not code.strip():
+        return modules
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        for line in code.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("import "):
+                for part in stripped[7:].split(","):
+                    mod = part.strip().split()[0].split(".")[0]
+                    if mod:
+                        modules.add(mod)
+            elif stripped.startswith("from "):
+                mod = stripped[5:].split()[0].split(".")[0]
+                if mod:
+                    modules.add(mod)
+        return modules
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                modules.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split(".")[0])
+    return modules
+
+
+def capture_environment(
+    code: str = "",
+    packages: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Capture Python runtime and real installed package versions via importlib.metadata."""
+    pkg_versions: dict[str, str] = {}
+    candidates: list[str] = []
+    if packages is not None:
+        candidates.extend(str(p).strip() for p in packages if str(p).strip())
+    else:
+        pkg_map = importlib_metadata.packages_distributions()
+        for mod in sorted(_extract_imported_modules(code)):
+            dist_names = pkg_map.get(mod)
+            if dist_names:
+                candidates.extend(dist_names)
+            else:
+                candidates.append(mod)
+        candidates.extend(_CORE_PACKAGES)
+
+    seen: set[str] = set()
+    for name in candidates:
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            pkg_versions[name] = importlib_metadata.version(name)
+        except importlib_metadata.PackageNotFoundError:
+            continue
+
+    return {
+        "python_version": platform.python_version(),
+        "platform": sys.platform,
+        "packages": pkg_versions,
+    }
+
+
+def hash_input_files(
+    cwd: str | Path,
+    input_files: Iterable[str | Path] | None = None,
+    *,
+    code: str = "",
+) -> dict[str, str]:
+    """Compute SHA-256 hex digests for existing input files under *cwd*."""
+    base = Path(cwd)
+    candidates: list[Path] = []
+    if input_files is not None:
+        for item in input_files:
+            p = Path(item)
+            candidates.append(p if p.is_absolute() else base / p)
+    elif code:
+        for match in _FILE_LITERAL_RE.findall(code):
+            p = Path(match)
+            candidates.append(p if p.is_absolute() else base / p)
+
+    hashes: dict[str, str] = {}
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            try:
+                key = path.resolve().relative_to(base.resolve()).as_posix()
+            except ValueError:
+                key = str(path)
+            hashes[key] = digest
+        except OSError:
+            continue
+    return hashes
 
 
 def persist_analysis_script(code: str, cwd: str | Path) -> Path:
@@ -74,45 +185,60 @@ def record_analysis_run(
     task_id: str | None = None,
     succeeded: bool,
     outputs: dict[str, Any] | None = None,
+    exit_code: int | None = None,
+    input_files: Iterable[str | Path] | None = None,
+    environment: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """执行成功后登记一条可复现的 ``analysis_run``；任何不满足即静默跳过。
+    """登记一次 ``analysis_run``（成功与失败均落账）；store 缺失或无效时静默跳过。
 
-    返回 ``None`` 的四种情形都是**有意为之**：
+    返回 ``None`` 的情形：
 
-    - ``store is None`` / ``project_id`` 为空：CLI 与单代理路径不注入平台
-      存储，行为必须与改动前完全一致；
-    - ``not succeeded``：失败的执行不是可复现运行，记进去只会让用户在
-      「分析运行」页点开一条必然失败的记录；
+    - ``store is None`` / ``project_id`` 为空：CLI 与单代理路径不注入平台存储；
     - ``store`` 没有 ``create_analysis_run``（测试桩 / 极简装配）。
 
     落账失败同样返回 ``None`` 并记 warning——留存是旁路，不能反过来让
     执行工具报错。
     """
-    if store is None or not project_id or not succeeded:
+    if store is None or not project_id:
         return None
     create = getattr(store, "create_analysis_run", None)
     if not callable(create):
         return None
     try:
-        run = create(
-            project_id=project_id,
-            script_path=str(script_path),
-            # cwd 由留存路径反推：scripts/ 恒直接挂在执行 cwd 之下。
-            inputs={
-                "code_sha256": _code_sha256(code),
-                "cwd": str(script_path.parent.parent),
-            },
-            parameters={},
-            task_id=task_id,
-        )
+        exec_cwd = script_path.parent.parent
+        file_hashes = hash_input_files(exec_cwd, input_files, code=code)
+        env_info = environment if environment is not None else capture_environment(code)
+        inputs_payload: dict[str, Any] = {
+            "code_sha256": _code_sha256(code),
+            "cwd": str(exec_cwd),
+            "file_hashes": file_hashes,
+        }
+        create_kwargs: dict[str, Any] = {
+            "project_id": project_id,
+            "script_path": str(script_path),
+            "inputs": inputs_payload,
+            "parameters": {},
+            "task_id": task_id,
+        }
+        try:
+            sig = inspect.signature(create)
+            if "environment" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                create_kwargs["environment"] = env_info
+        except (TypeError, ValueError):
+            pass
+
+        run = create(**create_kwargs)
         finish = getattr(store, "finish_analysis_run", None)
         run_id = run.get("id") if isinstance(run, dict) else None
-        if succeeded and callable(finish) and run_id:
+        if callable(finish) and run_id:
+            resolved_exit = (0 if succeeded else 1) if exit_code is None else int(exit_code)
             finished = finish(
                 run_id,
-                status="complete",
+                status="complete" if succeeded else "failed",
                 outputs=dict(outputs) if isinstance(outputs, dict) else {},
-                exit_code=0,
+                exit_code=resolved_exit,
             )
             if isinstance(finished, dict):
                 return finished
@@ -125,9 +251,23 @@ def record_analysis_run(
         return None
 
 
-def execution_succeeded(result: str) -> bool:
-    """与 ``display._is_error`` 同口径：``Error…`` / ``Exit code: …`` / 异常退出即失败。"""
-    text = str(result)
-    if text.startswith(_ERROR_PREFIXES):
+def execution_succeeded(
+    result: str,
+    *,
+    exit_code: int | None = None,
+    raised: bool = False,
+) -> bool:
+    """判定执行是否成功：优先依据显式 exit_code / raised 标志，其次解析结构化退出码。"""
+    if raised:
         return False
-    return "[执行器] 子进程异常退出" not in text
+    if exit_code is not None:
+        return exit_code == 0
+    text = str(result)
+    if "[执行器] 子进程异常退出" in text:
+        return False
+    if _EXECUTOR_ERROR_RE.search(text):
+        return False
+    match = _EXIT_CODE_RE.match(text)
+    if match is not None:
+        return int(match.group(1)) == 0
+    return True

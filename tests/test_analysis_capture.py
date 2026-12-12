@@ -67,7 +67,7 @@ class TestPersistAnalysisScript:
 
 
 class TestRecordAnalysisRun:
-    def test_failed_execution_is_not_recorded(self, tmp_path):
+    def test_failed_execution_is_recorded_as_failed(self, tmp_path):
         store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
         project = store.ensure_project(tmp_path)
         script = persist_analysis_script("raise SystemExit(1)\n", tmp_path)
@@ -80,8 +80,12 @@ class TestRecordAnalysisRun:
             succeeded=False,
         )
 
-        assert result is None
-        assert store.list_analysis_runs(project["id"]) == []
+        assert result is not None
+        assert result["status"] == "failed"
+        assert result["exit_code"] == 1
+        runs = store.list_analysis_runs(project["id"])
+        assert len(runs) == 1
+        assert runs[0]["status"] == "failed"
 
     def test_successful_run_is_recorded_with_real_script(self, tmp_path):
         store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")

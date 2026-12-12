@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 from ..core import safe_resolve
 
@@ -21,12 +23,58 @@ _ARTIFACT_SUFFIXES = {
 _MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
 
+def _sessions_root(cwd: Path) -> Path:
+    return Path(cwd) / ".ra" / "sessions"
+
+
+def _outputs_root(cwd: Path) -> Path:
+    migrated = Path(cwd) / ".ra" / "outputs"
+    if migrated.is_dir():
+        return migrated
+    return Path(cwd) / "outputs"
+
+
+def _valid_session_id(name: str) -> bool:
+    return (
+        bool(name)
+        and name not in (".", "..")
+        and "/" not in name
+        and "\\" not in name
+        and ":" not in name
+    )
+
+
+def _resolve_session_dir(cwd: Path, session_id: str) -> Path:
+    if not _valid_session_id(session_id):
+        raise ValueError(f"会话 ID 不合法: {session_id!r}")
+    root = _sessions_root(cwd)
+    run_dir = safe_resolve(root / session_id, root)
+    if not run_dir.is_dir():
+        raise FileNotFoundError(session_id)
+    return run_dir
+
+
+def _read_history(run_dir: Path) -> list[dict[str, Any]]:
+    path = run_dir / "history.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if isinstance(data, list):
+        msgs = data
+    elif isinstance(data, dict):
+        msgs = data.get("messages") or []
+    else:
+        return []
+    return [m for m in msgs if isinstance(m, dict)]
+
+
 def _stage_chat_artifacts(cwd: Path, source_session_id: str, dst_dir: Path) -> list[str]:
     """将对话期在输出目录产出的有效脚本、数据、图表与计划草稿安全拷贝至 artifacts/。"""
-    from ..web import chat_state
-
     copied_entries: list[str] = []
-    for root in (chat_state._outputs_root(cwd), cwd / "outputs"):
+    for root in (_outputs_root(cwd), cwd / "outputs"):
         sess_out = root / source_session_id
         if not sess_out.is_dir():
             continue
@@ -56,14 +104,14 @@ def _stage_chat_artifacts(cwd: Path, source_session_id: str, dst_dir: Path) -> l
                 resolved_path = safe_resolve(path, sess_out)
                 if resolved_path.stat().st_size > _MAX_ATTACHMENT_BYTES:
                     continue
-                rel = path.relative_to(sess_out)
-                dst = target_root / rel
+                rel_path = path.relative_to(sess_out)
+                dst = target_root / rel_path
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 if not dst.exists():
                     shutil.copy2(resolved_path, dst)
                 size_kb = dst.stat().st_size / 1024.0
                 copied_entries.append(
-                    f"- `sources/prior_chat/artifacts/{rel.as_posix()}` ({size_kb:.1f} KB)"
+                    f"- `sources/prior_chat/artifacts/{rel_path.as_posix()}` ({size_kb:.1f} KB)"
                 )
             except (OSError, ValueError):
                 continue
@@ -77,13 +125,11 @@ def _export_chat_transcript(
     dst_dir: Path,
 ) -> tuple[Path | None, int]:
     """将源会话完整对话零截断导出为 sources/prior_chat/chat_transcript.md。"""
-    from ..web import chat_state
-
     try:
-        run_dir = chat_state._resolve_session_dir(cwd, source_session_id)
+        run_dir = _resolve_session_dir(cwd, source_session_id)
     except (FileNotFoundError, ValueError):
         return None, 0
-    messages = chat_state._read_history(run_dir)
+    messages = _read_history(run_dir)
     if not messages:
         return None, 0
 
@@ -117,9 +163,7 @@ def _export_chat_transcript(
 
 def _stage_chat_uploads(cwd: Path, source_session_id: str, dst_dir: Path) -> int:
     """把对话附件（uploads/）安全拷贝到任务 sources/prior_chat/uploads/。"""
-    from ..web import chat_state
-
-    for root in (chat_state._outputs_root(cwd), cwd / "outputs"):
+    for root in (_outputs_root(cwd), cwd / "outputs"):
         uploads = root / source_session_id / "uploads"
         if not uploads.is_dir():
             continue
@@ -174,9 +218,7 @@ def _safe_mtime(path: Path) -> float:
 
 def _resolve_prior_sources_dir(cwd: Path, source_session_id: str) -> Path | None:
     """Resolve session sources directory across migrated `.ra/outputs` and legacy `outputs`."""
-    from ..web import chat_state
-
-    for root in (chat_state._outputs_root(cwd), cwd / "outputs"):
+    for root in (_outputs_root(cwd), cwd / "outputs"):
         candidate = root / source_session_id / "sources"
         if candidate.is_dir():
             return candidate
@@ -193,11 +235,9 @@ def stage_prior_chat_sources(
     locked_plan: str = "",
 ) -> str:
     """Copy chat session sources, uploads, artifacts, full transcript, and locked plan."""
-    from ..web import chat_state
-
     cwd_path = Path(cwd)
     dst_dir = Path(output_dir) / "sources" / "prior_chat"
-    valid_sid = bool(source_session_id and chat_state._valid_session_id(source_session_id))
+    valid_sid = bool(source_session_id and _valid_session_id(source_session_id))
 
     entries: list[str] = []
     if valid_sid and source_session_id is not None:

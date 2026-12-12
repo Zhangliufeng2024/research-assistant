@@ -216,9 +216,10 @@ def test_rebuttal_workflow_roles_tools_and_dependencies() -> None:
         "verify_citations",
     } <= set(response_role.tool_allowlist)
 
-    # Reviewer role remains read-only so existing reviewer invariants stay intact
+    # Reviewer role can write PEER_REVIEW.md while staying non-exec
     reviewer_role = registry.get_role("reviewer")
-    assert "write_file" not in reviewer_role.tool_allowlist
+    assert "write_file" in reviewer_role.tool_allowlist
+    assert "run_python" not in reviewer_role.tool_allowlist
 
 
 # ---------------------------------------------------------------------------
