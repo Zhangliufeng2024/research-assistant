@@ -13,7 +13,7 @@ from research_assistant.docgen.csl import (
     compress_numeric_ranges,
     format_gbt7714_authors,
 )
-from research_assistant.docgen.docx_diff import diff_docx
+from research_assistant.docgen.docx_diff import diff_docx, export_tracked_changes_docx
 from research_assistant.docgen.omml import latex_to_omml_element
 from research_assistant.docgen.templates import DocumentTemplate
 
@@ -240,3 +240,36 @@ class TestDocxDiff:
 
         identical = diff_docx(old_file, old_file)
         assert not identical.has_changes
+
+    def test_export_tracked_changes_docx_native_ooxml(self, tmp_path):
+        old_p = PaperBuilder("Doc Title")
+        old_p.add_section("Intro", "Unchanged line.\n\nOld sentence here.")
+        old_p.add_table(["A", "B"], [["1", "2"]])
+        old_file = old_p.save(str(tmp_path / "old_tc.docx"))
+
+        new_p = PaperBuilder("Doc Title")
+        new_p.add_section("Intro", "Unchanged line.\n\nNew revised sentence.\n\nAdded paragraph.")
+        new_p.add_table(["A", "B"], [["1", "99"]])
+        new_file = new_p.save(str(tmp_path / "new_tc.docx"))
+
+        tc_out = tmp_path / "tracked.docx"
+        saved = export_tracked_changes_docx(
+            old_file,
+            new_file,
+            tc_out,
+            author="Advisor Bot",
+            date_iso="2026-05-01T12:00:00Z",
+        )
+        assert tc_out.exists()
+        assert saved == str(tc_out.resolve())
+
+        tc_doc = Document(str(tc_out))
+        assert tc_doc.settings.element.find(qn("w:trackRevisions")) is not None
+        ins_nodes = list(tc_doc.element.body.iter(qn("w:ins")))
+        del_nodes = list(tc_doc.element.body.iter(qn("w:del")))
+        del_texts = list(tc_doc.element.body.iter(qn("w:delText")))
+        assert ins_nodes
+        assert del_nodes
+        assert del_texts
+        assert any(el.get(qn("w:author")) == "Advisor Bot" for el in ins_nodes)
+        assert any(el.get(qn("w:date")) == "2026-05-01T12:00:00Z" for el in del_nodes)

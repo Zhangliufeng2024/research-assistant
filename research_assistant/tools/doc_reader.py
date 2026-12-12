@@ -21,6 +21,8 @@
 from __future__ import annotations
 
 import asyncio
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -156,6 +158,134 @@ def _extract_oxml_text(element: Any, *, w_t: str, m_t: str, w_tab: str, w_br: st
     return "".join(parts).strip()
 
 
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+_MAX_COMMENT_ANCHOR_CHARS = 160
+
+
+def _extract_docx_comment_anchors(doc_xml_bytes: bytes) -> dict[str, str]:
+    """Parse ``word/document.xml`` to map comment IDs to anchored body text."""
+    root = ET.fromstring(doc_xml_bytes)
+    w_p = f"{{{_W_NS}}}p"
+    w_t = f"{{{_W_NS}}}t"
+    m_t = f"{{{_M_NS}}}t"
+    w_tab = f"{{{_W_NS}}}tab"
+    w_br = f"{{{_W_NS}}}br"
+    w_start = f"{{{_W_NS}}}commentRangeStart"
+    w_end = f"{{{_W_NS}}}commentRangeEnd"
+    w_ref = f"{{{_W_NS}}}commentReference"
+    w_id = f"{{{_W_NS}}}id"
+
+    active_ids: set[str] = set()
+    range_parts: dict[str, list[str]] = {}
+    ref_para_text: dict[str, str] = {}
+
+    def _walk(node: ET.Element, current_para_text: str) -> None:
+        tag = node.tag
+        if tag == w_p:
+            current_para_text = _extract_oxml_text(
+                node, w_t=w_t, m_t=m_t, w_tab=w_tab, w_br=w_br,
+            )
+            for cid in active_ids:
+                if range_parts.get(cid):
+                    range_parts[cid].append(" ")
+        elif tag == w_start:
+            cid = (node.get(w_id) or "").strip()
+            if cid:
+                active_ids.add(cid)
+                range_parts.setdefault(cid, [])
+        elif tag == w_end:
+            cid = (node.get(w_id) or "").strip()
+            if cid:
+                active_ids.discard(cid)
+        elif tag == w_ref:
+            cid = (node.get(w_id) or "").strip()
+            if cid and current_para_text and cid not in ref_para_text:
+                ref_para_text[cid] = current_para_text
+        elif tag in (w_t, m_t) and node.text and active_ids:
+            for cid in active_ids:
+                range_parts.setdefault(cid, []).append(node.text)
+        elif tag == w_tab and active_ids:
+            for cid in active_ids:
+                range_parts.setdefault(cid, []).append("\t")
+        elif tag == w_br and active_ids:
+            for cid in active_ids:
+                range_parts.setdefault(cid, []).append(" ")
+
+        for child in node:
+            _walk(child, current_para_text)
+
+    _walk(root, "")
+
+    anchors: dict[str, str] = {}
+    for cid in set(range_parts) | set(ref_para_text):
+        snippet = "".join(range_parts.get(cid, ())).strip() or ref_para_text.get(cid, "").strip()
+        if snippet:
+            snippet = " ".join(snippet.split())
+            if len(snippet) > _MAX_COMMENT_ANCHOR_CHARS:
+                snippet = snippet[: _MAX_COMMENT_ANCHOR_CHARS - 3].rstrip() + "..."
+            anchors[cid] = snippet
+    return anchors
+
+
+def _parse_docx_comments_zip(path: Path) -> list[str]:
+    """Extract structured reviewer/advisor comments from a ``.docx`` ZIP archive."""
+    w_comment = f"{{{_W_NS}}}comment"
+    w_p = f"{{{_W_NS}}}p"
+    w_t = f"{{{_W_NS}}}t"
+    m_t = f"{{{_M_NS}}}t"
+    w_tab = f"{{{_W_NS}}}tab"
+    w_br = f"{{{_W_NS}}}br"
+    w_id = f"{{{_W_NS}}}id"
+    w_author = f"{{{_W_NS}}}author"
+    w_date = f"{{{_W_NS}}}date"
+
+    with zipfile.ZipFile(path, "r") as zf:
+        names = set(zf.namelist())
+        if "word/comments.xml" not in names:
+            return []
+        comments_root = ET.fromstring(zf.read("word/comments.xml"))
+        anchors: dict[str, str] = {}
+        if "word/document.xml" in names:
+            try:
+                anchors = _extract_docx_comment_anchors(zf.read("word/document.xml"))
+            except ET.ParseError:
+                anchors = {}
+
+    lines: list[str] = []
+    for comment_el in comments_root.findall(w_comment):
+        para_texts = [
+            _extract_oxml_text(p, w_t=w_t, m_t=m_t, w_tab=w_tab, w_br=w_br)
+            for p in comment_el.findall(w_p)
+        ]
+        ctext = "\n".join(t for t in para_texts if t).strip()
+        if not ctext:
+            ctext = _extract_oxml_text(
+                comment_el, w_t=w_t, m_t=m_t, w_tab=w_tab, w_br=w_br,
+            )
+        if not ctext:
+            continue
+
+        cid = (comment_el.get(w_id) or "").strip()
+        author = (comment_el.get(w_author) or "").strip()
+        date = (comment_el.get(w_date) or "").strip()
+
+        meta_parts: list[str] = []
+        if cid:
+            meta_parts.append(f"#{cid}")
+        if author:
+            meta_parts.append(f"作者: {author}")
+        if date:
+            meta_parts.append(f"日期: {date}")
+        label = " | ".join(meta_parts) if meta_parts else "批注"
+        anchor = anchors.get(cid, "")
+        if anchor:
+            lines.append(f'- [{label}] 锚定原文: "{anchor}" | 批注内容: {ctext}')
+        else:
+            lines.append(f"- [{label}] 批注内容: {ctext}")
+    return lines
+
+
 def _parse_docx_sync(path: Path) -> tuple[list[str], str | None]:
     """按文档原始顺序抽取段落、表格、OMML 公式与批注；返回 ``(块列表, 中文错误)``。"""
     try:
@@ -200,27 +330,11 @@ def _parse_docx_sync(path: Path) -> tuple[list[str], str | None]:
                     blocks.append(f"[表 {table_index}]\n" + "\n".join(rows))
 
         try:
-            comments = list(getattr(doc, "comments", ()) or ())
+            comment_lines = _parse_docx_comments_zip(path)
         except Exception:  # noqa: BLE001 — 损坏的批注部件不影响正文抽取
-            comments = []
-        comment_lines: list[str] = []
-        for comment in comments:
-            ctext = (getattr(comment, "text", None) or "").strip()
-            if not ctext:
-                continue
-            author = (getattr(comment, "author", None) or "").strip()
-            cid = getattr(comment, "comment_id", None)
-            if author and cid is not None:
-                label = f"{author} #{cid}"
-            elif author:
-                label = author
-            elif cid is not None:
-                label = f"#{cid}"
-            else:
-                label = "批注"
-            comment_lines.append(f"- [{label}] {ctext}")
+            comment_lines = []
         if comment_lines:
-            blocks.append("[批注]\n" + "\n".join(comment_lines))
+            blocks.append("[批注] 导师/审稿人批注列表\n" + "\n".join(comment_lines))
 
         return blocks, None
     except Exception as e:  # noqa: BLE001 — 损坏/非 docx 容器给出可读中文错误

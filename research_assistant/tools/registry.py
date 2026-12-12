@@ -19,7 +19,7 @@ from .academic_search import academic_search
 from .analysis_capture import execution_succeeded, persist_analysis_script, record_analysis_run
 from .bash import BASH_TIMEOUT_MAX_S
 from .browser_automation import BrowserAutomation
-from .citation_verify import verify_citations
+from .citation_verify import fix_bibtex, verify_citations
 from .doc_reader import read_document
 from .exec_provider import (
     DockerExecProvider,
@@ -358,6 +358,33 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "fix_bibtex",
+        "description": (
+            "Auto-clean a .bib file using verified Crossref/OpenAlex metadata: "
+            "fill missing doi, journal, volume, issue, and pages fields, and upgrade "
+            "arXiv preprints that have published journal versions. Defaults to dry_run=True "
+            "(preview diff only); set dry_run=False to write back atomically with a .bib.bak backup."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "bib_path": {
+                    "type": "string",
+                    "description": "Path to the .bib file to clean/upgrade.",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "Preview unified diff without modifying disk (default: true).",
+                },
+                "upgrade_preprints": {
+                    "type": "boolean",
+                    "description": "Upgrade arXiv/preprint entries with published journal versions (default: true).",
+                },
+            },
+            "required": ["bib_path"],
+        },
+    },
+    {
         "name": "record_research_claim",
         "description": (
             "把一条可核查的科学论断写入项目研究台账。返回新记录的 claim_id，"
@@ -522,6 +549,7 @@ _TOOL_HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "academic_search": academic_search,
     "snowball_citations": _snowball_citations_handler,
     "verify_citations": verify_citations,
+    "fix_bibtex": fix_bibtex,
     "record_research_claim": record_research_claim,
     "record_research_evidence": record_research_evidence,
     "record_research_item": record_research_item,
@@ -1061,7 +1089,7 @@ class ToolRegistry:
         # 模型自带的伪造 sandbox 键绕过围栏；write_anchor 同理先 pop 再注入。
         if name in (
             "read_file", "read_document", "write_file", "edit_file", "glob_files", "grep_search",
-            "academic_search", "verify_citations",
+            "academic_search", "verify_citations", "fix_bibtex",
         ):
             arguments["sandbox"] = self.work_dir
         # 研究台账工具同理无条件覆盖注入 workspace（模型传入的一律丢弃）：
@@ -1069,11 +1097,11 @@ class ToolRegistry:
         if name in _RESEARCH_LEDGER_TOOLS:
             arguments["workspace"] = self.work_dir
         # write_anchor 只能由 registry 配置决定：模型传入的一律丢弃
-        if name in ("read_file", "read_document", "edit_file", "write_file"):
+        if name in ("read_file", "read_document", "edit_file", "write_file", "fix_bibtex"):
             arguments.pop("write_anchor", None)
         # 修复 G：read/read_document/edit/write 同一 anchor 口径，双轨一致
         if self.write_anchor is not None and name in (
-            "read_file", "read_document", "edit_file", "write_file",
+            "read_file", "read_document", "edit_file", "write_file", "fix_bibtex",
         ):
             arguments["write_anchor"] = self.write_anchor
 
