@@ -154,7 +154,23 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
         output_dir = _safe_output_dir(cwd, payload.get("output_dir"))
         if output_dir is None:
             output_dir = _allocate_output_dir(cwd, query)
+            payload["output_dir"] = str(output_dir)
+            if job.get("id") and hasattr(store, "update_job_payload_output_dir"):
+                await asyncio.to_thread(
+                    store.update_job_payload_output_dir,
+                    str(job["id"]),
+                    str(output_dir),
+                )
         if hasattr(hub, "has_active_output_dir") and hub.has_active_output_dir(output_dir):
+            if job.get("id") and hasattr(store, "defer_job"):
+                await asyncio.to_thread(
+                    store.defer_job,
+                    str(job["id"]),
+                    delay=2.0,
+                    reason="该论文输出目录已有正在运行的任务，等待其结束后重试",
+                    worker_id=str(payload.get("_worker_id") or "") or None,
+                )
+                return
             raise RuntimeError(
                 "该论文输出目录已有正在运行的任务，请先停止后再启动新任务"
             )
@@ -305,9 +321,12 @@ def build_scheduler_dispatcher(*, store: PlatformStore, hub: BackgroundTaskHub,
             if handle.task is not None:
                 await handle.task
         except asyncio.CancelledError:
-            stop_result = hub.stop(handle.task_id)
-            if inspect.isawaitable(stop_result):
-                await stop_result
+            if hasattr(hub, "stop_and_wait"):
+                await hub.stop_and_wait(handle.task_id)
+            else:
+                stop_result = hub.stop(handle.task_id)
+                if inspect.isawaitable(stop_result):
+                    await stop_result
             raise
         if handle.status == "cancelled":
             await asyncio.to_thread(

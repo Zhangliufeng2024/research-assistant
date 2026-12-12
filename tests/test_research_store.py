@@ -103,3 +103,48 @@ def test_versioned_workflow_and_interval_trigger(tmp_path):
     assert store.release_due_triggers() == 1
     jobs = store.list_jobs(project["id"])
     assert jobs[0]["workflow_id"] == "custom"
+
+
+def test_append_agent_item_concurrent_seq_no_collision(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    db_path = tmp_path / "platform.sqlite3"
+    store_a = PlatformStore(db_path)
+    store_b = PlatformStore(db_path)
+    project = store_a.ensure_project(tmp_path)
+    thread = store_a.create_thread(project_id=project["id"], title="concurrent")
+
+    def _append(idx: int) -> int:
+        s = store_a if idx % 2 == 0 else store_b
+        item = s.append_agent_item(
+            thread_id=thread["id"], project_id=project["id"],
+            item_type="note", content={"idx": idx},
+        )
+        return int(item["seq"])
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        seqs = list(pool.map(_append, range(24)))
+
+    assert sorted(seqs) == list(range(1, 25))
+
+
+def test_research_quality_report_falls_back_to_tasks_when_research_runs_empty(tmp_path):
+    store = PlatformStore(tmp_path / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    pid = project["id"]
+    claim = store.create_claim(project_id=pid, text="Fallback claim")
+    ev = store.create_evidence(project_id=pid, source_anchor="doi:10.1/x", excerpt="ok")
+    store.link_evidence(project_id=pid, claim_id=claim["id"], evidence_id=ev["id"], relation="supports")
+
+    store.create_task(task_id="t-fail", project_id=pid, query="q1", mode="pipeline")
+    store.update_task("t-fail", status="failed")
+    report_failed = store.research_quality_report(pid)
+    assert report_failed["failed_runs"] == 1
+    assert report_failed["ready_for_synthesis"] is False
+
+    time.sleep(0.02)
+    store.create_task(task_id="t-ok", project_id=pid, query="q2", mode="pipeline")
+    store.update_task("t-ok", status="complete")
+    report_ok = store.research_quality_report(pid)
+    assert report_ok["failed_runs"] == 0
+    assert report_ok["ready_for_synthesis"] is True

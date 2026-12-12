@@ -143,6 +143,39 @@ class QueueMixin(StoreMixinBase):
         item["payload"] = self._json_value(item.pop("payload_json"))
         return item
 
+    def update_job_payload_output_dir(self, job_id: str, output_dir: str) -> dict[str, Any] | None:
+        """Persist the allocated ``output_dir`` back into ``job_queue.payload_json``.
+
+        Ensures a crashed worker's reclaimed job reuses the same output directory
+        and resumes from existing ArtifactStore / workflow checkpoints.
+        """
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT payload_json FROM job_queue WHERE id = ?",
+                (str(job_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            payload = self._json_value(row["payload_json"])
+            if not isinstance(payload, dict):
+                payload = {}
+            payload["output_dir"] = str(output_dir)
+            conn.execute(
+                "UPDATE job_queue SET payload_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(payload, ensure_ascii=False), now, str(job_id)),
+            )
+            updated = conn.execute(
+                "SELECT * FROM job_queue WHERE id = ?",
+                (str(job_id),),
+            ).fetchone()
+        if updated is None:
+            return None
+        item = dict(updated)
+        item["payload"] = self._json_value(item.pop("payload_json"))
+        return item
+
     def fail_job(
         self, job_id: str, *, error: str, retry_delay: float = 30.0,
         worker_id: str | None = None,

@@ -275,7 +275,15 @@ async def test_workflow_extension_and_permission_policy(tmp_path):
 def test_dynamic_workflow_registered_and_streams_events(tmp_path, monkeypatch):
     import research_assistant.workflows.runner as runner
 
+    monkeypatch.delenv("RA_ENABLE_DYNAMIC_WORKFLOW", raising=False)
+    default_registry = get_workflow_registry()
+    assert "dynamic" not in {w["id"] for w in default_registry.list_workflows()}
+    with pytest.raises(KeyError):
+        default_registry.get_workflow("dynamic")
+
+    monkeypatch.setenv("RA_ENABLE_DYNAMIC_WORKFLOW", "1")
     registry = get_workflow_registry()
+    assert "dynamic" in {w["id"] for w in registry.list_workflows()}
     wf = registry.get_workflow("dynamic")
     assert wf.steps[0].role == "coordinator"
 

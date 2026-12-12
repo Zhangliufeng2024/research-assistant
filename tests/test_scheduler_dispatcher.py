@@ -236,3 +236,110 @@ def test_scheduler_dispatcher_inherits_env_budget_and_allows_payload_override(tm
     assert limits.max_wall_seconds == 600.0
 
 
+def test_dispatcher_persists_allocated_output_dir_for_crash_recovery(tmp_path, monkeypatch):
+    seen_dirs: list[str] = []
+
+    async def fake_generate_paper(**kwargs):
+        seen_dirs.append(str(kwargs.get("output_dir")))
+        yield {"type": "progress", "stage": "initialization", "message": "ok"}
+        yield {"type": "result", "status": "success", "output_dir": kwargs.get("output_dir")}
+
+    monkeypatch.setattr(dispatcher_module, "generate_paper", fake_generate_paper)
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    hub = BackgroundTaskHub(store)
+    _dispatchers, dispatch = build_scheduler_dispatcher(
+        store=store, hub=hub, cwd=tmp_path, project=project,
+        source_store=None, default_model="test-model",
+    )
+    store.enqueue_job(
+        project_id=project["id"], workflow_id="single",
+        payload={"query": "crash recovery output dir"},
+    )
+    claimed = store.claim_job(worker_id="w1")
+    assert claimed
+    asyncio.run(dispatch(claimed))
+
+    row = store.list_jobs(project["id"])[0]
+    assert row["payload"]["output_dir"] == seen_dirs[0]
+
+    # Simulate crash recovery / re-claim with persisted payload: must reuse same output_dir.
+    asyncio.run(dispatch(row))
+    assert seen_dirs[1] == seen_dirs[0]
+
+
+def test_dispatcher_defers_job_on_active_output_dir_conflict(tmp_path):
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    hub = BackgroundTaskHub(store)
+    out_dir = tmp_path / "writing_outputs" / "shared_paper"
+    out_dir.mkdir(parents=True)
+    store.create_task(
+        task_id="active-other", project_id=project["id"],
+        query="other", mode="pipeline", output_dir=str(out_dir),
+    )
+    store.update_task("active-other", status="running")
+
+    _dispatchers, dispatch = build_scheduler_dispatcher(
+        store=store, hub=hub, cwd=tmp_path, project=project,
+        source_store=None, default_model="test-model",
+    )
+    job = store.enqueue_job(
+        project_id=project["id"], workflow_id="single",
+        payload={"query": "conflicting run", "output_dir": str(out_dir)},
+    )
+    claimed = store.claim_job(worker_id="w1")
+    assert claimed and claimed["attempts"] == 1
+
+    asyncio.run(dispatch(claimed))
+    row = store.list_jobs(project["id"])[0]
+    assert row["id"] == job["id"]
+    assert row["status"] == "queued"
+    assert row["attempts"] == 0
+    assert "已有正在运行的任务" in row["last_error"]
+
+
+def test_dispatcher_waits_for_hub_stop_on_lease_loss_cancellation(tmp_path, monkeypatch):
+    import pytest
+
+    task_exited = False
+
+    async def slow_generate_paper(**kwargs):
+        nonlocal task_exited
+        try:
+            yield {"type": "progress", "stage": "initialization", "message": "running"}
+            await asyncio.sleep(10)
+        finally:
+            await asyncio.sleep(0.05)
+            task_exited = True
+
+    monkeypatch.setattr(dispatcher_module, "generate_paper", slow_generate_paper)
+    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
+    project = store.ensure_project(tmp_path)
+    hub = BackgroundTaskHub(store)
+    _dispatchers, dispatch = build_scheduler_dispatcher(
+        store=store, hub=hub, cwd=tmp_path, project=project,
+        source_store=None, default_model="test-model",
+    )
+    store.enqueue_job(
+        project_id=project["id"], workflow_id="single",
+        payload={"query": "lease lost stop wait"},
+    )
+    claimed = store.claim_job(worker_id="w1")
+    assert claimed
+
+    async def _run():
+        runner = asyncio.create_task(dispatch(claimed))
+        for _ in range(50):
+            if hub.handles:
+                break
+            await asyncio.sleep(0.01)
+        assert hub.handles
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner
+        assert task_exited is True
+
+    asyncio.run(_run())
+
+

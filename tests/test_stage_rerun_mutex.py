@@ -104,3 +104,26 @@ def test_handle_records_output_dir_on_start(tmp_path):
             await asyncio.gather(handle.task, return_exceptions=True)
 
     asyncio.run(_run())
+
+
+def test_has_active_output_dir_checks_sqlite_tasks_cross_process(tmp_path):
+    from research_assistant.runtime import PlatformStore
+
+    db_path = tmp_path / ".ra" / "platform.sqlite3"
+    store_proc1 = PlatformStore(db_path)
+    store_proc2 = PlatformStore(db_path)
+    project = store_proc1.ensure_project(tmp_path)
+    paper = tmp_path / "writing_outputs" / "cross_proc"
+    paper.mkdir(parents=True)
+
+    store_proc1.create_task(
+        task_id="t-proc1", project_id=project["id"],
+        query="q", mode="pipeline", output_dir=str(paper),
+    )
+    store_proc1.update_task("t-proc1", status="running")
+
+    hub_proc2 = BackgroundTaskHub(store_proc2)
+    assert hub_proc2.has_active_output_dir(paper) == "t-proc1"
+
+    store_proc1.update_task("t-proc1", status="complete")
+    assert hub_proc2.has_active_output_dir(paper) is None

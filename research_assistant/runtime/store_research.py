@@ -211,6 +211,8 @@ class ResearchMixin(StoreMixinBase):
         Returns:
             新 item_id。
         """
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         if conn.execute(
             "SELECT 1 FROM threads WHERE id = ? AND project_id = ?",
             (thread_id, project_id),
@@ -1218,22 +1220,38 @@ class ResearchMixin(StoreMixinBase):
             orphan_evidence = int(conn.execute("SELECT COUNT(*) FROM evidence e WHERE e.project_id = ? AND NOT EXISTS (SELECT 1 FROM evidence_links l WHERE l.evidence_id = e.id)", (project_id,)).fetchone()[0])
             # 只统计「最近一次成功运行之后」的失败：历史任意一次网络抖动/用户取消
             # 不应让综合写作门禁永久为 False（RA-CORE-14 毒化缺陷）。
-            last_ok = conn.execute(
-                "SELECT MAX(started_at) FROM research_runs WHERE project_id = ? AND status = 'complete'",
-                (project_id,),
-            ).fetchone()[0]
-            if last_ok is None:
-                failed_runs = int(conn.execute(
-                    "SELECT COUNT(*) FROM research_runs WHERE project_id = ? "
-                    "AND status IN ('failed', 'interrupted')",
+            # 主执行链路目前不写 research_runs；无 research_runs 记录时回退聚合
+            # tasks / agent_runs 真实状态，避免 failed_runs 与 ready_for_synthesis 失真。
+            failed_runs = 0
+            for table_name, time_expr in (
+                ("research_runs", "started_at"),
+                ("tasks", "COALESCE(started_at, created_at)"),
+                ("agent_runs", "COALESCE(started_at, created_at)"),
+            ):
+                row_count = int(conn.execute(
+                    f"SELECT COUNT(*) FROM {table_name} WHERE project_id = ?",
                     (project_id,),
                 ).fetchone()[0])
-            else:
-                failed_runs = int(conn.execute(
-                    "SELECT COUNT(*) FROM research_runs WHERE project_id = ? "
-                    "AND status IN ('failed', 'interrupted') AND started_at > ?",
-                    (project_id, float(last_ok)),
-                ).fetchone()[0])
+                if row_count == 0:
+                    continue
+                last_ok = conn.execute(
+                    f"SELECT MAX({time_expr}) FROM {table_name} "
+                    "WHERE project_id = ? AND status = 'complete'",
+                    (project_id,),
+                ).fetchone()[0]
+                if last_ok is None:
+                    failed_runs = int(conn.execute(
+                        f"SELECT COUNT(*) FROM {table_name} WHERE project_id = ? "
+                        "AND status IN ('failed', 'interrupted')",
+                        (project_id,),
+                    ).fetchone()[0])
+                else:
+                    failed_runs = int(conn.execute(
+                        f"SELECT COUNT(*) FROM {table_name} WHERE project_id = ? "
+                        f"AND status IN ('failed', 'interrupted') AND {time_expr} > ?",
+                        (project_id, float(last_ok)),
+                    ).fetchone()[0])
+                break
             stale_evidence = int(conn.execute(
                 "SELECT COUNT(*) FROM evidence e WHERE e.project_id=? AND (json_extract(e.metadata_json, '$.stale') = 1 "
                 "OR EXISTS (SELECT 1 FROM quality_items q WHERE q.project_id=? AND q.object_type='claim' "

@@ -669,7 +669,9 @@ async def _run_pipeline_impl(
     from ..session.store import SessionStore, StageRecord
 
     normalized_start = normalize_pipeline_stage(start_from_stage) if start_from_stage else None
-    if normalized_start is not None and (output_dir / SessionStore.RUN_FILE).exists():
+    has_existing_run = (output_dir / SessionStore.RUN_FILE).exists()
+    has_checkpoints = bool(store._entries)
+    if has_existing_run and (normalized_start is not None or has_checkpoints):
         session = SessionStore(output_dir)
         if not session.state.session_id:
             session = SessionStore.create(output_dir, query=query, model=model, mode="pipeline")
