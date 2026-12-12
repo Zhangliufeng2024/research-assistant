@@ -36,10 +36,10 @@ def test_schema_v13_fresh_and_legacy_migration(tmp_path: Path) -> None:
         )
 
     PlatformStore(db_path)
-    assert SCHEMA_VERSION == 13
+    assert SCHEMA_VERSION >= 13
     with sqlite3.connect(db_path) as conn:
         ver = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
-        assert ver == "13"
+        assert ver == str(SCHEMA_VERSION)
         indexes = {
             row[0]
             for row in conn.execute(

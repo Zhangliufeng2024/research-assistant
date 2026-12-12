@@ -165,7 +165,7 @@ _KNOWN_NON_EXEC_TOOLS = frozenset({
     "save_memory", "recall_memory", "forget_memory",
     "record_research_claim", "record_research_evidence",
     "record_research_item", "record_research_decision",
-    "list_research_ledger", "search_project_sources",
+    "list_research_ledger", "search_project_sources", "lookup_standard_clause",
 })
 
 #: 直接携带可执行载荷的内建工具 → 取对应的参数键。

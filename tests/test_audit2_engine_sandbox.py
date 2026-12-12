@@ -35,6 +35,7 @@ async def test_agent_compaction_counts_cached_input_tokens(
     seen_last_input: list[int] = []
 
     async def fake_maybe_compact(
+        _self: Any,
         messages: list[dict],
         *,
         last_input_tokens: int = 0,
@@ -43,7 +44,7 @@ async def test_agent_compaction_counts_cached_input_tokens(
         seen_last_input.append(last_input_tokens)
         return messages, False, None
 
-    monkeypatch.setattr(agent_mod, "maybe_compact", fake_maybe_compact)
+    monkeypatch.setattr(agent_mod.ContextManager, "maybe_compact", fake_maybe_compact)
 
     class _CachedLLM(LLMClient):
         model = "claude-sonnet-4-6"

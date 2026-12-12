@@ -11,7 +11,10 @@ import multiprocessing
 import sys
 
 from research_assistant.desktop import main
+from research_assistant.tools.py_kernel import maybe_run_worker_from_argv
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    if maybe_run_worker_from_argv():
+        sys.exit(0)
     sys.exit(main())

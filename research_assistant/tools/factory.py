@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from .memory_tools import build_memory_extensions
 from .registry import _RESEARCH_LEDGER_TOOLS, TOOL_DEFINITIONS, ToolRegistry
-from .source_tools import build_source_store_extension
+from .source_tools import build_source_store_extension, build_standard_lookup_extension
 
 if TYPE_CHECKING:
     from ..context.sources import SourceStore
@@ -162,6 +162,7 @@ def build_tool_registry(
 
     if source_store is not None:
         registry.register_extension(build_source_store_extension(source_store))
+        registry.register_extension(build_standard_lookup_extension(source_store))
 
     if enable_memory_tools and memory_store is not None:
         for ext in build_memory_extensions(work_dir_path, store=memory_store):
