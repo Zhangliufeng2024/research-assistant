@@ -4,41 +4,44 @@
 
 Research Assistant v3 is an AI-driven scientific research and manuscript-writing system. Runtime agent behavior for research and writing tasks is governed by [`.claude/WRITER.md`](.claude/WRITER.md) — **do not duplicate runtime writing rules here**.
 
-- **Default deliverable format**: Single-column Word (`.docx`) via `PaperBuilder` in `run_python`; LaTeX is used only when explicitly requested.
-- **Primary literature & verification**: Built-in `academic_search` and `verify_citations` tools (with `parallel-web` / `research-lookup` for web synthesis and `citation-management` for BibTeX formatting).
+- **Default deliverable format**: Single-column Word (`.docx`) via `PaperBuilder` (`research_assistant/docgen/`) in `run_python`, with native OMML math equations, Word comment anchor inspection (`read_document`), and OOXML Track Changes (`w:ins` / `w:del`) diff export. (Legacy LaTeX paper output and journal template selectors were retired in Phase 0.)
+- **Primary literature & verification**: Built-in `academic_search`, `snowball_citations`, `verify_citations`, and `fix_bibtex` tools (with Zotero local read-only sync, OA PDF ingest, engineering standards clause lookup `lookup_standard_clause`, `parallel-web` / `research-lookup` for web synthesis, and `citation-management` for BibTeX formatting).
+- **Dynamic workflows**: `run_workflow` (`RA_ENABLE_DYNAMIC_WORKFLOW`) is **disabled by default** for predictability and safety; users can opt in via Settings or environment variable.
 
 ## Repository Layout
 
 ```text
 .
-├── src/research_assistant/   # Core runtime, core.py, docgen (PaperBuilder), tools, CLI, GUI
+├── research_assistant/       # Core runtime, docgen/, gates/, kernel/, llm/, pipeline/, runtime/, tools/, web/, workflows/, CLI, Desktop
+├── frontend/                 # React 18 + TypeScript + Vite + Tailwind v4 Web UI (builds into research_assistant/web/static/)
 ├── .claude/
 │   ├── WRITER.md             # Runtime writer system prompt (single source of truth)
 │   ├── settings.json         # Claude runtime settings
-│   └── skills/               # Domain & workflow skills (each with SKILL.md, scripts/, references/)
-│       ├── _shared/          # Shared helpers (skill_runtime.py, image_gen.py, ooxml/, posters/)
+│   └── skills/               # 17 domain & workflow skills (each with SKILL.md, scripts/, references/)
+│       ├── _shared/          # Shared helpers (skill_runtime.py, image_gen.py, ooxml/)
 │       ├── citation-management/
-│       ├── document-skills/  # docx, pdf, pptx, xlsx
 │       ├── figure-generation/
-│       ├── generate-image/
+│       ├── generate-image/   # Retained AI visual generation skill
 │       ├── hypothesis-generation/
-│       ├── latex-posters/
-│       ├── lca-carbon/
+│       ├── lca-carbon/       # Retained ISO 14040/14044 LCA & carbon accounting skill
 │       ├── literature-review/
 │       ├── markitdown/
+│       ├── nsfc-grants/
 │       ├── parallel-web/
 │       ├── peer-review/      # Consolidated peer review, critical thinking & ScholarEval
-│       ├── pptx-posters/
+│       ├── prisma-synthesis/
+│       ├── rebuttal-response/
 │       ├── research-grants/
 │       ├── research-lookup/
 │       ├── scientific-schematics/
-│       ├── scientific-slides/
 │       ├── scientific-writing/
-│       └── venue-templates/
+│       └── statistical-analysis/
 ├── scripts/                  # Repo maintenance & audit scripts (e.g., audit_skills_duplication.py)
 ├── tests/                    # Pytest suite (unit, integration, governance locks)
 └── docs/                     # User guide & release manuals
 ```
+
+> Note: Phase 0 pruned off-mission / deprecated skills (`document-skills`, `venue-templates`, `latex-posters`, `scientific-slides`, `pptx-posters`, and `_shared/posters/`) while retaining `lca-carbon` and `generate-image`.
 
 ## Runtime & Skill Contracts
 
@@ -63,5 +66,5 @@ pytest tests/test_skills_docs_governance.py
 pytest
 
 # Lint
-ruff check src tests scripts
+ruff check research_assistant tests scripts build.py .claude/skills
 ```

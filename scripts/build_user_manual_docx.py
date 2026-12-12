@@ -1,11 +1,13 @@
-"""Generate ``docs/Research_Assistant_使用说明与功能手册_3.8.0.docx``.
+"""Generate ``docs/Research_Assistant_使用说明与功能手册_<version>.docx``.
 
 Rebuilds the comprehensive Chinese desktop user & configuration manual for
-Research Assistant v3.8.0 with structured tables, callouts, and code blocks.
+Research Assistant (version aligned with ``research_assistant.__version__``)
+with structured tables, callouts, and code blocks.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from docx import Document
@@ -16,7 +18,18 @@ from docx.oxml.ns import nsdecls, qn
 from docx.shared import Cm, Pt, RGBColor
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DOCX = REPO_ROOT / "docs" / "Research_Assistant_使用说明与功能手册_3.8.0.docx"
+
+
+def _resolve_app_version() -> str:
+    init_py = (REPO_ROOT / "research_assistant" / "__init__.py").read_text(encoding="utf-8")
+    match = re.search(r'(?m)^__version__\s*=\s*"([^"]+)"', init_py)
+    if not match:
+        raise RuntimeError("Unable to resolve __version__ from research_assistant/__init__.py")
+    return match.group(1)
+
+
+APP_VERSION = _resolve_app_version()
+OUTPUT_DOCX = REPO_ROOT / "docs" / f"Research_Assistant_使用说明与功能手册_{APP_VERSION}.docx"
 
 FONT_CN = "Microsoft YaHei"
 FONT_MONO = "Consolas"
@@ -186,7 +199,12 @@ def _add_cover(doc: Document) -> None:
         (13, "科研工作平台 · 用户手册与配置指南", SLATE, 6),
         (26, "Research Assistant", NAVY, 4),
         (15, "使用说明与全场景配置手册（Windows 桌面版）", NAVY, 12),
-        (11, "适用于 3.8.0 安装包（ResearchAssistant_setup_3.8.0.exe）与绿色版（ResearchAssistant.exe）", MUTED, 24),
+        (
+            11,
+            f"适用于 {APP_VERSION} 安装包（ResearchAssistant_setup_{APP_VERSION}.exe）与绿色版（ResearchAssistant.exe）",
+            MUTED,
+            24,
+        ),
     ):
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -196,10 +214,10 @@ def _add_cover(doc: Document) -> None:
 
     _p(
         doc,
-        "本手册面向科研人员、研究生、工程技术人员与实验室管理员，以 Research Assistant 3.8.0 当前实装能力为准，"
-        "系统覆盖安装部署、模型与学术检索配置、三工作面操作路径、多 Agent 动态编排、科研台账以及安全排障指南。",
+        f"本手册面向科研人员、研究生、工程技术人员与实验室管理员，以 Research Assistant {APP_VERSION} 当前实装能力为准，"
+        "系统覆盖安装部署、模型与学术检索配置、Word (.docx) 主交付与审修、三工作面操作路径、声明式与可选动态工作流、Zotero/OA 与工程规范库、科研台账以及安全排障指南。",
     )
-    _p(doc, "更新日期：2026 年 12 月 6 日    |    适用版本：3.8.0")
+    _p(doc, f"更新日期：2026 年 12 月 12 日    |    适用版本：{APP_VERSION}")
     doc.add_page_break()
 
 
@@ -210,37 +228,39 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         doc,
         ["章节范围", "核心内容", "适用人群"],
         [
-            ["第 1–2 章", "产品定位、3.8.0 核心能力、安装包/绿色版启动与工作区切换", "所有新用户"],
-            ["第 3 章（重点）", "GUI 四标签页配置、主流模型预设、分级模型、学术检索、图像解耦、预算与 MCP 扩展", "首次配置与调优必读"],
-            ["第 4–6 章", "三工作面界面、10 分钟验收、对话工作台、Slash 命令、论文流水线与动态编排", "日常科研与论文写作"],
-            ["第 7–11 章", "浏览器自动化、科研 OS 台账、资料库检索、记忆系统、执行隔离与产物审阅", "深度科研与团队协作"],
+            ["第 1–2 章", f"产品定位、{APP_VERSION} 核心能力、安装包/绿色版启动与工作区切换", "所有新用户"],
+            ["第 3 章（重点）", "GUI 四标签页配置、主流模型预设、自定义模型单价、动态工作流开关、学术检索与 MCP 扩展", "首次配置与调优必读"],
+            ["第 4–6 章", "三工作面界面、10 分钟验收、对话工作台、Slash 命令、Word 论文流水线与多 Agent 工作流", "日常科研与论文写作"],
+            ["第 7–11 章", "浏览器自动化、科研 OS 台账、Zotero/OA 与工程规范库、记忆系统、执行隔离与 Track Changes 审阅", "深度科研与团队协作"],
             ["第 12–14 章 & 附录", "REST/Python API、日志目录、排障清单、安全合规基线与完整 .env 模板", "开发者与排障维护"],
         ],
     )
 
-    _h1(doc, "1. 产品定位与 3.8.0 核心能力")
+    _h1(doc, f"1. 产品定位与 {APP_VERSION} 核心能力")
     _p(
         doc,
-        "Research Assistant 是一个以工作区为边界的本地优先 AI 科研与写作平台：既能作为交互式科研协作者分析数据、检索核验文献并绘制出版级图表，"
-        "也能调度多阶段论文流水线与多 Agent 动态编排，并把假设、主张、证据、分析运行与版本变更沉淀为可审计资产。",
+        "Research Assistant 是一个以工作区为边界的本地优先 AI 科研与写作平台，以 Word (.docx) 为核心学术交付形态："
+        "既能作为交互式科研协作者分析数据、检索核验文献、读取 Word 批注并绘制出版级图表，"
+        "也能调度多阶段 Word 论文流水线与声明式多 Agent 工作流（动态 Python 工作流默认关闭，可在设置开启），"
+        "并把假设、主张、证据、Rebuttal 返修矩阵、分析运行与版本变更沉淀为可审计资产。",
     )
     _table(
         doc,
         ["能力模块", "核心特性", "刚性保障机制"],
         [
-            ["对话工作台", "流式回复、附件分析、工具卡片、运行中引导（Steer）、真·重发", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
-            ["论文流水线", "规划 → 并发文献检索 → 数据/示意图生成 → 组装 → 审阅定稿", "CitationGate 零造假引用拦截 + DocGate 完整性检查"],
-            ["多 Agent 与技能", "7 个深度科研角色协议 + 28 项渐进式技能（<available_skills>）", "四级科研认识论标注、保留文献分歧、脚本数值自检"],
-            ["科研 OS 与资料库", "线程/假设/主张/证据矩阵、PDF/DOCX/BibTeX 离线混合检索", "safe_resolve 路径围栏 + 研究包安全导出（剔除密钥）"],
+            ["对话工作台", "流式回复、附件与 Word 批注分析、@ 资料引用、工具卡片、运行中引导（Steer）、真·重发", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
+            ["Word 论文流水线", "规划 → 并发文献检索 → 实证 ANALYSIS 与图表 → Word (.docx)+OMML+CSL 组装 → Track Changes 审修定稿", "CitationGate + ClaimGroundingGate + DocGate（含数据-文本数值一致性检查）"],
+            ["多 Agent 与技能", "7 个深度科研角色协议 + 17 项渐进式技能（<available_skills>）；动态工作流默认关闭可按需开启", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
+            ["科研 OS 与资料库", "线程/假设/主张/证据/Rebuttal 矩阵、Zotero 只读同步、OA PDF 抓取、工程规范条款库（lookup_standard_clause）", "safe_resolve 路径围栏 + 自定义模型单价核算 + 研究包安全导出（剔除密钥）"],
         ],
     )
 
     _h1(doc, "2. 安装、启动与工作区管理")
-    _h2(doc, "2.1 使用 3.8.0 安装包（推荐）")
+    _h2(doc, f"2.1 使用 {APP_VERSION} 安装包（推荐）")
     _bullets(
         doc,
         [
-            ("运行安装向导：", "双击 ResearchAssistant_setup_3.8.0.exe，按提示选择安装目录并可勾选桌面快捷方式。"),
+            ("运行安装向导：", f"双击 ResearchAssistant_setup_{APP_VERSION}.exe，按提示选择安装目录并可勾选桌面快捷方式。"),
             ("内置完整环境：", "解释器与 numpy、pandas、scipy、matplotlib、python-docx 等科学库均已打包，无需本机单独安装 Python。"),
             ("WebView2 运行时：", "Windows 11 默认内置 Edge WebView2；若缺失，首次启动会弹出微软官方下载指引。"),
         ],
@@ -280,7 +300,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         ["设置标签页", "主要配置项", "推荐操作"],
         [
             ["模型与分级", "服务商预设、LLM Key/URL/Model、快/写模型、上下文窗口、检索 Key、图像生成", "选预设 → 填 Key → 点「测试连接」→ 填 OpenAlex 邮箱 → 底部保存"],
-            ["预算与安全", "成本/Token/轮次/时长上限、请求间隔、首字节超时、审批与权限模式", "按需设置单次美元成本上限 RA_MAX_COST_USD 防止长任务超支"],
+            ["预算与安全", "成本/Token/轮次/时长上限、自定义模型单价、动态工作流开关（默认关闭）、请求间隔、首字节超时、审批与权限模式", "按需设置 RA_MAX_COST_USD 与 RA_CUSTOM_MODEL_PRICES；实验性动态工作流默认关闭"],
             ["项目指令", "当前工作区持久系统补充指令（如学科规范、写作语言、目标期刊风格）", "仅作用于当前工作区，保存后下一回合生效"],
             ["运行状态", "当前工作区、生效模型、核心依赖与系统运行状态只读诊断", "出现异常或核对生效配置时查看"],
         ],
@@ -336,7 +356,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         ["配置变量", "适用场景", "默认值与规则"],
         [
             ["本地数据图表（无需配置）", "柱状图、折线图、散点图、热力图、ROC、森林图", "默认走内置 run_python + matplotlib/seaborn 本地绘制，不消耗图像 Key"],
-            ["IMAGE_API_KEY", "AI 科学示意图、图文摘要、信息图、幻灯片配图", "nvapi- 开头自动走 NVIDIA NIM；其余走 OpenAI 兼容端点"],
+            ["IMAGE_API_KEY", "AI 科学示意图、图文摘要与科研配图（scientific-schematics / generate-image）", "nvapi- 开头自动走 NVIDIA NIM；其余走 OpenAI 兼容端点"],
             ["IMAGE_BASE_URL", "OpenAI 兼容图像接口地址", "默认 https://api.openai.com/v1（NVIDIA NIM 模式下自动忽略）"],
             ["IMAGE_MODEL / IMAGE_REVIEW_MODEL", "图像生成与自动质检模型", "默认 gpt-image-1 与 gpt-4o-mini"],
         ],
@@ -352,6 +372,8 @@ def _add_chapters_1_to_4(doc: Document) -> None:
             ["RA_MAX_WALL_SECONDS", "> 0（秒）", "单次运行墙钟时长上限，防止异常长任务无限挂起"],
             ["LLM_REQUEST_INTERVAL", ">= 0（秒）", "默认 2 秒；遇到并发限流频繁的网关可调大至 3–5 秒"],
             ["RA_LLM_FIRST_BYTE_TIMEOUT", ">= 5（秒）", "流式首字节静默超时阈值，超时快速失败并触发重试"],
+            ["RA_CUSTOM_MODEL_PRICES", "JSON 模型单价映射", "可选；为自建网关或自定义模型配置 input/output 美元/百万 Token 单价"],
+            ["RA_ENABLE_DYNAMIC_WORKFLOW", "false / true", "默认 false（关闭）；在设置页或 .env 开启后才启用 run_workflow 动态编排工具"],
             ["RA_PERMISSION_MODE", "deny_dangerous / off", "默认 deny_dangerous，对高风险工具操作启用安全拦截或审批门"],
             ["RA_APPROVAL_MODE", "off / interactive", "Web 端默认使用页面审批卡；CLI 模式下可设为 interactive"],
         ],
@@ -417,7 +439,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         ],
     )
 
-    _h2(doc, "5.3 内置 7 个深度科研角色与 28 项渐进式技能")
+    _h2(doc, "5.3 内置 7 个深度科研角色与 17 项渐进式技能")
     _table(
         doc,
         ["角色 ID", "角色名称", "专职协议核心约束"],
@@ -425,30 +447,30 @@ def _add_chapters_5_to_10(doc: Document) -> None:
             ["planner", "研究规划 Agent", "拆解可证伪假设、变量指标、风险登记与阶段可验收标准"],
             ["literature_researcher", "证据检索 Agent", "5–12 次检索及时收敛、分级评价证据、保留文献分歧而非抹平、强制 verify_citations"],
             ["data_analyst", "数据分析 Agent", "先查 Schema 与缺失值，必报样本量 n/效应量/CI，画图前脚本核对口径与防重叠检查"],
-            ["scientific_writer", "科研写作 Agent", "IMRaD 与目标期刊风格对齐、定量结论溯源、未提供作者保持 authors=None、DocGate 自检"],
-            ["rebuttal_writer", "审稿回复写作 Agent", "构建逐条回应矩阵（审稿人/严重度/关切/修改方案/精确修改位置）"],
+            ["scientific_writer", "科研写作 Agent", "以 Word (.docx) 与 IMRaD 结构为核心、定量结论溯源、未提供作者保持 authors=None、DocGate 自检"],
+            ["rebuttal_writer", "审稿回复写作 Agent", "构建持久化逐条回应矩阵（审稿人/严重度/关切/修改方案/精确修改位置）"],
             ["reviewer", "质量审阅 Agent", "对抗式评审：从创新性、统计有效性、论据匹配、引用真实性与图表数值一致性五维出具意见"],
-            ["coordinator", "动态编排协调 Agent", "自主评估任务复杂度，通过 run_workflow 调度 parallel/pipeline 子代理并交叉综合结果"],
+            ["coordinator", "研究协调 Agent", "评估任务复杂度，协调声明式工作流节点（或在用户显式开启 RA_ENABLE_DYNAMIC_WORKFLOW 后编排动态子代理）并交叉核验结果"],
         ],
     )
     _p(
         doc,
-        "28 项技能通过 <available_skills> 索引按需加载，覆盖科研写作与评审（scientific-writing、literature-review、venue-templates、peer-review、"
-        "scholar-evaluation、scientific-critical-thinking、hypothesis-generation、research-grants、market-research-reports、citation-management、research-lookup）、"
-        "图表与演示（figure-generation、scientific-schematics、generate-image、infographics、scientific-slides、latex-posters、pptx-posters、paper-2-web）"
-        "以及办公与领域工程（docx/pdf/pptx/xlsx、markitdown、lca-carbon、frontend-design、parallel-web）。",
+        "17 项核心科研技能通过 <available_skills> 索引按需加载，覆盖科研写作与评审（scientific-writing、peer-review、rebuttal-response、hypothesis-generation）、"
+        "文献与引文（literature-review、prisma-synthesis、citation-management、research-lookup）、"
+        "统计分析与图表（statistical-analysis、figure-generation、scientific-schematics、generate-image、markitdown）"
+        "以及基金申请、领域工程与联网研究（nsfc-grants、research-grants、lca-carbon、parallel-web）。",
     )
 
-    _h1(doc, "6. 任务工作台与论文生成流水线")
+    _h1(doc, "6. 任务工作台与 Word 论文生成流水线")
     _table(
         doc,
         ["阶段", "执行内容", "核心门禁与输出"],
         [
-            ["1. 规划（Planner）", "拆解章节结构、目标字数、检索词与必要图表清单", "遵循最小够用原则，避免无效凑数"],
-            ["2. 并发检索与出图", "各节并发调用 academic_search（Crossref+OpenAlex）；run_python 绘图", "原始文献记录写入 sources/，数据图优先"],
-            ["3. 组装（PaperBuilder）", "生成单栏学术 Word 文档并挂载 BibTeX 参考文献", "输出 drafts/v1_draft.docx"],
-            ["4. 双门禁与修订", "执行 CitationGate（DOI 真实性）与 DocGate（章节/图表/无占位符）", "不通过触发 <= 3 轮有界自动修订"],
-            ["5. 同行审阅与定稿", "输出对抗式审阅报告并拷贝最终定稿", "生成 PEER_REVIEW.md 与 final/manuscript.docx"],
+            ["1. 规划（Planner）", "拆解章节结构、目标字数、检索词、实证分析计划与必要图表清单", "遵循最小够用原则，避免无效凑数"],
+            ["2. 并发检索、实证分析与出图", "各节并发 academic_search / snowball_citations；持久化 Python 内核执行 ANALYSIS 并绘图", "原始文献记录写入 sources/，图表支持多模态视觉自检"],
+            ["3. 组装（PaperBuilder）", "生成单栏学术 Word (.docx) 文档，支持原生 OMML 数学公式与纯 Python CSL 参考文献", "输出 drafts/v1_draft.docx"],
+            ["4. 质量门禁与有界修订", "执行 CitationGate（DOI/撤稿）、ClaimGroundingGate（引文主张一致）与 DocGate（完整性与数据-文本数值一致）", "不通过触发 <= 3 轮有界自动修订"],
+            ["5. 同行审阅与定稿", "输出对抗式审阅报告、定稿 Word 文档，并支持导出原生 Track Changes（w:ins / w:del）修订对比版", "生成 PEER_REVIEW.md 与 final/manuscript.docx"],
         ],
     )
 
@@ -469,8 +491,8 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         doc,
         ["模块", "支持能力", "审计与可复现保障"],
         [
-            ["科研台账", "管理研究线程、可检验假设、主张（Claim）、支撑证据（Evidence）与决策", "合成写作前校验每条主张均已关联证据来源"],
-            ["本地资料库", "导入 PDF、DOCX、Markdown、TXT、BibTeX", "支持关键词 / 语义 / 混合三种纯离线检索，定位页码与哈希锚点"],
+            ["科研台账与 Rebuttal", "管理研究线程、假设、主张（Claim）、支撑证据（Evidence）、决策与持久化审稿返修矩阵", "合成写作前校验每条主张均已关联证据来源"],
+            ["本地资料库、Zotero 与规范库", "导入 PDF/DOCX（含 Word 批注锚点）/MD/BibTeX，支持本地 Zotero 只读同步、OA PDF 一键抓取与工程规范条款检索", "支持关键词 / 语义 / 混合检索，定位页码、规范条款（lookup_standard_clause）与哈希锚点"],
             ["可复现分析", "记录脚本、输入数据与输出产物的运行快照", "支持对比两次分析运行差异与复现重跑"],
             ["研究包导出/导入", "打包导出整套研究图谱、任务、审阅与质量记录", "自动剔除 .env、.ra、VCS 与缓存目录，防止密钥外泄"],
         ],
@@ -505,7 +527,7 @@ def _add_chapters_11_to_appendix(doc: Document) -> None:
         doc,
         ["功能", "用途说明", "关键细节"],
         [
-            ["版本 Diff 与回滚", "每次 Agent 修改文件均记录版本快照", "可在资料/变更视图对比前后差异并一键恢复到历史版本"],
+            ["版本 Diff 与 Track Changes", "每次 Agent 修改文件均记录版本快照，支持 Word 原生修订（w:ins / w:del）导出", "可在资料/变更视图对比前后差异并一键恢复到历史版本"],
             ["审阅闭环", "预览生成文档/图表并直接提交「要求修改」意见", "自动索引路径、SHA-256 校验与质量门摘要，意见回写线程与通知"],
             ["审批与通知中心", "集中处理待确认的高风险操作与长任务完成提醒", "审批请求带一次性 request_id，防重复消费与过期错配"],
         ],
@@ -586,10 +608,12 @@ OPENALEX_EMAIL=you@example.com
 # IMAGE_BASE_URL=https://api.openai.com/v1
 # IMAGE_MODEL=gpt-image-1
 
-# 5. 预算与安全（可选）
+# 5. 预算、定价与安全（可选）
 RA_MAX_COST_USD=10
 LLM_REQUEST_INTERVAL=2
-RA_PERMISSION_MODE=deny_dangerous""",
+RA_PERMISSION_MODE=deny_dangerous
+RA_ENABLE_DYNAMIC_WORKFLOW=false
+# RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}""",
     )
 
     _h1(doc, "附录 B：核心术语速查")
@@ -599,7 +623,7 @@ RA_PERMISSION_MODE=deny_dangerous""",
         [
             ["回合（Turn）", "一次完整的「用户消息 → 工具调用与思考 → 助手最终回复」闭环"],
             ["帧（Frame）", "WebSocket 实时推送的消息单元（文本增量、工具卡、审批、用量、结果），支持断线按游标补播"],
-            ["CitationGate / DocGate", "论文定稿前双门禁：分别校验引用真实性与章节/图表/去占位符完整性"],
+            ["CitationGate / ClaimGroundingGate / DocGate", "论文定稿前质量门禁：分别校验引用真实性与撤稿状态、引文主张一致性，以及章节/图表/数据-文本数值一致性"],
             ["<available_skills>", "渐进式技能索引：仅注入精简技能路由表，匹配任务时按需读取完整 SKILL.md"],
             ["<research_rigor>", "科研严密性协议：区分已验证实证、文献转述、模型推断与待验证假设，禁止抹平分歧"],
         ],
