@@ -1,0 +1,15 @@
+id: cs_ai_ml_benchmark
+description: "CS/AI ML benchmark evaluation — ablation rigor, baselines, and compute reporting"
+query: >
+  Write a concise empirical machine learning benchmark paper (about 1600 words)
+  comparing parameter-efficient fine-tuning methods (LoRA, QLoRA, and DoRA) on
+  long-context code summarization benchmarks. Include experimental setup,
+  ablation studies across rank and quantization bit-width, statistical
+  significance across random seeds, and memory-throughput trade-offs. Word .docx output.
+expect_sections: ["Introduction", "Methods", "Results", "Discussion", "Conclusion"]
+min_words: 1200
+min_citations: 8
+citation_pass_rate: 0.9
+min_figures: 1
+budget_usd: 2.5
+max_wall_seconds: 2400

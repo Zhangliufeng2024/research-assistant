@@ -1,0 +1,16 @@
+id: reproducible_data_analysis
+description: "Reproducible statistical data analysis — assumption checks, multiple testing, and effect sizes"
+query: >
+  Write a reproducible quantitative analysis report (about 1400 words) examining
+  multi-site indoor air quality and cognitive performance across three
+  ventilation regimes. Specify a priori power assumptions, normality and
+  homoscedasticity diagnostics, linear mixed-effects modeling with site random
+  intercepts, Holm-Bonferroni correction, and effect sizes with 95% confidence
+  intervals. Word .docx output.
+expect_sections: ["Introduction", "Methods", "Results", "Discussion", "Conclusion"]
+min_words: 1000
+min_citations: 6
+citation_pass_rate: 0.9
+min_figures: 1
+budget_usd: 2.0
+max_wall_seconds: 1800

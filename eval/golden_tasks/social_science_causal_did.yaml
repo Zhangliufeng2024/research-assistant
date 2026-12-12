@@ -1,0 +1,16 @@
+id: social_science_causal_did
+description: "Social science causal inference — difference-in-differences, parallel trends, and robustness"
+query: >
+  Write an empirical social science research paper (about 1500 words) analyzing
+  the causal effect of municipal congestion pricing on urban transit ridership
+  and retail foot traffic using a staggered difference-in-differences (DID)
+  design. Include identification assumptions, event-study parallel pre-trend
+  checks, cluster-robust standard errors, placebo tests, and policy limitations.
+  Word .docx output.
+expect_sections: ["Introduction", "Methods", "Results", "Discussion", "Conclusion"]
+min_words: 1100
+min_citations: 8
+citation_pass_rate: 0.9
+min_figures: 1
+budget_usd: 2.5
+max_wall_seconds: 2400

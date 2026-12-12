@@ -1,0 +1,15 @@
+id: peer_review_rebuttal
+description: "Peer-review rebuttal package — editor cover letter, triage matrix, and point-by-point response"
+query: >
+  Draft a complete major-revision rebuttal package (about 1300 words) for a
+  computational mechanics manuscript, including a concise editor cover letter,
+  a reviewer comment triage table (covering methodological, statistical, and
+  editorial points from two reviewers), and point-by-point responses with
+  explicit section/page/line manuscript anchors. Word .docx output.
+expect_sections: ["Cover Letter", "Triage Matrix", "Reviewer 1", "Reviewer 2"]
+min_words: 950
+min_citations: 4
+citation_pass_rate: 0.9
+min_figures: 0
+budget_usd: 2.0
+max_wall_seconds: 1800

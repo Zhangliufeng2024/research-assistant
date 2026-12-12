@@ -1,0 +1,16 @@
+id: clinical_prisma_review
+description: "Clinical/biomedicine systematic review — PRISMA 2020, RoB 2, and GRADE synthesis"
+query: >
+  Write a PRISMA 2020 systematic review and meta-analysis protocol and synthesis
+  report (about 1800 words) evaluating SGLT2 inhibitors versus placebo for heart
+  failure with preserved ejection fraction (HFpEF). Include PICO eligibility
+  criteria, multi-database search strategy, PRISMA flow accounting, Cochrane
+  RoB 2 domain assessment, pooled hazard ratio heterogeneity (I^2, tau^2), and
+  GRADE certainty summary. Word .docx output.
+expect_sections: ["Introduction", "Methods", "Results", "Discussion", "Conclusion"]
+min_words: 1400
+min_citations: 10
+citation_pass_rate: 0.9
+min_figures: 1
+budget_usd: 3.0
+max_wall_seconds: 2400

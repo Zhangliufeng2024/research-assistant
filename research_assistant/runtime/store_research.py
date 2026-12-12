@@ -826,22 +826,52 @@ class ResearchMixin(StoreMixinBase):
             rows = conn.execute(query, args).fetchall()
         return [self._decode_research_row(row) or {} for row in rows]
 
-    def update_research_item(self, item_id: str, *, title: str | None = None, body: str | None = None,
-                             status: str | None = None, metadata: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def update_research_item(
+        self,
+        item_id: str,
+        *,
+        project_id: str | None = None,
+        title: str | None = None,
+        body: str | None = None,
+        status: str | None = None,
+        kind: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if kind is not None and kind not in {"question", "hypothesis", "objective", "note"}:
+            raise ValueError("kind must be question, hypothesis, objective, or note")
+        if title is not None and not str(title).strip():
+            raise ValueError("title 不能为空")
         fields = ["updated_at = ?", "version = version + 1"]
         values: list[Any] = [time.time()]
-        for field, value in (("title", title), ("body", body), ("status", status)):
+        if title is not None:
+            fields.append("title = ?")
+            values.append(str(title).strip())
+        for field, value in (("body", body), ("status", status), ("kind", kind)):
             if value is not None:
                 fields.append(f"{field} = ?")
                 values.append(value)
         if metadata is not None:
             fields.append("metadata_json = ?")
             values.append(json.dumps(metadata, ensure_ascii=False))
+        where = "id = ?"
         values.append(item_id)
+        if project_id is not None:
+            where += " AND project_id = ?"
+            values.append(project_id)
         with self._lock, self._connect() as conn:
-            conn.execute(f"UPDATE research_items SET {', '.join(fields)} WHERE id = ?", values)
-            row = conn.execute("SELECT * FROM research_items WHERE id = ?", (item_id,)).fetchone()
+            cursor = conn.execute(f"UPDATE research_items SET {', '.join(fields)} WHERE {where}", values)
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(f"SELECT * FROM research_items WHERE {where}", values[-2:] if project_id is not None else [item_id]).fetchone()
         return self._decode_research_row(row)
+
+    def delete_research_item(self, item_id: str, *, project_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM research_items WHERE id = ? AND project_id = ?",
+                (item_id, project_id),
+            )
+            return cursor.rowcount > 0
 
     def create_claim(self, *, project_id: str, text: str, status: str = "proposed",
                      confidence: float | None = None, metadata: dict[str, Any] | None = None,
@@ -901,6 +931,62 @@ class ResearchMixin(StoreMixinBase):
             rows = conn.execute(query, args).fetchall()
         return [self._decode_research_row(row) or {} for row in rows]
 
+    def update_evidence(
+        self,
+        evidence_id: str,
+        *,
+        project_id: str,
+        source_id: str | None = None,
+        source_anchor: str | None = None,
+        excerpt: str | None = None,
+        artifact_path: str | None = None,
+        kind: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        fields = ["updated_at = ?"]
+        values: list[Any] = [time.time()]
+        for field, value in (
+            ("source_id", source_id),
+            ("source_anchor", source_anchor),
+            ("excerpt", excerpt),
+            ("artifact_path", artifact_path),
+            ("kind", kind),
+        ):
+            if value is not None:
+                fields.append(f"{field} = ?")
+                values.append(value)
+        if metadata is not None:
+            fields.append("metadata_json = ?")
+            values.append(json.dumps(metadata, ensure_ascii=False))
+        values.extend([evidence_id, project_id])
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE evidence SET {', '.join(fields)} WHERE id = ? AND project_id = ?",
+                values,
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM evidence WHERE id = ? AND project_id = ?",
+                (evidence_id, project_id),
+            ).fetchone()
+        return self._decode_research_row(row)
+
+    def delete_evidence(self, evidence_id: str, *, project_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM evidence WHERE id = ? AND project_id = ?",
+                (evidence_id, project_id),
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute("DELETE FROM evidence_links WHERE evidence_id = ?", (evidence_id,))
+            cursor = conn.execute(
+                "DELETE FROM evidence WHERE id = ? AND project_id = ?",
+                (evidence_id, project_id),
+            )
+            return cursor.rowcount > 0
+
     def mark_source_stale(self, *, project_id: str, source_id: str, reason: str = "资料已删除或发生变化") -> dict[str, int]:
         """Invalidate claims backed by a changed source and leave an auditable quality trail."""
         with self._lock, self._connect() as conn:
@@ -937,6 +1023,34 @@ class ResearchMixin(StoreMixinBase):
             )
         return {"claim_id": claim_id, "evidence_id": evidence_id, "relation": relation, "strength": strength, "created_at": now}
 
+    def unlink_evidence(
+        self,
+        *,
+        project_id: str,
+        claim_id: str,
+        evidence_id: str,
+        relation: str | None = None,
+    ) -> bool:
+        with self._lock, self._connect() as conn:
+            valid = conn.execute(
+                "SELECT (SELECT project_id FROM claims WHERE id = ?) AS claim_project, "
+                "(SELECT project_id FROM evidence WHERE id = ?) AS evidence_project",
+                (claim_id, evidence_id),
+            ).fetchone()
+            if valid is None or valid["claim_project"] != project_id or valid["evidence_project"] != project_id:
+                return False
+            if relation is not None:
+                cursor = conn.execute(
+                    "DELETE FROM evidence_links WHERE claim_id = ? AND evidence_id = ? AND relation = ?",
+                    (claim_id, evidence_id, relation),
+                )
+            else:
+                cursor = conn.execute(
+                    "DELETE FROM evidence_links WHERE claim_id = ? AND evidence_id = ?",
+                    (claim_id, evidence_id),
+                )
+            return cursor.rowcount > 0
+
     def create_decision(self, *, project_id: str, title: str, rationale: str = "", status: str = "active",
                         metadata: dict[str, Any] | None = None, decision_id: str | None = None) -> dict[str, Any]:
         now, decision_id = time.time(), decision_id or uuid.uuid4().hex
@@ -953,6 +1067,52 @@ class ResearchMixin(StoreMixinBase):
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM decisions WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?", (project_id, limit)).fetchall()
         return [self._decode_research_row(row) or {} for row in rows]
+
+    def update_decision(
+        self,
+        decision_id: str,
+        *,
+        project_id: str,
+        title: str | None = None,
+        rationale: str | None = None,
+        status: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if title is not None and not str(title).strip():
+            raise ValueError("title 不能为空")
+        fields = ["updated_at = ?"]
+        values: list[Any] = [time.time()]
+        if title is not None:
+            fields.append("title = ?")
+            values.append(str(title).strip())
+        for field, value in (("rationale", rationale), ("status", status)):
+            if value is not None:
+                fields.append(f"{field} = ?")
+                values.append(value)
+        if metadata is not None:
+            fields.append("metadata_json = ?")
+            values.append(json.dumps(metadata, ensure_ascii=False))
+        values.extend([decision_id, project_id])
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                f"UPDATE decisions SET {', '.join(fields)} WHERE id = ? AND project_id = ?",
+                values,
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM decisions WHERE id = ? AND project_id = ?",
+                (decision_id, project_id),
+            ).fetchone()
+        return self._decode_research_row(row)
+
+    def delete_decision(self, decision_id: str, *, project_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM decisions WHERE id = ? AND project_id = ?",
+                (decision_id, project_id),
+            )
+            return cursor.rowcount > 0
 
     def create_research_run(self, *, project_id: str, task_id: str | None = None, workflow_id: str | None = None,
                             inputs: dict[str, Any] | None = None, environment: dict[str, Any] | None = None,
@@ -1108,8 +1268,16 @@ class ResearchMixin(StoreMixinBase):
             "summary": self.research_quality_report(project_id),
         }
 
-    def update_claim(self, claim_id: str, *, project_id: str, status: str | None = None,
-                     confidence: float | None = None, text: str | None = None) -> dict[str, Any] | None:
+    def update_claim(
+        self,
+        claim_id: str,
+        *,
+        project_id: str,
+        status: str | None = None,
+        confidence: float | None = None,
+        text: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         fields = ["updated_at = ?"]
         values: list[Any] = [time.time()]
         if status is not None:
@@ -1121,13 +1289,35 @@ class ResearchMixin(StoreMixinBase):
             fields.append("confidence = ?")
             values.append(float(confidence))
         if text is not None:
+            if not str(text).strip():
+                raise ValueError("text 不能为空")
             fields.append("text = ?")
-            values.append(text)
+            values.append(str(text).strip())
+        if metadata is not None:
+            fields.append("metadata_json = ?")
+            values.append(json.dumps(metadata, ensure_ascii=False))
         values.extend([claim_id, project_id])
         with self._lock, self._connect() as conn:
-            conn.execute(f"UPDATE claims SET {', '.join(fields)} WHERE id = ? AND project_id = ?", values)
+            cursor = conn.execute(f"UPDATE claims SET {', '.join(fields)} WHERE id = ? AND project_id = ?", values)
+            if cursor.rowcount == 0:
+                return None
             row = conn.execute("SELECT * FROM claims WHERE id = ? AND project_id = ?", (claim_id, project_id)).fetchone()
         return self._decode_research_row(row)
+
+    def delete_claim(self, claim_id: str, *, project_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM claims WHERE id = ? AND project_id = ?",
+                (claim_id, project_id),
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute("DELETE FROM evidence_links WHERE claim_id = ?", (claim_id,))
+            cursor = conn.execute(
+                "DELETE FROM claims WHERE id = ? AND project_id = ?",
+                (claim_id, project_id),
+            )
+            return cursor.rowcount > 0
 
     def search_project(self, project_id: str, query: str, *, limit: int = 30) -> list[dict[str, Any]]:
         """Search core project objects without requiring an external index."""

@@ -1421,13 +1421,31 @@ async def research_evidence_matrix(request: Request, limit: int = 300):
 async def update_research_claim(claim_id: str, request: Request):
     body = await _json_dict(request)
     store, project_id = _research_store(request)
+    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
     try:
-        claim = await asyncio.to_thread(store.update_claim, claim_id, project_id=project_id, status=body.get("status"), confidence=body.get("confidence"), text=body.get("text"))
+        claim = await asyncio.to_thread(
+            store.update_claim,
+            claim_id,
+            project_id=project_id,
+            status=body.get("status"),
+            confidence=body.get("confidence"),
+            text=body.get("text"),
+            metadata=metadata,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if claim is None:
         raise HTTPException(status_code=404, detail="主张不存在")
     return claim
+
+
+@router.delete("/research/claims/{claim_id}")
+async def delete_research_claim(claim_id: str, request: Request):
+    store, project_id = _research_store(request)
+    deleted = await asyncio.to_thread(store.delete_claim, claim_id, project_id=project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="主张不存在")
+    return {"deleted": True, "id": claim_id}
 
 
 @router.get("/research/items")
@@ -1456,10 +1474,32 @@ async def create_research_item(request: Request):
 async def update_research_item(item_id: str, request: Request):
     body = await _json_dict(request)
     store, project_id = _research_store(request)
-    existing = await asyncio.to_thread(store.list_research_items, project_id, limit=1000)
-    if not any(str(item.get("id")) == item_id for item in existing):
+    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
+    try:
+        item = await asyncio.to_thread(
+            store.update_research_item,
+            item_id,
+            project_id=project_id,
+            title=body.get("title"),
+            body=body.get("body"),
+            status=body.get("status"),
+            kind=body.get("kind"),
+            metadata=metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if item is None:
         raise HTTPException(status_code=404, detail="研究对象不存在")
-    return await asyncio.to_thread(store.update_research_item, item_id, title=body.get("title"), body=body.get("body"), status=body.get("status"), metadata=body.get("metadata"))
+    return item
+
+
+@router.delete("/research/items/{item_id}")
+async def delete_research_item(item_id: str, request: Request):
+    store, project_id = _research_store(request)
+    deleted = await asyncio.to_thread(store.delete_research_item, item_id, project_id=project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="研究对象不存在")
+    return {"deleted": True, "id": item_id}
 
 
 @router.get("/research/claims")
@@ -1493,6 +1533,36 @@ async def create_research_evidence(request: Request):
     return await asyncio.to_thread(store.create_evidence, project_id=project_id, source_id=body.get("source_id"), source_anchor=str(body.get("source_anchor") or ""), excerpt=str(body.get("excerpt") or ""), artifact_path=body.get("artifact_path"), kind=str(body.get("kind") or "source"), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
 
 
+@router.patch("/research/evidence/{evidence_id}")
+async def update_research_evidence(evidence_id: str, request: Request):
+    body = await _json_dict(request)
+    store, project_id = _research_store(request)
+    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
+    item = await asyncio.to_thread(
+        store.update_evidence,
+        evidence_id,
+        project_id=project_id,
+        source_id=body.get("source_id"),
+        source_anchor=body.get("source_anchor"),
+        excerpt=body.get("excerpt"),
+        artifact_path=body.get("artifact_path"),
+        kind=body.get("kind"),
+        metadata=metadata,
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="证据不存在")
+    return item
+
+
+@router.delete("/research/evidence/{evidence_id}")
+async def delete_research_evidence(evidence_id: str, request: Request):
+    store, project_id = _research_store(request)
+    deleted = await asyncio.to_thread(store.delete_evidence, evidence_id, project_id=project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="证据不存在")
+    return {"deleted": True, "id": evidence_id}
+
+
 @router.post("/research/claims/{claim_id}/evidence")
 async def link_research_evidence(claim_id: str, request: Request):
     body = await _json_dict(request)
@@ -1504,6 +1574,21 @@ async def link_research_evidence(claim_id: str, request: Request):
         return await asyncio.to_thread(store.link_evidence, project_id=project_id, claim_id=claim_id, evidence_id=evidence_id, relation=str(body.get("relation") or "supports"), strength=body.get("strength"))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/research/claims/{claim_id}/evidence/{evidence_id}")
+async def unlink_research_evidence(claim_id: str, evidence_id: str, request: Request, relation: str | None = None):
+    store, project_id = _research_store(request)
+    deleted = await asyncio.to_thread(
+        store.unlink_evidence,
+        project_id=project_id,
+        claim_id=claim_id,
+        evidence_id=evidence_id,
+        relation=relation,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="证据关联不存在")
+    return {"deleted": True, "claim_id": claim_id, "evidence_id": evidence_id}
 
 
 @router.get("/research/decisions")
@@ -1519,6 +1604,37 @@ async def create_research_decision(request: Request):
         raise HTTPException(status_code=422, detail="title 不能为空")
     store, project_id = _research_store(request)
     return await asyncio.to_thread(store.create_decision, project_id=project_id, title=str(body["title"]), rationale=str(body.get("rationale") or ""), status=str(body.get("status") or "active"), metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else {})
+
+
+@router.patch("/research/decisions/{decision_id}")
+async def update_research_decision(decision_id: str, request: Request):
+    body = await _json_dict(request)
+    store, project_id = _research_store(request)
+    metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else None
+    try:
+        item = await asyncio.to_thread(
+            store.update_decision,
+            decision_id,
+            project_id=project_id,
+            title=body.get("title"),
+            rationale=body.get("rationale"),
+            status=body.get("status"),
+            metadata=metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="决策不存在")
+    return item
+
+
+@router.delete("/research/decisions/{decision_id}")
+async def delete_research_decision(decision_id: str, request: Request):
+    store, project_id = _research_store(request)
+    deleted = await asyncio.to_thread(store.delete_decision, decision_id, project_id=project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="决策不存在")
+    return {"deleted": True, "id": decision_id}
 
 
 @router.get("/scheduler/jobs")
