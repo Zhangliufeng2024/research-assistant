@@ -22,10 +22,12 @@ Status labels
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 import unicodedata
@@ -40,6 +42,7 @@ import httpx
 
 from ..core import safe_resolve
 from ..docgen import Reference, _clean_bibtex_text, _split_author_names, parse_bibtex
+from .file_ops import _resolve_anchored_path
 
 # ---------------------------------------------------------------------------
 # Thresholds and constants
@@ -191,6 +194,11 @@ class CitationResult:
     retracted: bool = False
     published_version_doi: str | None = None
     preprint_upgrade_note: str = ""
+    matched_journal: str = ""
+    matched_volume: str = ""
+    matched_issue: str = ""
+    matched_pages: str = ""
+    matched_year: int = 0
 
 
 @dataclass
@@ -976,6 +984,11 @@ async def _crossref_doi(
                     retracted=retracted,
                     published_version_doi=published_version_doi,
                     preprint_upgrade_note=preprint_upgrade_note,
+                    matched_journal=found_venue,
+                    matched_volume=found_volume,
+                    matched_issue=found_issue,
+                    matched_pages=found_pages,
+                    matched_year=found_year,
                 )
 
             # Empty expected_title: DOI resolved, but without a title to compare
@@ -1099,6 +1112,11 @@ async def _crossref_title(
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
                 source="crossref_title", note=note, retracted=retracted,
+                matched_journal=found_venue,
+                matched_volume=found_volume,
+                matched_issue=found_issue,
+                matched_pages=found_pages,
+                matched_year=found_year,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
@@ -1293,6 +1311,11 @@ async def _openalex_title(
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
                 source="openalex", note=note, retracted=retracted,
+                matched_journal=found_venue,
+                matched_volume=found_volume,
+                matched_issue=found_issue,
+                matched_pages=found_pages,
+                matched_year=found_year,
             )
     except (httpx.TimeoutException, httpx.RequestError):
         pass  # 合理降级：本层网络失败返回 None，由上层验证链继续下一来源
@@ -2043,3 +2066,304 @@ async def verify_citations(
         summary_lines.append(report_md)
 
     return "\n".join(summary_lines)
+
+
+# ---------------------------------------------------------------------------
+# BibTeX auto-cleaning & preprint upgrade
+# ---------------------------------------------------------------------------
+
+_BIB_ENTRY_START_RE = re.compile(r"@([A-Za-z]+)\s*([{(])")
+_BIB_SKIP_TYPES = frozenset({"string", "preamble", "comment"})
+
+
+def _find_bib_entry_spans(text: str) -> list[tuple[int, int, str, str]]:
+    """Return ``(start, end, entry_type, key)`` for each BibTeX entry in *text*."""
+    spans: list[tuple[int, int, str, str]] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _BIB_ENTRY_START_RE.search(text, pos)
+        if not match:
+            break
+        entry_type = match.group(1)
+        open_ch = match.group(2)
+        close_ch = "}" if open_ch == "{" else ")"
+        start = match.start()
+        idx = match.end()
+        depth = 1
+        in_quotes = False
+        while idx < n and depth > 0:
+            ch = text[idx]
+            if ch == '"' and (idx == 0 or text[idx - 1] != "\\"):
+                in_quotes = not in_quotes
+            elif not in_quotes:
+                if ch == open_ch:
+                    depth += 1
+                elif ch == close_ch:
+                    depth -= 1
+            idx += 1
+        if depth != 0:
+            break
+        end = idx
+        pos = end
+        if entry_type.lower() in _BIB_SKIP_TYPES:
+            continue
+        header_tail = text[match.end():end - 1]
+        comma_idx = header_tail.find(",")
+        if comma_idx == -1:
+            continue
+        key = header_tail[:comma_idx].strip()
+        if key:
+            spans.append((start, end, entry_type, key))
+    return spans
+
+
+def _replace_or_add_bib_field(entry_text: str, field_name: str, value: str) -> str:
+    """Set *field_name* = ``{value}`` inside a single BibTeX entry block."""
+    body_start = entry_text.find(",")
+    if body_start == -1:
+        return entry_text
+    close_pos = len(entry_text) - 1
+    header = entry_text[: body_start + 1]
+    body = entry_text[body_start + 1: close_pos]
+    closing = entry_text[close_pos:]
+
+    field_re = re.compile(
+        rf"(?im)^([ \t]*{re.escape(field_name)}\s*=\s*)",
+    )
+    m = field_re.search(body)
+    if m:
+        val_start = m.end()
+        n = len(body)
+        idx = val_start
+        if idx < n and body[idx] == "{":
+            depth = 0
+            while idx < n:
+                if body[idx] == "{":
+                    depth += 1
+                elif body[idx] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        idx += 1
+                        break
+                idx += 1
+        elif idx < n and body[idx] == '"':
+            idx += 1
+            while idx < n:
+                if body[idx] == '"' and body[idx - 1] != "\\":
+                    idx += 1
+                    break
+                idx += 1
+        else:
+            while idx < n and body[idx] not in ",\r\n":
+                idx += 1
+        new_body = body[:val_start] + f"{{{value}}}" + body[idx:]
+        return header + new_body + closing
+
+    # Append new field cleanly before closing brace.
+    indent_match = re.search(r"\n([ \t]+)[A-Za-z_]+\s*=", body)
+    indent = indent_match.group(1) if indent_match else "  "
+    stripped = body.rstrip()
+    trailing_ws = body[len(stripped):]
+    if stripped and not stripped.endswith(","):
+        stripped += ","
+    newline = "\r\n" if "\r\n" in entry_text else "\n"
+    if not trailing_ws or "\n" not in trailing_ws:
+        trailing_ws = newline
+    addition = f"{newline}{indent}{field_name} = {{{value}}},"
+    return header + stripped + addition + trailing_ws + closing
+
+
+def _apply_bib_updates_to_text(
+    raw_text: str,
+    updates_by_key: dict[str, tuple[str | None, dict[str, str]]],
+) -> str:
+    """Apply per-key ``(new_entry_type, field_updates)`` to raw BibTeX text."""
+    spans = _find_bib_entry_spans(raw_text)
+    if not spans:
+        return raw_text
+    out_parts: list[str] = []
+    cursor = 0
+    for start, end, entry_type, key in spans:
+        out_parts.append(raw_text[cursor:start])
+        entry_text = raw_text[start:end]
+        if key in updates_by_key:
+            new_type, fields = updates_by_key[key]
+            if new_type and entry_type.lower() != new_type.lower():
+                entry_text = re.sub(
+                    rf"^@{re.escape(entry_type)}",
+                    f"@{new_type}",
+                    entry_text,
+                    count=1,
+                )
+            for fname, fval in fields.items():
+                if fval:
+                    entry_text = _replace_or_add_bib_field(entry_text, fname, fval)
+        out_parts.append(entry_text)
+        cursor = end
+    out_parts.append(raw_text[cursor:])
+    return "".join(out_parts)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Atomically write UTF-8 text to *path* via temp file + ``os.replace``."""
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.stem}_",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+async def fix_bibtex(
+    bib_path: str,
+    *,
+    dry_run: bool = True,
+    upgrade_preprints: bool = True,
+    sandbox: str | None = None,
+    write_anchor: str | None = None,
+) -> str:
+    """Auto-clean BibTeX entries and upgrade preprints using verified metadata.
+
+    Uses ``verify_bibtex_file`` (Crossref / OpenAlex / Semantic Scholar) to
+    fill missing ``doi``, ``journal``, ``volume``, ``issue``, and ``pages``
+    fields on verified entries, and upgrades arXiv/preprint entries that have a
+    published journal version when ``upgrade_preprints=True``.
+
+    Args:
+        bib_path: Path to the ``.bib`` file (resolved against ``sandbox`` / ``write_anchor``).
+        dry_run: When True (default), only preview the unified diff without writing.
+        upgrade_preprints: When True, upgrade preprints to published journal metadata.
+        sandbox: Working-directory sandbox path (injected by ToolRegistry).
+        write_anchor: Relative-path anchor directory (injected by ToolRegistry).
+
+    Raises:
+        ValueError: If *bib_path* escapes *sandbox*.
+    """
+    resolved_path = _resolve_anchored_path(
+        bib_path, sandbox, write_anchor, prefer_anchor=False,
+    )
+    if not resolved_path.exists():
+        return f"Error: BibTeX file not found: {bib_path}"
+    if resolved_path.is_dir():
+        return f"Error: Path is a directory, not a .bib file: {bib_path}"
+    if resolved_path.suffix.lower() != ".bib":
+        return f"Error: Expected a .bib file, got: {bib_path}"
+
+    try:
+        report = await verify_bibtex_file(resolved_path)
+        refs = parse_bibtex(str(resolved_path))
+    except (FileNotFoundError, ValueError) as e:
+        return f"Error: {e}"
+
+    ref_by_key = {ref.key: ref for ref in refs}
+    updates_by_key: dict[str, tuple[str | None, dict[str, str]]] = {}
+    change_notes: list[str] = []
+
+    client = _shared_client()
+    for res in report.results:
+        ref = ref_by_key.get(res.key)
+        if ref is None:
+            continue
+
+        # 1. Preprint upgrade to published journal version
+        if (
+            upgrade_preprints
+            and res.published_version_doi
+            and res.status in ("verified", "uncertain")
+        ):
+            pub_doi = normalize_doi(res.published_version_doi)
+            pub_res = await _crossref_doi(
+                pub_doi,
+                res.title,
+                client,
+                expected_authors=res.authors,
+            )
+            field_updates: dict[str, str] = {"doi": pub_doi}
+            if pub_res is not None and not _is_doi_404(pub_res) and pub_res.status != "unverified":
+                if pub_res.matched_journal:
+                    field_updates["journal"] = pub_res.matched_journal
+                if pub_res.matched_volume:
+                    field_updates["volume"] = pub_res.matched_volume
+                if pub_res.matched_issue:
+                    field_updates["issue"] = pub_res.matched_issue
+                if pub_res.matched_pages:
+                    field_updates["pages"] = pub_res.matched_pages
+                if pub_res.matched_year:
+                    field_updates["year"] = str(pub_res.matched_year)
+            new_type = (
+                "article"
+                if ref.ref_type.lower() in ("misc", "unpublished") and "journal" in field_updates
+                else None
+            )
+            updates_by_key[res.key] = (new_type, field_updates)
+            change_notes.append(
+                f"- [{res.key}] Upgraded preprint -> published DOI {pub_doi}"
+                + (f" ({field_updates['journal']})" if "journal" in field_updates else "")
+            )
+            continue
+
+        # 2. Fill missing bibliographic fields on verified entries
+        if res.status != "verified":
+            continue
+
+        missing_updates: dict[str, str] = {}
+        if not (ref.doi or "").strip() and res.matched_doi:
+            missing_updates["doi"] = normalize_doi(res.matched_doi)
+        if not (ref.journal or "").strip() and not (ref.booktitle or "").strip() and res.matched_journal:
+            missing_updates["journal"] = res.matched_journal
+        if not (ref.volume or "").strip() and res.matched_volume:
+            missing_updates["volume"] = res.matched_volume
+        if not (ref.issue or "").strip() and res.matched_issue:
+            missing_updates["issue"] = res.matched_issue
+        if not (ref.pages or "").strip() and res.matched_pages:
+            missing_updates["pages"] = res.matched_pages
+
+        if missing_updates:
+            updates_by_key[res.key] = (None, missing_updates)
+            added_keys = ", ".join(sorted(missing_updates.keys()))
+            change_notes.append(f"- [{res.key}] Filled missing field(s): {added_keys}")
+
+    if not updates_by_key:
+        return f"No BibTeX updates needed for {resolved_path.name}."
+
+    original_text = resolved_path.read_text(encoding="utf-8")
+    updated_text = _apply_bib_updates_to_text(original_text, updates_by_key)
+    if updated_text == original_text:
+        return f"No BibTeX updates needed for {resolved_path.name}."
+
+    diff_text = "".join(
+        difflib.unified_diff(
+            original_text.splitlines(keepends=True),
+            updated_text.splitlines(keepends=True),
+            fromfile=f"a/{resolved_path.name}",
+            tofile=f"b/{resolved_path.name}",
+        )
+    )
+
+    if dry_run:
+        return (
+            f"BibTeX Dry-Run Preview ({len(updates_by_key)} entry/entries): {resolved_path.name}\n"
+            + "\n".join(change_notes)
+            + f"\n\n```diff\n{diff_text.rstrip()}\n```"
+        )
+
+    backup_path = resolved_path.with_suffix(".bib.bak")
+    _atomic_write_text(backup_path, original_text)
+    _atomic_write_text(resolved_path, updated_text)
+
+    return (
+        f"BibTeX Updated ({len(updates_by_key)} entry/entries): {resolved_path.name}\n"
+        f"Backup saved to: {backup_path}\n"
+        + "\n".join(change_notes)
+        + f"\n\n```diff\n{diff_text.rstrip()}\n```"
+    )

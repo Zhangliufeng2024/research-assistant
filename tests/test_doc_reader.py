@@ -227,3 +227,34 @@ async def test_registry_injects_and_protects_write_anchor_for_read_document(tmp_
     )
     assert "来自注册表注入锚点的论文草稿。" in result
     assert "越界伪造内容。" not in result
+
+
+async def test_docx_extracts_structured_comments_with_anchors_and_dates(tmp_path):
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    doc = Document()
+    p = doc.add_paragraph("实验结果表明抗压强度提高了 18%。")
+    doc.add_comment(p.runs, text="请补充样本量与标准差。", author="张导师")
+    docx_path = tmp_path / "reviewed.docx"
+    doc.save(str(docx_path))
+
+    # Inject explicit w:date into word/comments.xml to verify date extraction
+    buf_path = tmp_path / "reviewed_dated.docx"
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(docx_path, "r") as zin, zipfile.ZipFile(buf_path, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/comments.xml":
+                root = ET.fromstring(data)
+                for c in root.findall(f"{{{w_ns}}}comment"):
+                    c.set(f"{{{w_ns}}}date", "2026-04-01T09:30:00Z")
+                data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            zout.writestr(item, data)
+
+    result = await read_document(str(buf_path), sandbox=str(tmp_path))
+    assert "[批注]" in result
+    assert "张导师" in result
+    assert "2026-04-01T09:30:00Z" in result
+    assert "实验结果表明抗压强度提高了 18%。" in result
+    assert "请补充样本量与标准差。" in result
