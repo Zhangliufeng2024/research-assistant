@@ -1,6 +1,6 @@
 # `.claude/skills` 重复与分叉审计（只读）
 
-> 审计日期：`2026-12-13` ｜ 适用版本：`v3.10.2` ｜ 复现命令：`python scripts/audit_skills_duplication.py --strict`
+> 审计日期：`2026-12-13` ｜ 适用版本：`v3.10.3` ｜ 复现命令：`python scripts/audit_skills_duplication.py --strict`
 
 - 核心技能目录数：15（另含 `_shared/` 公共脚本层）
 - 文件总数：114（1.73 MB / 1,814,746 bytes）

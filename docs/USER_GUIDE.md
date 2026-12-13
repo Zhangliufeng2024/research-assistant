@@ -1,6 +1,6 @@
-# Research Assistant 使用与配置说明书（v3.10.2）
+# Research Assistant 使用与配置说明书（v3.10.3）
 
-> 适用于 **Research Assistant v3.10.2**（Windows 安装包 `ResearchAssistant_setup_3.10.2.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
+> 适用于 **Research Assistant v3.10.3**（Windows 安装包 `ResearchAssistant_setup_3.10.3.exe` / 绿色版 `ResearchAssistant.exe` / 源码开发与 CLI 模式）。
 > 本应用是一款以**工作区为边界**的 AI 科研与写作平台，以 **Word (`.docx`)** 为核心学术交付形态：支持对话探索、可复现数据分析、学术文献检索与核验、多阶段论文流水线、声明式多 Agent 工作流、Zotero/OA 与工程规范库及可审计科研台账。
 >
 > - **运行形态**：Windows 单窗口桌面应用（`pywebview` / Edge WebView2），无需单独安装 Python 即可运行内置科学计算沙箱。
@@ -10,7 +10,7 @@
 
 ## 目录
 
-1. [产品定位与 v3.10.2 核心能力](#1-产品定位与-v3102-核心能力)
+1. [产品定位与 v3.10.3 核心能力](#1-产品定位与-v3102-核心能力)
 2. [安装、启动与工作区管理](#2-安装启动与工作区管理)
 3. [完整配置指南（从零配通到进阶调优）](#3-完整配置指南从零配通到进阶调优)
 4. [界面总览与 10 分钟首轮验收](#4-界面总览与-10-分钟首轮验收)
@@ -23,13 +23,13 @@
 
 ---
 
-## 1. 产品定位与 v3.10.2 核心能力
+## 1. 产品定位与 v3.10.3 核心能力
 
 | 能力模块 | 核心功能 | 关键保障机制 |
 |---|---|---|
 | **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、`@` 引用资料上下文、Word 批注读取、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
 | **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与修订定稿（Python `docgen` 库提供 `export_tracked_changes_docx` 原生 Track Changes 导出，Web 变更页提供 Diff 预览与审阅动作） | `CitationGate` 零造假/撤稿拦截、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
-| **多 Agent 科研协作** | 6 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅）+ 声明式 DAG 工作流（含 `quick_zh_paper` 工程/职称论文一键快写；动态工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支） | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
+| **多 Agent 科研协作** | 6 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅）+ 声明式 DAG 工作流（含 `quick_zh_paper` 工程/职称论文一键快写；动态工作流已归档至 `archive/dynamic-workflow-v3.10.3` 分支） | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
 | **渐进式技能生态** | 内置 15 个核心科研技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、审稿回复、系统综述/PRISMA、统计分析、基金申请（NSFC/通用）、LCA 碳核算与数据/示意图生成 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
 | **科研 OS、Zotero/OA 与规范库** | 研究线程、假设、主张、证据矩阵、持久化 Rebuttal 返修矩阵；本地 PDF/DOCX/MD/BibTeX 导入、Zotero 只读同步、DOI/arXiv/PMID 一键抓取 OA PDF、工程规范条款查询（`lookup_standard_clause`）；版本 Diff 与 Track Changes 审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、自定义模型单价核算、研究包安全导出（自动剔除 `.env`） |
 
@@ -39,7 +39,7 @@
 
 ### 2.1 安装包方式（推荐）
 
-1. 双击运行 `ResearchAssistant_setup_3.10.2.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
+1. 双击运行 `ResearchAssistant_setup_3.10.3.exe`，按向导选择安装路径并可勾选创建桌面快捷方式。
 2. 安装完成后从开始菜单或桌面图标启动 **Research Assistant**。
 3. **无需安装 Python**：解释器及 `numpy`、`pandas`、`scipy`、`matplotlib`、`python-docx` 等科学计算与文档依赖均已打包内置。
 4. **WebView2 运行时**：Windows 11 通常已内置 Edge WebView2；若系统缺失，首次启动会弹出指引链接，安装后重新打开即可。
@@ -237,7 +237,7 @@ RA_PERMISSION_MODE=deny_dangerous
 
 ### 4.1 三工作面信息架构
 
-v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
+v3.10.3 采用简洁的三工作面侧栏导航与底部工具簇：
 
 | 导航区 | 页面 / 入口 | 核心功能 |
 |---|---|---|
@@ -303,7 +303,7 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 
 切换到左侧 **「任务」**（`/runs`），输入研究目标并选择工作流模板即可启动后台持久化任务（关闭或切换页面不中断）：
 - **Word 论文科研流水线**：规划 → 并发分节检索 → 实证分析（`ANALYSIS`）与并发数据/示意图生成（支持多模态视觉自检）→ `PaperBuilder` 组装 Word `.docx`（原生 OMML 公式 + CSL 参考文献）→ `CitationGate` + `ClaimGroundingGate` + `DocGate`（含数据-文本数值一致性检查）质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`（Python `docgen` 库及流水线提供 `export_tracked_changes_docx` 原生 Track Changes 修订导出能力）。
-- **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（含 `quick_zh_paper` 工程/职称论文一键快写、研究问题冲刺、可复现数据分析、审稿意见返修），节点状态与检查点持久化于 `.ra/workflow/`。（注：早期实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支，主线统一使用声明式工作流。）
+- **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（含 `quick_zh_paper` 工程/职称论文一键快写、研究问题冲刺、可复现数据分析、审稿意见返修），节点状态与检查点持久化于 `.ra/workflow/`。（注：早期实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.3` 分支，主线统一使用声明式工作流。）
 - **科研认识论红线（`<research_rigor>`）**：系统强制区分 `[已验证实证]`、`[文献转述]`、`[模型推断]`、`[待验证假设]` 四类信息来源，禁止无依据外推或编造数据/DOI。
 
 ---

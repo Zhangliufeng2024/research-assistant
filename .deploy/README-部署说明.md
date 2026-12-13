@@ -1,10 +1,10 @@
-# Research Assistant v3.10.2 — Docker 离线部署包（tumu 专用）
+# Research Assistant v3.10.3 — Docker 离线部署包（tumu 专用）
 
 ## 包内容
 
 | 文件 | 说明 |
 |------|------|
-| `research-assistant-3.10.2-image.tar` | Docker 镜像（含应用 + 全部 Python 依赖，版本号可通过 `APP_VERSION` 参数化） |
+| `research-assistant-3.10.3-image.tar` | Docker 镜像（含应用 + 全部 Python 依赖，版本号可通过 `APP_VERSION` 参数化） |
 | `deploy-tumu.sh` | 一键部署脚本（全部 user 身份，无需 root） |
 | `README-部署说明.md` | 本文档 |
 
@@ -15,7 +15,7 @@ WinSCP 把整个文件夹上传到 tumu 的 `~/` 下，然后：
 
 ```bash
 # [user]
-cd ~/research-assistant-docker-3.10.2
+cd ~/research-assistant-docker-3.10.3
 ```
 
 ### 2. 填 API Key（可选，也可部署后再填）
@@ -30,9 +30,9 @@ nano ~/research-assistant/.env   # 把 LLM_API_KEY 改成真实 Key（模板默�
 
 ```bash
 # [user]
-bash deploy-tumu.sh                                # 默认宿主端口 8000、APP_VERSION=3.10.2
+bash deploy-tumu.sh                                # 默认宿主端口 8000、APP_VERSION=3.10.3
 PORT=8001 HOST_IP=<服务器IP> bash deploy-tumu.sh   # 端口被占用或需指定访问 IP 时传参
-APP_VERSION=3.10.2 bash deploy-tumu.sh              # 显式指定镜像版本标签与 tar 包版本
+APP_VERSION=3.10.3 bash deploy-tumu.sh              # 显式指定镜像版本标签与 tar 包版本
 ```
 
 脚本自动完成：端口预检 → 导入镜像 → 建工作区 → 清旧容器 → 启动 → 健康检查。
@@ -56,7 +56,7 @@ docker stats research-assistant            # 资源占用
 - **首次进入 Web UI**：设置页可图形化改模型配置；「测试连接」可验证 Key。
 - **无 Python 环境要求**：镜像内自带 Python 3.11 + 全部依赖（pip --no-index 离线安装）。
 - **离线镜像可选组件（LibreOffice / Playwright）**：精简离线镜像**默认未预装** LibreOffice（仅用于 `.docx` → PDF 转换，核心 Word `.docx` 生成、OMML 公式与 Track Changes 导出不受影响）与 Playwright/Chromium（仅用于 `browser` 网页自动化工具，调用时会返回明确提示，不影响对话、文献检索、数据分析与写作）。如需启用，需在离线构建阶段自行扩展 `Dockerfile.offline`。
-- **统一声明式工作流**：主线统一使用论文流水线与声明式工作流（含 `quick_zh_paper` 工程/职称论文一键快写）；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支。
+- **统一声明式工作流**：主线统一使用论文流水线与声明式工作流（含 `quick_zh_paper` 工程/职称论文一键快写）；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.3` 分支。
 
 ## 故障排查
 
