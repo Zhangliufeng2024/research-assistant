@@ -262,69 +262,72 @@ async def generate_paper(
         return
 
     # Single-agent mode
-    llm_client = build_llm_client(
-        model=model,
-        api_key=effective_api_key,
-        base_url=effective_base_url,
-        provider=effective_provider,
-        env=env_snapshot,
-    )
-    # R12 P2/B5：单代理同样写入归巢论文目录（sandbox 围栏仍是工作区根）
-    tool_registry = await build_tool_registry_async(
-        work_dir,
-        output_dir=paper_output_dir,
-        source_store=source_store,
-        enable_mcp=True,
-    )
-
-    from .session.store import SessionStore
-    single_session = SessionStore.create(
-        paper_output_dir,  # 与实际输出目录一致（无 output_dir 时即 writing_outputs/<ts>）
-        query=query, model=model, mode="single",
-    )
-    single_session.log_event("run_start", {"query_chars": len(query)})
-
-    if data_file_paths:
-        processed_info = process_data_files(
-            work_dir, data_file_paths, str(paper_output_dir), delete_originals=False,
-        )
-        if processed_info:
-            data_context = create_data_context_message(processed_info)
-            if data_context:
-                system_instructions += f"\n\n{data_context}"
-            yield ProgressUpdate(
-                message=f"Processed {len(processed_info['all_files'])} file(s)",
-                stage="initialization",
-            ).to_dict()
-
-    collected_text_parts: list[str] = []
-    tool_call_count = 0
-    files_written: list[str] = []
+    llm_client = None
+    tool_registry = None
+    single_session = None
     budget = None
-
-    yield ProgressUpdate(
-        message="Starting document generation",
-        stage="initialization",
-        details={
-            "query_length": len(query),
-            "max_retries": get_max_retries(),
-            "heartbeat_timeout": get_heartbeat_timeout(),
-        },
-    ).to_dict()
-
-    async def _on_text(text: str) -> None:
-        collected_text_parts.append(text)
-        # don't yield inside callback — just collect
-
-    async def _on_tool(name: str, args: dict, result: str) -> None:
-        nonlocal tool_call_count
-        tool_call_count += 1
-        if name == "write_file" and not result.startswith(("Error", "[DENIED")):
-            fp = args.get("file_path", "")
-            if fp:
-                files_written.append(fp)
-
     try:
+        llm_client = build_llm_client(
+            model=model,
+            api_key=effective_api_key,
+            base_url=effective_base_url,
+            provider=effective_provider,
+            env=env_snapshot,
+        )
+        # R12 P2/B5：单代理同样写入归巢论文目录（sandbox 围栏仍是工作区根）
+        tool_registry = await build_tool_registry_async(
+            work_dir,
+            output_dir=paper_output_dir,
+            source_store=source_store,
+            enable_mcp=True,
+        )
+
+        from .session.store import SessionStore
+        single_session = SessionStore.create(
+            paper_output_dir,  # 与实际输出目录一致（无 output_dir 时即 writing_outputs/<ts>）
+            query=query, model=model, mode="single",
+        )
+        single_session.log_event("run_start", {"query_chars": len(query)})
+
+        if data_file_paths:
+            processed_info = process_data_files(
+                work_dir, data_file_paths, str(paper_output_dir), delete_originals=False,
+            )
+            if processed_info:
+                data_context = create_data_context_message(processed_info)
+                if data_context:
+                    system_instructions += f"\n\n{data_context}"
+                yield ProgressUpdate(
+                    message=f"Processed {len(processed_info['all_files'])} file(s)",
+                    stage="initialization",
+                ).to_dict()
+
+        collected_text_parts: list[str] = []
+        tool_call_count = 0
+        files_written: list[str] = []
+
+        yield ProgressUpdate(
+            message="Starting document generation",
+            stage="initialization",
+            details={
+                "query_length": len(query),
+                "max_retries": get_max_retries(),
+                "heartbeat_timeout": get_heartbeat_timeout(),
+            },
+        ).to_dict()
+
+        async def _on_text(text: str) -> None:
+            collected_text_parts.append(text)
+            # don't yield inside callback — just collect
+
+        async def _on_tool(name: str, args: dict, result: str) -> None:
+            nonlocal tool_call_count
+            tool_call_count += 1
+            if name == "write_file" and not result.startswith(("Error", "[DENIED")):
+                fp = args.get("file_path", "")
+                if fp:
+                    files_written.append(fp)
+
         from .agent import RunConfig
         from .kernel.budget import BudgetGuard
 
@@ -398,17 +401,23 @@ async def generate_paper(
         yield result.to_dict()
 
     except ContextLimitError as e:
-        single_session.finish("failed", budget.snapshot() if budget else None)
+        if single_session is not None:
+            single_session.finish("failed", budget.snapshot() if budget else None)
         error_result = _create_error_result(
             f"Context/token limit exceeded: {e.original}. Start a new session."
         )
         yield error_result
     except Exception as e:
-        single_session.finish("failed", budget.snapshot() if budget else None)
+        if single_session is not None:
+            single_session.finish("failed", budget.snapshot() if budget else None)
         yield _create_error_result(f"Error during document generation: {e}")
     finally:
-        await llm_client.close()
-        await tool_registry.close()
+        try:
+            if llm_client is not None:
+                await llm_client.close()
+        finally:
+            if tool_registry is not None:
+                await tool_registry.close()
 
 
 def _find_most_recent_output(output_folder: Path, start_time: float) -> Path | None:

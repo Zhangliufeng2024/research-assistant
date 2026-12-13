@@ -90,6 +90,20 @@ describe("ws.ts socket 登记（R10 回归）", () => {
     expect(FakeWebSocket.instances.at(-1)!.url).toBe("ws://127.0.0.1:50000/ws/generate");
   });
 
+  it("URL 拼装：注入 window.__RA_API_TOKEN__ 时按查询串是否为空附加并 URL 编码 token", () => {
+    vi.stubGlobal("window", { __RA_API_TOKEN__: "tok+1/2=3&a b" });
+
+    wsConnect({ channel: "task" });
+    expect(FakeWebSocket.instances.at(-1)!.url).toBe(
+      `ws://127.0.0.1:50000/ws/generate?token=${encodeURIComponent("tok+1/2=3&a b")}`,
+    );
+
+    wsConnect({ channel: "chat", query: "session=abc" });
+    expect(FakeWebSocket.instances.at(-1)!.url).toBe(
+      `ws://127.0.0.1:50000/ws/chat?session=abc&token=${encodeURIComponent("tok+1/2=3&a b")}`,
+    );
+  });
+
   it("服务端帧路由到 onMessage 且按 JSON 解析", () => {
     const seen: unknown[] = [];
     wsConnect({ channel: "task", onMessage: (m) => seen.push(m) });

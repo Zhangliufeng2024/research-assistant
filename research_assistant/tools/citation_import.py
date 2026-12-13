@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import threading
@@ -675,43 +676,71 @@ def download_oa_pdf(
     filename: str | None = None,
     client: httpx.Client | None = None,
 ) -> Path:
-    """Validate *url* against SSRF, follow safe redirects, verify PDF bytes, and save."""
+    """Validate *url* against SSRF, follow safe redirects, stream & verify PDF bytes, and save."""
     validated = validate_public_url(url)
     http, should_close = _http_client(client)
     try:
-        resp: httpx.Response | None = None
         for _ in range(_MAX_REDIRECTS + 1):
             pinned_url, req_headers, req_extensions = build_pinned_request_target(validated)
-            resp = http.get(
+            with http.stream(
+                "GET",
                 pinned_url,
                 headers=req_headers or None,
                 extensions=req_extensions or None,
                 follow_redirects=False,
-            )
-            if resp.status_code in _REDIRECT_STATUSES:
-                location = resp.headers.get("location")
-                if not location:
-                    raise ValueError("Redirect missing Location header")
-                validated = validate_public_url(urljoin(validated.url, location))
-                continue
-            break
-        if resp is None or resp.status_code != 200:
-            status = resp.status_code if resp is not None else "no response"
-            raise ValueError(f"Failed to download PDF (HTTP {status})")
+            ) as resp:
+                if resp.status_code in _REDIRECT_STATUSES:
+                    location = resp.headers.get("location")
+                    if not location:
+                        raise ValueError("Redirect missing Location header")
+                    validated = validate_public_url(urljoin(validated.url, location))
+                    continue
+                if resp.status_code != 200:
+                    raise ValueError(f"Failed to download PDF (HTTP {resp.status_code})")
 
-        data = resp.content
-        if len(data) > _MAX_PDF_BYTES:
-            raise ValueError("Downloaded PDF exceeds 50 MB limit")
-        if b"%PDF-" not in data[:1024]:
-            raise ValueError("Downloaded resource is not a valid PDF")
+                content_length = resp.headers.get("content-length")
+                if content_length is not None:
+                    try:
+                        if int(content_length) > _MAX_PDF_BYTES:
+                            raise ValueError("Downloaded PDF exceeds 50 MB limit")
+                    except ValueError as exc:
+                        if "exceeds" in str(exc):
+                            raise
 
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        raw_name = Path(str(filename or "paper.pdf").replace("\\", "/")).name
-        if not raw_name.lower().endswith(".pdf"):
-            raw_name = f"{raw_name}.pdf"
-        target = safe_resolve(dest_dir / raw_name, dest_dir)
-        target.write_bytes(data)
-        return target
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                raw_name = Path(str(filename or "paper.pdf").replace("\\", "/")).name
+                if not raw_name.lower().endswith(".pdf"):
+                    raw_name = f"{raw_name}.pdf"
+                target = safe_resolve(dest_dir / raw_name, dest_dir)
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".{raw_name}.", suffix=".tmp", dir=dest_dir,
+                )
+                tmp_path = Path(tmp_name)
+                total_bytes = 0
+                head_buf = bytearray()
+                header_checked = False
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        for chunk in resp.iter_bytes(65536):
+                            total_bytes += len(chunk)
+                            if total_bytes > _MAX_PDF_BYTES:
+                                raise ValueError("Downloaded PDF exceeds 50 MB limit")
+                            if not header_checked:
+                                need = 1024 - len(head_buf)
+                                if need > 0:
+                                    head_buf.extend(chunk[:need])
+                                if len(head_buf) >= 1024:
+                                    if b"%PDF-" not in head_buf[:1024]:
+                                        raise ValueError("Downloaded resource is not a valid PDF")
+                                    header_checked = True
+                            fh.write(chunk)
+                    if not header_checked and b"%PDF-" not in head_buf[:1024]:
+                        raise ValueError("Downloaded resource is not a valid PDF")
+                    os.replace(tmp_path, target)
+                    return target
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+        raise ValueError("Failed to download PDF (too many redirects)")
     finally:
         if should_close:
             http.close()

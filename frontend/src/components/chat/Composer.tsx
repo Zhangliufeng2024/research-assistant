@@ -261,10 +261,15 @@ export function Composer({
   async function enhance() {
     const v = value.trim();
     if (!v || enhancing || disabled || !onEnhance) return;
+    const startDraftKey = prevDraftKeyRef.current;
+    const startValue = v;
     setEnhancing(true);
     setEnhanceError("");
     try {
       const out = await onEnhance(v);
+      if (prevDraftKeyRef.current !== startDraftKey || valueRef.current.trim() !== startValue) {
+        return;
+      }
       if (!out.ok) {
         setEnhanceError(out.error);
         return;
@@ -286,6 +291,9 @@ export function Composer({
       });
       ref.current?.focus();
     } catch {
+      if (prevDraftKeyRef.current !== startDraftKey || valueRef.current.trim() !== startValue) {
+        return;
+      }
       setEnhanceError("提示词增强失败，请重试（您的原文未改动）");
     } finally {
       setEnhancing(false);

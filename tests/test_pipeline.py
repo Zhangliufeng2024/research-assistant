@@ -185,6 +185,20 @@ def _make_minimal_png(width: int = 120, height: int = 120) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
+def _resolve_figure_filename(out_dir: Path, fig_name: str) -> str:
+    """Resolve figure output filename from persisted plan.json when available."""
+    for candidate in (out_dir / ".ra" / "artifacts" / "plan.json", out_dir / "plan.json"):
+        if candidate.is_file():
+            try:
+                plan_data = json.loads(candidate.read_text(encoding="utf-8"))
+                for fg in plan_data.get("figures", []):
+                    if fg.get("name") == fig_name:
+                        return str(fg.get("filename") or f"{fig_name}.png")
+            except (OSError, ValueError):
+                pass
+    return f"{fig_name}.png"
+
+
 def _make_fake_agent(calls: list, workdir_holder: dict):
     """Build a fake _run_stage_agent that creates the files each stage promises."""
 
@@ -192,16 +206,27 @@ def _make_fake_agent(calls: list, workdir_holder: dict):
                          api_key, base_url, provider, budget, hooks, cancel_event,
                          auto_continue=True, max_continuations=10,
                          approver=None, session_log=None, steer_queue=None,
-                         write_anchor=None):  # R12 B5：任务侧写入归巢（fake 忽略）
+                         write_anchor=None):
         calls.append(stage_name)
         from research_assistant.agent import AgentResult
+
+        if write_anchor:
+            out_dir = Path(write_anchor)
+            workdir_holder["output_dir"] = out_dir
+        else:
+            out_dir = Path(workdir_holder.get("output_dir") or work_dir)
 
         if stage_name == "plan":
             return AgentResult(text_output=json.dumps(PLAN_JSON), stop_reason="completed")
 
         if stage_name.startswith("research_"):
-            bib = Path(_extract(prompt, r"Write BibTeX entries to: (.+)"))
-            summary = Path(_extract(prompt, r"Write a summary to: (.+)"))
+            section_key = stage_name[len("research_"):]
+            if write_anchor:
+                bib = out_dir / "sources" / f"bib_{section_key}.bib"
+                summary = out_dir / "sources" / f"summary_{section_key}.md"
+            else:
+                bib = Path(_extract(prompt, r"Write BibTeX entries to: (.+)"))
+                summary = Path(_extract(prompt, r"Write a summary to: (.+)"))
             bib.parent.mkdir(parents=True, exist_ok=True)
             bib.write_text(
                 "@article{real2024, author={A}, title={Real Paper},\n"
@@ -211,13 +236,22 @@ def _make_fake_agent(calls: list, workdir_holder: dict):
             return AgentResult(stop_reason="completed")
 
         if stage_name.startswith("figure_"):
-            out = Path(_extract(prompt, r"The output file MUST be exactly ([^;]+);"))
+            fig_name = stage_name[len("figure_"):]
+            if write_anchor:
+                out = out_dir / "figures" / _resolve_figure_filename(out_dir, fig_name)
+            else:
+                out = Path(_extract(prompt, r"The output file MUST be exactly ([^;]+);"))
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(_make_minimal_png())
             return AgentResult(stop_reason="completed")
 
         if stage_name == "assemble":
-            docx = Path(_extract(prompt, r"Then create the \.docx at: (.+)"))
+            if write_anchor:
+                docx = out_dir / "drafts" / "v1_draft.docx"
+                bib_file = out_dir / "references" / "references.bib"
+            else:
+                docx = Path(_extract(prompt, r"Then create the \.docx at: (.+)"))
+                bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
             docx.parent.mkdir(parents=True, exist_ok=True)
             from docx import Document
             doc = Document()
@@ -228,7 +262,6 @@ def _make_fake_agent(calls: list, workdir_holder: dict):
             doc.add_paragraph("[1] A, Real Paper, J, 2024.")
             doc.save(str(docx))
             # merge bib as the real agent would
-            bib_file = Path(_extract(prompt, r"ONE file: (.+)"))
             bib_file.parent.mkdir(parents=True, exist_ok=True)
             if not bib_file.exists():
                 srcs = sorted(bib_file.parent.parent.glob("sources/bib_*.bib"))
@@ -240,9 +273,9 @@ def _make_fake_agent(calls: list, workdir_holder: dict):
             raise AssertionError("gates should pass; revision must not run")
 
         if stage_name == "review":
-            out_dir = Path(_extract(prompt, r"Write (.+)/PEER_REVIEW\.md"))
-            (out_dir / "PEER_REVIEW.md").write_text("# review")
-            (out_dir / "SUMMARY.md").write_text("# summary")
+            review_dir = out_dir if write_anchor else Path(_extract(prompt, r"Write (.+)/PEER_REVIEW\.md"))
+            (review_dir / "PEER_REVIEW.md").write_text("# review")
+            (review_dir / "SUMMARY.md").write_text("# summary")
             return AgentResult(stop_reason="completed")
 
         raise AssertionError(f"unexpected stage {stage_name}")
@@ -542,8 +575,7 @@ class TestStageWriteAnchor:
 
         async def spy(stage_name, prompt, system_prompt, *, write_anchor=None, **kw):
             anchors.append(write_anchor)
-            kw.pop("write_anchor", None)
-            return await inner(stage_name, prompt, system_prompt, **kw)
+            return await inner(stage_name, prompt, system_prompt, write_anchor=write_anchor, **kw)
 
         monkeypatch.setattr(
             "research_assistant.pipeline.runner._run_stage_agent", spy)

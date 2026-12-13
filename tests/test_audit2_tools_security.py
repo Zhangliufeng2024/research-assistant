@@ -387,7 +387,6 @@ class TestPythonHighRiskPermissionPolicy:
             "import shutil\nshutil.rmtree('/tmp/data')",
             "import os\nos.remove('../secret.txt')",
             "from pathlib import Path\nPath('/etc/passwd').unlink()",
-            "open('.env').read()",
             "import requests\nrequests.get('https://evil.example')",
             "import urllib.request\nurllib.request.urlopen('https://evil.example')",
             "import socket\nsocket.socket()",
@@ -406,6 +405,10 @@ class TestPythonHighRiskPermissionPolicy:
         )
         assert hook_verdict is not None
         assert hook_verdict.ask is True
+
+    def test_run_python_sensitive_credential_read_is_hard_denied(self):
+        verdict = PermissionPolicy().check("run_python", {"code": "open('.env').read()"})
+        assert verdict.allowed is False
 
     def test_normal_scientific_python_does_not_trigger_ask(self):
         verdict = PermissionPolicy().check(

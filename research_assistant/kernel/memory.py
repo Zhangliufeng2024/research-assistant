@@ -23,6 +23,8 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,22 @@ DEFAULT_MAX_ENTRIES = 200
 #: 注入系统提示的记忆摘要字符上限
 PROMPT_CHARS_LIMIT = 4_000
 
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _canonical_lock_key(path: Path) -> str:
+    return os.path.normcase(str(path.resolve()))
+
+
+def _lock_for_key(key: str) -> threading.RLock:
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
 
 class MemoryStore:
     """工作区级持久记忆（单文件 JSON，原子写，进程内即改即落盘）。"""
@@ -47,16 +65,26 @@ class MemoryStore:
         include_user: bool = False, embedder: EmbeddingProvider | None = None,
         user_path: str | Path | None = None,
     ) -> None:
-        self._lock = threading.RLock()
         self.workspace = Path(workspace)
         self.path = self.workspace / ".ra" / MEMORY_FILENAME
         self.max_entries = max_entries
-        self._entries: list[dict[str, Any]] = self._load()
         configured_user_path = os.getenv("RA_USER_MEMORY_PATH", "").strip()
         self.user_path = Path(user_path or configured_user_path or (app_data_dir() / MEMORY_FILENAME))
         self.include_user = include_user
-        self._user_entries: list[dict[str, Any]] = self._load_path(self.user_path) if include_user else []
         self.embedder = embedder
+        with self._locked():
+            self._entries: list[dict[str, Any]] = self._load()
+            self._user_entries: list[dict[str, Any]] = self._load_path(self.user_path) if include_user else []
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        keys = [_canonical_lock_key(self.path)]
+        if self.include_user:
+            keys.append(_canonical_lock_key(self.user_path))
+        with ExitStack() as stack:
+            for key in sorted(set(keys)):
+                stack.enter_context(_lock_for_key(key))
+            yield
 
     # ------------------------------------------------------------------
     # 持久化
@@ -99,7 +127,7 @@ class MemoryStore:
 
     def add(self, text: str, *, tag: str = "fact", scope: str = "workspace") -> dict[str, Any]:
         """新增一条记忆。与现有条目**完全相同**（去空格比对）时不重复写。"""
-        with self._lock:
+        with self._locked():
             self._reload()
             cleaned = " ".join(str(text).split())
             if not cleaned:
@@ -141,7 +169,7 @@ class MemoryStore:
 
     def recall(self, query: str, *, limit: int = 8) -> list[dict[str, Any]]:
         """按关键词检索：命中词数多的在前，同分按更新时间倒序。空查询返回最新。"""
-        with self._lock:
+        with self._locked():
             self._reload()
             terms = [t for t in str(query).lower().split() if t]
             query_vector: list[float] | None = None
@@ -202,7 +230,7 @@ class MemoryStore:
 
     def delete(self, entry_id: str) -> bool:
         """按 id 删除；返回是否真的删了。"""
-        with self._lock:
+        with self._locked():
             self._reload()
             before = len(self._entries)
             self._entries = [e for e in self._entries if e.get("id") != entry_id]
@@ -217,7 +245,7 @@ class MemoryStore:
 
     def all_entries(self) -> list[dict[str, Any]]:
         """按更新时间倒序的全量快照（管理端点用）。"""
-        with self._lock:
+        with self._locked():
             self._reload()
             return sorted(self._entries + self._user_entries, key=lambda e: -float(e.get("updated_at", 0)))
 
@@ -227,7 +255,7 @@ class MemoryStore:
 
     def render_prompt(self, *, max_chars: int = PROMPT_CHARS_LIMIT) -> str:
         """渲染注入系统提示的记忆摘要；无记忆时返回空串（不加空节）。"""
-        with self._lock:
+        with self._locked():
             self._reload()
             if not (self._entries or self._user_entries):
                 return ""

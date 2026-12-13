@@ -1,6 +1,7 @@
 """Tests for agent-loop kernel integration: hooks, budget, cancel, heartbeat."""
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -466,20 +467,43 @@ async def test_healthy_slow_stream_survives_short_heartbeat(tmp_path, monkeypatc
     assert "chunk" in result.text_output
 
 
+class _EventBlockedSilentClient(LLMClient):
+    """Blocks on an asyncio.Event until cancelled or closed, emitting no activity."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.cancelled = False
+
+    async def chat(self, messages, **kw):
+        self.started.set()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return LLMResponse(content="should not complete")
+
+    async def close(self):
+        self.release.set()
+
+
 @pytest.mark.asyncio
 async def test_silence_raises_heartbeat_quickly(tmp_path, monkeypatch):
     monkeypatch.setenv("RA_MAX_RETRIES", "0")
     monkeypatch.setenv("RA_RETRY_BASE_DELAY", "0.01")
-    client = SilentSlowClient(sleep=1.0)
-    start = time.monotonic()
+    client = _EventBlockedSilentClient()
     with pytest.raises(HeartbeatTimeoutError):
-        await run_agent(
-            prompt="p", system_prompt="s", llm_client=client,
-            tools=ToolRegistry(work_dir=str(tmp_path)),
-            config=RunConfig(auto_continue=False, heartbeat_timeout=0.2),
+        await asyncio.wait_for(
+            run_agent(
+                prompt="p", system_prompt="s", llm_client=client,
+                tools=ToolRegistry(work_dir=str(tmp_path)),
+                config=RunConfig(auto_continue=False, heartbeat_timeout=0.08),
+            ),
+            timeout=5.0,
         )
-    elapsed = time.monotonic() - start
-    assert elapsed < 0.9, f"watchdog took {elapsed:.2f}s — not silence-based"
+    assert client.started.is_set()
+    assert client.cancelled is True
 
 
 @pytest.mark.asyncio
@@ -862,32 +886,69 @@ async def test_read_only_batch_respects_cancel_event(tmp_path):
 
 
 def test_budget_guard_concurrent_multi_model_reservations_do_not_race():
-    """Concurrent reservations for different models keep per-reservation pricing."""
+    """Concurrent threads calling reserve/commit/set_model preserve per-reservation pricing."""
     from research_assistant.kernel.budget import price_for
 
     guard = BudgetGuard(BudgetLimits(max_cost_usd=100.0), model="claude-sonnet-4-6")
-    res_haiku = guard.reserve(
-        max_output_tokens=1000, estimated_input_tokens=500, model="claude-haiku-4-5",
-    )
-    res_opus = guard.reserve(
-        max_output_tokens=1000, estimated_input_tokens=500, model="claude-opus-4-6",
-    )
+    n_haiku = 4
+    n_opus = 4
+    n_set_model = 2
+    iters = 10
+    total_threads = n_haiku + n_opus + n_set_model
+    barrier = threading.Barrier(total_threads)
+    errors: list[BaseException] = []
 
-    assert res_haiku.model == "claude-haiku-4-5"
-    assert res_opus.model == "claude-opus-4-6"
-    assert guard.model == "claude-sonnet-4-6"
+    def run_reservations(model_name: str, marker: str) -> None:
+        try:
+            barrier.wait(timeout=5.0)
+            for _ in range(iters):
+                res = guard.reserve(
+                    max_output_tokens=1000,
+                    estimated_input_tokens=500,
+                    model=model_name,
+                )
+                assert res.model == model_name
+                guard.commit(
+                    res,
+                    LLMResponse(
+                        content=marker,
+                        usage=TokenUsage(input_tokens=100_000, output_tokens=0),
+                    ),
+                )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
 
-    guard.commit(
-        res_haiku,
-        LLMResponse(content="h", usage=TokenUsage(input_tokens=1_000_000, output_tokens=0)),
-        model="claude-haiku-4-5",
+    def run_set_model() -> None:
+        try:
+            barrier.wait(timeout=5.0)
+            for i in range(iters * 2):
+                guard.set_model("claude-sonnet-4-6" if i % 2 == 0 else "gpt-4o")
+                snap = guard.snapshot()
+                assert snap["in_flight"] >= 0
+                assert snap["reserved_tokens"] >= 0
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = (
+        [threading.Thread(target=run_reservations, args=("claude-haiku-4-5", "h")) for _ in range(n_haiku)]
+        + [threading.Thread(target=run_reservations, args=("claude-opus-4-6", "o")) for _ in range(n_opus)]
+        + [threading.Thread(target=run_set_model) for _ in range(n_set_model)]
     )
-    guard.commit(
-        res_opus,
-        LLMResponse(content="o", usage=TokenUsage(input_tokens=1_000_000, output_tokens=0)),
-        model="claude-opus-4-6",
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+
+    assert not errors, f"Concurrent BudgetGuard operations raised: {errors!r}"
+    assert guard.state.turns == (n_haiku + n_opus) * iters
+    snap = guard.snapshot()
+    assert snap["in_flight"] == 0
+    assert snap["reserved_tokens"] == 0
+    assert snap["reserved_cost_usd"] == 0.0
+    expected = (
+        n_haiku * iters * 0.1 * price_for("claude-haiku-4-5")["input"]
+        + n_opus * iters * 0.1 * price_for("claude-opus-4-6")["input"]
     )
-    expected = price_for("claude-haiku-4-5")["input"] + price_for("claude-opus-4-6")["input"]
     assert guard.state.cost_usd == pytest.approx(expected)
 
 

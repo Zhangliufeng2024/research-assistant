@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -510,22 +511,7 @@ async def _run_reproduce_script(
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if cancel_task in done and comm_task not in done:
-                if proc.poll() is None:
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        pass
-                try:
-                    await asyncio.wait_for(comm_task, timeout=1.0)
-                except Exception:
-                    if proc.poll() is None:
-                        try:
-                            proc.kill()
-                        except OSError:
-                            pass
-                    comm_task.cancel()
                 raise asyncio.CancelledError()
-            cancel_task.cancel()
             try:
                 stdout_str, stderr_str = await comm_task
             except subprocess.TimeoutExpired:
@@ -542,7 +528,52 @@ async def _run_reproduce_script(
             return _ScriptResult(proc.returncode or 0, stdout_str or "", stderr_str or "")
         finally:
             cancel_task.cancel()
-            ctx["proc"] = None
+            try:
+                if proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    try:
+                        await asyncio.wait_for(asyncio.shield(comm_task), timeout=0.5)
+                    except (asyncio.TimeoutError, Exception):
+                        pass
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                        try:
+                            await asyncio.to_thread(proc.wait, timeout=1.0)
+                        except Exception:
+                            pass
+            except asyncio.CancelledError:
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+                raise
+            finally:
+                if not comm_task.done():
+                    comm_task.cancel()
+                    comm_task.add_done_callback(
+                        lambda t: t.exception() if not t.cancelled() else None,
+                    )
+                else:
+                    with suppress(BaseException):
+                        comm_task.exception()
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
+                ctx["proc"] = None
     completed = await asyncio.to_thread(
         subprocess.run,
         [sys.executable, str(script)],
@@ -974,7 +1005,12 @@ async def stop_analysis_run(run_id: str, request: Request):
         task = handle.get("task")
         if task is not None and not task.done():
             task.cancel()
-            await asyncio.wait({task}, timeout=1.0)
+            await asyncio.wait({task}, timeout=2.0)
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
     latest = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
     if latest is not None and latest.get("status") in {"running", "queued", "stopping"}:

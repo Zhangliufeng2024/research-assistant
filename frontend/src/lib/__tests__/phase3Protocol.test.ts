@@ -94,6 +94,35 @@ describe("api.ts ApiError 与请求选项", () => {
     );
     await expect(api.get("/api/aborted", { signal: aborted.signal })).rejects.toBeDefined();
   });
+
+  it("timeoutMs 超时时中止 AbortSignal 并拒绝请求", async () => {
+    vi.useFakeTimers();
+    try {
+      let capturedSignal: AbortSignal | undefined;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+          capturedSignal = init?.signal ?? undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("The operation was aborted.", "AbortError")),
+              { once: true },
+            );
+          });
+        }),
+      );
+
+      const pending = api.get("/api/slow", { timeoutMs: 2500 });
+      const assertion = expect(pending).rejects.toThrow();
+      expect(capturedSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(capturedSignal?.aborted).toBe(true);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("ws.ts 客户端心跳看门狗", () => {

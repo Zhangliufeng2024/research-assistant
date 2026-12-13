@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from docx.oxml.ns import qn
+
+logger = logging.getLogger(__name__)
 
 A4_WIDTH_INCHES: float = 210.0 / 25.4
 A4_HEIGHT_INCHES: float = 297.0 / 25.4
@@ -236,9 +239,12 @@ class CrossReferenceManager:
     def __init__(self, language: str = "en") -> None:
         self._entries: dict[str, _RefEntry] = {}
         self.language = "zh" if language == "zh" else "en"
+        self.unresolved: list[str] = []
 
     def register(self, label: str, ref_type: str, number: int | str, title: str = "") -> None:
         self._entries[label] = _RefEntry(ref_type=ref_type, number=number, title=title)
+        if label in self.unresolved:
+            self.unresolved.remove(label)
 
     def get(self, label: str) -> _RefEntry | None:
         return self._entries.get(label)
@@ -246,6 +252,8 @@ class CrossReferenceManager:
     def format_ref(self, label: str) -> str:
         entry = self._entries.get(label)
         if entry is None:
+            if label not in self.unresolved:
+                self.unresolved.append(label)
             return f"[??{label}]"
         if self.language == "zh":
             if entry.ref_type == "Figure":
@@ -258,8 +266,15 @@ class CrossReferenceManager:
                 return f"第 {entry.number} 节"
         return f"{entry.ref_type} {entry.number}"
 
-    def resolve(self, text: str) -> str:
+    def resolve(self, text: str, strict: bool = False) -> str:
         """Replace all {ref:label} markers in *text* with formatted references."""
-        def _repl(m: re.Match) -> str:
-            return self.format_ref(m.group(1))
+        def _repl(m: re.Match[str]) -> str:
+            label = m.group(1)
+            if self._entries.get(label) is None:
+                logger.warning("Unresolved cross-reference label: %s", label)
+                if strict:
+                    if label not in self.unresolved:
+                        self.unresolved.append(label)
+                    raise KeyError(f"Unresolved cross-reference label: {label}")
+            return self.format_ref(label)
         return _REF_PATTERN.sub(_repl, text)

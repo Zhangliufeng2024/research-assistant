@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import time
+from pathlib import Path
 
 import requests
 
@@ -219,7 +220,12 @@ def main():
             print(f"\n{citation}")
 
     # Save detailed report
-    output_file = filepath.replace('.md', '_citation_report.json')
+    input_path = Path(filepath)
+    output_path = input_path.with_name(f"{input_path.stem}_citation_report.json")
+    if output_path.resolve() == input_path.resolve():
+        output_path = input_path.with_name(f"{input_path.name}_citation_report.json")
+    assert output_path.resolve() != input_path.resolve(), "Report path must differ from input file"
+    output_file = str(output_path)
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(report, f, indent=2)
 

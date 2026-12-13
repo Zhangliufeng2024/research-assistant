@@ -82,13 +82,22 @@ docker save research-assistant:3.10.2 -o .deploy/research-assistant-3.10.2-image
 docker run -d --name ra-verify -p 18000:8000 \
     -e RA_EXTRA_ORIGINS=192.0.2.10 research-assistant:3.10.2
 
-# 4 断言（git-bash 下 curl 用 -o <文件>，不要用 -o /dev/null——后者退出码恒 23）
+# 5 断言（git-bash 下 curl 用 -o <文件>，不要用 -o /dev/null——后者退出码恒 23）
+# 默认启用每进程 API Token 鉴权：未带 Token 访问 /api/status 返回 401；
+# 本机回环请求首页 GET / 会自动注入 window.__RA_API_TOKEN__，提取后通过 X-RA-Token 传入。
 curl -s -o /tmp/a.html -w "%{http_code}" http://127.0.0.1:18000/                  # 200
-curl -s -o /tmp/b.json -w "%{http_code}" http://127.0.0.1:18000/api/status        # 200（无 Origin）
+curl -s -o /tmp/b0.json -w "%{http_code}" http://127.0.0.1:18000/api/status       # 401（无 Token 拒绝）
+TOKEN=$(sed -n 's/.*window\.__RA_API_TOKEN__="\([^"]*\)".*/\1/p' /tmp/a.html)
+curl -s -o /tmp/b.json -w "%{http_code}" \
+    -H "X-RA-Token: $TOKEN" http://127.0.0.1:18000/api/status                   # 200（无 Origin + 有效 Token）
 curl -s -o /tmp/c.json -w "%{http_code}" \
-    -H "Origin: http://192.0.2.10:18000" http://127.0.0.1:18000/api/status      # 200（白名单放行）
+    -H "X-RA-Token: $TOKEN" -H "Origin: http://192.0.2.10:18000" \
+    http://127.0.0.1:18000/api/status                                            # 200（白名单放行）
 curl -s -o /tmp/d.json -w "%{http_code}" \
-    -H "Origin: http://evil.example.com" http://127.0.0.1:18000/api/status        # 403（恶意拒绝）
+    -H "X-RA-Token: $TOKEN" -H "Origin: http://evil.example.com" \
+    http://127.0.0.1:18000/api/status                                            # 403（恶意 Origin 拒绝）
+
+# 若仅做 Origin 白名单验证且希望跳过 Token，可临时传 -e RA_DISABLE_API_TOKEN=1（勿用于生产）
 ```
 
 验证通过后 `docker rm -f ra-verify`。

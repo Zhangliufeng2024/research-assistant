@@ -273,6 +273,20 @@ export function useTaskWorkspace(params: {
 
   const dockRoot = resolveTaskDockRoot(selectedDurableTask?.output_dir, effectiveRunName);
 
+  // 切换选中运行/任务时先清空旧展示态（同 run 轮询刷新 dockRefreshKey 不清空，避免闪烁）
+  useEffect(() => {
+    setPaperDetail(null);
+    setRunEvents([]);
+  }, [effectiveRunName]);
+
+  useEffect(() => {
+    setPlanData(null);
+  }, [dockRoot]);
+
+  useEffect(() => {
+    setTaskEvents([]);
+  }, [effectiveTaskId]);
+
   // 切换选中运行/任务时，完整拉取论文交付物、stage events 与 plan.json
   useEffect(() => {
     let alive = true;
@@ -315,7 +329,11 @@ export function useTaskWorkspace(params: {
         `/api/workspace/file?path=${encodeURIComponent(`${dockRoot}/.ra/artifacts/plan.json`)}`,
       )
       .then((res) => {
-        if (!alive || !res?.content) return;
+        if (!alive) return;
+        if (!res?.content) {
+          setPlanData(null);
+          return;
+        }
         const parsed = JSON.parse(res.content) as {
           sections?: Array<{ name?: string } | string>;
           figures?: Array<{ name?: string; filename?: string }>;

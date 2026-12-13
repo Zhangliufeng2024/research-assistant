@@ -381,6 +381,42 @@ class SwitchRootPayload(BaseModel):
     path: str
 
 
+def _bootstrap_workspace_sync(target: Path) -> dict[str, Any]:
+    """Run synchronous FS and SQLite workspace bootstrap work off the event loop."""
+    from ..context import SourceStore
+    from ..runtime import BackgroundTaskHub, PlatformStore
+
+    # 技能随新根重同步：冻结包内 .claude 在 research_assistant/ 下，
+    # 开发态在仓库根——两级探测与 desktop.bundle_root 的取法互补。
+    package_dir = Path(__file__).parent.parent.absolute()
+    if not (package_dir / ".claude").exists():
+        package_dir = package_dir.parent
+    setup_claude_skills(package_dir, target)
+    output_folder = ensure_output_folder(target)  # writing_outputs 就绪
+    load_project_env(target)  # 全局 + 新工作区 .env
+    new_model = resolve_model(None)
+    # Switch the portable project catalog together with the filesystem root.
+    # Existing background tasks keep their captured absolute paths and hub;
+    # new work is registered in the newly selected project database.
+    platform_store = PlatformStore(target / ".ra" / "platform.sqlite3")
+    platform_store.mark_orphaned_running_tasks()
+    project = platform_store.ensure_project(target)
+    task_hub = BackgroundTaskHub(platform_store)
+    source_store = SourceStore(target / ".ra" / "sources.sqlite3")
+    try:
+        ArtifactVersionStore(target).reconcile_snapshots()
+    except Exception as exc:  # noqa: BLE001 — 启动/切换路径绝不能因治理逻辑失败而中断
+        logger.warning("reconcile_snapshots 失败: %s", exc, exc_info=True)
+    return {
+        "output_folder": output_folder,
+        "model": new_model,
+        "platform_store": platform_store,
+        "project": project,
+        "task_hub": task_hub,
+        "source_store": source_store,
+    }
+
+
 @router.post("/workspace/root")
 async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
     """R8 反馈 #1：运行时切换工作区根（Claude Desktop 式界面内添加工作目录）。
@@ -430,36 +466,18 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
                 status_code=409, detail="有生成任务正在运行，请等待完成（或先停止）再切换工作目录"
             )
 
-        # 技能随新根重同步：冻结包内 .claude 在 research_assistant/ 下，
-        # 开发态在仓库根——两级探测与 desktop.bundle_root 的取法互补。
-        package_dir = Path(__file__).parent.parent.absolute()
-        if not (package_dir / ".claude").exists():
-            package_dir = package_dir.parent
-        setup_claude_skills(package_dir, target)
-        output_folder = ensure_output_folder(target)  # writing_outputs 就绪
-        load_project_env(target)  # 全局 + 新工作区 .env
-        new_model = resolve_model(None)
-        # Switch the portable project catalog together with the filesystem root.
-        # Existing background tasks keep their captured absolute paths and hub;
-        # new work is registered in the newly selected project database.
         # 先把新工作区的 store/hub/scheduler 全部初始化就绪，再停止旧 scheduler，
         # 避免初始化中途抛错导致旧 scheduler 已被停掉而 app.state 仍停在旧根。
-        from ..context import SourceStore
-        from ..runtime import (
-            BackgroundTaskHub,
-            DurableScheduler,
-            PlatformStore,
-            build_scheduler_dispatcher,
-        )
-        platform_store = PlatformStore(target / ".ra" / "platform.sqlite3")
-        platform_store.mark_orphaned_running_tasks()
-        project = platform_store.ensure_project(target)
-        task_hub = BackgroundTaskHub(platform_store)
-        source_store = SourceStore(target / ".ra" / "sources.sqlite3")
-        try:
-            ArtifactVersionStore(target).reconcile_snapshots()
-        except Exception as exc:  # noqa: BLE001 — 启动/切换路径绝不能因治理逻辑失败而中断
-            logger.warning("reconcile_snapshots 失败: %s", exc, exc_info=True)
+        boot = await asyncio.to_thread(_bootstrap_workspace_sync, target)
+        from ..runtime import DurableScheduler, build_scheduler_dispatcher
+
+        platform_store = boot["platform_store"]
+        project = boot["project"]
+        task_hub = boot["task_hub"]
+        source_store = boot["source_store"]
+        new_model = boot["model"]
+        output_folder = boot["output_folder"]
+
         new_scheduler = DurableScheduler(platform_store, janitor_cwd=target)
         dispatchers, _dispatch = build_scheduler_dispatcher(
             store=platform_store, hub=task_hub, cwd=target,
@@ -488,7 +506,7 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
         request.app.state.scheduler_dispatch = _dispatch
         new_scheduler.start()
         from ..desktop import reconfigure_logging
-        reconfigure_logging(target)
+        await asyncio.to_thread(reconfigure_logging, target)
         return {"ok": True, "root": str(target), "output_folder": str(output_folder)}
 
 

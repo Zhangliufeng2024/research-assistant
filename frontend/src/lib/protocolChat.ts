@@ -214,9 +214,7 @@ export function reduceChat(prev: ChatState, msg: ServerFrame): ChatState {
 
     case "usage": {
       if (!msg.budget || typeof msg.budget !== "object") return prev;
-      const c = clone(prev);
-      c.budget = msg.budget as BudgetSnapshot;
-      return c;
+      return { ...prev, budget: msg.budget as BudgetSnapshot };
     }
 
     case "approval_request": {

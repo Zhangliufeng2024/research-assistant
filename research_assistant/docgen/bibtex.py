@@ -113,7 +113,7 @@ def _clean_bibtex_text(text: str, *, is_authors: bool = False) -> str:
 
 _AUTHOR_AND_RE = re.compile(r"\s+and\s+", re.IGNORECASE)
 _ET_AL_RE = re.compile(
-    r"(?:\s*(?:,|;|&)?\s*\b(?:et\s+al\.?|others)|\s*[，,]?\s*等)\s*$",
+    r"(?:\s*(?:,|;|&)?\s*(?:\band\s+)?\b(?:et\s+al\.?|others)|\s*[，,]?\s*等)\s*$",
     re.IGNORECASE,
 )
 _PAGE_RANGE_RE = re.compile(r"(\d)\s*[-–—]\s*(\d)")

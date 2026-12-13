@@ -27,6 +27,9 @@ try:
     from scripts.e2e_common import (
         find_browser_executable as _find_browser_executable,
     )
+    from scripts.e2e_common import (
+        find_free_port as _require_free_port,
+    )
 except ImportError:
     from e2e_common import (  # type: ignore[no-redef]
         extract_api_token as _extract_api_token,
@@ -34,13 +37,24 @@ except ImportError:
     from e2e_common import (
         find_browser_executable as _find_browser_executable,
     )
+    from e2e_common import (
+        find_free_port as _require_free_port,
+    )
 
 REPO = Path(__file__).resolve().parents[1]
 
 
-def wait_for_server(page, url: str) -> None:
+def wait_for_server(
+    page, url: str, server: subprocess.Popen[bytes] | None = None,
+) -> None:
     deadline = time.time() + 30
     while time.time() < deadline:
+        if server is not None:
+            returncode = server.poll()
+            if returncode is not None:
+                raise RuntimeError(
+                    f"server process exited before becoming ready (code={returncode})"
+                )
         try:
             if page.request.get(f"{url}/healthz", timeout=2000).ok:
                 return
@@ -70,20 +84,21 @@ def main() -> None:
             project_id=project["id"], artifact_path="writing_outputs/draft.md", status="pending",
             metadata={"sha256": store.file_sha256(artifact), "size": artifact.stat().st_size, "artifact_type": "md", "quality_gate_status": "passed"},
         )
+        port = _require_free_port()
         env = os.environ.copy()
         env.update({"PYTHONPATH": str(REPO), "RA_SCHEDULER_CONCURRENCY": "1", "RA_PROVIDER_CONCURRENCY": "1"})
         server = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "research_assistant.web.app:create_app", "--factory", "--host", "127.0.0.1", "--port", "18765", "--log-level", "error"],
+            [sys.executable, "-m", "uvicorn", "research_assistant.web.app:create_app", "--factory", "--host", "127.0.0.1", "--port", str(port), "--log-level", "error"],
             cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        base = "http://127.0.0.1:18765"
+        base = f"http://127.0.0.1:{port}"
         with sync_playwright() as playwright:
             launch_kwargs: dict[str, object] = {"headless": True, "args": ["--no-sandbox"]}
             if browser_exe:
                 launch_kwargs["executable_path"] = browser_exe
             browser = playwright.chromium.launch(**launch_kwargs)
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
-            wait_for_server(page, base)
+            wait_for_server(page, base, server=server)
             api_token = _extract_api_token(page, base)
             auth_headers = {"X-RA-Token": api_token} if api_token else {}
 

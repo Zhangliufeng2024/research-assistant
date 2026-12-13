@@ -319,10 +319,13 @@ class TestStandardsAndLocalSourceWhitelist:
         finally:
             await client.aclose()
 
-        assert gate_res.passed, gate_res.failures
-        assert gate_res.details["verified_standard"] == 1
+        assert not gate_res.passed
+        assert gate_res.details["verified_standard"] == 0
+        assert gate_res.details["uncertain"] == 1
+        assert gate_res.details["unverified"] == 0
         assert gate_res.details["entries"][0]["key"] == expected_key
-        assert gate_res.details["entries"][0]["status"] == "verified_standard"
+        assert gate_res.details["entries"][0]["status"] == "uncertain"
+        assert gate_res.details["entries"][0]["confidence"] < 0.80
 
     @pytest.mark.asyncio
     async def test_local_source_store_verifies_chinese_paper_and_rejects_doi_mismatch(
@@ -460,7 +463,8 @@ class TestFixBibtexHardening:
         assert "BibTeX Updated" in out
         updated = bib.read_text(encoding="utf-8")
         assert r"journal = {Optics \& Lasers \#1 100\% Real\_J}" in updated
-        assert r"doi = {10.1000/ok\_1}" in updated
+        assert "doi = {10.1000/ok_1}" in updated
+        assert r"ok\_1" not in updated
         # Preprint DOI must NOT be overwritten when published_version_doi 404s
         assert "10.48550/arXiv.2401.12345" in updated
         assert "10.9999/dead-published-doi" not in updated

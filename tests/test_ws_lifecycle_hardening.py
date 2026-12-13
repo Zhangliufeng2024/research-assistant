@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import threading
 import time
@@ -87,6 +88,39 @@ def _clean_chat_registries():
 # ---------------------------------------------------------------------------
 
 
+def _receive_until_done(
+    ws, *, max_frames: int = 100, timeout: float = 5.0,
+) -> list[dict]:
+    """Read JSON WebSocket frames until ``type == 'done'`` with bounded frame cap and timeout."""
+    frames: list[dict] = []
+    deadline = time.monotonic() + timeout
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        for _ in range(max_frames):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(
+                    f"Timed out after {timeout}s waiting for 'done' frame "
+                    f"(received {len(frames)} frames)"
+                )
+            fut = executor.submit(ws.receive_json)
+            try:
+                frame = fut.result(timeout=remaining)
+            except concurrent.futures.TimeoutError as exc:
+                raise AssertionError(
+                    f"Timed out after {timeout}s waiting for 'done' frame "
+                    f"(received {len(frames)} frames)"
+                ) from exc
+            frames.append(frame)
+            if frame.get("type") == "done":
+                return frames
+        raise AssertionError(
+            f"Exceeded max_frames={max_frames} without receiving 'done' frame"
+        )
+    finally:
+        executor.shutdown(wait=False)
+
+
 class TestWsGenerateHardening:
     def test_runner_early_error_cleans_active_tasks(self, tmp_path, monkeypatch):
         app = _make_ws_app(tmp_path)
@@ -101,12 +135,7 @@ class TestWsGenerateHardening:
             conn = ws.receive_json()
             assert conn["type"] == "connected"
             task_id = conn["task_id"]
-            frames = []
-            while True:
-                frame = ws.receive_json()
-                frames.append(frame)
-                if frame.get("type") == "done":
-                    break
+            frames = _receive_until_done(ws, max_frames=50, timeout=5.0)
 
         assert frames[-1]["status"] == "failed"
         assert task_id not in app.state.active_tasks
@@ -130,10 +159,7 @@ class TestWsGenerateHardening:
             assert entered.wait(timeout=3.0)
             ws.send_json({"action": "stop"})
             release.set()
-            while True:
-                frame = ws.receive_json()
-                if frame.get("type") == "done":
-                    break
+            _receive_until_done(ws, max_frames=50, timeout=5.0)
 
         assert task_id not in app.state.active_tasks
 

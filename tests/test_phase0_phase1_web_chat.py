@@ -13,6 +13,7 @@ import pytest
 fastapi = pytest.importorskip("fastapi")
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 import research_assistant.web.chat as chat_mod  # noqa: E402
 from research_assistant.agent import AgentResult  # noqa: E402
@@ -244,7 +245,7 @@ def test_settings_rejects_non_finite_numbers(tmp_path, bad_val):
 # ---------------------------------------------------------------------------
 
 
-def test_reopening_deleted_session_clears_only_that_workspace_tombstone(
+def test_reopening_deleted_session_rejected_and_tombstones_workspace_isolated(
     tmp_path, monkeypatch,
 ):
     ws_a = tmp_path / "ws_a"
@@ -253,34 +254,42 @@ def test_reopening_deleted_session_clears_only_that_workspace_tombstone(
     ws_b.mkdir()
 
     async def _happy(kw):
-        await kw["on_text"]("reopened reply")
-        return AgentResult(text_output="reopened reply", turns=1, stop_reason="completed")
+        await kw["on_text"]("reply-b")
+        return AgentResult(text_output="reply-b", turns=1, stop_reason="completed")
 
     monkeypatch.setattr(chat_mod, "run_agent", lambda **kw: _happy(kw))
     monkeypatch.setattr(chat_mod, "build_llm_client", lambda model=None: _FakeLLMClient())
 
     client_a = TestClient(_make_chat_app(ws_a))
+    client_b = TestClient(_make_chat_app(ws_b))
     sid = client_a.post("/api/chat/sessions", json={"title": "orig"}).json()["id"]
     assert client_a.delete(f"/api/chat/sessions/{sid}").json() == {"ok": True}
     assert chat_mod._is_tombstoned(ws_a, sid)
+    assert not chat_mod._is_tombstoned(ws_b, sid)
 
-    # Plant tombstone for same sid in ws_b to confirm workspace isolation
-    chat_mod._add_tombstone(ws_b, sid)
+    # Stale reconnect to tombstoned sid in ws_a must be rejected (4002), not resurrected
+    with client_a.websocket_connect(f"/ws/chat?session={sid}") as ws_a_sock:
+        err = ws_a_sock.receive_json()
+        assert err["type"] == "error"
+        assert "删除" in err["message"]
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            ws_a_sock.receive_json()
+        assert exc_info.value.code == 4002
+    assert chat_mod._is_tombstoned(ws_a, sid)
+    assert not (ws_a / ".ra" / "sessions" / sid).exists()
 
-    with client_a.websocket_connect(f"/ws/chat?session={sid}") as ws:
-        hello = ws.receive_json()
+    # Same sid in ws_b is NOT tombstoned and remains isolated/usable
+    with client_b.websocket_connect(f"/ws/chat?session={sid}") as ws_b_sock:
+        hello = ws_b_sock.receive_json()
         assert hello["session_id"] == sid
-        assert not chat_mod._is_tombstoned(ws_a, sid)
-        assert chat_mod._is_tombstoned(ws_b, sid)
+        ws_b_sock.send_json({"action": "user", "text": "hello in b"})
+        _collect_until(ws_b_sock, ("result",))
 
-        ws.send_json({"action": "user", "text": "hello again"})
-        _collect_until(ws, ("result",))
-
-    hist = json.loads(
-        (ws_a / ".ra" / "sessions" / sid / "history.json").read_text(encoding="utf-8")
+    hist_b = json.loads(
+        (ws_b / ".ra" / "sessions" / sid / "history.json").read_text(encoding="utf-8")
     )
-    assert [m["content"] for m in hist["messages"]] == ["hello again", "reopened reply"]
-    assert (ws_a / ".ra" / "sessions" / sid / "run.json").is_file()
+    assert [m["content"] for m in hist_b["messages"]] == ["hello in b", "reply-b"]
+    assert (ws_b / ".ra" / "sessions" / sid / "run.json").is_file()
 
 
 # ---------------------------------------------------------------------------

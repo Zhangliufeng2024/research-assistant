@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any
 
 from ..core import atomic_write_text
 from .plan import _sanitize_filename
+
+logger = logging.getLogger(__name__)
 
 PIPELINE_STAGE_ORDER: tuple[str, ...] = (
     "plan",
@@ -142,14 +145,33 @@ class ArtifactStore:
             return
         try:
             data = json.loads(self._manifest_path.read_text(encoding="utf-8"))
-            fields = ArtifactEntry.__dataclass_fields__
-            for e in data.get("artifacts", []):
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+            logger.warning("读取制品清单 %s 失败，已重置为空清单: %s", self._manifest_path, exc)
+            self._entries = {}
+            return
+        if not isinstance(data, dict):
+            logger.warning("制品清单 %s 格式异常（期望 dict），已重置为空清单", self._manifest_path)
+            self._entries = {}
+            return
+        raw_artifacts = data.get("artifacts", [])
+        if not isinstance(raw_artifacts, list):
+            logger.warning("制品清单 %s 中 artifacts 字段格式异常（期望 list），已重置为空清单", self._manifest_path)
+            self._entries = {}
+            return
+        fields = ArtifactEntry.__dataclass_fields__
+        for idx, e in enumerate(raw_artifacts):
+            try:
+                if not isinstance(e, dict):
+                    raise TypeError(f"artifact entry #{idx} is not a dict")
+                key = e["key"]
+                if not isinstance(key, str) or not key:
+                    raise ValueError(f"artifact entry #{idx} has invalid key")
                 filtered = {k: v for k, v in e.items() if k in fields}
                 if "depends_on" in filtered and filtered["depends_on"] is None:
                     filtered["depends_on"] = []
-                self._entries[e["key"]] = ArtifactEntry(**filtered)
-        except (json.JSONDecodeError, KeyError, OSError, TypeError):
-            self._entries = {}
+                self._entries[key] = ArtifactEntry(**filtered)
+            except (KeyError, TypeError, AttributeError, ValueError) as exc:
+                logger.warning("跳过损坏的制品条目 #%d (%s): %s", idx, self._manifest_path, exc)
 
     def _save(self) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)

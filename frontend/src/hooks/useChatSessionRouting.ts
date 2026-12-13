@@ -24,9 +24,17 @@ export function useChatSessionRouting(
     if (!routeSessionId) return;
     const decoded = safeDecode(routeSessionId);
     if (decoded !== sessionId) {
+      let cancelled = false;
       void openSession(decoded)
-        .then(() => refreshSessions())
-        .catch(() => onError("会话不存在或已被删除"));
+        .then(() => {
+          if (!cancelled) return refreshSessions();
+        })
+        .catch(() => {
+          if (!cancelled) onError("会话不存在或已被删除");
+        });
+      return () => {
+        cancelled = true;
+      };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeSessionId]);

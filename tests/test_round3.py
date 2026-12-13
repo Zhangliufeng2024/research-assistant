@@ -217,21 +217,37 @@ async def test_ask_with_rejecting_approver_denies(tmp_path):
 # ---------------------------------------------------------------------------
 
 class TestRepeatGuard:
-    def test_counts_consecutive_identical_calls(self):
+    @pytest.mark.asyncio
+    async def test_counts_consecutive_identical_calls(self):
         guard = RepeatToolCallGuard(limit=3)
-        args = {"command": "make all"}
-        for _ in range(2):
-            if hasattr(guard, "check_sync"):
-                guard.check_sync(args)
-        # use the async path directly
-        async def drive():
-            outs = []
-            for _ in range(4):
-                event = AgentEvent(EventKind.PRE_TOOL_USE, tool_name="bash",
-                                   payload={"arguments": dict(args)})
-                outs.append(asyncio.get_event_loop().run_until_complete(guard(event)))
-            return outs
-        # simpler: run via asyncio in the test below
+        args_a = {"command": "make all"}
+        args_b = {"command": "make test"}
+        args_c = {"command": "make clean"}
+
+        async def call(args):
+            event = AgentEvent(
+                EventKind.PRE_TOOL_USE,
+                tool_name="bash",
+                payload={"arguments": dict(args)},
+            )
+            return await guard(event)
+
+        assert await call(args_a) is None
+        assert await call(args_a) is None
+        assert guard._count == 2
+
+        # A distinct call resets the consecutive identical counter.
+        assert await call(args_b) is None
+        assert guard._count == 1
+
+        # Calling a fresh command consecutively reaches limit=3 before denial.
+        assert await call(args_c) is None
+        assert await call(args_c) is None
+        assert guard._count == 2
+        verdict = await call(args_c)
+        assert verdict is not None
+        assert not verdict.allowed
+        assert "repeated 3 times" in verdict.reason
 
     @pytest.mark.asyncio
     async def test_third_identical_call_denied_then_recovers(self):

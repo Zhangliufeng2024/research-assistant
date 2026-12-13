@@ -120,20 +120,39 @@ class TestChildEnvSanitization:
         finally:
             await conn.close()
 
-    async def test_config_env_field_is_honored(self, monkeypatch):
+    async def test_config_env_field_is_honored(self, monkeypatch, tmp_path):
         """配置里的 env 字段此前被解析却从未传入（静默失效）。"""
         monkeypatch.delenv("MCP_FROM_CONFIG", raising=False)
+        import research_assistant.mcp_client as mod
+
+        probe_file = tmp_path / "child_env.txt"
+        seen_envs: list[dict[str, str]] = []
+        real_exec = mod.asyncio.create_subprocess_exec
+
+        async def spy_exec(cmd, *args, **kw):
+            seen_envs.append(dict(kw.get("env") or {}))
+            return await real_exec(cmd, *args, **kw)
+
+        monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", spy_exec)
+
         servers = [{
             "name": "envsrv",
             "command": sys.executable,
-            "args": ["-c", "pass"],
+            "args": [
+                "-c",
+                (
+                    "import os, pathlib; "
+                    f"pathlib.Path({str(probe_file)!r}).write_text("
+                    "os.environ.get('MCP_FROM_CONFIG', ''), encoding='utf-8')"
+                ),
+            ],
             "env": {"MCP_FROM_CONFIG": "1"},
         }]
-        # 只验证解析与传参，不真的起服务（command 会在 connect 里失败并跳过）
-        from research_assistant.mcp_client import connect_mcp_servers
         conns = await connect_mcp_servers(make_registry(), servers)
-        # 连接失败会被跳过，但 env 必须在构造时已传入
+        # 短命探针进程退出后握手失败会被跳过，但必须验证子进程实际收到了 env
         assert conns == []
+        assert seen_envs and seen_envs[0].get("MCP_FROM_CONFIG") == "1"
+        assert probe_file.read_text(encoding="utf-8") == "1"
 
     def test_env_field_materialized_into_connection(self):
         """直接断言 env 字段落到了 McpServerConnection 上。"""

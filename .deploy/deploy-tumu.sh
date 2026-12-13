@@ -44,6 +44,8 @@ echo "  OK: ${APP_NAME}:${APP_TAG} 已导入"
 # [user] 2. 准备工作区与配置
 echo ""
 echo "[2/5] 准备工作区 ${INSTALL_DIR}/ ..."
+# 注意：镜像内以非 root 用户 appuser（UID 1000）运行；若宿主机当前用户不是 UID 1000，
+# 需确保以下两个 bind-mount 目录对 UID 1000 可读写（如 chown -R 1000:1000 或调整目录权限）。
 mkdir -p "$INSTALL_DIR/workspace" "$INSTALL_DIR/config"
 
 if [ ! -f "$INSTALL_DIR/.env" ]; then
@@ -97,6 +99,11 @@ if [ "$BIND_ADDR" != "127.0.0.1" ] && [ "$BIND_ADDR" != "::1" ]; then
 fi
 # RA_EXTRA_ORIGINS=${HOST_IP}：放行从指定/局域网 IP 访问 Web UI（Origin 守卫白名单扩展）
 # 默认仅映射 127.0.0.1:${PORT}:8000，不开启远程免密 Token 注入（RA_ALLOW_REMOTE_TOKEN_INJECTION）。
+# 配置优先级说明：--env-file "$INSTALL_DIR/.env" 仅作为容器启动时的环境变量初值；
+# Web UI「设置」页保存的配置会持久化到 /home/appuser/.research-assistant/ResearchAssistant/.env
+# （即宿主机 $INSTALL_DIR/config），并由 load_project_env(..., override=True) 覆盖环境变量，
+# 且核心 LLM 四键（LLM_API_KEY/BASE_URL/MODEL/PROVIDER）以全局配置为终局裁决。
+# 若需改回完全由 $INSTALL_DIR/.env 控制，需同步清理 $INSTALL_DIR/config 下对应的持久化键。
 docker run -d \
     --name "$APP_NAME" \
     --restart unless-stopped \

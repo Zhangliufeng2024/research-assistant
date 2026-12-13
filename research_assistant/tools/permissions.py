@@ -29,12 +29,15 @@ True isolation is a separate concern (see docs/plans §8 deferred items).
 
 from __future__ import annotations
 
+import ast
+import base64
 import fnmatch
 import os
 import posixpath
 import re
 import shlex
 from collections.abc import Iterator
+from urllib.parse import urlsplit
 
 from ..kernel.events import AgentEvent, HookVerdict
 
@@ -124,14 +127,6 @@ _PYTHON_HIGH_RISK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:\bos\.(?:remove|unlink)\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))"
             r"|Path\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))[^)]*\)\s*\.unlink\s*\()"
-        ),
-    ),
-    (
-        "reading .env secrets",
-        re.compile(
-            r"(?:['\"](?:[^'\"]*[\\/])?\.env(?:\.[a-z0-9_-]+)?['\"]"
-            r"|\b(?:load_dotenv|dotenv_values)\s*\()",
-            re.IGNORECASE,
         ),
     ),
     (
@@ -510,8 +505,245 @@ def reject_sensitive_credential_path(
     return None
 
 
+_SHELL_TOKEN_SPLIT_RE = re.compile(r"[\s;|&<>(){}'\",`=$@]+")
+_DYNAMIC_DOTENV_RE = re.compile(
+    r"(?:"
+    r"\b(?:import\s+dotenv|from\s+dotenv\b|load_dotenv\b|dotenv_values\b|find_dotenv\b)"
+    r"|['\"]\.['\"]\s*\+\s*['\"]env(?:\.[a-z0-9_-]+)?['\"]"
+    r"|chr\s*\(\s*46\s*\)\s*\+\s*['\"]env(?:\.[a-z0-9_-]+)?['\"]"
+    r"|['\"]\.['\"]\s*,\s*['\"]env['\"]"
+    r")",
+    re.IGNORECASE,
+)
+_QUOTED_LITERAL_RE = re.compile(r"""(['"])((?:\\.|(?!\1).)*)\1""")
+
+
+def _extract_candidate_tokens(text: str) -> Iterator[str]:
+    """Yield candidate path/glob tokens from a shell command or argument string."""
+    if not text or not text.strip():
+        return
+    seen: set[str] = set()
+
+    def _emit(tok: str) -> Iterator[str]:
+        cleaned = tok.strip()
+        if not cleaned or cleaned in seen:
+            return
+        seen.add(cleaned)
+        yield cleaned
+        if "://" in cleaned:
+            parsed_path = urlsplit(cleaned).path
+            if parsed_path and parsed_path not in seen:
+                seen.add(parsed_path)
+                yield parsed_path
+        if ":" in cleaned and not re.match(r"^[A-Za-z]:[\\/]", cleaned):
+            for part in cleaned.split(":"):
+                part = part.strip()
+                if part and part not in seen:
+                    seen.add(part)
+                    yield part
+
+    for posix_mode in (False, True):
+        try:
+            parts = shlex.split(text, posix=posix_mode)
+        except ValueError:
+            parts = text.split()
+        for part in parts:
+            yield from _emit(part)
+            unescaped = part.replace("^", "").replace('"', "").replace("'", "")
+            if unescaped and unescaped != part:
+                yield from _emit(unescaped)
+
+    for tok in _SHELL_TOKEN_SPLIT_RE.split(text):
+        yield from _emit(tok)
+        if "^" in tok:
+            yield from _emit(tok.replace("^", ""))
+
+
+def _is_pwsh_encoded_flag(opt: str) -> bool:
+    low = opt.strip().strip("'\"").lower()
+    if not low or low[0] not in {"-", "/"}:
+        return False
+    flag = "-" + low[1:]
+    return flag == "-ec" or (len(flag) >= 2 and "-encodedcommand".startswith(flag))
+
+
+def _decode_pwsh_b64(token: str) -> str | None:
+    cleaned = token.strip().strip("'\"").replace("^", "")
+    if not cleaned:
+        return None
+    padded = cleaned + ("=" * ((-len(cleaned)) % 4))
+    try:
+        raw = base64.b64decode(padded, validate=False)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    if len(raw) % 2 == 0:
+        try:
+            dec = raw.decode("utf-16-le")
+            if dec.strip() and "\x00" not in dec:
+                return dec
+        except UnicodeDecodeError:
+            pass
+    try:
+        dec_utf8 = raw.decode("utf-8")
+        if dec_utf8.strip():
+            return dec_utf8
+    except UnicodeDecodeError:
+        pass
+    return None
+
+
+def _scan_bash_sensitive_target(command: str) -> str | None:
+    """Inspect a bash command string for sensitive credential paths or globs."""
+    if _DYNAMIC_DOTENV_RE.search(command):
+        return ".env"
+    raw_tokens = command.split()
+    for idx, tok in enumerate(raw_tokens):
+        if _is_pwsh_encoded_flag(tok) and idx + 1 < len(raw_tokens):
+            decoded = _decode_pwsh_b64(raw_tokens[idx + 1])
+            if decoded:
+                nested = _scan_bash_sensitive_target(decoded)
+                if nested is not None:
+                    return nested
+    for cand in _extract_candidate_tokens(command):
+        if is_sensitive_credential_path(cand) or is_sensitive_credential_glob(cand):
+            return cand
+    return None
+
+
+def _eval_static_str(node: ast.AST, *, _depth: int = 0) -> str | None:
+    """Best-effort static string evaluator for dynamic Python path obfuscation."""
+    if _depth > 12:
+        return None
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, str):
+            return node.value
+        if isinstance(node.value, bytes):
+            return node.value.decode("utf-8", errors="ignore")
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _eval_static_str(node.left, _depth=_depth + 1)
+        right = _eval_static_str(node.right, _depth=_depth + 1)
+        if left is not None and right is not None:
+            return left + right
+        return None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                parts.append(val.value)
+            elif isinstance(val, ast.FormattedValue):
+                folded = _eval_static_str(val.value, _depth=_depth + 1)
+                if folded is None:
+                    return None
+                parts.append(folded)
+            else:
+                return None
+        return "".join(parts)
+    if isinstance(node, ast.Call):
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "chr"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, int)
+        ):
+            codepoint = node.args[0].value
+            if 0 <= codepoint <= 0x10FFFF:
+                return chr(codepoint)
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "join"
+            and len(node.args) == 1
+            and isinstance(node.args[0], (ast.List, ast.Tuple))
+        ):
+            sep = _eval_static_str(node.func.value, _depth=_depth + 1)
+            if sep is None:
+                return None
+            items: list[str] = []
+            for elt in node.args[0].elts:
+                item = _eval_static_str(elt, _depth=_depth + 1)
+                if item is None:
+                    return None
+                items.append(item)
+            return sep.join(items)
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "fromhex"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "bytes"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            try:
+                return bytes.fromhex(node.args[0].value).decode("utf-8", errors="ignore")
+            except ValueError:
+                return None
+    return None
+
+
+def _check_sensitive_string(text: str) -> str | None:
+    if is_sensitive_credential_path(text) or is_sensitive_credential_glob(text):
+        return text
+    for tok in _extract_candidate_tokens(text):
+        if is_sensitive_credential_path(tok) or is_sensitive_credential_glob(tok):
+            return tok
+    return None
+
+
+def _scan_python_sensitive_target(code: str) -> str | None:
+    """Detect sensitive credential access (including dynamic dotenv) in ``run_python`` code."""
+    if _DYNAMIC_DOTENV_RE.search(code):
+        return ".env (dotenv)"
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        for match in _QUOTED_LITERAL_RE.finditer(code):
+            hit = _check_sensitive_string(match.group(2))
+            if hit is not None:
+                return hit
+        for tok in _extract_candidate_tokens(code):
+            if is_sensitive_credential_path(tok) or is_sensitive_credential_glob(tok):
+                return tok
+        return None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "dotenv" or alias.name.startswith("dotenv."):
+                    return alias.name
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "dotenv" or mod.startswith("dotenv."):
+                return mod
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                if node.func.id in {"load_dotenv", "dotenv_values", "find_dotenv"}:
+                    return node.func.id
+                if node.func.id == "__import__" and node.args:
+                    mod_arg = _eval_static_str(node.args[0])
+                    if mod_arg and (mod_arg == "dotenv" or mod_arg.startswith("dotenv.")):
+                        return mod_arg
+            elif isinstance(node.func, ast.Attribute):
+                if node.func.attr in {"load_dotenv", "dotenv_values", "find_dotenv"}:
+                    return node.func.attr
+                if node.func.attr == "import_module" and node.args:
+                    mod_arg = _eval_static_str(node.args[0])
+                    if mod_arg and (mod_arg == "dotenv" or mod_arg.startswith("dotenv.")):
+                        return mod_arg
+        if isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call)):
+            folded = _eval_static_str(node)
+            if folded:
+                hit = _check_sensitive_string(folded)
+                if hit is not None:
+                    return hit
+    return None
+
+
 def _find_sensitive_tool_target(tool_name: str, arguments: dict) -> str | None:
-    """Return the offending path/pattern if a file tool targets sensitive credentials."""
+    """Return the offending path/pattern if a tool targets sensitive credentials."""
     if not isinstance(arguments, dict):
         return None
     if tool_name in {"read_file", "write_file", "edit_file", "read_document"}:
@@ -545,6 +777,23 @@ def _find_sensitive_tool_target(tool_name: str, arguments: dict) -> str | None:
         if isinstance(glob_val, str) and is_sensitive_credential_glob(glob_val):
             return glob_val
         return None
+    if tool_name == "bash":
+        cmd = arguments.get("command")
+        if isinstance(cmd, str):
+            return _scan_bash_sensitive_target(cmd)
+        return None
+    if tool_name == "run_python":
+        code = arguments.get("code")
+        if isinstance(code, str):
+            return _scan_python_sensitive_target(code)
+        return None
+    if tool_name in _KNOWN_NON_EXEC_TOOLS:
+        return None
+    # Unknown / MCP extension tools: recursively inspect all string arguments.
+    for text_val in _iter_strings(arguments):
+        hit = _check_sensitive_string(text_val)
+        if hit is not None:
+            return hit
     return None
 
 

@@ -262,15 +262,30 @@ def _resolve_mention_context(
             title = src_name
             doi = ""
             bib_key = ""
-            ref_stem = Path(src_name).stem.lower()
+            ref_stem = Path(src_name).stem.lower().strip()
+            norm_stem = re.sub(r"[^\w\u4e00-\u9fff]+", " ", ref_stem).strip()
+            norm_src = re.sub(r"[^\w\u4e00-\u9fff]+", " ", src_name.lower()).strip()
+            stem_tokens = set(norm_stem.split())
             for entry in bib_entries:
-                e_key = str(getattr(entry, "key", "") or "")
-                e_title = str(getattr(entry, "title", "") or "")
-                if (
-                    e_key.lower() == ref_stem
-                    or ref_stem in e_title.lower()
-                    or (e_title and e_title.lower() in src_name.lower())
-                ):
+                e_key = str(getattr(entry, "key", "") or "").strip()
+                e_title = str(getattr(entry, "title", "") or "").strip()
+                e_src_id = str(getattr(entry, "source_id", "") or "").strip()
+                e_key_low = e_key.lower()
+                norm_title = re.sub(r"[^\w\u4e00-\u9fff]+", " ", e_title.lower()).strip()
+                title_tokens = set(norm_title.split())
+
+                matched = bool(
+                    (e_src_id and e_src_id == src_id)
+                    or (e_key_low and e_key_low in (ref_stem, src_name.lower().strip()))
+                    or (
+                        len(norm_title) >= 12
+                        and norm_title in (norm_stem, norm_src)
+                    )
+                )
+                if not matched and len(norm_stem) >= 12 and len(norm_title) >= 12 and stem_tokens and title_tokens:
+                    jaccard = len(stem_tokens & title_tokens) / len(stem_tokens | title_tokens)
+                    matched = jaccard >= 0.8
+                if matched:
                     title = e_title or title
                     doi = str(getattr(entry, "doi", "") or "")
                     bib_key = e_key
@@ -279,9 +294,12 @@ def _resolve_mention_context(
             for hit in hits:
                 hit_text = str(hit.get("snippet") or hit.get("text") or "")
                 if not doi:
-                    doi_m = re.search(r"(?:DOI|doi)\s*[:：]\s*(10\.\S+)", hit_text)
+                    doi_m = re.search(
+                        r"(?:DOI|doi)\s*[:：]\s*[`*'\"\(]*(10\.\d{4,9}/[^\s\]\)\}\"'<>,;，。；：（）【】]+)",
+                        hit_text,
+                    )
                     if doi_m:
-                        doi = doi_m.group(1).strip("`.,; ")
+                        doi = doi_m.group(1).strip("`*'\".,;:)】）]} ")
                 if not bib_key:
                     key_m = re.search(r"BibTeX\s*Key\s*[:：]\s*`?([A-Za-z0-9_:-]+)`?", hit_text)
                     if key_m:

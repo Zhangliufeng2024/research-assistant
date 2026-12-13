@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ClaimEvidenceMatrixSection } from "@/components/research/ClaimEvidenceMatrixSection";
 import { RebuttalMatrixTab } from "@/components/research/RebuttalMatrixTab";
 import { ResearchGraphColumns } from "@/components/research/ResearchGraphColumns";
@@ -52,6 +52,7 @@ export function ResearchView() {
 
   const [activeTab, setActiveTab] = useState<"graph" | "rebuttal">("graph");
   const [rebuttals, setRebuttals] = useState<RebuttalComment[]>([]);
+  const migratingLegacyRef = useRef(false);
 
   const refresh = useCallback(async () => {
     const [o, i, c, d, m, ev, srcs, reb] = await Promise.all([
@@ -66,33 +67,45 @@ export function ResearchView() {
     ]);
     let nextRebuttals = Array.isArray(reb) ? reb.map(normalizeRebuttalRow) : [];
     const legacy = loadLegacyRebuttalComments();
-    if (legacy.length > 0) {
-      const migrated: RebuttalComment[] = [];
-      for (const item of legacy) {
+    if (legacy.length > 0 && !migratingLegacyRef.current) {
+      migratingLegacyRef.current = true;
+      try {
+        const migrated: RebuttalComment[] = [];
+        const failed: RebuttalComment[] = [];
+        for (const item of legacy) {
+          try {
+            const created = await api.post<RawRebuttalRow>("/api/research/rebuttal", {
+              reviewer: item.reviewer,
+              severity: item.severity,
+              status: item.status,
+              comment: item.comment,
+              linked_claim_id: item.linkedClaimId,
+              change_summary: item.changeSummary,
+              response: item.response,
+            });
+            if (created && created.id) {
+              migrated.push(normalizeRebuttalRow(created));
+            } else {
+              failed.push(item);
+            }
+          } catch {
+            failed.push(item);
+          }
+        }
+        if (migrated.length > 0) {
+          nextRebuttals = [...migrated, ...nextRebuttals];
+        }
         try {
-          const created = await api.post<RawRebuttalRow>("/api/research/rebuttal", {
-            reviewer: item.reviewer,
-            severity: item.severity,
-            status: item.status,
-            comment: item.comment,
-            linked_claim_id: item.linkedClaimId,
-            change_summary: item.changeSummary,
-            response: item.response,
-          });
-          if (created && created.id) {
-            migrated.push(normalizeRebuttalRow(created));
+          if (failed.length === 0) {
+            localStorage.removeItem(REBUTTAL_STORAGE_KEY);
+          } else {
+            localStorage.setItem(REBUTTAL_STORAGE_KEY, JSON.stringify(failed));
           }
         } catch {
-          /* ignore single item migration error */
+          /* ignore */
         }
-      }
-      if (migrated.length > 0) {
-        nextRebuttals = [...migrated, ...nextRebuttals];
-      }
-      try {
-        localStorage.removeItem(REBUTTAL_STORAGE_KEY);
-      } catch {
-        /* ignore */
+      } finally {
+        migratingLegacyRef.current = false;
       }
     }
     setOverview(o);

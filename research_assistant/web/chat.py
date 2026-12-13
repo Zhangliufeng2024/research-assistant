@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -272,6 +273,11 @@ LOG = logging.getLogger("ra.web.chat")
 rest_router.include_router(_chat_history_router)
 rest_router.include_router(_chat_mentions_router)
 _DELETING_SESSIONS: set[tuple[str, str]] = set()
+_SESSION_LIFECYCLE_LOCK = threading.Lock()
+
+
+class _SessionDeletedError(Exception):
+    """Raised when attempting to attach/prepare a deleted or deleting session."""
 
 MANIFEST_MAX_FILES = 500
 MANIFEST_NAME = "manifest.json"
@@ -505,10 +511,11 @@ async def delete_session(session_id: str, request: Request):
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
 
-    _add_tombstone(cwd, session_id)
     ws_key = _workspace_key(cwd)
     deleting_key = (ws_key, session_id)
-    _DELETING_SESSIONS.add(deleting_key)
+    with _SESSION_LIFECYCLE_LOCK:
+        _add_tombstone(cwd, session_id)
+        _DELETING_SESSIONS.add(deleting_key)
 
     try:
         live = _LIVE.get_scoped(ws_key, session_id)
@@ -525,8 +532,12 @@ async def delete_session(session_id: str, request: Request):
         _ACTIVE.pop_scoped(ws_key, session_id, None)
         _SESSIONS.pop_scoped(ws_key, session_id, None)
 
-        shutil.rmtree(run_dir, ignore_errors=True)
-        shutil.rmtree(_outputs_root(_cwd_of(request)) / session_id, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, run_dir, ignore_errors=True)
+        await asyncio.to_thread(
+            shutil.rmtree,
+            _outputs_root(cwd) / session_id,
+            ignore_errors=True,
+        )
         _store = getattr(request.app.state, "platform_store", None)
         if _store is not None:
             try:
@@ -535,7 +546,8 @@ async def delete_session(session_id: str, request: Request):
                 pass
         return {"ok": True}
     finally:
-        _DELETING_SESSIONS.discard(deleting_key)
+        with _SESSION_LIFECYCLE_LOCK:
+            _DELETING_SESSIONS.discard(deleting_key)
 
 
 @rest_router.patch("/chat/sessions/{session_id}")
@@ -687,10 +699,16 @@ def _prepare_ws_session_sync(
     root = _sessions_root(cwd)
     if session:
         candidate = session.strip()
-        run_dir = root / candidate
-        run_dir.mkdir(parents=True, exist_ok=True)
-        safe_resolve(run_dir, root)
-        _discard_tombstone(cwd, candidate)
+        if not _valid_session_id(candidate):
+            raise ValueError(f"会话 ID 不合法: {candidate!r}")
+        run_dir = safe_resolve(root / candidate, root)
+        ws_key = _workspace_key(cwd)
+        with _SESSION_LIFECYCLE_LOCK:
+            if (ws_key, candidate) in _DELETING_SESSIONS:
+                raise _SessionDeletedError("会话正在删除中，请稍后重试")
+            if _is_tombstoned(cwd, candidate):
+                raise _SessionDeletedError("会话已被删除")
+            run_dir.mkdir(parents=True, exist_ok=True)
     else:
         run_dir = _new_session_dir(root, "")
 
@@ -732,15 +750,29 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
                 await conn.drain()
                 await websocket.close()
                 return
-            if (conn.ws_key, candidate) in _DELETING_SESSIONS:
-                await conn.send({"type": "error", "message": "会话正在删除中，请稍后重试"})
+            reject_msg: str | None = None
+            reject_reason: str | None = None
+            with _SESSION_LIFECYCLE_LOCK:
+                if (conn.ws_key, candidate) in _DELETING_SESSIONS:
+                    reject_msg = "会话正在删除中，请稍后重试"
+                    reject_reason = "会话正在删除中"
+                elif _is_tombstoned(conn.cwd, candidate):
+                    reject_msg = "会话已被删除"
+                    reject_reason = "会话已被删除"
+            if reject_msg is not None:
+                await conn.send({"type": "error", "message": reject_msg})
                 await conn.drain()
-                await websocket.close(code=4002, reason="会话正在删除中")
+                await websocket.close(code=4002, reason=reject_reason or "会话已被删除")
                 return
         try:
             run_dir, store, outputs_abs = await asyncio.to_thread(
                 _prepare_ws_session_sync, conn.cwd, session,
             )
+        except _SessionDeletedError as exc:
+            await conn.send({"type": "error", "message": str(exc)})
+            await conn.drain()
+            await websocket.close(code=4002, reason=str(exc))
+            return
         except ValueError:
             await conn.send({"type": "error", "message": "会话 ID 不合法"})
             await conn.drain()
@@ -756,7 +788,20 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
         conn.run_dir, conn.store, conn.outputs_abs = run_dir, store, outputs_abs
         conn.sid = run_dir.name
 
-        previous = _register_connection(conn.sid, websocket, sink_fn, cwd=conn.cwd)
+        deleted_before_reg: str | None = None
+        previous = None
+        with _SESSION_LIFECYCLE_LOCK:
+            if (conn.ws_key, conn.sid) in _DELETING_SESSIONS:
+                deleted_before_reg = "会话正在删除中"
+            elif _is_tombstoned(conn.cwd, conn.sid):
+                deleted_before_reg = "会话已被删除"
+            else:
+                previous = _register_connection(conn.sid, websocket, sink_fn, cwd=conn.cwd)
+        if deleted_before_reg is not None:
+            await conn.send({"type": "error", "message": deleted_before_reg})
+            await conn.drain()
+            await websocket.close(code=4002, reason=deleted_before_reg)
+            return
         if previous is not None and previous is not websocket:
             asyncio.get_running_loop().create_task(
                 _close_quietly(previous, code=4001, reason="replaced by newer connection")

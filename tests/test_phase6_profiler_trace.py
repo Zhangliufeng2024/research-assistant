@@ -305,7 +305,9 @@ class TestGenerateEvidenceTrace:
         )
 
         out_dir = tmp_path / "run_out"
-        trace_path = generate_evidence_trace(store, pid, out_dir, task_id="task-a")
+        trace_path = generate_evidence_trace(
+            store, pid, out_dir, task_id="task-a", include_untagged=True,
+        )
         assert trace_path == out_dir / "EVIDENCE_TRACE.md"
         assert trace_path.is_file()
 

@@ -45,22 +45,51 @@ def _zotero_db_path(data_dir: Path) -> Path:
 
 @contextmanager
 def _open_zotero_readonly_copy(data_dir: Path):
-    """Copy ``zotero.sqlite`` to a temporary directory and open it safely."""
+    """Copy ``zotero.sqlite`` via SQLite online backup API to a temp directory and open it safely."""
     db_path = _zotero_db_path(data_dir)
     with tempfile.TemporaryDirectory(prefix="ra_zotero_") as tmp_dir:
         tmp_root = Path(tmp_dir)
         tmp_db = tmp_root / "zotero.sqlite"
-        shutil.copy2(db_path, tmp_db)
-        for suffix in ("-wal", "-shm"):
-            sidecar = db_path.with_name(db_path.name + suffix)
-            if sidecar.is_file():
-                shutil.copy2(sidecar, tmp_root / sidecar.name)
-        conn = sqlite3.connect(str(tmp_db), timeout=15.0)
-        conn.row_factory = sqlite3.Row
+        dst_conn = sqlite3.connect(str(tmp_db), timeout=15.0)
         try:
-            yield conn
+            src_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+            try:
+                src_conn = sqlite3.connect(src_uri, uri=True, timeout=5.0)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    src_conn.close()
+            except sqlite3.Error as exc:
+                logger.debug(
+                    "SQLite read-only URI backup failed (%s), falling back to immutable/copy",
+                    exc,
+                )
+                dst_conn.close()
+                backed_up = False
+                try:
+                    dst_conn = sqlite3.connect(str(tmp_db), timeout=15.0)
+                    imm_uri = f"{db_path.resolve().as_uri()}?immutable=1"
+                    src_conn = sqlite3.connect(imm_uri, uri=True, timeout=5.0)
+                    try:
+                        src_conn.backup(dst_conn)
+                        backed_up = True
+                    finally:
+                        src_conn.close()
+                except sqlite3.Error:
+                    dst_conn.close()
+                if not backed_up:
+                    for fname in ("zotero.sqlite", "zotero.sqlite-wal", "zotero.sqlite-shm"):
+                        (tmp_root / fname).unlink(missing_ok=True)
+                    shutil.copy2(db_path, tmp_db)
+                    for suffix in ("-wal", "-shm"):
+                        sidecar = db_path.with_name(db_path.name + suffix)
+                        if sidecar.is_file():
+                            shutil.copy2(sidecar, tmp_root / sidecar.name)
+                    dst_conn = sqlite3.connect(str(tmp_db), timeout=15.0)
+            dst_conn.row_factory = sqlite3.Row
+            yield dst_conn
         finally:
-            conn.close()
+            dst_conn.close()
 
 
 def _safe_filename(name: str, fallback: str = "zotero_item") -> str:

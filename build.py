@@ -123,9 +123,11 @@ def _is_placeholder(fragment: str) -> bool:
 def _scan_file_for_keys(path: Path) -> list[str]:
     """返回该文件中疑似真实密钥的片段（已去重、已滤除占位符样例）。"""
     ext = path.suffix.lower()
+    name = path.name.lower()
+    is_text = ext in TEXT_EXTS or name == ".env" or name.startswith(".env.")
     found: list[str] = []
     try:
-        if ext in TEXT_EXTS:
+        if is_text:
             found = KEY_RE_TEXT.findall(path.read_text(encoding="utf-8", errors="ignore"))
         elif ext in BINARY_EXTS:
             tail = b""
@@ -194,8 +196,14 @@ def check_env_safety():
                 warned = True
                 break
 
-    # 预检扫描整个仓库（dist/ 旧产物一并扫）；tests/ 剪枝理由见 SCAN_SKIP_DIRS 上方注释
-    problems = _scan_leaked_keys(ROOT, skip_extra=frozenset({"tests"}))
+    # 预检扫描整个仓库（dist/ 旧产物一并扫）；tests/ 剪枝理由见 SCAN_SKIP_DIRS 上方注释；
+    # 仓库根目录的 .env 本身不入包且已在上方提醒，不作为源码泄漏阻塞构建（但子目录/.env.* 仍会拦截）。
+    env_resolved = env_file.resolve()
+    problems = [
+        (f, frag)
+        for f, frag in _scan_leaked_keys(ROOT, skip_extra=frozenset({"tests"}))
+        if f.resolve() != env_resolved
+    ]
     if problems:
         print("\nERROR: 源码树中发现疑似真实密钥，构建中止：")
         for f, frag in problems:

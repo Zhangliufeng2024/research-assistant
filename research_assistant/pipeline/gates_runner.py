@@ -21,6 +21,7 @@ from ..agent import AgentResult as LoopResult
 from ..llm.base import LLMClient
 from ..llm.factory import create_llm_client as _default_create_llm_client
 from ..models import ProgressUpdate
+from ..tools.citation_verify import _find_bib_entry_spans
 from .artifacts import ArtifactStore
 from .plan import OrchestrationPlan, _sanitize_filename
 from .stages import (
@@ -41,6 +42,42 @@ _FIG_REF_NUM_RE = re.compile(r"(?:图|Figure|Fig\.)\s*(\d+)", re.IGNORECASE)
 _TAB_REF_NUM_RE = re.compile(r"(?:表|Table|Tab\.)\s*(\d+)", re.IGNORECASE)
 _UNVERIFIED_KEY_RE = re.compile(r"UNVERIFIED\s+\[([^\]]+)\]")
 _DRAFT_VERSION_RE = re.compile(r"^v(\d+)_draft\.docx$", re.IGNORECASE)
+
+
+def _merge_bib_texts_dedup(chunks: list[str]) -> str:
+    """Merge BibTeX text chunks while deduplicating entries by lowercase citation key."""
+    seen_keys: set[str] = set()
+    kept_blocks: list[str] = []
+    for chunk in chunks:
+        if not chunk or not chunk.strip():
+            continue
+        spans = _find_bib_entry_spans(chunk)
+        if not spans:
+            continue
+        for start, end, _entry_type, key in spans:
+            k_low = key.lower()
+            if k_low not in seen_keys:
+                seen_keys.add(k_low)
+                kept_blocks.append(chunk[start:end].strip())
+    return ("\n\n".join(kept_blocks) + "\n") if kept_blocks else ""
+
+
+def _append_missing_bib_entries(existing_bib: str, extra_bib: str) -> str:
+    """Append only entries from *extra_bib* whose lowercase keys are absent in *existing_bib*."""
+    existing_keys = {
+        key.lower() for _, _, _, key in _find_bib_entry_spans(existing_bib)
+    } | {k.lower() for k in _BIB_KEY_RE.findall(existing_bib)}
+    missing_blocks: list[str] = []
+    for start, end, _entry_type, key in _find_bib_entry_spans(extra_bib):
+        k_low = key.lower()
+        if k_low not in existing_keys:
+            existing_keys.add(k_low)
+            missing_blocks.append(extra_bib[start:end].strip())
+    if not missing_blocks:
+        return existing_bib
+    base = existing_bib.rstrip()
+    addition = "\n\n".join(missing_blocks)
+    return f"{base}\n\n{addition}\n" if base else f"{addition}\n"
 
 
 def _draft_revision_round(docx_path: Path) -> int:
@@ -668,26 +705,22 @@ async def run_assemble_stage(
     project_bib = work_dir / "references" / "project_library.bib"
     if not bib_file.exists():
         bib_file.parent.mkdir(parents=True, exist_ok=True)
-        merged = []
+        sources_to_merge: list[str] = []
         for s in plan.sections:
             safe = _sanitize_filename(s.name, default="section")
             p = sources_dir / f"bib_{safe}.bib"
             if p.exists():
-                merged.append(p.read_text(encoding="utf-8"))
+                sources_to_merge.append(p.read_text(encoding="utf-8"))
         if project_bib.is_file():
-            merged.append(project_bib.read_text(encoding="utf-8"))
-        bib_file.write_text("\n\n".join(merged), encoding="utf-8")
+            sources_to_merge.append(project_bib.read_text(encoding="utf-8"))
+        bib_file.write_text(_merge_bib_texts_dedup(sources_to_merge), encoding="utf-8")
     elif project_bib.is_file():
         project_bib_text = project_bib.read_text(encoding="utf-8").strip()
         if project_bib_text:
             existing_bib = bib_file.read_text(encoding="utf-8")
-            existing_keys = {k.lower() for k in _BIB_KEY_RE.findall(existing_bib)}
-            project_keys = _BIB_KEY_RE.findall(project_bib_text)
-            if any(k.lower() not in existing_keys for k in project_keys):
-                bib_file.write_text(
-                    f"{existing_bib.rstrip()}\n\n{project_bib_text}\n",
-                    encoding="utf-8",
-                )
+            merged_bib = _append_missing_bib_entries(existing_bib, project_bib_text)
+            if merged_bib != existing_bib:
+                bib_file.write_text(merged_bib, encoding="utf-8")
 
     if not docx_file.exists():
         assemble_err = assemble_result.error or (

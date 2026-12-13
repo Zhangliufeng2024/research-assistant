@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,13 @@ def find_browser_executable() -> str | None:
     return None
 
 
+def find_free_port(host: str = "127.0.0.1") -> int:
+    """Bind an ephemeral TCP socket on *host* and return its free port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return int(sock.getsockname()[1])
+
+
 def extract_api_token(page: Any, url: str) -> str:
     """Read the injected ``window.__RA_API_TOKEN__`` from the app index page."""
     try:
@@ -79,3 +87,4 @@ def extract_api_token(page: Any, url: str) -> str:
 # Backward-compatible private aliases for existing E2E scripts.
 _find_browser_executable = find_browser_executable
 _extract_api_token = extract_api_token
+_require_free_port = find_free_port

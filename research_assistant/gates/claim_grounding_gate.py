@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,9 +29,13 @@ _LOOKS_LIKE_BIB_KEY_RE = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9_:-]*\d{2,4}[A-Za-z0-9_:-]*|[A-Za-z]+_[A-Za-z0-9_]+)$"
 )
 _PAREN_GROUP_RE = re.compile(r"[\(（]([^()（）\n]{4,180})[\)）]")
+_LATIN_UPPER = r"A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F"
+_LATIN_CHAR = r"A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF'’.-"
+_EN_AUTHOR_TOKEN = rf"[{_LATIN_UPPER}][{_LATIN_CHAR}]{{1,30}}"
 _EN_PAREN_AUTHOR_YEAR_RE = re.compile(
-    r"^([A-Z][A-Za-z'’.-]{1,30}"
-    r"(?:\s+(?:et\s+al\.?|(?:and|&)\s+[A-Z][A-Za-z'’.-]{1,30}))?)"
+    rf"^({_EN_AUTHOR_TOKEN}"
+    rf"(?:\s+(?:et\s+al\.?|,\s*(?:and|&)\s+{_EN_AUTHOR_TOKEN}|(?:and|&)\s+{_EN_AUTHOR_TOKEN}"
+    rf"|(?:,\s*{_EN_AUTHOR_TOKEN})+,?\s*(?:and|&)\s+{_EN_AUTHOR_TOKEN}))?)"
     r"\s*,?\s*((?:19|20)\d{2})[a-z]?$"
 )
 _ZH_PAREN_AUTHOR_YEAR_RE = re.compile(
@@ -38,7 +43,7 @@ _ZH_PAREN_AUTHOR_YEAR_RE = re.compile(
     r"\s*[,，]\s*((?:19|20)\d{2})[a-z]?$"
 )
 _EN_NARRATIVE_CITE_RE = re.compile(
-    r"\b([A-Z][A-Za-z'’.-]{1,30}(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'’.-]{1,30}))?)"
+    rf"\b({_EN_AUTHOR_TOKEN}(?:\s+(?:et\s+al\.?|(?:and|&)\s+{_EN_AUTHOR_TOKEN}))?)"
     r"\s*[\(（]\s*((?:19|20)\d{2})[a-z]?\s*[\)）]"
 )
 _ZH_NARRATIVE_CITE_RE = re.compile(
@@ -66,6 +71,15 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+|\n+")
 _WORD_RE = re.compile(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]{2,}")
 _NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?%?\b")
+_P_VALUE_RE = re.compile(r"\bp\s*([<>≤≥=]=?)\s*(\d+(?:\.\d+)?)\b", re.IGNORECASE)
+_PERCENT_NUM_RE = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)\s*(?:\\?%|percent\b)", re.IGNORECASE)
+_UNIT_NUM_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(mm|cm|km|nm|um|μm|mpa|gpa|kpa|pa|kn|mn|kg|mg|"
+    r"khz|mhz|ghz|hz|ms|min|hrs?|db|dpi|px|epochs?|layers?|samples?|trials?|volts?|watts?|mw|kw)\b",
+    re.IGNORECASE,
+)
+_DECIMAL_NUM_RE = re.compile(r"\b\d+\.\d+\b")
+_INT_NUM_RE = re.compile(r"\b\d+\b")
 _BIB_ENTRY_START_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
 _BIB_ABSTRACT_ASSIGN_RE = re.compile(r"\babstract\s*=\s*", re.IGNORECASE)
 
@@ -335,21 +349,27 @@ def _match_author_year_to_bib(
     return candidates[0][1]
 
 
+def _fold_diacritics(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def _match_author_year_in_refs_text(author_part: str, year_int: int, refs_text: str) -> str | None:
     """Find a matching APA/author-year reference line in rendered *refs_text*."""
     if not refs_text or not author_part or not year_int:
         return None
     raw_author = re.sub(r"\s+et\s+al\.?$", "", author_part.strip(), flags=re.IGNORECASE)
     raw_author = re.sub(r"\s*等$", "", raw_author).strip()
-    first_chunk = re.split(r"\s+(?:and|&)\s+|[、与和及&]", raw_author, maxsplit=1)[0].strip()
+    first_chunk = re.split(r"\s+(?:and|&)\s+|[、与和及&,]", raw_author, maxsplit=1)[0].strip()
     if not first_chunk or first_chunk.lower() in _NON_AUTHOR_WORDS:
         return None
+    folded_chunk = _fold_diacritics(first_chunk).lower()
     year_str = str(year_int)
     for line in refs_text.splitlines():
         stripped = line.strip()
         if not stripped or year_str not in stripped:
             continue
-        if first_chunk.lower() in stripped.lower():
+        if first_chunk.lower() in stripped.lower() or folded_chunk in _fold_diacritics(stripped).lower():
             return stripped
     return None
 
@@ -373,6 +393,40 @@ def _expand_numbered_bracket(inner: str) -> list[int]:
     return nums
 
 
+def _resolve_author_year_citation(
+    author_part: str,
+    year_int: int,
+    sentence: str,
+    bib_map: dict[str, Reference],
+    refs_text: str,
+    rendered_evidence: dict[str, str] | None,
+    add_fn: Callable[[str], None],
+    unmatched_author_year: list[str] | None = None,
+) -> None:
+    """Resolve one author-year citation via BibTeX, rendered References, or warning list."""
+    first_tok = re.split(r"\s+", author_part)[0].lower()
+    if first_tok in _NON_AUTHOR_WORDS:
+        return
+    matched_key = _match_author_year_to_bib(author_part, year_int, sentence, bib_map)
+    if matched_key:
+        add_fn(matched_key)
+        return
+    apa_ref_line = _match_author_year_in_refs_text(author_part, year_int, refs_text)
+    if apa_ref_line:
+        bib_matched = _match_ref_line_to_bib(apa_ref_line, bib_map) if bib_map else None
+        if bib_matched:
+            add_fn(bib_matched)
+            return
+        syn_key = f"{author_part} ({year_int})"
+        if rendered_evidence is not None:
+            rendered_evidence[syn_key] = apa_ref_line
+        add_fn(syn_key)
+        return
+    syn_key = f"{author_part} ({year_int})"
+    if unmatched_author_year is not None and syn_key not in unmatched_author_year:
+        unmatched_author_year.append(syn_key)
+
+
 def _extract_citation_keys_from_sentence(
     sentence: str,
     known_keys: set[str],
@@ -382,6 +436,8 @@ def _extract_citation_keys_from_sentence(
     numbered_refs: dict[int, str] | None = None,
     refs_text: str = "",
     rendered_evidence: dict[str, str] | None = None,
+    unmatched_author_year: list[str] | None = None,
+    unmatched_numbered: list[str] | None = None,
 ) -> list[str]:
     keys: list[str] = []
     seen: set[str] = set()
@@ -402,30 +458,35 @@ def _extract_citation_keys_from_sentence(
         inner = m.group(1).strip()
         if not inner:
             continue
-        if _NUMBERED_CITE_BRACKET_RE.fullmatch(m.group(0)) and (numbered_refs or bib_map):
-            for num in _expand_numbered_bracket(inner):
-                ref_line = numbered_refs.get(num, "")
-                if ref_line:
-                    matched_key = _match_ref_line_to_bib(ref_line, bib_map)
-                    if matched_key:
-                        _add(matched_key)
-                    elif not bib_map:
-                        syn_key = f"[{num}]"
-                        if rendered_evidence is not None:
-                            rendered_evidence[syn_key] = ref_line
-                        _add(syn_key)
+        if _NUMBERED_CITE_BRACKET_RE.fullmatch(m.group(0)):
+            if numbered_refs:
+                for num in _expand_numbered_bracket(inner):
+                    ref_line = numbered_refs.get(num, "")
+                    if ref_line:
+                        matched_key = _match_ref_line_to_bib(ref_line, bib_map)
+                        if matched_key:
+                            _add(matched_key)
+                        else:
+                            syn_key = f"[{num}]"
+                            if rendered_evidence is not None:
+                                rendered_evidence[syn_key] = ref_line
+                            _add(syn_key)
                     else:
                         _add(f"[{num}]")
-                elif numbered_refs:
-                    _add(f"[{num}]")
+            else:
+                for num in _expand_numbered_bracket(inner):
+                    syn_key = f"[{num}]"
+                    if unmatched_numbered is not None and syn_key not in unmatched_numbered:
+                        unmatched_numbered.append(syn_key)
             continue
 
         for part in re.split(r"[,;]", inner):
             token = part.strip()
             if not token:
                 continue
-            if token in known_keys or token in retracted_keys or _LOOKS_LIKE_BIB_KEY_RE.match(token):
-                _add(token)
+            cand = token[1:].strip() if token.startswith("@") else token
+            if cand in known_keys or cand in retracted_keys or _LOOKS_LIKE_BIB_KEY_RE.match(cand):
+                _add(cand)
 
     if bib_map or refs_text:
         for pm in _PAREN_GROUP_RE.finditer(sentence):
@@ -439,42 +500,28 @@ def _extract_citation_keys_from_sentence(
                 match_obj = em or zm
                 if match_obj is None:
                     continue
-                author_part = match_obj.group(1).strip()
-                first_tok = re.split(r"\s+", author_part)[0].lower()
-                if first_tok in _NON_AUTHOR_WORDS:
-                    continue
-                year_int = int(match_obj.group(2))
-                matched_key = _match_author_year_to_bib(author_part, year_int, sentence, bib_map)
-                if matched_key:
-                    _add(matched_key)
-                else:
-                    apa_ref_line = _match_author_year_in_refs_text(author_part, year_int, refs_text)
-                    if apa_ref_line and not bib_map:
-                        syn_key = f"{author_part} ({year_int})"
-                        if rendered_evidence is not None:
-                            rendered_evidence[syn_key] = apa_ref_line
-                        _add(syn_key)
-                    elif bib_map:
-                        _add(f"{author_part} ({year_int})")
+                _resolve_author_year_citation(
+                    match_obj.group(1).strip(),
+                    int(match_obj.group(2)),
+                    sentence,
+                    bib_map,
+                    refs_text,
+                    rendered_evidence,
+                    _add,
+                    unmatched_author_year,
+                )
 
         for nm in list(_EN_NARRATIVE_CITE_RE.finditer(sentence)) + list(_ZH_NARRATIVE_CITE_RE.finditer(sentence)):
-            author_part = nm.group(1).strip()
-            first_tok = re.split(r"\s+", author_part)[0].lower()
-            if first_tok in _NON_AUTHOR_WORDS:
-                continue
-            year_int = int(nm.group(2))
-            matched_key = _match_author_year_to_bib(author_part, year_int, sentence, bib_map)
-            if matched_key:
-                _add(matched_key)
-            else:
-                apa_ref_line = _match_author_year_in_refs_text(author_part, year_int, refs_text)
-                if apa_ref_line and not bib_map:
-                    syn_key = f"{author_part} ({year_int})"
-                    if rendered_evidence is not None:
-                        rendered_evidence[syn_key] = apa_ref_line
-                    _add(syn_key)
-                elif bib_map:
-                    _add(f"{author_part} ({year_int})")
+            _resolve_author_year_citation(
+                nm.group(1).strip(),
+                int(nm.group(2)),
+                sentence,
+                bib_map,
+                refs_text,
+                rendered_evidence,
+                _add,
+                unmatched_author_year,
+            )
 
     return keys
 
@@ -488,6 +535,7 @@ def _extract_claim_citations(
     numbered_refs: dict[int, str] | None = None,
     refs_text: str = "",
     rendered_evidence: dict[str, str] | None = None,
+    unmatched_events: list[tuple[str, str, str]] | None = None,
 ) -> list[tuple[str, str]]:
     """Return ``(sentence, bib_key)`` pairs extracted from document text."""
     pairs: list[tuple[str, str]] = []
@@ -495,6 +543,8 @@ def _extract_claim_citations(
         sent = re.sub(r"\s+", " ", raw_sent).strip()
         if not sent:
             continue
+        sent_unmatched_ay: list[str] = []
+        sent_unmatched_num: list[str] = []
         keys = _extract_citation_keys_from_sentence(
             sent,
             known_keys,
@@ -503,9 +553,16 @@ def _extract_claim_citations(
             numbered_refs=numbered_refs,
             refs_text=refs_text,
             rendered_evidence=rendered_evidence,
+            unmatched_author_year=sent_unmatched_ay,
+            unmatched_numbered=sent_unmatched_num,
         )
         for key in keys:
             pairs.append((sent, key))
+        if unmatched_events is not None:
+            for tok in sent_unmatched_ay:
+                unmatched_events.append(("unmatched_author_year", sent, tok))
+            for tok in sent_unmatched_num:
+                unmatched_events.append(("unmatched_numbered", sent, tok))
     return pairs
 
 
@@ -534,11 +591,12 @@ def _document_has_citation_markers(
         return True
     if _NUMBERED_CITE_BRACKET_RE.search(body_text):
         return True
-    if _has_author_year_marker(body_text):
-        return True
     for bm in _BRACKET_CITE_RE.finditer(body_text):
-        if any(_LOOKS_LIKE_BIB_KEY_RE.match(t.strip()) for t in re.split(r"[,;]", bm.group(1))):
-            return True
+        for raw_tok in re.split(r"[,;]", bm.group(1)):
+            tok = raw_tok.strip()
+            cand = tok[1:].strip() if tok.startswith("@") else tok
+            if _LOOKS_LIKE_BIB_KEY_RE.match(cand):
+                return True
     return False
 
 
@@ -562,18 +620,172 @@ def _content_tokens(text: str) -> set[str]:
     return tokens
 
 
-def _numeric_tokens(text: str, *, exclude_year: int = 0) -> set[str]:
+def _strip_citations_for_numbers(text: str) -> str:
     cleaned = _LATEX_CITE_RE.sub(" ", text)
     cleaned = _BRACKET_CITE_RE.sub(" ", cleaned)
-    # Strip rendered author-year citations so multi-citation years don't cause false numeric mismatches.
     cleaned = _EN_NARRATIVE_CITE_RE.sub(" ", cleaned)
     cleaned = _ZH_NARRATIVE_CITE_RE.sub(" ", cleaned)
+
+    def _strip_paren_ay(m: re.Match[str]) -> str:
+        items = [it.strip() for it in re.split(r"[;；]", m.group(1)) if it.strip()]
+        if items and all(
+            (_EN_PAREN_AUTHOR_YEAR_RE.match(it) or _ZH_PAREN_AUTHOR_YEAR_RE.match(it))
+            for it in items
+        ):
+            return " "
+        return m.group(0)
+
+    return _PAREN_GROUP_RE.sub(_strip_paren_ay, cleaned)
+
+
+def _numeric_tokens(text: str, *, exclude_year: int = 0) -> set[str]:
+    cleaned = _strip_citations_for_numbers(text)
     nums: set[str] = set()
     for n in _NUMBER_RE.findall(cleaned):
         if exclude_year and n == str(exclude_year):
             continue
         nums.add(n)
     return nums
+
+
+def _normalize_unit_name(raw_unit: str) -> str:
+    u = raw_unit.lower().replace("μ", "u")
+    if u in ("epochs", "layers", "samples", "trials", "volts", "watts"):
+        return u[:-1]
+    if u == "hrs":
+        return "hr"
+    return u
+
+
+def _normalize_p_op(op: str) -> str:
+    return {"≤": "<=", "≥": ">=", "==": "="}.get(op, op)
+
+
+def _p_values_compatible(a: tuple[str, float], b: tuple[str, float]) -> bool:
+    op1, v1 = a
+    op2, v2 = b
+    eps = 1e-9
+    if op1 == "=" and op2 == "=":
+        return abs(v1 - v2) <= eps
+    if op1 == "=":
+        op1, v1, op2, v2 = op2, v2, op1, v1
+    if op2 == "=":
+        if op1 == "<":
+            return v2 < v1
+        if op1 == "<=":
+            return v2 <= v1 + eps
+        if op1 == ">":
+            return v2 > v1
+        if op1 == ">=":
+            return v2 >= v1 - eps
+    is_lt1 = op1 in ("<", "<=")
+    is_lt2 = op2 in ("<", "<=")
+    if is_lt1 == is_lt2:
+        return True
+    lo = v2 if is_lt1 else v1
+    hi = v1 if is_lt1 else v2
+    return lo < hi
+
+
+def _extract_numeric_categories(
+    text: str,
+    *,
+    exclude_year: int = 0,
+) -> tuple[dict[str, set[str]], list[tuple[str, float, str]]]:
+    """Group numeric values into unit/metric categories so benign integers don't mask metric conflicts."""
+    cleaned = _strip_citations_for_numbers(text)
+    categories: dict[str, set[str]] = {}
+    p_values: list[tuple[str, float, str]] = []
+
+    def _add(cat: str, val: str) -> None:
+        categories.setdefault(cat, set()).add(val)
+
+    def _on_p(m: re.Match[str]) -> str:
+        op = _normalize_p_op(m.group(1))
+        val = float(m.group(2))
+        p_values.append((op, val, f"p{op}{val:g}"))
+        return " "
+
+    cleaned = _P_VALUE_RE.sub(_on_p, cleaned)
+
+    def _on_pct(m: re.Match[str]) -> str:
+        _add("percent", f"{float(m.group(1)):g}%")
+        return " "
+
+    cleaned = _PERCENT_NUM_RE.sub(_on_pct, cleaned)
+
+    def _on_unit(m: re.Match[str]) -> str:
+        unit = _normalize_unit_name(m.group(2))
+        _add(f"unit:{unit}", f"{float(m.group(1)):g}{unit}")
+        return " "
+
+    cleaned = _UNIT_NUM_RE.sub(_on_unit, cleaned)
+
+    def _on_dec(m: re.Match[str]) -> str:
+        _add("decimal", f"{float(m.group(0)):g}")
+        return " "
+
+    cleaned = _DECIMAL_NUM_RE.sub(_on_dec, cleaned)
+
+    for m in _INT_NUM_RE.finditer(cleaned):
+        raw_int = m.group(0)
+        if exclude_year and raw_int == str(exclude_year):
+            continue
+        _add("integer", str(int(raw_int)))
+
+    return categories, p_values
+
+
+def _assess_numeric_grounding(
+    sentence: str,
+    evidence_text: str,
+    *,
+    exclude_year: int = 0,
+) -> tuple[bool, bool, list[str], list[str]]:
+    """Return ``(num_match, num_mismatch, claim_display, ev_display)``."""
+    c_cats, c_pvals = _extract_numeric_categories(sentence, exclude_year=exclude_year)
+    e_cats, e_pvals = _extract_numeric_categories(evidence_text, exclude_year=exclude_year)
+
+    metric_match = False
+    metric_mismatch = False
+    c_conflict_vals: list[str] = []
+    e_conflict_vals: list[str] = []
+
+    if c_pvals and e_pvals:
+        if any(_p_values_compatible((co, cv), (eo, ev)) for co, cv, _ in c_pvals for eo, ev, _ in e_pvals):
+            metric_match = True
+        else:
+            metric_mismatch = True
+            c_conflict_vals.extend(s for _, _, s in c_pvals)
+            e_conflict_vals.extend(s for _, _, s in e_pvals)
+
+    for cat in sorted(set(c_cats.keys()) & set(e_cats.keys())):
+        if cat == "integer":
+            continue
+        if c_cats[cat] & e_cats[cat]:
+            metric_match = True
+        else:
+            metric_mismatch = True
+            c_conflict_vals.extend(sorted(c_cats[cat]))
+            e_conflict_vals.extend(sorted(e_cats[cat]))
+
+    c_ints = c_cats.get("integer", set())
+    e_ints = e_cats.get("integer", set())
+    int_match = bool(c_ints & e_ints)
+    int_mismatch = bool(
+        c_ints
+        and e_ints
+        and not int_match
+        and not metric_match
+        and not metric_mismatch
+    )
+    if int_mismatch:
+        c_conflict_vals.extend(sorted(c_ints))
+        e_conflict_vals.extend(sorted(e_ints))
+
+    num_mismatch = metric_mismatch or int_mismatch
+    num_match = (metric_match or int_match) and not num_mismatch
+    return num_match, num_mismatch, c_conflict_vals, e_conflict_vals
 
 
 def _extract_polarity_signals(text: str) -> tuple[bool, bool, bool]:
@@ -625,10 +837,9 @@ def _heuristic_classify(
     shared = claim_tokens & ev_tokens
     lexical_recall = len(shared) / len(claim_tokens)
 
-    claim_nums = _numeric_tokens(sentence, exclude_year=ref_year)
-    ev_nums = _numeric_tokens(evidence_text, exclude_year=ref_year)
-    num_mismatch = bool(claim_nums and ev_nums and not (claim_nums & ev_nums))
-    num_match = bool(claim_nums and ev_nums and (claim_nums & ev_nums))
+    num_match, num_mismatch, claim_nums_disp, ev_nums_disp = _assess_numeric_grounding(
+        sentence, evidence_text, exclude_year=ref_year,
+    )
 
     score = lexical_recall
     if num_match:
@@ -649,7 +860,7 @@ def _heuristic_classify(
         return (
             "mismatched",
             round(max(0.0, score - 0.10), 3),
-            f"Numeric contradiction ({sorted(claim_nums)} vs {sorted(ev_nums)})",
+            f"Numeric contradiction ({claim_nums_disp} vs {ev_nums_disp})",
         )
     if score >= 0.30 or (len(shared) >= 2 and score >= 0.20):
         return (
@@ -853,6 +1064,7 @@ class ClaimGroundingGate(Gate):
         body_text, refs_text = _read_document_sections(doc_path)
         numbered_refs = _parse_numbered_references(refs_text)
         rendered_evidence: dict[str, str] = {}
+        unmatched_events: list[tuple[str, str, str]] = []
         pairs = _extract_claim_citations(
             body_text,
             set(bib_map),
@@ -861,6 +1073,7 @@ class ClaimGroundingGate(Gate):
             numbered_refs=numbered_refs,
             refs_text=refs_text,
             rendered_evidence=rendered_evidence,
+            unmatched_events=unmatched_events,
         )
 
         counts: dict[str, int] = {
@@ -872,6 +1085,18 @@ class ClaimGroundingGate(Gate):
         }
         links: list[dict[str, Any]] = []
         failures: list[str] = []
+        warnings: list[str] = []
+        unmatched_author_year: list[str] = []
+        unmatched_numbered: list[str] = []
+        for kind, sent, tok in unmatched_events:
+            if kind == "unmatched_author_year":
+                unmatched_author_year.append(tok)
+                warnings.append(f"UNMATCHED_AUTHOR_YEAR [{tok}] in claim: {sent[:100]}")
+            elif kind == "unmatched_numbered":
+                unmatched_numbered.append(tok)
+                warnings.append(
+                    f"UNRESOLVED_NUMBERED [{tok}] in claim (no numbered bibliography section): {sent[:100]}"
+                )
         ref_source_cache: dict[str, tuple[set[str], set[str]]] = {}
 
         for sentence, key in pairs:
@@ -970,7 +1195,10 @@ class ClaimGroundingGate(Gate):
             links.append(link_entry)
 
         unresolved_warning = ""
-        if not links and _document_has_citation_markers(body_text, refs_text, bib_map):
+        has_hard_markers = _document_has_citation_markers(
+            body_text, refs_text, {} if unmatched_author_year else bib_map,
+        )
+        if not links and has_hard_markers:
             unresolved_warning = (
                 "UNRESOLVED_CITATIONS: Document contains references or citation markers, "
                 "but 0 claim-citation anchors could be resolved."
@@ -989,6 +1217,12 @@ class ClaimGroundingGate(Gate):
             "counts": counts,
             "links": links,
         }
+        if warnings:
+            details["warnings"] = warnings
+        if unmatched_author_year:
+            details["unmatched_author_year"] = unmatched_author_year
+        if unmatched_numbered:
+            details["unmatched_numbered"] = unmatched_numbered
         if unresolved_warning:
             details["unresolved_citations_warning"] = unresolved_warning
         return self._result(passed, failures or None, details)

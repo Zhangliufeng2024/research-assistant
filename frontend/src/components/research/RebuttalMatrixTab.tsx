@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { toast } from "@/stores/toastStore";
@@ -30,6 +30,19 @@ export function RebuttalMatrixTab({
   const [rebClaimId, setRebClaimId] = useState("");
   const [rebChange, setRebChange] = useState("");
   const [rebResponse, setRebResponse] = useState("");
+  const fieldSeqRef = useRef<
+    Record<string, Partial<Record<"status" | "response" | "changeSummary" | "linkedClaimId", number>>>
+  >({});
+
+  function bumpFieldSeq(
+    id: string,
+    field: "status" | "response" | "changeSummary" | "linkedClaimId",
+  ): number {
+    const rowSeq = (fieldSeqRef.current[id] ??= {});
+    const next = (rowSeq[field] ?? 0) + 1;
+    rowSeq[field] = next;
+    return next;
+  }
 
   async function addRebuttalComment() {
     if (!rebComment.trim()) return;
@@ -57,7 +70,25 @@ export function RebuttalMatrixTab({
     }
   }
 
-  async function updateRebuttalItem(id: string, patch: Partial<RebuttalComment>) {
+  async function updateRebuttalItem(
+    id: string,
+    patch: Partial<RebuttalComment>,
+    rollback?: Partial<RebuttalComment>,
+  ) {
+    const rowSeq = (fieldSeqRef.current[id] ??= {});
+    const sentSeqs: Partial<Record<"status" | "response" | "changeSummary" | "linkedClaimId", number>> =
+      {};
+    if (patch.status !== undefined) sentSeqs.status = bumpFieldSeq(id, "status");
+    if (patch.response !== undefined) sentSeqs.response = bumpFieldSeq(id, "response");
+    if (patch.changeSummary !== undefined) sentSeqs.changeSummary = bumpFieldSeq(id, "changeSummary");
+    if (patch.linkedClaimId !== undefined) sentSeqs.linkedClaimId = bumpFieldSeq(id, "linkedClaimId");
+    const snapshot = {
+      status: rowSeq.status ?? 0,
+      response: rowSeq.response ?? 0,
+      changeSummary: rowSeq.changeSummary ?? 0,
+      linkedClaimId: rowSeq.linkedClaimId ?? 0,
+    };
+
     try {
       const updated = await api.put<RawRebuttalRow>(
         `/api/research/rebuttal/${encodeURIComponent(id)}`,
@@ -69,8 +100,34 @@ export function RebuttalMatrixTab({
         },
       );
       const normalized = normalizeRebuttalRow(updated);
-      setRebuttals((prev) => prev.map((r) => (r.id === id ? normalized : r)));
+      setRebuttals((prev) =>
+        prev.map((r) => {
+          if (r.id !== id) return r;
+          const cur = fieldSeqRef.current[id] ?? {};
+          return {
+            ...normalized,
+            status: (cur.status ?? 0) === snapshot.status ? normalized.status : r.status,
+            response: (cur.response ?? 0) === snapshot.response ? normalized.response : r.response,
+            changeSummary:
+              (cur.changeSummary ?? 0) === snapshot.changeSummary
+                ? normalized.changeSummary
+                : r.changeSummary,
+            linkedClaimId:
+              (cur.linkedClaimId ?? 0) === snapshot.linkedClaimId
+                ? normalized.linkedClaimId
+                : r.linkedClaimId,
+          };
+        }),
+      );
     } catch (e) {
+      if (rollback?.status !== undefined) {
+        const curStatusSeq = fieldSeqRef.current[id]?.status ?? 0;
+        if (curStatusSeq === snapshot.status) {
+          setRebuttals((prev) =>
+            prev.map((r) => (r.id === id ? { ...r, status: rollback.status! } : r)),
+          );
+        }
+      }
       toast.error(`更新失败：${errText(e)}`);
     }
   }
@@ -253,11 +310,16 @@ export function RebuttalMatrixTab({
                       aria-label={`返修状态 ${item.reviewer}`}
                       value={item.status}
                       onChange={(e) => {
+                        const prevStatus = item.status;
                         const nextStatus = e.target.value as RebuttalComment["status"];
                         setRebuttals((prev) =>
                           prev.map((r) => (r.id === item.id ? { ...r, status: nextStatus } : r)),
                         );
-                        void updateRebuttalItem(item.id, { status: nextStatus });
+                        void updateRebuttalItem(
+                          item.id,
+                          { status: nextStatus },
+                          { status: prevStatus },
+                        );
                       }}
                       className="rounded-lg border border-edge bg-canvas px-2 py-1 text-[11px]"
                     >
@@ -284,6 +346,7 @@ export function RebuttalMatrixTab({
                   value={item.response}
                   onChange={(e) => {
                     const val = e.target.value;
+                    bumpFieldSeq(item.id, "response");
                     setRebuttals((prev) =>
                       prev.map((r) => (r.id === item.id ? { ...r, response: val } : r)),
                     );

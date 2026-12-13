@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -43,6 +45,14 @@ _ORIG_SAFE_RESOLVE = safe_resolve
 def _project_root(request: Request) -> Path:
     project = getattr(request.app.state, "project", {}) or {}
     return Path(str(project.get("root") or request.app.state.cwd)).resolve()
+
+
+def _list_all_sources(source_store: Any) -> list[dict[str, Any]]:
+    """Return all source records, preferring list_all_sources() with safe fallback."""
+    list_all = getattr(source_store, "list_all_sources", None)
+    if callable(list_all):
+        return list(list_all())
+    return list(source_store.list_sources(limit=500))
 
 
 def _build_project_export_zip(root: Path, manifest: dict, sources: list) -> Path:
@@ -112,7 +122,7 @@ async def export_project(request: Request):
     if not manifest:
         raise HTTPException(status_code=404, detail="项目不存在")
     source_store = getattr(request.app.state, "source_store", None)
-    sources = await asyncio.to_thread(source_store.list_sources, limit=1000) if source_store is not None else []
+    sources = await asyncio.to_thread(_list_all_sources, source_store) if source_store is not None else []
     root = _project_root(request)
     build_zip = _routes_override(
         "_build_project_export_zip", _build_project_export_zip, _ORIG_BUILD_PROJECT_EXPORT_ZIP,
@@ -253,6 +263,7 @@ def _execute_project_import(
     imported: list[str] = []
     conflicts: list[str] = []
     excluded = {".ra", ".git", "__pycache__", "node_modules", "build", "dist"}
+    stage_dir: Path | None = None
     try:
         safe_entries: list[tuple[zipfile.ZipInfo, Path, Path]] = []
         total_uncompressed = 0
@@ -292,9 +303,16 @@ def _execute_project_import(
                     manifest = decoded
             except (UnicodeDecodeError, json.JSONDecodeError):
                 pass
-        imported_rows = platform_store.import_project_manifest(project_id, manifest) if manifest else {}
+
+        # Extract and validate ALL entries into a temp staging dir before mutating
+        # target workspace files or committing the DB manifest.
+        stage_parent = root / ".ra"
+        stage_parent.mkdir(parents=True, exist_ok=True)
+        stage_dir = Path(tempfile.mkdtemp(prefix=".import_stage_", dir=str(stage_parent)))
+        staged_items: list[tuple[Path, Path, Path]] = []
+        planned_targets: set[Path] = set()
         written_uncompressed = 0
-        for info, rel, target in safe_entries:
+        for idx, (info, rel, target) in enumerate(safe_entries):
             if target.exists():
                 conflicts.append(rel.as_posix())
                 if conflict == "skip":
@@ -302,12 +320,13 @@ def _execute_project_import(
                 if conflict == "rename":
                     stem, suffix = target.stem, target.suffix
                     index = 1
-                    while target.exists():
+                    while target.exists() or target in planned_targets:
                         target = target.with_name(f"{stem}.import-{index}{suffix}")
                         index += 1
-            target.parent.mkdir(parents=True, exist_ok=True)
+            planned_targets.add(target)
+            staged_file = stage_dir / f"entry_{idx}"
             entry_written = 0
-            with archive.open(info, "r") as zsrc, open(target, "wb") as dst:
+            with archive.open(info, "r") as zsrc, open(staged_file, "wb") as dst:
                 while True:
                     chunk = zsrc.read(_IMPORT_CHUNK_BYTES)
                     if not chunk:
@@ -325,7 +344,35 @@ def _execute_project_import(
                             detail="研究包解压后总量超过上限（疑似压缩包炸弹），导入已中止",
                         )
                     dst.write(chunk)
-            imported.append(rel.as_posix())
+            staged_items.append((staged_file, rel, target))
+
+        placed_new: list[Path] = []
+        backups: list[tuple[Path, Path]] = []
+        try:
+            for idx, (staged_file, rel, target) in enumerate(staged_items):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    backup_file = stage_dir / f"backup_{idx}"
+                    os.replace(target, backup_file)
+                    backups.append((backup_file, target))
+                else:
+                    placed_new.append(target)
+                os.replace(staged_file, target)
+                imported.append(rel.as_posix())
+            imported_rows = (
+                platform_store.import_project_manifest(project_id, manifest) if manifest else {}
+            )
+        except BaseException:
+            for p in placed_new:
+                p.unlink(missing_ok=True)
+            for backup_file, orig_target in reversed(backups):
+                if backup_file.exists():
+                    try:
+                        os.replace(backup_file, orig_target)
+                    except OSError:
+                        pass
+            raise
+
         sources_imported = 0
         if source_store is not None:
             raw_sources: object = []
@@ -337,7 +384,7 @@ def _execute_project_import(
             if isinstance(raw_sources, list) and raw_sources:
                 existing_names = {
                     str(item.get("name"))
-                    for item in source_store.list_sources(limit=1000)
+                    for item in _list_all_sources(source_store)
                 }
                 for src in raw_sources:
                     if not isinstance(src, dict):
@@ -359,6 +406,8 @@ def _execute_project_import(
                         sources_imported += 1
     finally:
         archive.close()
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
     return {
         "ok": True,
         "imported": imported,

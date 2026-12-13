@@ -77,6 +77,8 @@ let lastSeq = 0;
 
 /** 竞态守卫与互斥锁 */
 let openToken = 0;
+let openingSessionId: string | null = null;
+let openingSessionPromise: Promise<void> | null = null;
 let draftSendInFlight = false;
 let draftSendToken = 0;
 let messageOpInFlight = false;
@@ -588,6 +590,8 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
 
   newSession: () => {
     openToken += 1;
+    openingSessionId = null;
+    openingSessionPromise = null;
     resetInFlightTokens();
     deltaCoalescer.discard();
     cancelReconnect();
@@ -606,53 +610,68 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
 
   openSession: async (id) => {
     if (get().chat.sessionId === id && wsConnected("chat")) return;
+    if (openingSessionId === id && openingSessionPromise) {
+      return openingSessionPromise;
+    }
     const token = ++openToken;
-    resetInFlightTokens();
-    const prevChat = get().chat;
-    const wasSameRunning = prevChat.sessionId === id && prevChat.phase === "running";
-    const summary = get().sessions.find((s) => s.id === id) as
-      | (SessionSummary & { status?: string; running?: boolean })
-      | undefined;
-    const hist = await api.get<{
-      messages?: HistoryMessage[];
-      status?: string;
-      running?: boolean;
-      active?: boolean;
-    }>(`/api/chat/sessions/${encodeURIComponent(id)}`);
-    if (token !== openToken) return;
-    const items = historyToItems(hist?.messages || []);
-    const isRunning =
-      wasSameRunning ||
-      hist?.status === "running" ||
-      hist?.running === true ||
-      hist?.active === true ||
-      summary?.status === "running" ||
-      summary?.running === true;
-    deltaCoalescer.discard();
-    cancelReconnect();
-    wsClose("chat");
-    lastSeq = 0;
-    set({
-      conn: "connecting",
-      reconnectGaveUp: false,
-      historyGap: false,
-      chat: {
-        ...emptyChat(),
-        sessionId: id,
-        items,
-        ...(isRunning ? { phase: "running" as const, startedAt: Date.now() } : {}),
-      },
-      pendingAttachments: [],
-      attaching: false,
-    });
-    try {
-      await connectSocket(
-        `session=${encodeURIComponent(id)}`,
-        isRunning ? { attachAfter: 0 } : {},
-      );
+    openingSessionId = id;
+    const task = (async () => {
+      resetInFlightTokens();
+      const prevChat = get().chat;
+      const wasSameRunning = prevChat.sessionId === id && prevChat.phase === "running";
+      const summary = get().sessions.find((s) => s.id === id) as
+        | (SessionSummary & { status?: string; running?: boolean })
+        | undefined;
+      const hist = await api.get<{
+        messages?: HistoryMessage[];
+        status?: string;
+        running?: boolean;
+        active?: boolean;
+      }>(`/api/chat/sessions/${encodeURIComponent(id)}`);
       if (token !== openToken) return;
-    } catch {
-      /* conn 已由 onStatus 置 error；横幅呈现 */
+      const items = historyToItems(hist?.messages || []);
+      const isRunning =
+        wasSameRunning ||
+        hist?.status === "running" ||
+        hist?.running === true ||
+        hist?.active === true ||
+        summary?.status === "running" ||
+        summary?.running === true;
+      deltaCoalescer.discard();
+      cancelReconnect();
+      wsClose("chat");
+      lastSeq = 0;
+      set({
+        conn: "connecting",
+        reconnectGaveUp: false,
+        historyGap: false,
+        chat: {
+          ...emptyChat(),
+          sessionId: id,
+          items,
+          ...(isRunning ? { phase: "running" as const, startedAt: Date.now() } : {}),
+        },
+        pendingAttachments: [],
+        attaching: false,
+      });
+      try {
+        await connectSocket(
+          `session=${encodeURIComponent(id)}`,
+          isRunning ? { attachAfter: 0 } : {},
+        );
+        if (token !== openToken) return;
+      } catch {
+        /* conn 已由 onStatus 置 error；横幅呈现 */
+      }
+    })();
+    openingSessionPromise = task;
+    try {
+      await task;
+    } finally {
+      if (openingSessionPromise === task) {
+        openingSessionId = null;
+        openingSessionPromise = null;
+      }
     }
   },
 

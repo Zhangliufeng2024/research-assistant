@@ -248,10 +248,16 @@ export function NavRail({
             onNavigate?.();
           }}
           onOpen={(id) => {
-            go(`/chat/${encodeURIComponent(id)}`);
-            void openSession(id)
-              .then(() => refreshSessions())
-              .catch(() => {});
+            const targetPath = `/chat/${encodeURIComponent(id)}`;
+            if (window.location.hash === `#${targetPath}`) {
+              if (chat.sessionId !== id) {
+                void openSession(id)
+                  .then(() => refreshSessions())
+                  .catch(() => {});
+              }
+            } else {
+              go(targetPath);
+            }
             onNavigate?.();
           }}
           onDelete={async (id) => {

@@ -5,6 +5,9 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import logging
+import os
+import shutil
 import threading
 import time
 import uuid
@@ -12,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core import atomic_write_text, safe_resolve
+
+logger = logging.getLogger(__name__)
 
 
 def _sha(data: bytes | None) -> str | None:
@@ -144,14 +149,22 @@ class ArtifactVersionStore:
 
     def _load_events(self) -> list[dict[str, Any]]:
         try:
-            raw = self.events_path.read_text(encoding="utf-8")
+            raw_bytes = self.events_path.read_bytes()
         except FileNotFoundError:
             return []
         except OSError as exc:
             raise VersionIndexError(
                 f"无法读取版本变更日志 {self.events_path}: {exc}"
             ) from exc
+        had_corrupt = False
+        try:
+            raw = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            logger.warning("版本变更日志 %s 包含损坏的 UTF-8 字节，已按容错解码: %s", self.events_path, exc)
+            raw = raw_bytes.decode("utf-8", errors="replace")
+            had_corrupt = True
         events: list[dict[str, Any]] = []
+        valid_lines: list[str] = []
         for lineno, line in enumerate(raw.splitlines(), 1):
             stripped = line.strip()
             if not stripped:
@@ -159,14 +172,33 @@ class ArtifactVersionStore:
             try:
                 item = json.loads(stripped)
             except json.JSONDecodeError as exc:
-                raise VersionIndexError(
-                    f"版本变更日志 {self.events_path} 第 {lineno} 行 JSON 损坏: {exc}"
-                ) from exc
-            if not isinstance(item, dict):
-                raise VersionIndexError(
-                    f"版本变更日志 {self.events_path} 第 {lineno} 行格式异常（期望 dict）"
+                logger.warning(
+                    "跳过损坏的版本变更日志行 %s:%d (JSON 解析失败: %s)",
+                    self.events_path, lineno, exc,
                 )
+                had_corrupt = True
+                continue
+            if not isinstance(item, dict):
+                logger.warning(
+                    "跳过异常格式的版本变更日志行 %s:%d (期望 dict)",
+                    self.events_path, lineno,
+                )
+                had_corrupt = True
+                continue
             events.append(item)
+            valid_lines.append(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
+        if had_corrupt:
+            backup_path = self.events_path.with_name(
+                f"{self.events_path.name}.corrupt.{int(time.time() * 1000)}"
+            )
+            try:
+                shutil.copy2(self.events_path, backup_path)
+            except OSError as exc:
+                logger.warning("备份损坏的版本变更日志失败 (%s): %s", backup_path, exc)
+            try:
+                atomic_write_text(self.events_path, "".join(valid_lines))
+            except OSError as exc:
+                logger.warning("清理损坏的版本变更日志失败 (%s): %s", self.events_path, exc)
         return events
 
     def _ensure_base_index_valid(self) -> bool:
@@ -206,8 +238,15 @@ class ArtifactVersionStore:
     def _append_event(self, event: dict[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
-        with self.events_path.open("a", encoding="utf-8") as fh:
+        with self.events_path.open("a+", encoding="utf-8") as fh:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() > 0:
+                fh.seek(max(0, fh.tell() - 1), os.SEEK_SET)
+                if fh.read(1) != "\n":
+                    fh.write("\n")
             fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
         self._pending_events += 1
         should_compact = self._pending_events >= self.compact_threshold
         if not should_compact:

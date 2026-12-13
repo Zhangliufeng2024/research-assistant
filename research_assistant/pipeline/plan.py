@@ -5,18 +5,28 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 
 
 def _sanitize_filename(name: str, default: str = "unnamed") -> str:
     """Sanitize an LLM-generated filename to prevent path traversal.
 
-    Strips directory separators and ``..`` segments, keeping only the
-    basename. Falls back to *default* if nothing remains.
+    Strips directory separators and leading/trailing dots/spaces, rejects
+    ``""``, ``"."``, ``".."``, and any ``..`` path component, keeping only a
+    single safe basename. Falls back to *default* if nothing remains.
     """
-    basename = Path(name).name
+    normalized = str(name or "").replace("\\", "/").strip()
+    parts = [p for p in normalized.split("/") if p]
+    if not parts:
+        return default
+    basename = parts[-1].strip(". ")
+    if not basename or basename in {".", ".."}:
+        return default
     basename = re.sub(r"[^\w.\-]", "_", basename)
-    return basename or default
+    basename = re.sub(r"\.{2,}", ".", basename)
+    basename = basename.strip(". ")
+    if not basename or basename in {".", ".."} or ".." in basename:
+        return default
+    return basename
 
 
 @dataclass

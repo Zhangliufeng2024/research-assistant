@@ -1995,6 +1995,7 @@ async def _verify_one(
     resolved_elsevier_key = (
         elsevier_api_key or os.getenv("ELSEVIER_API_KEY", "")
     ).strip()
+    expected_authors_arg: str | None = base.authors.strip() or None
 
     venue_str = str(getattr(ref, "journal", "") or getattr(ref, "booktitle", "") or "")
     vol_str = str(getattr(ref, "volume", "") or "")
@@ -2004,17 +2005,24 @@ async def _verify_one(
 
     is_standard, std_label = _is_standard_reference(ref)
     if is_standard and not base.doi:
+        if source_store is not None:
+            local_res = _match_local_source_store(ref, source_store)
+            if local_res is not None:
+                return local_res
         return CitationResult(
             key=base.key,
             title=base.title,
             doi=base.doi,
             year=base.year,
             authors=base.authors,
-            status="verified_standard",
-            confidence=0.95,
+            status="uncertain",
+            confidence=0.60,
             matched_title=base.title or std_label,
-            source="standard_whitelist",
-            note=f"Verified engineering standard ({std_label})",
+            source="standard_pattern_unverified",
+            note=(
+                f"Matches engineering standard naming pattern ({std_label}); "
+                "no local whitelist or online registry confirmed"
+            ),
         )
 
     async def _attach_preprint_upgrade(res: CitationResult) -> CitationResult:
@@ -2044,7 +2052,7 @@ async def _verify_one(
             base.doi,
             base.title,
             client,
-            expected_authors=base.authors,
+            expected_authors=expected_authors_arg,
             expected_year=base.year,
             expected_venue=venue_str,
             expected_volume=vol_str,
@@ -2060,7 +2068,7 @@ async def _verify_one(
             base.doi,
             base.title,
             client,
-            expected_authors=base.authors,
+            expected_authors=expected_authors_arg,
             expected_year=base.year,
             expected_venue=venue_str,
             expected_volume=vol_str,
@@ -2076,20 +2084,34 @@ async def _verify_one(
             assert result is not None
             if _is_doi_404(dc_result):
                 result.note = "DOI not found on Crossref or DataCite (HTTP 404) -- likely fabricated"
+            result.key, result.year, result.authors = base.key, base.year, base.authors
             doi_404 = result
+        elif _is_doi_404(dc_result):
+            assert dc_result is not None
+            dc_result.key, dc_result.year, dc_result.authors = base.key, base.year, base.authors
+            doi_404 = dc_result
 
     if is_standard:
+        if doi_404 is not None:
+            return doi_404
+        if source_store is not None:
+            local_res = _match_local_source_store(ref, source_store)
+            if local_res is not None:
+                return local_res
         return CitationResult(
             key=base.key,
             title=base.title,
             doi=base.doi,
             year=base.year,
             authors=base.authors,
-            status="verified_standard",
-            confidence=0.95,
+            status="uncertain",
+            confidence=0.60,
             matched_title=base.title or std_label,
-            source="standard_whitelist",
-            note=f"Verified engineering standard ({std_label})",
+            source="standard_pattern_unverified",
+            note=(
+                f"Matches engineering standard naming pattern ({std_label}); "
+                "no local whitelist or online registry confirmed"
+            ),
         )
 
     if not base.doi and source_store is not None:
@@ -2102,7 +2124,7 @@ async def _verify_one(
         tiers = [
             lambda: _crossref_title(
                 base.title,
-                base.authors,
+                expected_authors_arg,
                 client,
                 expected_year=base.year,
                 expected_venue=venue_str,
@@ -2120,7 +2142,7 @@ async def _verify_one(
                     base.title,
                     ss_api_key,
                     client,
-                    expected_authors=base.authors,
+                    expected_authors=expected_authors_arg,
                     expected_year=base.year,
                     expected_venue=venue_str,
                     expected_volume=vol_str,
@@ -2132,7 +2154,7 @@ async def _verify_one(
                     base.title,
                     openalex_email,
                     client,
-                    expected_authors=base.authors,
+                    expected_authors=expected_authors_arg,
                     expected_year=base.year,
                     expected_venue=venue_str,
                     expected_volume=vol_str,
@@ -2147,7 +2169,7 @@ async def _verify_one(
                     base.title,
                     openalex_email,
                     client,
-                    expected_authors=base.authors,
+                    expected_authors=expected_authors_arg,
                     expected_year=base.year,
                     expected_venue=venue_str,
                     expected_volume=vol_str,
@@ -2159,7 +2181,7 @@ async def _verify_one(
                     base.title,
                     ss_api_key,
                     client,
-                    expected_authors=base.authors,
+                    expected_authors=expected_authors_arg,
                     expected_year=base.year,
                     expected_venue=venue_str,
                     expected_volume=vol_str,
@@ -2174,7 +2196,7 @@ async def _verify_one(
                     base.title,
                     resolved_elsevier_key,
                     client,
-                    expected_authors=base.authors,
+                    expected_authors=expected_authors_arg,
                     expected_year=base.year,
                     expected_venue=venue_str,
                     expected_volume=vol_str,
@@ -2525,7 +2547,10 @@ async def verify_bibtex_file(
         if isinstance(cached, dict) and _cache_entry_fresh(cached, now):
             try:
                 result_data = dict(cached.get("result") or {})
-                if result_data.get("status") in ("unverified", "network_error"):
+                if result_data.get("status") in ("unverified", "network_error") or (
+                    result_data.get("status") == "verified_standard"
+                    and result_data.get("source") == "standard_whitelist"
+                ):
                     missing.append((idx, ref))
                     continue
                 result_data.update({
@@ -2552,9 +2577,13 @@ async def verify_bibtex_file(
     cache_updates: dict[str, dict] = {}
     for (idx, ref), result in zip(missing, fresh, strict=False):
         results[idx] = result
-        # Do not persist negative (unverified) or network_error results so transient
-        # network failures or timeouts cannot poison the cache.
-        if result.status not in ("unverified", "network_error"):
+        # Do not persist negative (unverified), network_error, or unverified
+        # standard-pattern hits so transient failures or newly ingested standards
+        # are never stale-cached.
+        if (
+            result.status not in ("unverified", "network_error")
+            and result.source != "standard_pattern_unverified"
+        ):
             cache_updates[_cache_key(ref)] = {
                 "schema_version": _CACHE_SCHEMA_VERSION,
                 "cached_at": now,
@@ -2797,6 +2826,7 @@ def _replace_or_add_bib_field(entry_text: str, field_name: str, value: str) -> s
 
 
 _BIBTEX_FIELD_ESCAPE_RE = re.compile(r"(?<!\\)([%&#_])")
+_VERBATIM_BIB_FIELDS: frozenset[str] = frozenset({"doi", "url", "isbn", "issn", "eprint"})
 
 
 def _escape_bibtex_field_value(value: str) -> str:
@@ -2807,19 +2837,26 @@ def _escape_bibtex_field_value(value: str) -> str:
 
 def _apply_bib_updates_to_text(
     raw_text: str,
-    updates_by_key: dict[str, tuple[str | None, dict[str, str]]],
+    updates_by_key: dict[str, tuple[str | None, dict[str, str]]] | None = None,
+    *,
+    updates_by_index: dict[int, tuple[str | None, dict[str, str]]] | None = None,
 ) -> str:
-    """Apply per-key ``(new_entry_type, field_updates)`` to raw BibTeX text."""
+    """Apply per-index or per-key ``(new_entry_type, field_updates)`` to raw BibTeX text."""
     spans = _find_bib_entry_spans(raw_text)
     if not spans:
         return raw_text
     out_parts: list[str] = []
     cursor = 0
-    for start, end, entry_type, key in spans:
+    for span_idx, (start, end, entry_type, key) in enumerate(spans):
         out_parts.append(raw_text[cursor:start])
         entry_text = raw_text[start:end]
-        if key in updates_by_key:
-            new_type, fields = updates_by_key[key]
+        update = (
+            updates_by_index.get(span_idx)
+            if updates_by_index is not None
+            else (updates_by_key or {}).get(key)
+        )
+        if update is not None:
+            new_type, fields = update
             if new_type and entry_type.lower() != new_type.lower():
                 entry_text = re.sub(
                     rf"^@{re.escape(entry_type)}",
@@ -2829,8 +2866,14 @@ def _apply_bib_updates_to_text(
                 )
             for fname, fval in fields.items():
                 if fval:
-                    escaped_val = _escape_bibtex_field_value(fval)
-                    entry_text = _replace_or_add_bib_field(entry_text, fname, escaped_val)
+                    if fname.lower() in _VERBATIM_BIB_FIELDS:
+                        formatted_val = re.sub(r"\s+", " ", str(fval)).strip()
+                    else:
+                        formatted_val = _escape_bibtex_field_value(fval)
+                    if formatted_val:
+                        entry_text = _replace_or_add_bib_field(
+                            entry_text, fname, formatted_val,
+                        )
         out_parts.append(entry_text)
         cursor = end
     out_parts.append(raw_text[cursor:])
@@ -2897,14 +2940,32 @@ async def fix_bibtex(
     except (FileNotFoundError, ValueError) as e:
         return f"Error: {e}"
 
-    ref_by_key = {ref.key: ref for ref in refs}
-    updates_by_key: dict[str, tuple[str | None, dict[str, str]]] = {}
+    original_text = resolved_path.read_text(encoding="utf-8")
+    spans = _find_bib_entry_spans(original_text)
+    span_indices: list[int | None] = []
+    if len(spans) == len(refs) and all(sp[3] == rf.key for sp, rf in zip(spans, refs, strict=True)):
+        span_indices = list(range(len(refs)))
+    else:
+        sp_cursor = 0
+        for ref in refs:
+            matched_idx: int | None = None
+            for idx in range(sp_cursor, len(spans)):
+                if spans[idx][3] == ref.key:
+                    matched_idx = idx
+                    sp_cursor = idx + 1
+                    break
+            span_indices.append(matched_idx)
+
+    updates_by_index: dict[int, tuple[str | None, dict[str, str]]] = {}
     change_notes: list[str] = []
 
     client = _shared_client()
-    for res in report.results:
-        ref = ref_by_key.get(res.key)
-        if ref is None:
+    for ref_idx, res in enumerate(report.results):
+        if ref_idx >= len(refs):
+            break
+        ref = refs[ref_idx]
+        span_idx = span_indices[ref_idx]
+        if span_idx is None:
             continue
 
         # 1. Preprint upgrade to published journal version
@@ -2918,7 +2979,7 @@ async def fix_bibtex(
                 pub_doi,
                 res.title,
                 client,
-                expected_authors=res.authors,
+                expected_authors=(res.authors or "").strip() or None,
             )
             if pub_res is None or _is_doi_404(pub_res) or pub_res.status == "unverified":
                 # Do not overwrite a valid preprint DOI when remote lookup 404s or fails.
@@ -2939,7 +3000,7 @@ async def fix_bibtex(
                 if ref.ref_type.lower() in ("misc", "unpublished") and "journal" in field_updates
                 else None
             )
-            updates_by_key[res.key] = (new_type, field_updates)
+            updates_by_index[span_idx] = (new_type, field_updates)
             change_notes.append(
                 f"- [{res.key}] Upgraded preprint -> published DOI {pub_doi}"
                 + (f" ({field_updates['journal']})" if "journal" in field_updates else "")
@@ -2963,15 +3024,17 @@ async def fix_bibtex(
             missing_updates["pages"] = res.matched_pages
 
         if missing_updates:
-            updates_by_key[res.key] = (None, missing_updates)
+            updates_by_index[span_idx] = (None, missing_updates)
             added_keys = ", ".join(sorted(missing_updates.keys()))
             change_notes.append(f"- [{res.key}] Filled missing field(s): {added_keys}")
 
-    if not updates_by_key:
+    if not updates_by_index:
         return f"No BibTeX updates needed for {resolved_path.name}."
 
-    original_text = resolved_path.read_text(encoding="utf-8")
-    updated_text = _apply_bib_updates_to_text(original_text, updates_by_key)
+    updated_text = _apply_bib_updates_to_text(
+        original_text,
+        updates_by_index=updates_by_index,
+    )
     if updated_text == original_text:
         return f"No BibTeX updates needed for {resolved_path.name}."
 
@@ -2986,7 +3049,7 @@ async def fix_bibtex(
 
     if dry_run:
         return (
-            f"BibTeX Dry-Run Preview ({len(updates_by_key)} entry/entries): {resolved_path.name}\n"
+            f"BibTeX Dry-Run Preview ({len(updates_by_index)} entry/entries): {resolved_path.name}\n"
             + "\n".join(change_notes)
             + f"\n\n```diff\n{diff_text.rstrip()}\n```"
         )
@@ -2996,7 +3059,7 @@ async def fix_bibtex(
     _atomic_write_text(resolved_path, updated_text)
 
     return (
-        f"BibTeX Updated ({len(updates_by_key)} entry/entries): {resolved_path.name}\n"
+        f"BibTeX Updated ({len(updates_by_index)} entry/entries): {resolved_path.name}\n"
         f"Backup saved to: {backup_path}\n"
         + "\n".join(change_notes)
         + f"\n\n```diff\n{diff_text.rstrip()}\n```"

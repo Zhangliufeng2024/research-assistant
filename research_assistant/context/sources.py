@@ -19,6 +19,8 @@ import sqlite3
 import threading
 import time
 import uuid
+import zlib
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -35,6 +37,7 @@ def _sha(text: str) -> str:
 
 
 _MAX_REAL_VECTOR_CANDIDATES = 8_000
+_MAX_EMBEDDING_CACHE_ENTRIES = 10_000
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _MIXED_TOKEN_RE = re.compile(r"[\u4e00-\u9fff]+|[A-Za-z0-9._-]+")
@@ -334,7 +337,28 @@ class SourceStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._embedding_cache: OrderedDict[tuple[int, str, int, int], list[float]] = OrderedDict()
         self._initialize()
+
+    def _get_cached_embedding(
+        self,
+        chunk_id: int,
+        chunk_hash: str,
+        raw_json: str,
+    ) -> list[float] | None:
+        key = (chunk_id, chunk_hash, len(raw_json), zlib.crc32(raw_json.encode("utf-8")))
+        cached = self._embedding_cache.get(key)
+        if cached is not None:
+            self._embedding_cache.move_to_end(key)
+            return cached
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, list):
+            return None
+        vec = [float(v) for v in parsed]
+        self._embedding_cache[key] = vec
+        if len(self._embedding_cache) > _MAX_EMBEDDING_CACHE_ENTRIES:
+            self._embedding_cache.popitem(last=False)
+        return vec
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -500,6 +524,7 @@ class SourceStore:
                     "INSERT INTO source_fts(text, source_id, idx, page) VALUES(?,?,?,?)",
                     (text, source_id, idx, page_start),
                 )
+            self._embedding_cache.clear()
         return {
             "id": source_id,
             "name": source_name,
@@ -663,7 +688,7 @@ class SourceStore:
             else:
                 vector_rows = conn.execute(
                     """
-                    SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
+                    SELECT c.id AS chunk_id, c.source_id AS sid, c.idx AS cidx, c.page AS page,
                         c.page_end AS page_end,
                         c.section_title AS section_title,
                         c.clause_id AS clause_id,
@@ -693,35 +718,40 @@ class SourceStore:
                 "lexical_score": 1.0 / (rank + 1),
             }
         if query_vector is not None:
-            for row in vector_rows:
-                key = (row["sid"], int(row["cidx"]))
-                try:
-                    stored = json.loads(row["embedding"])
-                    if not isinstance(stored, list):
+            with self._lock:
+                for row in vector_rows:
+                    key = (row["sid"], int(row["cidx"]))
+                    try:
+                        stored = self._get_cached_embedding(
+                            int(row["chunk_id"]),
+                            str(row["hash"]),
+                            str(row["embedding"]),
+                        )
+                        if stored is None:
+                            continue
+                        semantic_score = _best_semantic_score(query_vector, stored)
+                    except (TypeError, ValueError, json.JSONDecodeError):
                         continue
-                    semantic_score = _best_semantic_score(query_vector, stored)
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    continue
-                if semantic_score is None:
-                    # 维度不一致（例如旧库遗留向量）时跳过该候选，避免余弦错配。
-                    continue
-                item = candidates.setdefault(key, {
-                    "anchor": {
-                        "file": row["name"],
-                        "source_id": row["sid"],
-                        "kind": row["kind"],
-                        "source_type": row["source_type"],
-                        "page": row["page"],
-                        "page_end": row["page_end"],
-                        "chunk": row["cidx"],
-                        "hash": row["hash"],
-                        "section_title": row["section_title"],
-                        "clause_id": row["clause_id"],
-                    },
-                    "snippet": str(row["text"])[:400],
-                    "lexical_score": 0.0,
-                })
-                item["semantic_score"] = semantic_score
+                    if semantic_score is None:
+                        # 维度不一致（例如旧库遗留向量）时跳过该候选，避免余弦错配。
+                        continue
+                    item = candidates.setdefault(key, {
+                        "anchor": {
+                            "file": row["name"],
+                            "source_id": row["sid"],
+                            "kind": row["kind"],
+                            "source_type": row["source_type"],
+                            "page": row["page"],
+                            "page_end": row["page_end"],
+                            "chunk": row["cidx"],
+                            "hash": row["hash"],
+                            "section_title": row["section_title"],
+                            "clause_id": row["clause_id"],
+                        },
+                        "snippet": str(row["text"])[:400],
+                        "lexical_score": 0.0,
+                    })
+                    item["semantic_score"] = semantic_score
 
         if effective_mode in {"keyword", "fts"}:
             ranked = sorted(
@@ -884,6 +914,25 @@ class SourceStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_all_sources(self, *, batch_size: int = 500) -> list[dict[str, Any]]:
+        """Return all sources by paginating internally without the 500-row cap."""
+        step = max(1, min(int(batch_size), 500))
+        out: list[dict[str, Any]] = []
+        offset = 0
+        with self._lock, self._connect() as conn:
+            while True:
+                rows = conn.execute(
+                    "SELECT id, name, kind, source_type, created_at, chunk_count, file_path "
+                    "FROM sources ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+                    (step, offset),
+                ).fetchall()
+                batch = [dict(row) for row in rows]
+                out.extend(batch)
+                if len(batch) < step:
+                    break
+                offset += len(batch)
+        return out
+
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
             row = conn.execute(
@@ -992,6 +1041,7 @@ class SourceStore:
             conn.execute("DELETE FROM source_fts WHERE source_id = ?", (source_id,))
             conn.execute("DELETE FROM source_chunks WHERE source_id = ?", (source_id,))
             cursor = conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+            self._embedding_cache.clear()
             return cursor.rowcount > 0
 
     def export_context_block(self, queries: list[str], per_query: int = 3) -> str:

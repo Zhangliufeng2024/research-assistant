@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ _ADJACENT_NUM_CITE_RE = re.compile(r"\[(\d+(?:[–\-]\d+)?(?:\s*,\s*\d+(?:[–\-
 _ADJACENT_APA_CITE_RE = re.compile(
     r"\(([^()\n]+,\s*(?:\d{4}|n\.d\.))\)\s*\(([^()\n]+,\s*(?:\d{4}|n\.d\.))\)"
 )
+logger = logging.getLogger(__name__)
 
 
 def _is_cjk(text: str) -> bool:
@@ -646,12 +648,22 @@ class PaperBuilder:
                 run, t.body_font, east_asia_font="黑体" if self._lang == "zh" else None,
             )
 
-        n_cols = len(headers)
+        n_cols = max([len(headers), *(len(r) for r in rows)], default=0)
+        if n_cols > len(headers):
+            logger.warning(
+                "Table row has %d columns, exceeding headers length %d; padding headers.",
+                n_cols,
+                len(headers),
+            )
+            padded_headers = [*headers, *([""] * (n_cols - len(headers)))]
+        else:
+            padded_headers = list(headers)
+
         table = self.doc.add_table(rows=1, cols=n_cols)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.style = "Table Grid"
 
-        for i, header in enumerate(headers):
+        for i, header in enumerate(padded_headers):
             cell = table.rows[0].cells[i]
             cell.text = ""
             para = cell.paragraphs[0]

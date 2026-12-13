@@ -28,9 +28,9 @@
 | 能力模块 | 核心功能 | 关键保障机制 |
 |---|---|---|
 | **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、`@` 引用资料上下文、Word 批注读取、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
-| **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与 Track Changes 修订导出 → 定稿 | `CitationGate` 零造假/撤稿拦截、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
+| **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与修订定稿（Python `docgen` 库提供 `export_tracked_changes_docx` 原生 Track Changes 导出，Web 变更页提供 Diff 预览与审阅动作） | `CitationGate` 零造假/撤稿拦截、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
 | **多 Agent 科研协作** | 6 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅）+ 声明式 DAG 工作流（含 `quick_zh_paper` 工程/职称论文一键快写；动态工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支） | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
-| **渐进式技能生态** | 内置 17 个核心科研技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、审稿回复、系统综述/PRISMA、统计分析、基金申请（NSFC/通用）、LCA 碳核算与数据/示意图生成 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
+| **渐进式技能生态** | 内置 15 个核心科研技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、审稿回复、系统综述/PRISMA、统计分析、基金申请（NSFC/通用）、LCA 碳核算与数据/示意图生成 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
 | **科研 OS、Zotero/OA 与规范库** | 研究线程、假设、主张、证据矩阵、持久化 Rebuttal 返修矩阵；本地 PDF/DOCX/MD/BibTeX 导入、Zotero 只读同步、DOI/arXiv/PMID 一键抓取 OA PDF、工程规范条款查询（`lookup_standard_clause`）；版本 Diff 与 Track Changes 审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、自定义模型单价核算、研究包安全导出（自动剔除 `.env`） |
 
 ---
@@ -165,7 +165,7 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 | Token 总量上限 | `RA_MAX_TOKENS` | `>= 1` 整数 | 留空不限；适合控制长程流水线开销 |
 | 最大交互轮次 | `RA_MAX_TURNS` | `>= 1` 整数 | 留空用内置默认值 |
 | 最大墙钟时长 | `RA_MAX_WALL_SECONDS` | `> 0`（秒） | 留空不限；防止异常任务长时间挂起 |
-| 模型请求最小间隔 | `LLM_REQUEST_INTERVAL` | `>= 0`（秒） | 默认 `2`，遇到限流频繁的网关可调大至 `3`–`5` |
+| 模型请求最小间隔 | `LLM_REQUEST_INTERVAL` | `>= 0`（秒） | 默认 `0.1`，遇到限流频繁的网关可调大至 `3`–`5` |
 | 流式首字节超时 | `RA_LLM_FIRST_BYTE_TIMEOUT` | `>= 5`（秒） | 超过阈值无响应触发快速失败与重试 |
 | 单次调用墙钟上限 | `RA_LLM_ATTEMPT_WALL_TIMEOUT` | 正数（秒） | 单次请求最长等待时间 |
 | 自动重试与心跳超时 | `RA_MAX_RETRIES` / `RA_RETRY_BASE_DELAY` / `RA_HEARTBEAT_TIMEOUT` | 正数 | 默认 `3` 次重试、基数 `5` 秒、心跳 `300` 秒 |
@@ -219,7 +219,7 @@ OPENALEX_EMAIL=you@example.com
 
 # === 5. 预算、定价与安全（可选）===
 RA_MAX_COST_USD=10
-LLM_REQUEST_INTERVAL=2
+LLM_REQUEST_INTERVAL=0.1
 RA_PERMISSION_MODE=deny_dangerous
 # RA_CUSTOM_MODEL_PRICES={"my-model":{"input":1.0,"output":3.0}}
 # RA_EXTRA_ORIGINS=192.168.1.50
@@ -269,7 +269,7 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 | 命令 | 用法示例 | 作用说明 |
 |---|---|---|
 | `/plan` | `/plan 调研近三年图神经网络分子性质预测进展` | 启用计划确认门：助手先产出结构化研究计划，经你确认后再执行 |
-| `/role` | `/role reviewer` | 为下一回合注入指定科研角色的专业协议（支持 7 个内置角色） |
+| `/role` | `/role reviewer` | 为下一回合注入指定科研角色的专业协议（支持 6 个内置角色） |
 | `/skill` | `/skill scientific-writing` | 显式预加载 `.claude/skills/<name>/SKILL.md` 专业技能规范到下一回合 |
 | `/budget` | `/budget cost=5 turns=15` | 实时覆盖当前会话的预算上限（支持 `cost`、`tokens`、`turns`、`wall_seconds`） |
 | `/model` | `/model deepseek-reasoner` | 临时切换当前会话下一回合使用的推理/写作模型 |
@@ -287,12 +287,12 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 | `rebuttal_writer` | 审稿回复写作 Agent | 构建「审稿人编号 / Major vs Minor / 原文引用 / 核心关切 / 修改方案 / 精确修改位置」逐条回应矩阵 |
 | `reviewer` | 质量审阅 Agent | 采用对抗式同行评审视角，从创新性、统计与方法有效性、论据匹配度、引用完整性与图表数值一致性五维给出 Major/Minor 修订意见 |
 
-### 5.4 17 项渐进式技能（`<available_skills>`）
+### 5.4 15 项渐进式技能（`<available_skills>`）
 
 助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。主要覆盖四大类：
 - **科研写作与评审**：`scientific-writing`（以 Word `.docx` 与 `PaperBuilder` 为核心）、`peer-review`、`rebuttal-response`、`hypothesis-generation`
-- **文献调研与引文管理**：`literature-review`、`prisma-synthesis`、`citation-management`、`research-lookup`
-- **统计分析、图表与格式转换**：`statistical-analysis`、`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`、`markitdown`
+- **文献调研与引文管理**：`literature-review`、`prisma-synthesis`、`citation-management`
+- **统计分析与图表绘制**：`statistical-analysis`、`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`
 - **基金申请、领域工程与联网研究**：`nsfc-grants`、`research-grants`、`lca-carbon`（ISO 14040/14044 生命周期与碳核算）、`parallel-web`
 
 ---
@@ -302,7 +302,7 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 ### 6.1 任务模式与实时 DAG 监控
 
 切换到左侧 **「任务」**（`/runs`），输入研究目标并选择工作流模板即可启动后台持久化任务（关闭或切换页面不中断）：
-- **Word 论文科研流水线**：规划 → 并发分节检索 → 实证分析（`ANALYSIS`）与并发数据/示意图生成（支持多模态视觉自检）→ `PaperBuilder` 组装 Word `.docx`（原生 OMML 公式 + CSL 参考文献）→ `CitationGate` + `ClaimGroundingGate` + `DocGate`（含数据-文本数值一致性检查）质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`（支持导出原生 Track Changes 修订版）。
+- **Word 论文科研流水线**：规划 → 并发分节检索 → 实证分析（`ANALYSIS`）与并发数据/示意图生成（支持多模态视觉自检）→ `PaperBuilder` 组装 Word `.docx`（原生 OMML 公式 + CSL 参考文献）→ `CitationGate` + `ClaimGroundingGate` + `DocGate`（含数据-文本数值一致性检查）质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`（Python `docgen` 库及流水线提供 `export_tracked_changes_docx` 原生 Track Changes 修订导出能力）。
 - **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（含 `quick_zh_paper` 工程/职称论文一键快写、研究问题冲刺、可复现数据分析、审稿意见返修），节点状态与检查点持久化于 `.ra/workflow/`。（注：早期实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支，主线统一使用声明式工作流。）
 - **科研认识论红线（`<research_rigor>`）**：系统强制区分 `[已验证实证]`、`[文献转述]`、`[模型推断]`、`[待验证假设]` 四类信息来源，禁止无依据外推或编造数据/DOI。
 
@@ -313,7 +313,7 @@ v3.10.2 采用简洁的三工作面侧栏导航与底部工具簇：
 在 **「资料」**（`/library`）工作面中可完成全生命周期科研资产管理：
 - **资料导入、Zotero/OA 与工程规范库**：支持导入 PDF、DOCX（含 Word 批注锚点提取）、Markdown、TXT、BibTeX；支持**本地 Zotero 只读同步**、通过 DOI / arXiv / PMID 一键导入并抓取**开放获取（OA）PDF**，以及**工程标准规范条款库**（内置 `lookup_standard_clause` 精确按条款号检索）；支持关键词、语义与混合检索，并精确回溯到页码、条款与哈希锚点；对话页可通过 `@` 引用资料进入上下文。
 - **研究台账、证据矩阵与 Rebuttal 返修矩阵**：结构化沉淀研究线程（Threads）、假设（Hypotheses）、主张（Claims）、支撑证据（Evidence）、方法决策（Decisions）与**持久化审稿返修矩阵（Rebuttal）**，并在综合写作前校验每条主张均已关联证据。
-- **可复现分析运行与版本恢复**：分析脚本与持久化 Python 内核运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在变更页对比 Diff（支持导出 Word 原生 Track Changes `w:ins`/`w:del` 修订文档）并一键回滚，同时支持对产物发起「要求修改」的审阅闭环。
+- **可复现分析运行与版本恢复**：分析脚本与持久化 Python 内核运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在 Web 变更页对比 Diff 并发起「要求修改」等审阅操作或一键回滚（Python `docgen` 库亦提供 `export_tracked_changes_docx` 导出 Word 原生 Track Changes `w:ins`/`w:del` 修订文档）。
 - **研究包导出/导入**：支持一键导出整套项目研究图谱、文献与产出为安全研究包（自动剔除 `.env`、`.ra`、缓存与密钥）。
 
 ---

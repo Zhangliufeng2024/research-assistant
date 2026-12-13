@@ -4,6 +4,7 @@ import asyncio
 import base64
 import fnmatch
 import locale
+import logging
 import os
 import re
 import signal
@@ -12,6 +13,14 @@ import sys
 
 from ..constants import truncate_tool_output
 from .exec_provider import sanitized_exec_env
+from .permissions import (
+    _DYNAMIC_DOTENV_RE,
+    _extract_candidate_tokens,
+    is_sensitive_credential_glob,
+    is_sensitive_credential_path,
+)
+
+LOG = logging.getLogger(__name__)
 
 #: 与 ``ToolRegistry._clamp_timeout`` 对齐的执行超时上限（秒）。
 BASH_TIMEOUT_MAX_S = 600
@@ -34,6 +43,12 @@ _DOTENV_GUARD_MSG = (
     "如需查看工作区文件，请使用 `glob_files` / `grep_search` / `read_file` / `read_document`。"
 )
 
+_SENSITIVE_CREDENTIAL_GUARD_MSG = (
+    "Error: 禁止通过 bash 访问敏感凭据或私钥文件（.env、.pem、.key、id_rsa、"
+    ".ssh/、.aws/、.gnupg/、.kube/、.netrc、.npmrc、.pypirc、.git-credentials 等）。"
+    "出于凭据与安全隔离要求，模型不得读取、复制、编码或外传此类文件。"
+)
+
 _ENCODED_PWSH_GUARD_MSG = (
     "Error: 禁止通过 bash 执行 PowerShell 编码命令（-EncodedCommand / -enc / -ec），"
     "以防止绕过凭据与安全策略校验。请改用明文命令或内置工具。"
@@ -42,15 +57,26 @@ _ENCODED_PWSH_GUARD_MSG = (
 #: Benign filenames used to distinguish generic globs (``*``, ``.*``) from ``.env`` wildcards (``.en?``).
 _DOTENV_GLOB_DECOYS = ("normal.txt", ".gitignore", ".foo", ".editorconfig", "abcd")
 
-#: 直接读取/检索文件内容的命令（用于拦截 .env 读取）。
+#: 直接读取/检索/编码/外传文件内容的命令（用于拦截 .env 读取）。
 _DOTENV_READ_CMDS = frozenset({
-    "type", "cat", "head", "tail", "more", "less", "nl", "od", "xxd", "strings",
+    "type", "cat", "head", "tail", "tac", "more", "less", "nl", "od", "xxd",
+    "hexdump", "strings", "rev", "base64", "dd", "diff", "cmp", "comm", "paste",
     "grep", "egrep", "fgrep", "rg", "findstr", "find",
     "awk", "gawk", "sed", "cut", "sort", "uniq", "tr", "wc", "tee",
-    "get-content", "gc", "select-string", "sls",
-    "copy", "cp", "print", "source", ".",
+    "get-content", "gc", "select-string", "sls", "import-csv", "convertto-json",
+    "format-hex", "out-string", "get-childitem", "gci", "dir", "ls",
+    "copy", "cp", "mv", "move", "ren", "rename", "print", "source", ".",
+    "python", "python3", "py", "perl", "ruby", "node", "php",
+    "certutil", "openssl", "tar", "zip", "gzip", "curl", "wget", "scp", "rsync",
 })
 _DOTENV_SAFE_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template"})
+_SUBTOKEN_SPLIT_RE = re.compile(r"[\s;|&<>(){}'\",`=$@]+")
+_OS_CREDENTIAL_PATHS_RE = re.compile(
+    r"(?:^|[\s'\"=/\\])(?:/etc/(?:shadow|gshadow|sudoers)|"
+    r"[a-zA-Z]:[\\/]+Windows[\\/]+System32[\\/]+config[\\/]+(?:SAM|SYSTEM|SECURITY))\b",
+    re.IGNORECASE,
+)
+_PARENT_TRAVERSAL_RE = re.compile(r"(?:^|[\s'\"=/\\])\.\.(?:[\\/]|$)")
 
 #: Windows cmd.exe 下模型常误用的 POSIX 文件/文本命令。
 _WINDOWS_POSIX_CMDS = frozenset({"ls", "head", "tail", "pwd", "cat", "grep", "find", "wc"})
@@ -474,7 +500,7 @@ def _is_dotenv_path(token: str) -> bool:
     cleaned = _strip_quotes(token).strip()
     if not cleaned:
         return False
-    # 支持 -Path=.env / < .env / <.env 等写法
+    # 支持 -Path=.env / < .env / <.env / open('.env') 等写法
     candidates = [cleaned]
     if "=" in cleaned:
         _, _, rhs = cleaned.partition("=")
@@ -484,8 +510,12 @@ def _is_dotenv_path(token: str) -> bool:
         for part in cleaned.split("<")[1:]:
             if part:
                 candidates.append(part)
+    for sub in _SUBTOKEN_SPLIT_RE.split(token):
+        sub_clean = _strip_quotes(sub).strip()
+        if sub_clean:
+            candidates.append(sub_clean)
     for cand in candidates:
-        stripped = cand.lstrip("<").strip().rstrip(";,)")
+        stripped = cand.lstrip("<@").strip().rstrip(";,)")
         if not stripped:
             continue
         norm = stripped.replace("\\", "/")
@@ -597,6 +627,44 @@ def _is_dotenv_read_segment(segment: str, *, _depth: int = 0) -> bool:
 def _is_dotenv_read(command: str) -> bool:
     """Return True if any segment of *command* attempts to read ``.env``."""
     return any(_is_dotenv_read_segment(seg) for seg in _segments(command))
+
+
+def _is_sensitive_credential_access_segment(segment: str, *, _depth: int = 0) -> bool:
+    """Return True when a command segment references sensitive credential files or globs."""
+    if _DYNAMIC_DOTENV_RE.search(segment) or _OS_CREDENTIAL_PATHS_RE.search(segment):
+        return True
+    tokens = _tokens(segment)
+    for idx, tok in enumerate(tokens):
+        stripped_tok = tok.strip()
+        if _depth < _PREFIX_MAX_DEPTH and not (
+            stripped_tok.startswith("'") and stripped_tok.endswith("'")
+        ):
+            for match in _CMD_SUBST_RE.finditer(stripped_tok):
+                inner = match.group(1) or match.group(2) or ""
+                if inner and any(
+                    _is_sensitive_credential_access_segment(seg, _depth=_depth + 1)
+                    for seg in _segments(inner)
+                ):
+                    return True
+        exe = _exe_basename(tok)
+        if exe in _SHELL_SUBCMD_TOOLS and _depth < _PREFIX_MAX_DEPTH:
+            subcmd_tok = _find_subcommand_arg(tokens, idx, exe)
+            if subcmd_tok is not None:
+                subcmd = _unwrap_outer_quotes(subcmd_tok)
+                if any(
+                    _is_sensitive_credential_access_segment(seg, _depth=_depth + 1)
+                    for seg in _segments(subcmd)
+                ):
+                    return True
+    for cand in _extract_candidate_tokens(segment):
+        if is_sensitive_credential_path(cand) or is_sensitive_credential_glob(cand):
+            return True
+    return False
+
+
+def _is_sensitive_credential_access(command: str) -> bool:
+    """Return True if *command* attempts to access sensitive credentials or private keys."""
+    return any(_is_sensitive_credential_access_segment(seg) for seg in _segments(command))
 
 
 def _starts_with_windows_posix_cmd(command: str, *, _depth: int = 0) -> bool:
@@ -841,8 +909,17 @@ async def run_bash(
     if _is_dotenv_read(command):
         return _DOTENV_GUARD_MSG
 
+    if _is_sensitive_credential_access(command):
+        return _SENSITIVE_CREDENTIAL_GUARD_MSG
+
     if _has_encoded_powershell(command):
         return _ENCODED_PWSH_GUARD_MSG
+
+    if _PARENT_TRAVERSAL_RE.search(command):
+        LOG.warning("Bash command contains parent-directory traversal (..): %s", command[:200])
+
+    if not os.path.isdir(cwd):
+        return f"Error: working directory does not exist: {cwd}"
 
     if sys.platform == "win32" and ("\n" in command.strip() or "\r" in command.strip()):
         return (

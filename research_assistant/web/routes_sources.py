@@ -8,7 +8,6 @@ import mimetypes
 import os
 import re
 import tempfile
-import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -22,6 +21,7 @@ from ..docgen import parse_bibtex
 from ..runtime.analysis import format_dataset_profile_markdown, profile_dataset
 from ..tools.academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
 from ..tools.citation_import import (
+    _BIB_WRITE_LOCK,
     download_oa_pdf,
     fetch_and_ingest_oa_pdf,
     format_entries_as_ris,
@@ -44,7 +44,7 @@ LOG = logging.getLogger(__name__)
 _ORIG_PROFILE_DATASET = profile_dataset
 
 _TABULAR_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx", ".xls", ".parquet"})
-_BIB_SYNC_LOCK = threading.Lock()
+_BIB_SYNC_LOCK = _BIB_WRITE_LOCK
 _UPLOAD_MAX_BYTES = 50 * 1024 * 1024
 _UPLOAD_CHUNK_BYTES = 64 * 1024
 _UNSAFE_INLINE_MIMES = frozenset({
@@ -389,7 +389,7 @@ def _sync_project_bib(
     year: Any = None,
 ) -> tuple[str, bool]:
     """Append a BibTeX entry deduplicated by DOI or normalized (title, year), disambiguating key collisions."""
-    with _BIB_SYNC_LOCK:
+    with _BIB_WRITE_LOCK:
         bib_path.parent.mkdir(parents=True, exist_ok=True)
         existing_refs = parse_bibtex(str(bib_path)) if bib_path.is_file() else []
         norm_doi = normalize_doi(doi).lower()

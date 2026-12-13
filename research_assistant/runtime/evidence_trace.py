@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,16 +30,53 @@ def _meta_dict(record: dict[str, Any]) -> dict[str, Any]:
     return meta if isinstance(meta, dict) else {}
 
 
-def _matches_task(record: dict[str, Any], task_id: str | None) -> bool:
-    """Return True if *record* belongs to *task_id* or is a legacy record lacking task_id."""
+def _matches_task(
+    record: dict[str, Any],
+    task_id: str | None,
+    *,
+    include_untagged: bool = False,
+) -> bool:
+    """Return True if *record* belongs to *task_id* (or is untagged when *include_untagged* is True)."""
     if task_id is None:
         return True
     rec_task_id = record.get("task_id")
     if rec_task_id is None:
         rec_task_id = _meta_dict(record).get("task_id")
     if not rec_task_id:
-        return True
+        return include_untagged
     return str(rec_task_id) == task_id
+
+
+def _fetch_all_records(
+    store: Any,
+    all_method: str,
+    paged_method: str,
+    project_id: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch all records using pagination when available; return ``(rows, truncated)``."""
+    all_fn = getattr(store, all_method, None)
+    if callable(all_fn):
+        return [r for r in (all_fn(project_id) or []) if isinstance(r, dict)], False
+    paged_fn = getattr(store, paged_method, None)
+    if not callable(paged_fn):
+        return [], False
+    try:
+        params: Mapping[str, inspect.Parameter] = inspect.signature(paged_fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "offset" in params:
+        batch_size = 500
+        offset = 0
+        out: list[dict[str, Any]] = []
+        while True:
+            batch = list(paged_fn(project_id, limit=batch_size, offset=offset) or [])
+            out.extend(r for r in batch if isinstance(r, dict))
+            if len(batch) < batch_size:
+                break
+            offset += len(batch)
+        return out, False
+    rows = list(paged_fn(project_id, limit=1000) or [])
+    return [r for r in rows if isinstance(r, dict)], len(rows) >= 1000
 
 
 def _extract_evidence_fields(evidence: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -78,31 +117,53 @@ def generate_evidence_trace(
     output_dir: Path | str,
     *,
     task_id: str | None = None,
+    include_untagged: bool = False,
 ) -> Path | None:
     """Render an auditable Markdown provenance matrix (``EVIDENCE_TRACE.md``).
 
     Returns ``None`` without creating a file when the project has neither
     claims nor evidence.
     """
-    raw_claims = list(store.list_claims(project_id, limit=1000) or [])
-    raw_evidences = list(store.list_evidence(project_id, limit=1000) or [])
-    claims = [c for c in raw_claims if isinstance(c, dict) and _matches_task(c, task_id)]
-    evidences = [ev for ev in raw_evidences if isinstance(ev, dict) and _matches_task(ev, task_id)]
+    raw_claims, claims_truncated = _fetch_all_records(
+        store, "list_all_claims", "list_claims", project_id,
+    )
+    raw_evidences, evidence_truncated = _fetch_all_records(
+        store, "list_all_evidence", "list_evidence", project_id,
+    )
+    claims = [
+        c for c in raw_claims
+        if _matches_task(c, task_id, include_untagged=include_untagged)
+    ]
+    linked_to_matched_claims: set[str] = {
+        str(link.get("evidence_id") or "")
+        for claim in claims
+        for link in (claim.get("evidence_links") or [])
+        if isinstance(link, dict) and link.get("evidence_id")
+    }
+    evidences = [
+        ev for ev in raw_evidences
+        if (
+            _matches_task(ev, task_id, include_untagged=include_untagged)
+            or str(ev.get("id") or "") in linked_to_matched_claims
+        )
+    ]
     if not claims and not evidences:
         return None
 
     list_runs_fn = getattr(store, "list_analysis_runs", None)
     all_runs = (
-        list(list_runs_fn(project_id, limit=1000) or [])
+        list(list_runs_fn(project_id, limit=500) or [])
         if callable(list_runs_fn)
         else []
     )
+    runs_truncated = len(all_runs) >= 500
     list_prov_fn = getattr(store, "list_provenance", None)
     provenance_edges = (
         list(list_prov_fn(project_id, limit=2000) or [])
         if callable(list_prov_fn)
         else []
     )
+    prov_truncated = len(provenance_edges) >= 2000
 
     runs_by_id: dict[str, dict[str, Any]] = {
         str(run["id"]): run
@@ -112,7 +173,7 @@ def generate_evidence_trace(
     scoped_runs = [
         run
         for run in all_runs
-        if isinstance(run, dict) and _matches_task(run, task_id)
+        if isinstance(run, dict) and _matches_task(run, task_id, include_untagged=include_untagged)
     ]
 
     claim_run_ids: dict[str, list[str]] = {}
@@ -154,6 +215,20 @@ def generate_evidence_trace(
     ]
     if task_id is not None:
         lines.append(f"- **Task ID**: `{task_id}`")
+    truncated_sections = [
+        label
+        for label, is_trunc in (
+            ("claims", claims_truncated),
+            ("evidence", evidence_truncated),
+            ("analysis_runs", runs_truncated),
+            ("provenance_edges", prov_truncated),
+        )
+        if is_trunc
+    ]
+    if truncated_sections:
+        lines.append(
+            f"- **Truncation Notice**: Results capped for: {', '.join(truncated_sections)}."
+        )
     lines.extend([
         f"- **Claims**: {len(claims)} | **Evidence**: {len(evidences)} | **Analysis Runs**: {len(scoped_runs)}",
         "",

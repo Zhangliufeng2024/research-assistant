@@ -35,6 +35,7 @@ LOG = logging.getLogger(__name__)
 
 #: 允许的 Origin 主机白名单：桌面壳与真实浏览器 E2E 都走回环地址。
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ALLOWED_LOCAL_HOSTS = _LOOPBACK_HOSTS | {"testserver"}
 #: RA_EXTRA_ORIGINS：额外放行的 Origin 主机或完整 Origin（逗号分隔），供 Docker /
 #: 局域网 / TLS 反向代理部署使用。不设置（默认）→ 白名单与修复前完全一致（仅回环）；
 #: 支持裸主机名（如 ``192.0.2.10,research.example.com``）或完整 Origin
@@ -231,6 +232,76 @@ def _split_host_port(host_header: str) -> tuple[str | None, int | None]:
     return host_header.lower(), None
 
 
+def _allowed_http_hosts() -> frozenset[str]:
+    """Return allowed HTTP Host header hostnames (loopback + testserver + RA_EXTRA_ORIGINS)."""
+    extra_hosts, extra_origins = _parse_extra_origins()
+    origin_hosts = {host for _, host, _ in extra_origins}
+    if not extra_hosts and not origin_hosts:
+        return _ALLOWED_LOCAL_HOSTS
+    return _ALLOWED_LOCAL_HOSTS | extra_hosts | origin_hosts
+
+
+def _is_valid_allowed_host(host_header: str) -> bool:
+    """Validate that a single Host header is syntactically clean and in the allowlist."""
+    raw = (host_header or "").strip()
+    if (
+        not raw
+        or any(ch.isspace() for ch in raw)
+        or any(ch in raw for ch in ("@", "/", "\\", "?", "#"))
+    ):
+        return False
+    if raw.startswith("["):
+        host_part, sep, rest = raw[1:].partition("]")
+        if not sep or not host_part:
+            return False
+        if rest:
+            if not rest.startswith(":") or not rest[1:].isdigit():
+                return False
+            port = int(rest[1:])
+            if port < 1 or port > 65535:
+                return False
+        host = host_part.lower()
+    elif raw.count(":") > 1:
+        host = raw.lower()
+    elif ":" in raw:
+        host_part, _, port_str = raw.partition(":")
+        if not host_part or not port_str.isdigit():
+            return False
+        port = int(port_str)
+        if port < 1 or port > 65535:
+            return False
+        host = host_part.lower()
+    else:
+        host = raw.lower()
+    return host in _allowed_http_hosts()
+
+
+def _extract_guard_headers(scope: Scope) -> tuple[bool, str, str, str]:
+    """Extract (has_single_host, host, origin, sec_fetch_site) from ASGI scope headers."""
+    host = ""
+    origin = ""
+    sec_fetch_site = ""
+    host_count = 0
+    for key, value in scope.get("headers") or []:
+        name = key.decode("latin-1").lower()
+        if name == "host":
+            host_count += 1
+            host = value.decode("latin-1")
+        elif name == "origin":
+            origin = value.decode("latin-1")
+        elif name == "sec-fetch-site":
+            sec_fetch_site = value.decode("latin-1")
+    return host_count == 1, host, origin, sec_fetch_site
+
+
+def _is_cross_site_sec_fetch(sec_fetch_site: str) -> bool:
+    """Return True iff Sec-Fetch-Site indicates a cross-site request."""
+    val = (sec_fetch_site or "").strip().lower()
+    if not val:
+        return False
+    return "cross-site" in [part.strip() for part in val.split(",") if part.strip()]
+
+
 def _same_origin(origin: str, host_header: str, request_scheme: str) -> bool:
     """判断 *origin* 是否与本次请求同源（或命中 RA_EXTRA_ORIGINS 反代白名单）。"""
     try:
@@ -341,6 +412,18 @@ class OriginGuardMiddleware:
             await self.app(scope, receive, send)  # lifespan 等：直通
             return
 
+        has_single_host, host, origin, sec_fetch_site = _extract_guard_headers(scope)
+        if (
+            not has_single_host
+            or not _is_valid_allowed_host(host)
+            or _is_cross_site_sec_fetch(sec_fetch_site)
+        ):
+            if scope["type"] == "http":
+                await _reject_http(send)
+            else:
+                await _reject_websocket(send)
+            return
+
         expected = getattr(getattr(scope.get("app"), "state", None),
                            "api_token", "") or ""
         if expected and _requires_token(scope):
@@ -352,13 +435,6 @@ class OriginGuardMiddleware:
                     await _reject_websocket_token(send)
                 return
 
-        origin = host = ""
-        for key, value in scope.get("headers") or []:
-            name = key.decode("latin-1").lower()
-            if name == "origin":
-                origin = value.decode("latin-1")
-            elif name == "host":
-                host = value.decode("latin-1")
         if not origin or _same_origin(origin, host, scope.get("scheme") or "http"):
             await self.app(scope, receive, send)
             return
@@ -520,8 +596,12 @@ class TokenInjectingStatic:
         except OSError:
             await self._static(scope, receive, send)
             return
+        has_single_host, host, _origin, sec_fetch_site = _extract_guard_headers(scope)
         should_inject = (
             not _html_token_injection_disabled()
+            and has_single_host
+            and _is_valid_allowed_host(host)
+            and not _is_cross_site_sec_fetch(sec_fetch_site)
             and (_is_loopback_client_scope(scope) or _allow_remote_token_injection())
         )
         if not should_inject:

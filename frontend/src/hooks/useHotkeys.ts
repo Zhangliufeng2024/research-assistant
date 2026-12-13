@@ -69,8 +69,14 @@ export function buildCommands(): HotkeyCommand[] {
     const next = cur === -1 ? (delta === 1 ? 0 : list.length - 1) : (cur + delta + list.length) % list.length;
     const target = list[next];
     if (!target) return;
-    go(`/chat/${encodeURIComponent(target.id)}`);
-    void st.openSession(target.id).then(() => st.refreshSessions()).catch(() => {});
+    const targetPath = `/chat/${encodeURIComponent(target.id)}`;
+    if (window.location.hash === `#${targetPath}`) {
+      if (st.chat.sessionId !== target.id) {
+        void st.openSession(target.id).then(() => st.refreshSessions()).catch(() => {});
+      }
+      return;
+    }
+    go(targetPath);
   };
 
   return [

@@ -1,6 +1,10 @@
+import { useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { FilePreview } from "@/components/chat/FilePreview";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** 工作区文件预览弹窗（R12 P3/C2 退化为遮罩壳）：预览主体在 FilePreview，
  * 候选路径按序回退；与右侧产出 dock 共用。Esc 关闭走层级栈（UI-3），
@@ -13,7 +17,43 @@ export function FilePreviewModal({
   onClose: () => void;
 }) {
   const path = paths[0] ?? "";
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+
   useEscapeStack(true, onClose);
+
+  useEffect(() => {
+    prevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
+    return () => {
+      prevFocusRef.current?.focus?.();
+    };
+  }, []);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Tab") return;
+    const root = dialogRef.current;
+    if (!root) return;
+    const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+    if (focusables.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || !root.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !root.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   return (
     <div
@@ -25,6 +65,7 @@ export function FilePreviewModal({
       }}
     >
       <motion.div
+        ref={dialogRef}
         initial={{ opacity: 0, scale: 0.97 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
@@ -32,12 +73,14 @@ export function FilePreviewModal({
         role="dialog"
         aria-modal="true"
         aria-label={`预览 ${path}`}
+        onKeyDown={handleKeyDown}
       >
         <div className="flex shrink-0 items-center gap-2 border-b border-edge px-4 py-2.5">
           <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-2">
             {path}
           </span>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"

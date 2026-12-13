@@ -205,7 +205,7 @@ def test_analysis_capture_environment_and_file_hashes(tmp_path: Path) -> None:
     assert hash_input_files(tmp_path, ["data.csv"])["data.csv"] == expected_hash
 
     # Stdout starting with "Error:" does not fail when exit code is 0
-    assert execution_succeeded("Error: benign stdout message") is True
+    assert execution_succeeded("Error: benign stdout message", exit_code=0) is True
     assert execution_succeeded("ok", exit_code=2) is False
     assert execution_succeeded("ok", raised=True) is False
 

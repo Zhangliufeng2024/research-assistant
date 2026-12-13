@@ -91,7 +91,9 @@ def test_evidence_trace_scopes_by_task_id_with_legacy_fallback(tmp_path: Path) -
     store.link_evidence(project_id=pid, claim_id=c_t1["id"], evidence_id=ev_t1["id"])
     store.link_evidence(project_id=pid, claim_id=c_t2["id"], evidence_id=ev_t2["id"])
 
-    out_path = generate_evidence_trace(store, pid, tmp_path / "out", task_id="task-1")
+    out_path = generate_evidence_trace(
+        store, pid, tmp_path / "out", task_id="task-1", include_untagged=True,
+    )
     assert out_path is not None
     content = out_path.read_text(encoding="utf-8")
     assert "Claim for task 1" in content

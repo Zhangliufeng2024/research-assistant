@@ -299,7 +299,7 @@ R12 加性扩展：`run_python` 的 `workspace_root=None` 关键字参数由 reg
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `RA_PIPELINE` | `true` | multi-agent 走 pipeline 状态机（false=旧 orchestrator） |
+| `RA_PIPELINE` | `true` | 已弃用（仅作 `/api/status` 的 `pipeline` 展示字段读取，旧 orchestrator 已下线） |
 | `RA_PERMISSION_MODE` | `deny_dangerous` | `off`=关闭危险命令拦截 |
 | `RA_REPEAT_TOOL_LIMIT` | `3` | 相同工具调用拒绝阈值；`0`=关闭 |
 | `RA_APPROVAL_MODE` | `off` | `interactive`=CLI 启用 ask 审批问询 |
@@ -307,7 +307,7 @@ R12 加性扩展：`run_python` 的 `workspace_root=None` 关键字参数由 reg
 | `RA_MAX_COST_USD` / `RA_MAX_TOKENS` / `RA_MAX_TURNS` / `RA_MAX_WALL_SECONDS` | 无限制 | 预算硬闸门 |
 | `RA_HEARTBEAT_TIMEOUT` | `300`s | 流式静默看门狗窗口 |
 | `RA_AUTO_CONTINUE` | `true` | 自然停止时是否自动续跑 |
-| `LLM_REQUEST_INTERVAL` | `2.0`s | 同一 client 相邻请求最小间隔 |
+| `LLM_REQUEST_INTERVAL` | `0.1`s | 同一 client 相邻请求最小间隔 |
 | `RA_MAX_RETRIES` / `RA_RETRY_BASE_DELAY` | `3` / `5.0`s | 瞬态错误重试参数 |
 | `RA_LLM_FIRST_BYTE_TIMEOUT` | `60`s | 模型端点首字节等待；网络偏慢时可调小（前端等待提示文案引用此变量） |
 | `RA_ALLOW_SHELL_OPEN` | 关闭 | `"1"` 时 `/api/workspace/open` 才允许调系统文件管理器，否则 403。**桌面壳 main() 自动置 1**（受信本地进程）；纯 web 部署保持默认关闭——前端 dock 按钮 403 时 toast 提示而非隐藏 |

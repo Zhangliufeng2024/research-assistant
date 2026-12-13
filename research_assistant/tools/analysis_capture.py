@@ -37,7 +37,19 @@ _LOG = logging.getLogger(__name__)
 SCRIPTS_DIRNAME = "scripts"
 
 _EXIT_CODE_RE = re.compile(r"^Exit code:\s*(-?\d+)", re.MULTILINE)
-_EXECUTOR_ERROR_RE = re.compile(r"^Error executing (?:run_python|bash):", re.MULTILINE)
+_EXECUTOR_ERROR_RE = re.compile(
+    r"^(?:Error(?::|\s+writing\s+temp\s+file:|\s+executing\s+)|\[错误\])",
+    re.MULTILINE,
+)
+_FAILURE_MARKERS: tuple[str, ...] = (
+    "[执行器] 子进程异常退出",
+    "[错误]",
+    "timed out after",
+    "interpreter not found",
+    "working directory does not exist",
+    "Docker executable not found",
+    "Docker execution timed out",
+)
 _FILE_LITERAL_RE = re.compile(
     r"""['"]([^'"\n\r]+\.(?:csv|tsv|xlsx|xls|json|parquet|feather|npy|npz|bib|txt|md))['"]""",
     re.IGNORECASE,
@@ -263,11 +275,11 @@ def execution_succeeded(
     if exit_code is not None:
         return exit_code == 0
     text = str(result)
-    if "[执行器] 子进程异常退出" in text:
+    if any(marker in text for marker in _FAILURE_MARKERS):
         return False
     if _EXECUTOR_ERROR_RE.search(text):
         return False
-    match = _EXIT_CODE_RE.match(text)
-    if match is not None:
-        return int(match.group(1)) == 0
+    for match in _EXIT_CODE_RE.finditer(text):
+        if int(match.group(1)) != 0:
+            return False
     return True

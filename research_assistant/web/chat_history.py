@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +27,25 @@ from .chat_state import (
 )
 
 router = APIRouter()
+
+_SESSION_HISTORY_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]
+] = weakref.WeakKeyDictionary()
+
+
+def _session_history_lock(cwd: Path | str, session_id: str) -> asyncio.Lock:
+    """Return a per-(loop, workspace, session_id) asyncio.Lock for history mutations."""
+    loop = asyncio.get_running_loop()
+    per_loop = _SESSION_HISTORY_LOCKS.get(loop)
+    if per_loop is None:
+        per_loop = {}
+        _SESSION_HISTORY_LOCKS[loop] = per_loop
+    key = (_workspace_key(cwd), session_id)
+    lock = per_loop.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        per_loop[key] = lock
+    return lock
 
 
 def _history_write_conflict(
@@ -63,9 +84,6 @@ async def truncate_history(session_id: str, request: Request):
     先 PATCH 该消息文本、再截断、再重发——三步全部服务端落盘，重开 会话
     时被历史回灌的不再是旧答案。409 保护运行中的回合。
     """
-    conflict = _history_write_conflict(session_id, cwd=_cwd_of(request))
-    if conflict is not None:
-        raise conflict
     try:
         body = await request.json()
     except Exception:
@@ -79,19 +97,21 @@ async def truncate_history(session_id: str, request: Request):
         raise HTTPException(status_code=422, detail="keep 必须是整数") from None
     if keep < 0:
         raise HTTPException(status_code=422, detail="keep 不能为负数")
-    run_dir = _resolve_session_or_404(session_id, request)
-    messages = _read_history(run_dir)
-    kept = min(keep, len(messages))
-    _write_history(run_dir, messages[:kept])
+    cwd = _cwd_of(request)
+    async with _session_history_lock(cwd, session_id):
+        conflict = _history_write_conflict(session_id, cwd=cwd)
+        if conflict is not None:
+            raise conflict
+        run_dir = _resolve_session_or_404(session_id, request)
+        messages = _read_history(run_dir)
+        kept = min(keep, len(messages))
+        _write_history(run_dir, messages[:kept])
     return {"ok": True, "kept": kept, "removed": len(messages) - kept}
 
 
 @router.patch("/chat/sessions/{session_id}/messages/{index}")
 async def edit_user_message(session_id: str, index: int, request: Request):
     """就地改写一条 user 消息文本（编辑重发第一步）。assistant 条目不可改。"""
-    conflict = _history_write_conflict(session_id, cwd=_cwd_of(request))
-    if conflict is not None:
-        raise conflict
     try:
         body = await request.json()
     except Exception:
@@ -104,14 +124,19 @@ async def edit_user_message(session_id: str, index: int, request: Request):
             status_code=422,
             detail=f"消息过长（最大 {MAX_USER_LENGTH} 字符）",
         )
-    run_dir = _resolve_session_or_404(session_id, request)
-    messages = _read_history(run_dir)
-    if index < 0 or index >= len(messages):
-        raise HTTPException(status_code=404, detail="消息序号不存在")
-    if messages[index].get("role") != "user":
-        raise HTTPException(status_code=422, detail="只能编辑用户消息")
-    messages[index]["content"] = text
-    _write_history(run_dir, messages)
+    cwd = _cwd_of(request)
+    async with _session_history_lock(cwd, session_id):
+        conflict = _history_write_conflict(session_id, cwd=cwd)
+        if conflict is not None:
+            raise conflict
+        run_dir = _resolve_session_or_404(session_id, request)
+        messages = _read_history(run_dir)
+        if index < 0 or index >= len(messages):
+            raise HTTPException(status_code=404, detail="消息序号不存在")
+        if messages[index].get("role") != "user":
+            raise HTTPException(status_code=422, detail="只能编辑用户消息")
+        messages[index]["content"] = text
+        _write_history(run_dir, messages)
     return {"ok": True, "index": index}
 
 

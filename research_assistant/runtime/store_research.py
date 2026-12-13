@@ -430,23 +430,84 @@ class ResearchMixin(ResearchManifestMixin, ResearchRebuttalMixin):
             row = conn.execute("SELECT * FROM claims WHERE id = ?", (claim_id,)).fetchone()
         return self._decode_research_row(row) or {}
 
-    def list_claims(self, project_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 1000))
-        with self._lock, self._connect() as conn:
-            rows = conn.execute("SELECT * FROM claims WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?", (project_id, limit)).fetchall()
-            links = conn.execute(
-                "SELECT el.claim_id, el.evidence_id, el.relation, el.strength FROM evidence_links el "
-                "JOIN claims c ON c.id = el.claim_id WHERE c.project_id = ? ORDER BY el.created_at", (project_id,),
-            ).fetchall()
+    def _list_claims_conn(
+        self,
+        conn: sqlite3.Connection,
+        project_id: str,
+        *,
+        limit: int,
+        offset: int = 0,
+        task_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = "SELECT * FROM claims WHERE project_id = ?"
+        args: list[Any] = [project_id]
+        if task_id is not None:
+            query += " AND json_extract(metadata_json, '$.task_id') = ?"
+            args.append(task_id)
+        query += " ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?"
+        args.extend([limit, offset])
+        rows = conn.execute(query, args).fetchall()
+        if not rows:
+            return []
+        claim_ids = [str(row["id"]) for row in rows]
+        placeholders = ",".join("?" for _ in claim_ids)
+        links = conn.execute(
+            f"SELECT claim_id, evidence_id, relation, strength FROM evidence_links "
+            f"WHERE claim_id IN ({placeholders}) ORDER BY created_at",
+            claim_ids,
+        ).fetchall()
         grouped: dict[str, list[dict[str, Any]]] = {}
         for link in links:
-            grouped.setdefault(str(link["claim_id"]), []).append({"evidence_id": link["evidence_id"], "relation": link["relation"], "strength": link["strength"]})
+            grouped.setdefault(str(link["claim_id"]), []).append(
+                {
+                    "evidence_id": link["evidence_id"],
+                    "relation": link["relation"],
+                    "strength": link["strength"],
+                }
+            )
         result = []
         for row in rows:
             item = self._decode_research_row(row) or {}
             item["evidence_links"] = grouped.get(str(item.get("id") or ""), [])
             result.append(item)
         return result
+
+    def list_claims(
+        self,
+        project_id: str,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+        task_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 1000))
+        offset = max(0, int(offset))
+        with self._lock, self._connect() as conn:
+            return self._list_claims_conn(
+                conn, project_id, limit=limit, offset=offset, task_id=task_id,
+            )
+
+    def list_all_claims(
+        self,
+        project_id: str,
+        *,
+        task_id: str | None = None,
+        batch_size: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Return all claims for *project_id* by paginating internally."""
+        step = max(1, min(int(batch_size), 1000))
+        out: list[dict[str, Any]] = []
+        offset = 0
+        with self._lock, self._connect() as conn:
+            while True:
+                batch = self._list_claims_conn(
+                    conn, project_id, limit=step, offset=offset, task_id=task_id,
+                )
+                out.extend(batch)
+                if len(batch) < step:
+                    break
+                offset += len(batch)
+        return out
 
     def create_evidence(self, *, project_id: str, source_id: str | None = None,
                         source_anchor: str = "", excerpt: str = "", artifact_path: str | None = None,
@@ -461,18 +522,77 @@ class ResearchMixin(ResearchManifestMixin, ResearchRebuttalMixin):
             row = conn.execute("SELECT * FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
         return self._decode_research_row(row) or {}
 
-    def list_evidence(self, project_id: str, *, claim_id: str | None = None, limit: int = 300) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 1000))
+    def _list_evidence_conn(
+        self,
+        conn: sqlite3.Connection,
+        project_id: str,
+        *,
+        claim_id: str | None = None,
+        limit: int,
+        offset: int = 0,
+        task_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         query = "SELECT e.* FROM evidence e WHERE e.project_id = ?"
         args: list[Any] = [project_id]
         if claim_id:
             query += " AND EXISTS (SELECT 1 FROM evidence_links l WHERE l.evidence_id = e.id AND l.claim_id = ?)"
             args.append(claim_id)
-        query += " ORDER BY e.updated_at DESC LIMIT ?"
-        args.append(limit)
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(query, args).fetchall()
+        if task_id is not None:
+            query += " AND json_extract(e.metadata_json, '$.task_id') = ?"
+            args.append(task_id)
+        query += " ORDER BY e.updated_at DESC, e.id ASC LIMIT ? OFFSET ?"
+        args.extend([limit, offset])
+        rows = conn.execute(query, args).fetchall()
         return [self._decode_research_row(row) or {} for row in rows]
+
+    def list_evidence(
+        self,
+        project_id: str,
+        *,
+        claim_id: str | None = None,
+        limit: int = 300,
+        offset: int = 0,
+        task_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 1000))
+        offset = max(0, int(offset))
+        with self._lock, self._connect() as conn:
+            return self._list_evidence_conn(
+                conn,
+                project_id,
+                claim_id=claim_id,
+                limit=limit,
+                offset=offset,
+                task_id=task_id,
+            )
+
+    def list_all_evidence(
+        self,
+        project_id: str,
+        *,
+        claim_id: str | None = None,
+        task_id: str | None = None,
+        batch_size: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Return all evidence rows for *project_id* by paginating internally."""
+        step = max(1, min(int(batch_size), 1000))
+        out: list[dict[str, Any]] = []
+        offset = 0
+        with self._lock, self._connect() as conn:
+            while True:
+                batch = self._list_evidence_conn(
+                    conn,
+                    project_id,
+                    claim_id=claim_id,
+                    limit=step,
+                    offset=offset,
+                    task_id=task_id,
+                )
+                out.extend(batch)
+                if len(batch) < step:
+                    break
+                offset += len(batch)
+        return out
 
     def update_evidence(
         self,
@@ -530,25 +650,72 @@ class ResearchMixin(ResearchManifestMixin, ResearchRebuttalMixin):
             )
             return cursor.rowcount > 0
 
-    def mark_source_stale(self, *, project_id: str, source_id: str, reason: str = "资料已删除或发生变化") -> dict[str, int]:
+    def mark_source_stale(
+        self,
+        *,
+        project_id: str,
+        source_id: str,
+        reason: str = "资料已删除或发生变化",
+    ) -> dict[str, int]:
         """Invalidate claims backed by a changed source and leave an auditable quality trail."""
+        now = time.time()
+        details_json = json.dumps({"source_id": source_id}, ensure_ascii=False)
         with self._lock, self._connect() as conn:
-            claim_rows = conn.execute(
-                "SELECT DISTINCT c.id FROM claims c JOIN evidence_links l ON l.claim_id = c.id "
-                "JOIN evidence e ON e.id = l.evidence_id WHERE c.project_id = ? AND e.source_id = ?",
-                (project_id, source_id),
-            ).fetchall()
-            evidence_count = int(conn.execute(
-                "SELECT COUNT(*) FROM evidence WHERE project_id = ? AND source_id = ?",
-                (project_id, source_id),
-            ).fetchone()[0])
-        for row in claim_rows:
-            self.create_quality_item(
-                project_id=project_id, object_type="claim", object_id=str(row[0]),
-                gate="source_integrity", severity="warning", status="open",
-                message=reason, details={"source_id": source_id},
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            ev_cursor = conn.execute(
+                "UPDATE evidence SET "
+                "metadata_json = json_set("
+                "CASE WHEN json_valid(COALESCE(NULLIF(metadata_json, ''), '{}')) "
+                "THEN COALESCE(NULLIF(metadata_json, ''), '{}') ELSE '{}' END, "
+                "'$.stale', json('true'), '$.stale_reason', ?), "
+                "updated_at = ? "
+                "WHERE project_id = ? AND source_id = ?",
+                (reason, now, project_id, source_id),
             )
-        return {"claims": len(claim_rows), "evidence": evidence_count}
+            evidence_count = int(ev_cursor.rowcount)
+            claim_rows = conn.execute(
+                "SELECT DISTINCT c.id FROM claims c "
+                "JOIN evidence_links l ON l.claim_id = c.id "
+                "JOIN evidence e ON e.id = l.evidence_id "
+                "WHERE c.project_id = ? AND e.project_id = ? AND e.source_id = ?",
+                (project_id, project_id, source_id),
+            ).fetchall()
+            claim_ids = [str(row[0]) for row in claim_rows]
+            if claim_ids:
+                placeholders = ",".join("?" for _ in claim_ids)
+                conn.execute(
+                    f"UPDATE claims SET status = 'needs_review', "
+                    "metadata_json = json_set("
+                    "CASE WHEN json_valid(COALESCE(NULLIF(metadata_json, ''), '{}')) "
+                    "THEN COALESCE(NULLIF(metadata_json, ''), '{}') ELSE '{}' END, "
+                    "'$.stale', json('true'), '$.stale_reason', ?), "
+                    "updated_at = ? "
+                    f"WHERE project_id = ? AND id IN ({placeholders})",
+                    (reason, now, project_id, *claim_ids),
+                )
+            for claim_id in claim_ids:
+                existing = conn.execute(
+                    "SELECT id FROM quality_items "
+                    "WHERE project_id = ? AND object_type = 'claim' AND object_id = ? "
+                    "AND gate = 'source_integrity' AND status = 'open' LIMIT 1",
+                    (project_id, claim_id),
+                ).fetchone()
+                if existing is not None:
+                    conn.execute(
+                        "UPDATE quality_items SET severity = 'warning', message = ?, "
+                        "details_json = ?, updated_at = ? WHERE id = ?",
+                        (reason, details_json, now, str(existing[0])),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO quality_items("
+                        "id, project_id, object_type, object_id, gate, severity, status, "
+                        "message, details_json, created_at, updated_at"
+                        ") VALUES(?, ?, 'claim', ?, 'source_integrity', 'warning', 'open', ?, ?, ?, ?)",
+                        (uuid.uuid4().hex, project_id, claim_id, reason, details_json, now, now),
+                    )
+        return {"claims": len(claim_ids), "evidence": evidence_count}
 
     def link_evidence(self, *, project_id: str, claim_id: str, evidence_id: str,
                       relation: str = "supports", strength: float | None = None) -> dict[str, Any]:

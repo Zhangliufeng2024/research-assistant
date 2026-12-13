@@ -525,7 +525,7 @@ class _ChatSessionConn:
             prev = getattr(self.budget, "_last_persisted_snap", None) or {}
             delta_cost = max(0.0, float(snap.get("cost_usd") or 0.0) - float(prev.get("cost_usd") or 0.0))
             delta_tokens = max(0, int(snap.get("total_tokens") or 0) - int(prev.get("total_tokens") or 0))
-            self.budget._last_persisted_snap = {
+            new_snap = {
                 "cost_usd": float(snap.get("cost_usd") or 0.0),
                 "total_tokens": int(snap.get("total_tokens") or 0),
             }
@@ -539,8 +539,9 @@ class _ChatSessionConn:
                 elapsed_seconds=elapsed_seconds,
                 model=model_now,
             )
+            self.budget._last_persisted_snap = new_snap
         except Exception:  # noqa: BLE001 - 遥测写库失败绝不阻断对话收尾
-            LOG.debug("记录对话用量失败 sid=%s", self.sid, exc_info=True)
+            LOG.warning("记录对话用量失败 sid=%s", self.sid, exc_info=True)
 
     async def _finalize_turn(
         self,

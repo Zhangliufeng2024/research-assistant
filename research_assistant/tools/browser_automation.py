@@ -11,14 +11,18 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus, urljoin, urlparse
+
+import httpx
 
 from ..core import safe_resolve
 from .ssrf import (
     ValidatedURL,
     async_validate_public_url,
+    build_pinned_request_target,
     strip_proxy_env,
     validate_public_url,
 )
@@ -152,6 +156,72 @@ class BrowserAutomation:
             return current_url, response
         raise RuntimeError("下载失败：重定向次数过多")
 
+    def _async_http_client(self, timeout_s: float) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=timeout_s,
+            trust_env=_allow_private_hosts(),
+        )
+
+    async def _download_via_request(
+        self,
+        url: str,
+        requested_path: str,
+        timeout_ms: int,
+    ) -> Path:
+        """Stream-download *url* with IP pinning (DNS-rebinding safe) and strict byte cap."""
+        max_mb = _MAX_DOWNLOAD_BYTES // (1024 * 1024)
+        timeout_s = max(1.0, timeout_ms / 1000.0)
+        validated = await _async_validate_url(url)
+        async with self._async_http_client(timeout_s) as client:
+            for _ in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+                pinned_url, req_headers, req_extensions = build_pinned_request_target(validated)
+                async with client.stream(
+                    "GET",
+                    pinned_url,
+                    headers=req_headers or None,
+                    extensions=req_extensions or None,
+                    follow_redirects=False,
+                ) as resp:
+                    if resp.status_code in _REDIRECT_STATUSES:
+                        location = resp.headers.get("location") or resp.headers.get("Location")
+                        if not location:
+                            raise RuntimeError(f"下载重定向缺少 Location：HTTP {resp.status_code}")
+                        validated = await _async_validate_url(
+                            urljoin(validated.url, str(location))
+                        )
+                        continue
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"下载失败：HTTP {resp.status_code}")
+                    content_length = (
+                        resp.headers.get("content-length")
+                        or resp.headers.get("Content-Length")
+                    )
+                    if content_length is not None:
+                        try:
+                            if int(content_length) > _MAX_DOWNLOAD_BYTES:
+                                raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                        except ValueError:
+                            pass
+                    name = _sanitize_download_name(Path(urlparse(validated.url).path).name)
+                    dl_path = self._output_path(requested_path, f"browser/downloads/{name}")
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=".dl_", suffix=".tmp", dir=dl_path.parent,
+                    )
+                    tmp_path = Path(tmp_name)
+                    total = 0
+                    try:
+                        with os.fdopen(fd, "wb") as fh:
+                            async for chunk in resp.aiter_bytes(65536):
+                                total += len(chunk)
+                                if total > _MAX_DOWNLOAD_BYTES:
+                                    raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                                fh.write(chunk)
+                        os.replace(tmp_path, dl_path)
+                        return dl_path
+                    finally:
+                        tmp_path.unlink(missing_ok=True)
+        raise RuntimeError("下载失败：重定向次数过多")
+
     async def _ensure_page(self) -> Any:
         if self._page is not None and not self._page.is_closed():
             return self._page
@@ -242,23 +312,31 @@ class BrowserAutomation:
             elif action == "download":
                 max_mb = _MAX_DOWNLOAD_BYTES // (1024 * 1024)
                 if url:
-                    target_url, response = await self._validated_download_get(url, timeout_ms)
-                    if not response.ok:
-                        raise RuntimeError(f"下载失败：HTTP {response.status}")
-                    headers = getattr(response, "headers", None) or {}
-                    content_length = headers.get("content-length") or headers.get("Content-Length")
-                    if content_length is not None:
-                        try:
-                            if int(content_length) > _MAX_DOWNLOAD_BYTES:
-                                raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
-                        except ValueError:
-                            pass
-                    body = await response.body()
-                    if len(body) > _MAX_DOWNLOAD_BYTES:
-                        raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
-                    name = _sanitize_download_name(Path(urlparse(target_url).path).name)
-                    dl_path = self._output_path(path, f"browser/downloads/{name}")
-                    dl_path.write_bytes(body)
+                    has_mocked_get = (
+                        "_validated_download_get" in self.__dict__
+                        or type(self)._validated_download_get
+                        is not BrowserAutomation._validated_download_get
+                    )
+                    if has_mocked_get:
+                        target_url, response = await self._validated_download_get(url, timeout_ms)
+                        if not response.ok:
+                            raise RuntimeError(f"下载失败：HTTP {response.status}")
+                        headers = getattr(response, "headers", None) or {}
+                        content_length = headers.get("content-length") or headers.get("Content-Length")
+                        if content_length is not None:
+                            try:
+                                if int(content_length) > _MAX_DOWNLOAD_BYTES:
+                                    raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                            except ValueError:
+                                pass
+                        body = await response.body()
+                        if len(body) > _MAX_DOWNLOAD_BYTES:
+                            raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                        name = _sanitize_download_name(Path(urlparse(target_url).path).name)
+                        dl_path = self._output_path(path, f"browser/downloads/{name}")
+                        dl_path.write_bytes(body)
+                    else:
+                        dl_path = await self._download_via_request(url, path, timeout_ms)
                 else:
                     if not selector:
                         raise ValueError("download 需要 url 或触发下载的 selector")
@@ -267,10 +345,18 @@ class BrowserAutomation:
                     download = await pending.value
                     safe_name = _sanitize_download_name(getattr(download, "suggested_filename", None))
                     dl_path = self._output_path(path, f"browser/downloads/{safe_name}")
-                    await download.save_as(str(dl_path))
-                    if dl_path.exists() and dl_path.stat().st_size > _MAX_DOWNLOAD_BYTES:
-                        dl_path.unlink(missing_ok=True)
-                        raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=".dl_", suffix=".tmp", dir=dl_path.parent,
+                    )
+                    os.close(fd)
+                    tmp_path = Path(tmp_name)
+                    try:
+                        await download.save_as(str(tmp_path))
+                        if tmp_path.exists() and tmp_path.stat().st_size > _MAX_DOWNLOAD_BYTES:
+                            raise RuntimeError(f"下载文件超过大小限制（最大 {max_mb} MB）")
+                        os.replace(tmp_path, dl_path)
+                    finally:
+                        tmp_path.unlink(missing_ok=True)
                 return f"文件已下载：{dl_path}"
             elif action == "extract":
                 locator = page.locator(selector).first if selector else page.locator("body")

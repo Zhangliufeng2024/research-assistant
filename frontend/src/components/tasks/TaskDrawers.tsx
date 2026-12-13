@@ -210,7 +210,9 @@ export function LogDrawer({
 }) {
   const [severity, setSeverity] = useState<LogSeverityFilter>("all");
   const [stageFilter, setStageFilter] = useState<LogStageFilter>("all");
+  const [unpinned, setUnpinned] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const autoScrollRef = useRef(true);
 
   const filtered = useMemo(() => {
     return entries.filter((item) => {
@@ -226,10 +228,31 @@ export function LogDrawer({
   }, [entries, severity, stageFilter]);
 
   useEffect(() => {
-    if (open && ref.current) {
+    if (!open) {
+      autoScrollRef.current = true;
+      setUnpinned(false);
+      return;
+    }
+    if (ref.current && autoScrollRef.current) {
       ref.current.scrollTop = ref.current.scrollHeight;
     }
   }, [open, filtered.length]);
+
+  const handleLogScroll = () => {
+    const el = ref.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+    autoScrollRef.current = atBottom;
+    setUnpinned(!atBottom);
+  };
+
+  const jumpToLatest = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    autoScrollRef.current = true;
+    setUnpinned(false);
+  };
 
   const latest = entries[entries.length - 1];
 
@@ -301,34 +324,46 @@ export function LogDrawer({
       </div>
 
       {open && (
-        <div
-          ref={ref}
-          className="max-h-56 space-y-1 overflow-y-auto border-t border-edge/60 bg-canvas px-5 py-3 font-mono text-[12px] leading-5"
-        >
-          {filtered.length === 0 ? (
-            <div className="py-4 text-center font-sans text-xs text-ink-3">
-              当前筛选条件下暂无日志记录
-            </div>
-          ) : (
-            filtered.map((a, i) => (
-              <div key={`${a.t}-${i}`}>
-                {a.kind === "text" ? (
-                  <details className="rounded-lg border border-edge/60 px-2 py-1">
-                    <summary className="cursor-pointer select-none text-ink-2">
-                      ▸ 模型输出片段
-                    </summary>
-                    <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap text-[11px] text-ink">
-                      {a.content}
-                    </pre>
-                  </details>
-                ) : (
-                  <span className={KIND_COLOR[a.kind] || "text-ink-2"}>
-                    {a.kind === "stage" ? "" : "· "}
-                    {a.text}
-                  </span>
-                )}
+        <div className="relative">
+          <div
+            ref={ref}
+            onScroll={handleLogScroll}
+            className="max-h-56 space-y-1 overflow-y-auto border-t border-edge/60 bg-canvas px-5 py-3 font-mono text-[12px] leading-5"
+          >
+            {filtered.length === 0 ? (
+              <div className="py-4 text-center font-sans text-xs text-ink-3">
+                当前筛选条件下暂无日志记录
               </div>
-            ))
+            ) : (
+              filtered.map((a, i) => (
+                <div key={`${a.t}-${i}`}>
+                  {a.kind === "text" ? (
+                    <details className="rounded-lg border border-edge/60 px-2 py-1">
+                      <summary className="cursor-pointer select-none text-ink-2">
+                        ▸ 模型输出片段
+                      </summary>
+                      <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap text-[11px] text-ink">
+                        {a.content}
+                      </pre>
+                    </details>
+                  ) : (
+                    <span className={KIND_COLOR[a.kind] || "text-ink-2"}>
+                      {a.kind === "stage" ? "" : "· "}
+                      {a.text}
+                    </span>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+          {unpinned && (
+            <button
+              type="button"
+              onClick={jumpToLatest}
+              className="absolute bottom-2 right-4 rounded-full border border-edge bg-surface/95 px-2.5 py-1 text-[11px] font-medium text-accent shadow-sm hover:bg-surface-2"
+            >
+              跳至最新
+            </button>
           )}
         </div>
       )}

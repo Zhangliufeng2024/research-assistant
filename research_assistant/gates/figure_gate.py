@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import struct
+import tempfile
 import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Callable, Sequence
@@ -120,8 +121,32 @@ def _is_blank_or_uniform_png(path: Path, data: bytes) -> bool:
         return False
 
 
+_SVG_DRAWABLE_TAGS: frozenset[str] = frozenset({
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "text",
+    "image",
+    "use",
+})
+
+
+def _svg_has_drawable_element(node: ET.Element) -> bool:
+    """Return True when *node* contains at least one drawable SVG element outside ``<defs>``."""
+    tag = node.tag.split("}")[-1].lower()
+    if tag == "defs":
+        return False
+    if tag in _SVG_DRAWABLE_TAGS:
+        return True
+    return any(_svg_has_drawable_element(child) for child in node)
+
+
 def _inspect_svg(data: bytes) -> tuple[list[int] | None, str | None]:
-    """Validate an SVG file and optionally extract [width, height] from attributes/viewBox."""
+    """Validate an SVG file, verify drawable content, and extract [width, height]."""
     try:
         text = data.decode("utf-8")
         root = ET.fromstring(text)
@@ -130,6 +155,8 @@ def _inspect_svg(data: bytes) -> tuple[list[int] | None, str | None]:
     tag = root.tag.split("}")[-1].lower()
     if tag != "svg":
         return None, f"invalid SVG root element: <{tag}>"
+    if not _svg_has_drawable_element(root):
+        return None, "blank SVG: no drawable geometry, text, or image elements"
     w_raw = root.attrib.get("width", "")
     h_raw = root.attrib.get("height", "")
     w_m = re.match(r"^\s*(\d+(?:\.\d+)?)", w_raw)
@@ -142,7 +169,7 @@ def _inspect_svg(data: bytes) -> tuple[list[int] | None, str | None]:
             return [int(float(vb[2])), int(float(vb[3]))], None
         except ValueError:
             pass
-    return None, None
+    return None, "unable to read SVG dimensions"
 
 
 def _inspect_image_dimensions(path: Path, data: bytes) -> tuple[int, int] | None:
@@ -326,6 +353,7 @@ def build_vision_inspect_fn(
                 except Exception:  # noqa: BLE001 — 关闭失败无关紧要
                     pass
 
+    _inspect._requires_raster = True  # type: ignore[attr-defined]
     return _inspect
 
 
@@ -421,8 +449,42 @@ class FigureGate(Gate):
                 if svg_err:
                     failures.append(f"{svg_err}: {label}")
                     continue
-                if svg_dims is not None:
-                    dimensions[label] = svg_dims
+                if svg_dims is None:
+                    failures.append(f"unable to read SVG dimensions: {label}")
+                    continue
+                width, height = svg_dims
+                dimensions[label] = [width, height]
+                if width < self.min_width or height < self.min_height:
+                    failures.append(
+                        f"figure dimensions {width}x{height} below minimum "
+                        f"{self.min_width}x{self.min_height}: {label}"
+                    )
+                    continue
+
+                if self.inspect_fn is not None:
+                    png_bytes: bytes | None = None
+                    try:
+                        from ..docgen.templates import convert_svg_to_png_bytes
+
+                        png_bytes = convert_svg_to_png_bytes(fig_path, dpi=150)
+                    except Exception:
+                        png_bytes = None
+                    if png_bytes:
+                        with tempfile.TemporaryDirectory() as tmp_dir:
+                            tmp_png = Path(tmp_dir) / f"{fig_path.stem}.png"
+                            tmp_png.write_bytes(png_bytes)
+                            await self._run_inspect_hook(
+                                tmp_png, label, inspected, inspection_errors, failures,
+                            )
+                    elif getattr(self.inspect_fn, "_requires_raster", False):
+                        inspection_errors[label] = (
+                            "SVG rasterization unavailable; skipped multimodal vision inspection"
+                        )
+                        inspected.append(label)
+                    else:
+                        await self._run_inspect_hook(
+                            fig_path, label, inspected, inspection_errors, failures,
+                        )
                 continue
 
             if not (data.startswith(_PNG_SIGNATURE) or data.startswith(_JPEG_SIGNATURE)):
@@ -453,29 +515,9 @@ class FigureGate(Gate):
                 continue
 
             if self.inspect_fn is not None:
-                try:
-                    outcome = self.inspect_fn(fig_path)
-                    if inspect.isawaitable(outcome):
-                        outcome = await outcome
-                    if isinstance(outcome, dict) and (
-                        outcome.get("ok") is None or outcome.get("status") == "inspection_error"
-                    ):
-                        warn = str(
-                            outcome.get("warning")
-                            or outcome.get("error")
-                            or "vision inspection unavailable"
-                        )
-                        inspection_errors[label] = warn
-                        LOG.warning("visual inspection warning for %s: %s", label, warn)
-                    err = _interpret_inspect_outcome(label, outcome)
-                    inspected.append(label)
-                    if err:
-                        failures.append(err)
-                except Exception as exc:
-                    # 审图本身的故障（网络/模型/解析）不阻断发布：记录后按通过处理。
-                    inspection_errors[label] = str(exc)
-                    inspected.append(label)
-                    LOG.warning("visual inspection error for %s: %s", label, exc)
+                await self._run_inspect_hook(
+                    fig_path, label, inspected, inspection_errors, failures,
+                )
 
         details: dict[str, Any] = {
             "figures_dir": str(self.figures_dir),
@@ -491,3 +533,37 @@ class FigureGate(Gate):
                 details["inspection_errors"] = inspection_errors
 
         return self._result(not failures, failures or None, details)
+
+    async def _run_inspect_hook(
+        self,
+        target_path: Path,
+        label: str,
+        inspected: list[str],
+        inspection_errors: dict[str, str],
+        failures: list[str],
+    ) -> None:
+        if self.inspect_fn is None:
+            return
+        try:
+            outcome = self.inspect_fn(target_path)
+            if inspect.isawaitable(outcome):
+                outcome = await outcome
+            if isinstance(outcome, dict) and (
+                outcome.get("ok") is None or outcome.get("status") == "inspection_error"
+            ):
+                warn = str(
+                    outcome.get("warning")
+                    or outcome.get("error")
+                    or "vision inspection unavailable"
+                )
+                inspection_errors[label] = warn
+                LOG.warning("visual inspection warning for %s: %s", label, warn)
+            err = _interpret_inspect_outcome(label, outcome)
+            inspected.append(label)
+            if err:
+                failures.append(err)
+        except Exception as exc:
+            # 审图本身的故障（网络/模型/解析）不阻断发布：记录后按通过处理。
+            inspection_errors[label] = str(exc)
+            inspected.append(label)
+            LOG.warning("visual inspection error for %s: %s", label, exc)

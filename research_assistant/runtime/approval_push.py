@@ -3,9 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from ..kernel.approval import ToolApprovalRequest
+
+logger = logging.getLogger(__name__)
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _on_task_done(task: asyncio.Task[Any]) -> None:
+    _BACKGROUND_TASKS.discard(task)
+    if task.cancelled():
+        return
+    try:
+        exc = task.exception()
+    except asyncio.CancelledError:
+        return
+    if exc is not None:
+        logger.error(
+            "后台审批推送任务异常退出",
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
 
 
 def push_platform_approval(
@@ -34,18 +53,25 @@ def push_platform_approval(
     }
 
     async def _persist_and_publish() -> None:
-        await asyncio.to_thread(
-            store.create_agent_approval,
-            project_id=project_id, task_id=handle.task_id,
-            thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
-            agent_id=request.agent_id, role=request.agent_role,
-            tool_name=request.tool_name, arguments=request.arguments,
-            summary=request.summary(), approval_id=request.request_id,
-        )
-        await hub.publish(handle.task_id, frame)
+        try:
+            await asyncio.to_thread(
+                store.create_agent_approval,
+                project_id=project_id, task_id=handle.task_id,
+                thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
+                agent_id=request.agent_id, role=request.agent_role,
+                tool_name=request.tool_name, arguments=request.arguments,
+                summary=request.summary(), approval_id=request.request_id,
+            )
+            await hub.publish(handle.task_id, frame)
+        except Exception:
+            logger.exception(
+                "审批请求持久化或广播失败 (task_id=%s, request_id=%s)",
+                handle.task_id,
+                request.request_id,
+            )
 
     try:
-        asyncio.get_running_loop().create_task(_persist_and_publish())
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         store.create_agent_approval(
             project_id=project_id, task_id=handle.task_id,
@@ -54,3 +80,7 @@ def push_platform_approval(
             tool_name=request.tool_name, arguments=request.arguments,
             summary=request.summary(), approval_id=request.request_id,
         )
+    else:
+        task = loop.create_task(_persist_and_publish())
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_on_task_done)

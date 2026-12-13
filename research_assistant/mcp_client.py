@@ -142,12 +142,15 @@ class McpServerConnection:
         try:
             await self._initialize()
         except BaseException as exc:
-            if self._stderr_task is not None and not self._stderr_task.done():
-                try:
-                    await asyncio.wait_for(asyncio.shield(self._stderr_task), timeout=0.1)
-                except (asyncio.TimeoutError, Exception):  # noqa: BLE001
-                    pass
-            await self.close()
+            try:
+                if not isinstance(exc, asyncio.CancelledError):
+                    if self._stderr_task is not None and not self._stderr_task.done():
+                        try:
+                            await asyncio.wait_for(asyncio.shield(self._stderr_task), timeout=0.1)
+                        except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                            pass
+            finally:
+                await self.close()
             if isinstance(exc, asyncio.TimeoutError):
                 raise McpServerError(
                     f"MCP 服务器 {self.name!r} 启动超时（{self.startup_timeout}s）{self._stderr_suffix()}"
@@ -404,42 +407,53 @@ class McpServerConnection:
             if not future.done():
                 future.set_exception(McpServerError(f"MCP 服务器 {self.name!r} 已关闭"))
         self._pending.clear()
-        if self._reader_task is not None:
-            self._reader_task.cancel()
-            try:
-                await self._reader_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001 — 回收路径尽力而为
-                pass
-            self._reader_task = None
-        if self._stderr_task is not None:
-            self._stderr_task.cancel()
-            try:
-                await self._stderr_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001 — 回收路径尽力而为
-                pass
-            self._stderr_task = None
+        reader_task = self._reader_task
+        self._reader_task = None
+        stderr_task = self._stderr_task
+        self._stderr_task = None
         proc = self._proc
-        if proc is not None:
-            self._proc = None
-            if proc.stdin is not None:
+        self._proc = None
+
+        if reader_task is not None:
+            reader_task.cancel()
+        if stderr_task is not None:
+            stderr_task.cancel()
+        if proc is not None and proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        pending_cancel: asyncio.CancelledError | None = None
+        for task in (reader_task, stderr_task):
+            if task is not None:
                 try:
-                    proc.stdin.close()
-                except Exception:  # noqa: BLE001
+                    await task
+                except asyncio.CancelledError as exc:
+                    if not task.done():
+                        pending_cancel = exc
+                except Exception:  # noqa: BLE001 — 回收路径尽力而为
                     pass
-            if proc.returncode is None:
+        if proc is not None:
+            if proc.returncode is None and pending_cancel is None:
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=_CLOSE_GRACE_TIMEOUT_S)
                 except asyncio.TimeoutError:
                     pass
+                except asyncio.CancelledError as exc:
+                    pending_cancel = exc
             if proc.returncode is None:
                 try:
                     proc.terminate()
                 except (ProcessLookupError, OSError):
                     pass
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=_CLOSE_GRACE_TIMEOUT_S)
-                except asyncio.TimeoutError:
-                    pass
+                if pending_cancel is None:
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=_CLOSE_GRACE_TIMEOUT_S)
+                    except asyncio.TimeoutError:
+                        pass
+                    except asyncio.CancelledError as exc:
+                        pending_cancel = exc
             if proc.returncode is None:
                 try:
                     proc.kill()
@@ -447,8 +461,12 @@ class McpServerConnection:
                     pass
                 try:
                     await proc.wait()
+                except asyncio.CancelledError as exc:
+                    pending_cancel = exc
                 except Exception:  # noqa: BLE001
                     pass
+        if pending_cancel is not None:
+            raise pending_cancel
 
 
 _MAX_MCP_TOOL_NAME_LEN = 64
@@ -561,6 +579,13 @@ async def connect_mcp_servers(
             logger.warning("MCP 服务器 %s 接入失败，已跳过: %s", name, e)
             await conn.close()
             continue
+        except BaseException:
+            for c in (conn, *connections):
+                try:
+                    await c.close()
+                except BaseException:  # noqa: BLE001
+                    pass
+            raise
         registered = 0
         for tool in tools:
             remote_name = str(tool.get("name") or "").strip()

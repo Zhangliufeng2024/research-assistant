@@ -156,12 +156,46 @@ def _collect_packages() -> dict[str, str]:
     return pkgs
 
 
+def _apply_rlimits() -> None:
+    if sys.platform == "win32" or os.environ.get("RA_KERNEL_RESTRICTED") != "1":
+        return
+    try:
+        import resource
+    except ImportError:
+        return
+
+    def _set_clamped(limit_name: str, raw_val: str | None) -> None:
+        if raw_val is None:
+            return
+        limit = getattr(resource, limit_name, None)
+        if limit is None:
+            return
+        try:
+            value = int(raw_val)
+        except ValueError:
+            return
+        if value < 0:
+            return
+        try:
+            _cur_soft, cur_hard = resource.getrlimit(limit)
+            hard = value if cur_hard == resource.RLIM_INFINITY else min(value, cur_hard)
+            resource.setrlimit(limit, (hard, hard))
+        except (OSError, ValueError):
+            pass
+
+    _set_clamped("RLIMIT_FSIZE", os.environ.get("RA_KERNEL_RLIMIT_FSIZE"))
+    _set_clamped("RLIMIT_CORE", os.environ.get("RA_KERNEL_RLIMIT_CORE"))
+    _set_clamped("RLIMIT_AS", os.environ.get("RA_KERNEL_RLIMIT_MEM"))
+    _set_clamped("RLIMIT_NPROC", os.environ.get("RA_KERNEL_RLIMIT_NPROC"))
+
+
 def _write_response(payload: dict) -> None:
     line = json.dumps(payload, ensure_ascii=False)
     _REAL_STDOUT.write(line + "\n")
     _REAL_STDOUT.flush()
 
 
+_apply_rlimits()
 _ns = _fresh_namespace()
 _apply_seed(_SEED)
 
@@ -420,21 +454,14 @@ class PersistentPythonKernel:
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         elif self.restricted:
             mem_limit = _memory_limit_bytes()
-
-            def _restrict_child() -> None:
-                import resource
-
-                def _set_clamped(limit: int, value: int) -> None:
-                    _cur_soft, cur_hard = resource.getrlimit(limit)
-                    hard = value if cur_hard == resource.RLIM_INFINITY else min(value, cur_hard)
-                    resource.setrlimit(limit, (hard, hard))
-
-                _set_clamped(resource.RLIMIT_FSIZE, 256 * 1024 * 1024)
-                _set_clamped(resource.RLIMIT_CORE, 0)
-                _set_clamped(resource.RLIMIT_AS, mem_limit)
-
+            child_env["RA_KERNEL_RESTRICTED"] = "1"
+            child_env["RA_KERNEL_RLIMIT_MEM"] = str(mem_limit)
+            child_env["RA_KERNEL_RLIMIT_FSIZE"] = str(256 * 1024 * 1024)
+            child_env["RA_KERNEL_RLIMIT_CORE"] = "0"
+            nproc_raw = os.getenv("RA_EXEC_PIDS")
+            if nproc_raw is not None:
+                child_env["RA_KERNEL_RLIMIT_NPROC"] = nproc_raw
             kwargs["start_new_session"] = True
-            kwargs["preexec_fn"] = _restrict_child
 
         self._stderr_buf.clear()
         self._proc = await asyncio.create_subprocess_exec(
@@ -791,6 +818,40 @@ def _worker_collect_packages() -> dict[str, str]:
     return pkgs
 
 
+def _worker_apply_rlimits() -> None:
+    """Apply POSIX resource limits inside the child worker before executing user code."""
+    if sys.platform == "win32" or os.environ.get("RA_KERNEL_RESTRICTED") != "1":
+        return
+    try:
+        import resource
+    except ImportError:
+        return
+
+    def _set_clamped(limit_name: str, raw_val: str | None) -> None:
+        if raw_val is None:
+            return
+        limit = getattr(resource, limit_name, None)
+        if limit is None:
+            return
+        try:
+            value = int(raw_val)
+        except ValueError:
+            return
+        if value < 0:
+            return
+        try:
+            _cur_soft, cur_hard = resource.getrlimit(limit)
+            hard = value if cur_hard == resource.RLIM_INFINITY else min(value, cur_hard)
+            resource.setrlimit(limit, (hard, hard))
+        except (OSError, ValueError):
+            pass
+
+    _set_clamped("RLIMIT_FSIZE", os.environ.get("RA_KERNEL_RLIMIT_FSIZE"))
+    _set_clamped("RLIMIT_CORE", os.environ.get("RA_KERNEL_RLIMIT_CORE"))
+    _set_clamped("RLIMIT_AS", os.environ.get("RA_KERNEL_RLIMIT_MEM"))
+    _set_clamped("RLIMIT_NPROC", os.environ.get("RA_KERNEL_RLIMIT_NPROC"))
+
+
 def run_kernel_worker_loop(
     workspace_root: str,
     seed: int = 42,
@@ -799,6 +860,7 @@ def run_kernel_worker_loop(
     stdout: TextIO | None = None,
 ) -> int:
     """In-process JSON-lines worker loop used by frozen builds (and CLI entry)."""
+    _worker_apply_rlimits()
     in_stream = stdin if stdin is not None else sys.stdin
     out_stream = stdout if stdout is not None else sys.stdout
     ws_str = str(Path(workspace_root).resolve())

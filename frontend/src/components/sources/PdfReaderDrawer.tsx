@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api, createResearchEvidence } from "@/lib/api";
@@ -47,6 +47,17 @@ export function PdfReaderDrawer({
   const [error, setError] = useState("");
   const [savingEvidence, setSavingEvidence] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState(false);
+  const reqGenRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEscapeStack(open, onClose);
 
@@ -59,29 +70,48 @@ export function PdfReaderDrawer({
   }, [open, sourceId, initialPage]);
 
   const loadPage = useCallback(async (sid: string, targetPage: number) => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const gen = ++reqGenRef.current;
     setLoading(true);
     setError("");
     try {
       const data = await api.get<SourcePageResponse>(
         `/api/sources/${encodeURIComponent(sid)}/pages/${targetPage}`,
+        { signal: ctrl.signal },
       );
+      if (!mountedRef.current || gen !== reqGenRef.current || ctrl.signal.aborted) return;
       setPage(data.page || targetPage);
       setJumpInput(String(data.page || targetPage));
       setTotalPages(Math.max(1, data.total_pages || 1));
       setText(data.text || "");
       setFileUrl(data.file_url || `/api/sources/${encodeURIComponent(sid)}/file`);
     } catch (e) {
+      if (!mountedRef.current || gen !== reqGenRef.current || ctrl.signal.aborted) return;
       setError(e instanceof Error ? e.message : "加载页面失败");
       setText("");
       setFileUrl(`/api/sources/${encodeURIComponent(sid)}/file`);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && gen === reqGenRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (!open || !sourceId) return;
+    if (!open || !sourceId) {
+      reqGenRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setLoading(false);
+      return;
+    }
     void loadPage(sourceId, page);
+    return () => {
+      reqGenRef.current += 1;
+      abortRef.current?.abort();
+    };
   }, [open, sourceId, page, loadPage]);
 
   const rawFileUrl = sourceId

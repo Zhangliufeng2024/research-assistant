@@ -14,7 +14,7 @@ export function useChatWaitWatchdog(chat: ChatState): number {
       setTimedOut(true);
     }, WAIT_HINT_THRESHOLD_S * 1000);
     return () => window.clearTimeout(timer);
-  }, [chat.phase, chat.items, chat.cards, chat.budget]);
+  }, [chat.phase, chat.items, chat.cards]);
 
   return chat.phase === "running" && timedOut ? WAIT_HINT_THRESHOLD_S : 0;
 }

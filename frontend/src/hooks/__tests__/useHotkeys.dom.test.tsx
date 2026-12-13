@@ -84,6 +84,7 @@ describe("全局快捷键分发", () => {
   });
 
   it("Alt+↓ 在会话列表中向下切换（跳过归档）", () => {
+    window.location.hash = "#/chat/a";
     const sessions: SessionSummary[] = [
       { id: "a", title: "会话A", last_message: "", turns: 1, created_at: 1, updated_at: 2 },
       { id: "b", title: "会话B", last_message: "", turns: 1, created_at: 1, updated_at: 3, archived: true },
@@ -96,8 +97,9 @@ describe("全局快捷键分发", () => {
     render(<HotkeyHost />);
     const spy = vi.spyOn(useChatStore.getState(), "openSession").mockResolvedValue(undefined);
     pressWindow({ key: "ArrowDown", altKey: true });
-    // B 已归档 → 直接跳到 C
-    expect(spy).toHaveBeenCalledWith("c");
+    // B 已归档 → 路由切换到 #/chat/c，由 useChatSessionRouting 统一打开，不再重复直调 openSession
+    expect(window.location.hash).toBe("#/chat/c");
+    expect(spy).not.toHaveBeenCalled();
   });
 });
 

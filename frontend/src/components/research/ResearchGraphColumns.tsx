@@ -41,6 +41,9 @@ export function ResearchGraphColumns({
   const [editingDecisionId, setEditingDecisionId] = useState<string | null>(null);
   const [editingDecisionTitle, setEditingDecisionTitle] = useState("");
   const [editingDecisionRationale, setEditingDecisionRationale] = useState("");
+  const [showAllItems, setShowAllItems] = useState(false);
+  const [showAllEvidence, setShowAllEvidence] = useState(false);
+  const [showAllDecisions, setShowAllDecisions] = useState(false);
 
   async function saveItemEdit(itemId: string) {
     const nextTitle = editingItemTitle.trim();
@@ -162,12 +165,17 @@ export function ResearchGraphColumns({
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       <section className="rounded-xl border border-edge bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold">研究问题与假设</h2>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">研究问题与假设</h2>
+          {items.length > 12 && (
+            <span className="text-[11px] text-ink-3">共 {items.length} 条</span>
+          )}
+        </div>
         {items.length === 0 ? (
           <p className="text-xs text-ink-3">尚未记录。</p>
         ) : (
           <div className="space-y-2">
-            {items.slice(0, 12).map((item) => (
+            {(showAllItems ? items : items.slice(0, 12)).map((item) => (
               <div key={item.id} className="rounded-lg border border-edge/70 p-2.5">
                 {editingItemId === item.id ? (
                   <div className="flex gap-1.5">
@@ -235,17 +243,31 @@ export function ResearchGraphColumns({
                 </div>
               </div>
             ))}
+            {items.length > 12 && (
+              <button
+                type="button"
+                onClick={() => setShowAllItems((v) => !v)}
+                className="w-full rounded-lg border border-edge/70 py-1.5 text-[11px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              >
+                {showAllItems ? "收起" : `展开全部 (${items.length})`}
+              </button>
+            )}
           </div>
         )}
       </section>
 
       <section className="rounded-xl border border-edge bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold">证据库</h2>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">证据库</h2>
+          {evidenceList.length > 12 && (
+            <span className="text-[11px] text-ink-3">共 {evidenceList.length} 条</span>
+          )}
+        </div>
         {evidenceList.length === 0 ? (
           <p className="text-xs text-ink-3">尚未记录证据。</p>
         ) : (
           <div className="space-y-2">
-            {evidenceList.slice(0, 12).map((ev) => (
+            {(showAllEvidence ? evidenceList : evidenceList.slice(0, 12)).map((ev) => (
               <div key={ev.id} className="rounded-lg border border-edge/70 p-2.5">
                 {editingEvidenceId === ev.id ? (
                   <div className="space-y-1.5">
@@ -319,17 +341,31 @@ export function ResearchGraphColumns({
                 )}
               </div>
             ))}
+            {evidenceList.length > 12 && (
+              <button
+                type="button"
+                onClick={() => setShowAllEvidence((v) => !v)}
+                className="w-full rounded-lg border border-edge/70 py-1.5 text-[11px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              >
+                {showAllEvidence ? "收起" : `展开全部 (${evidenceList.length})`}
+              </button>
+            )}
           </div>
         )}
       </section>
 
       <section className="rounded-xl border border-edge bg-surface p-4">
-        <h2 className="mb-3 text-sm font-semibold">决策日志</h2>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">决策日志</h2>
+          {decisions.length > 12 && (
+            <span className="text-[11px] text-ink-3">共 {decisions.length} 条</span>
+          )}
+        </div>
         {decisions.length === 0 ? (
           <p className="text-xs text-ink-3">工作流完成后可在此沉淀决策。</p>
         ) : (
           <div className="space-y-2">
-            {decisions.slice(0, 12).map((decision) => (
+            {(showAllDecisions ? decisions : decisions.slice(0, 12)).map((decision) => (
               <div key={decision.id} className="rounded-lg border border-edge/70 p-2.5">
                 {editingDecisionId === decision.id ? (
                   <div className="space-y-1.5">
@@ -403,6 +439,15 @@ export function ResearchGraphColumns({
                 )}
               </div>
             ))}
+            {decisions.length > 12 && (
+              <button
+                type="button"
+                onClick={() => setShowAllDecisions((v) => !v)}
+                className="w-full rounded-lg border border-edge/70 py-1.5 text-[11px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              >
+                {showAllDecisions ? "收起" : `展开全部 (${decisions.length})`}
+              </button>
+            )}
           </div>
         )}
       </section>

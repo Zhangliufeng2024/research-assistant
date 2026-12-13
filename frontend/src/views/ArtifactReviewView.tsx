@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "@/lib/api";
 import { diffStats, parseUnifiedDiff } from "@/lib/diff";
@@ -125,6 +125,7 @@ export function ArtifactReviewView() {
   const [diff, setDiff] = useState<DiffChange[]>([]);
   const [busy, setBusy] = useState(false);
   const [dispatchNotice, setDispatchNotice] = useState<{ kind: "warn" | "ok"; text: string } | null>(null);
+  const openChangeTokenRef = useRef(0);
 
   const refresh = useCallback(async () => {
     const [reviewItems, changeItems] = await Promise.all([
@@ -166,7 +167,11 @@ export function ArtifactReviewView() {
   }, [refresh]);
 
   useEffect(() => {
+    setInspector(null);
+    setPreview(null);
+    setDiff([]);
     if (!selectedReview) return;
+    openChangeTokenRef.current += 1;
     setComment(selectedReview.comment || "");
     setDispatchNotice(null);
     let active = true;
@@ -198,13 +203,16 @@ export function ArtifactReviewView() {
   const isPdfBinary = preview?.mime === "application/pdf";
 
   async function openChange(change: ChangeRecord) {
+    const token = ++openChangeTokenRef.current;
     try {
       const detail = await api.get<ChangeRecord>(
         `/api/workspace/changes/${encodeURIComponent(change.id)}`,
       );
+      if (token !== openChangeTokenRef.current) return;
       setSelectedReview(null);
       setSelectedChange(detail);
     } catch (e) {
+      if (token !== openChangeTokenRef.current) return;
       toast.error(e instanceof Error ? e.message : "加载变更详情失败");
     }
   }

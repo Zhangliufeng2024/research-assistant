@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { isIgnoredTreeName, isNoiseArtifactName } from "@/lib/artifacts";
 import { FilePreview } from "@/components/chat/FilePreview";
@@ -40,6 +40,7 @@ export function ArtifactsPanel({
   const [deliverablesOnly, setDeliverablesOnly] = useState(true);
   const [autoExpandedRoot, setAutoExpandedRoot] = useState<string | null>(null);
   const [toast, setToast] = useState("");
+  const genRef = useRef(0);
 
   // 本地提示条自动消失（UI-16）：4s 后清空，卸载/重置时清理定时器。
   useEffect(() => {
@@ -48,35 +49,40 @@ export function ArtifactsPanel({
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // 根/刷新信号变化：整棵树复位重载
-  useEffect(() => {
-    setLayers({});
-    setExpanded(new Set());
-    setPreviewFile(null);
-    setAutoExpandedRoot(null);
-  }, [rootRelPath, refreshKey, reloadTick]);
-
   const fetchLayer = useCallback(
     (dirRel: string) => {
+      const gen = genRef.current;
       setLayers((m) => ({ ...m, [dirRel]: "loading" }));
       api
         .get<{ items: TreeNode[] }>(
           `/api/workspace/tree?path=${encodeURIComponent(dirRel)}`,
         )
-        .then((d) =>
+        .then((d) => {
+          if (gen !== genRef.current) return;
           setLayers((m) => ({
             ...m,
             [dirRel]: d.items.filter((it) => !isIgnoredTreeName(it.name)),
-          })),
-        )
-        .catch(() => setLayers((m) => ({ ...m, [dirRel]: "error" })));
+          }));
+        })
+        .catch(() => {
+          if (gen !== genRef.current) return;
+          setLayers((m) => ({ ...m, [dirRel]: "error" }));
+        });
     },
     [],
   );
 
+  // 根/刷新信号变化：整棵树复位重载（合入同一 effect 避免切根时重复拉取根目录）
   useEffect(() => {
-    if (rootRelPath && !(rootRelPath in layers)) fetchLayer(rootRelPath);
-  }, [rootRelPath, layers, fetchLayer]);
+    genRef.current += 1;
+    setLayers({});
+    setExpanded(new Set());
+    setPreviewFile(null);
+    setAutoExpandedRoot(null);
+    if (rootRelPath) {
+      fetchLayer(rootRelPath);
+    }
+  }, [rootRelPath, refreshKey, reloadTick, fetchLayer]);
 
   useEffect(() => {
     if (!rootRelPath || autoExpandedRoot === rootRelPath) return;

@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import inspect
 import re
 import sys
 from pathlib import Path
@@ -387,12 +388,22 @@ def plot_box(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
     groups = [grp[y_col].dropna().values for _, grp in df.groupby(x_col)]
     labels = [name for name, _ in df.groupby(x_col)]
 
-    bp = ax.boxplot(groups, tick_labels=labels, patch_artist=True, widths=0.6,
-                    boxprops=dict(linewidth=0.5),
-                    whiskerprops=dict(linewidth=0.5),
-                    capprops=dict(linewidth=0.5),
-                    medianprops=dict(linewidth=1, color="black"),
-                    flierprops=dict(markersize=3, marker="o", alpha=0.5))
+    label_kw = (
+        "tick_labels"
+        if "tick_labels" in inspect.signature(ax.boxplot).parameters
+        else "labels"
+    )
+    bp = ax.boxplot(
+        groups,
+        **{label_kw: labels},
+        patch_artist=True,
+        widths=0.6,
+        boxprops=dict(linewidth=0.5),
+        whiskerprops=dict(linewidth=0.5),
+        capprops=dict(linewidth=0.5),
+        medianprops=dict(linewidth=1, color="black"),
+        flierprops=dict(markersize=3, marker="o", alpha=0.5),
+    )
 
     # Color the boxes
     for i, patch in enumerate(bp["boxes"]):
@@ -440,6 +451,22 @@ def plot_violin(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> Non
                         ha="right" if any(len(str(lbl)) > 8 for lbl in labels) else "center")
 
 
+def _plot_kde_overlay(ax: plt.Axes, data: Any, color: Any) -> None:
+    """Overlay a Gaussian KDE curve when data has >= 2 finite points with positive variance."""
+    if sp_stats is None or len(data) <= 1:
+        return
+    arr = np.asarray(data, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    if len(arr) <= 1 or float(np.nanstd(arr)) <= 0.0:
+        return
+    try:
+        kde_x = np.linspace(float(arr.min()), float(arr.max()), 200)
+        kernel = sp_stats.gaussian_kde(arr)
+        ax.plot(kde_x, kernel(kde_x), color=color, linewidth=1)
+    except (np.linalg.LinAlgError, ValueError):
+        pass
+
+
 def plot_histogram(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
     """Histogram with optional KDE overlay."""
     x_col = _get_col(df, args.x, "--x")
@@ -454,19 +481,12 @@ def plot_histogram(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> 
             data = grp[x_col].dropna()
             color = _OKABE_ITO[i % len(_OKABE_ITO)]
             ax.hist(data, bins="auto", alpha=0.5, label=name, color=color, edgecolor="white", linewidth=0.3, density=True)
-            # KDE overlay
-            if sp_stats is not None and len(data) > 1:
-                kde_x = np.linspace(data.min(), data.max(), 200)
-                kernel = sp_stats.gaussian_kde(data)
-                ax.plot(kde_x, kernel(kde_x), color=color, linewidth=1)
+            _plot_kde_overlay(ax, data, color)
         ax.legend(title=group_col)
     else:
         data = df[x_col].dropna()
         ax.hist(data, bins="auto", alpha=0.7, edgecolor="white", linewidth=0.3, density=True)
-        if sp_stats is not None and len(data) > 1:
-            kde_x = np.linspace(data.min(), data.max(), 200)
-            kernel = sp_stats.gaussian_kde(data)
-            ax.plot(kde_x, kernel(kde_x), color=_OKABE_ITO[4], linewidth=1)
+        _plot_kde_overlay(ax, data, _OKABE_ITO[4])
 
     ax.set_ylabel("Density")
 

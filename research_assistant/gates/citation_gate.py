@@ -12,6 +12,20 @@ _VERIFIED_STATUSES: frozenset[str] = frozenset({
     "verified_standard",
     "verified_local_source",
 })
+_UNTRUSTED_STANDARD_SOURCES: frozenset[str] = frozenset({
+    "",
+    "standard_whitelist",
+    "standard_pattern_unverified",
+})
+
+
+def _is_truly_verified(result: Any) -> bool:
+    """Return True only when *result* represents an actually verified citation."""
+    status = str(getattr(result, "status", "") or "")
+    if status == "verified_standard":
+        source = str(getattr(result, "source", "") or "")
+        return source not in _UNTRUSTED_STANDARD_SOURCES
+    return status in _VERIFIED_STATUSES
 
 
 class CitationGate(Gate):
@@ -78,12 +92,12 @@ class CitationGate(Gate):
         local_count = 0
         verified_from_results = 0
         for r in report.results:
-            if r.status in _VERIFIED_STATUSES:
+            if _is_truly_verified(r):
                 verified_from_results += 1
-            if r.status == "verified_standard":
-                std_count += 1
-            elif r.status == "verified_local_source":
-                local_count += 1
+                if r.status == "verified_standard":
+                    std_count += 1
+                elif r.status == "verified_local_source":
+                    local_count += 1
 
             if getattr(r, "retracted", False):
                 retracted_count += 1
@@ -102,7 +116,7 @@ class CitationGate(Gate):
 
         if not report.results:
             network_error_count = int(getattr(report, "network_errors", 0) or 0)
-        effective_verified = max(report.verified, verified_from_results) if report.results else report.verified
+        effective_verified = verified_from_results if report.results else report.verified
         effective_rate = (effective_verified / report.total) if report.total else report.verification_rate
 
         passed = (
