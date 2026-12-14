@@ -248,6 +248,55 @@ class TestTestEndpoint:
         body = c.post("/api/settings/test", json=_payload(llm_api_key="", llm_base_url="")).json()
         assert body["ok"] is True
 
+    @pytest.mark.asyncio
+    async def test_custom_test_does_not_leak_env_provider_or_fallback(self, tmp_path, monkeypatch):
+        """自定义连通性测试绝不回落到 os.environ['LLM_PROVIDER'] / RA_MODEL_FALLBACK。"""
+        import socket
+
+        from research_assistant.llm.openai_compat import OpenAICompatClient
+
+        monkeypatch.setenv("LLM_PROVIDER", "magpie")
+        monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:3425/v1")
+        monkeypatch.setenv("RA_MODEL_FALLBACK", "anthropic:claude-opus-4")
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(port or 443)))],
+        )
+
+        created: list[object] = []
+        orig_create = __import__(
+            "research_assistant.llm.factory", fromlist=["create_llm_client"]
+        ).create_llm_client
+
+        def _spy_create(**kw):
+            client = orig_create(**kw)
+            created.append(client)
+
+            async def _fake_chat(messages, **kwargs):
+                from research_assistant.llm.base import LLMResponse
+
+                return LLMResponse(content="正常")
+
+            client.chat = _fake_chat
+            return client
+
+        monkeypatch.setattr("research_assistant.llm.factory.create_llm_client", _spy_create)
+
+        body = _app(tmp_path).post(
+            "/api/settings/test",
+            json={
+                "llm_api_key": "sk-custom-relay-1234",
+                "llm_base_url": "https://relay.example.com/api/v3",
+                "llm_model": "claude-sonnet-4-6",
+                "llm_provider": "",
+            },
+        ).json()
+        assert body["ok"] is True
+        assert len(created) == 1
+        assert isinstance(created[0], OpenAICompatClient)
+        assert created[0].base_url == "https://relay.example.com/api/v3"
+
 
 # ---------------------------------------------------------------------------
 # A2 扩展键：GET 掩码 / PUT 校验与落盘 / os.environ 即时生效
@@ -752,6 +801,59 @@ class TestSiteModelsAndEnabledModels:
         assert body["models"] == ["claude-opus-4", "claude-sonnet-5"]
         assert calls[0][0] == "https://api.anthropic.com/v1/models"
         assert calls[0][1]["x-api-key"] == "sk-ant-1234567890"
+
+    @pytest.mark.parametrize(
+        ("base_url", "expected_url"),
+        [
+            ("https://ark.cn-beijing.volces.com/api/v3", "https://ark.cn-beijing.volces.com/api/v3/models"),
+            ("https://generativelanguage.googleapis.com/v1beta/openai", "https://generativelanguage.googleapis.com/v1beta/openai/models"),
+            ("https://relay.example.com/v1/chat/completions", "https://relay.example.com/v1/models"),
+        ],
+    )
+    def test_list_provider_models_custom_versioned_and_endpoint_urls(
+        self, tmp_path, monkeypatch, base_url, expected_url,
+    ):
+        import socket
+
+        import httpx
+
+        calls: list[str] = []
+
+        class FakeResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {"data": [{"id": "custom-model-1"}]}
+
+        class FakeAsyncClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, headers=None):
+                calls.append(url)
+                return FakeResp()
+
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", int(port or 443)))],
+        )
+        monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+        r = _app(tmp_path).post(
+            "/api/settings/models",
+            json={"llm_base_url": base_url, "llm_api_key": "sk-custom-123"},
+        )
+        assert r.status_code == 200
+        assert r.json()["models"] == ["custom-model-1"]
+        assert calls == [expected_url]
 
     def test_list_provider_models_security_checks(self, tmp_path, monkeypatch):
         import socket

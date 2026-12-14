@@ -14,7 +14,7 @@ export const PRESETS = [
     model: "",
     provider: "magpie",
   },
-  { id: "deepseek", label: "DeepSeek 深度求索", base: "https://api.deepseek.com", model: "deepseek-chat", provider: "openai" },
+  { id: "deepseek", label: "DeepSeek 深度求索", base: "https://api.deepseek.com", model: "deepseek-flash", provider: "openai" },
   { id: "qwen", label: "通义千问（百炼）", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", provider: "openai" },
   { id: "openai", label: "OpenAI 官方", base: "https://api.openai.com/v1", model: "gpt-4o", provider: "openai" },
   { id: "anthropic", label: "Anthropic 官方", base: "", model: "claude-sonnet-5", provider: "anthropic" },

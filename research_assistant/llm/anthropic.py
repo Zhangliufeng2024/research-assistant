@@ -7,6 +7,7 @@ import os
 import re
 import uuid
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -30,6 +31,22 @@ from .errors import (
 LOG = logging.getLogger(__name__)
 
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
+
+_VERSIONED_PATH_RE = re.compile(r"/(?:v\d+(?:alpha|beta\d*)?|beta)(?:/|$)")
+
+
+def _resolve_messages_url(base_url: str) -> str:
+    """Resolve the full Anthropic Messages endpoint URL from a custom or standard base URL."""
+    parts = urlsplit(base_url.strip())
+    path = parts.path.rstrip("/")
+    low_path = path.lower()
+    if low_path.endswith("/messages"):
+        final_path = path
+    elif _VERSIONED_PATH_RE.search(low_path):
+        final_path = f"{path}/messages"
+    else:
+        final_path = f"{path}/v1/messages"
+    return urlunsplit((parts.scheme, parts.netloc, final_path, parts.query, ""))
 
 _CACHE_CONTROL = {"type": "ephemeral"}
 
@@ -335,10 +352,7 @@ class AnthropicClient(LLMClient):
         on_thought: OnChunkCallback | None = None,
     ) -> LLMResponse:
         """Anthropic Messages API 实现（流式回调语义见 :class:`LLMClient.chat`）。"""
-        base = self.base_url
-        if not re.search(r"/v\d+$", base):
-            base = f"{base}/v1"
-        url = f"{base}/messages"
+        url = _resolve_messages_url(self.base_url)
         headers = {
             "x-api-key": self.api_key,
             "anthropic-version": ANTHROPIC_API_VERSION,

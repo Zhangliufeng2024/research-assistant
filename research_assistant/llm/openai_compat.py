@@ -6,6 +6,7 @@ import logging
 import re
 import uuid
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -25,6 +26,22 @@ from .errors import (
 LOG = logging.getLogger(__name__)
 
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com"
+
+_VERSIONED_PATH_RE = re.compile(r"/(?:v\d+(?:alpha|beta\d*)?|beta)(?:/|$)")
+
+
+def _resolve_chat_completions_url(base_url: str) -> str:
+    """Resolve the full Chat Completions endpoint URL from a custom or standard base URL."""
+    parts = urlsplit(base_url.strip())
+    path = parts.path.rstrip("/")
+    low_path = path.lower()
+    if low_path.endswith("/chat/completions"):
+        final_path = path
+    elif _VERSIONED_PATH_RE.search(low_path) or "/openai/deployments/" in low_path:
+        final_path = f"{path}/chat/completions"
+    else:
+        final_path = f"{path}/v1/chat/completions"
+    return urlunsplit((parts.scheme, parts.netloc, final_path, parts.query, ""))
 
 _STREAM_ERROR_TYPES: dict[str, type[LLMError]] = {
     "overloaded_error": OverloadedError,
@@ -226,10 +243,7 @@ class OpenAICompatClient(LLMClient):
         on_thought: OnChunkCallback | None = None,
     ) -> LLMResponse:
         """OpenAI Chat Completions 实现（流式回调语义见 :class:`LLMClient.chat`）。"""
-        base = self.base_url
-        if not re.search(r"/v\d+$", base):
-            base = f"{base}/v1"
-        url = f"{base}/chat/completions"
+        url = _resolve_chat_completions_url(self.base_url)
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -316,7 +330,7 @@ class OpenAICompatClient(LLMClient):
                 if (
                     not already_degraded
                     and not published[0]
-                    and getattr(exc, "status_code", None) == 400
+                    and getattr(exc, "status_code", None) in (400, 422)
                     and "stream_options" in str(exc).lower()
                 ):
                     current_body = {
@@ -326,7 +340,7 @@ class OpenAICompatClient(LLMClient):
                 if (
                     not already_degraded
                     and published[0]
-                    and getattr(exc, "status_code", None) == 400
+                    and getattr(exc, "status_code", None) in (400, 422)
                     and "stream_options" in str(exc).lower()
                 ):
                     LOG.warning(

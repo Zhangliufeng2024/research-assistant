@@ -126,4 +126,70 @@ describe("SettingsView · Magpie 网关自动探测、主模型与生图模型�
     const picker = await screen.findByTestId("image-models-picker");
     expect(picker.textContent).toContain("workbuddy/hunyuan-image-alpha");
   });
+
+  it("从 Magpie 切到自定义或 DeepSeek 预设时会清理残留协议与占位密钥，且 DeepSeek 默认模型为 deepseek-flash", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/magpie/probe")) {
+        return jsonResp({
+          ok: true,
+          reachable: true,
+          base_url: "http://127.0.0.1:3425/v1",
+          models: ["claude-sonnet-4-6"],
+          image_models: [],
+          count: 1,
+        });
+      }
+      if (url === "/api/settings") {
+        return jsonResp({
+          configured: false,
+          llm_provider: "",
+          llm_model: "",
+          llm_base_url: "",
+          llm_api_key_masked: "",
+        });
+      }
+      if (url === "/api/status") return jsonResp({ model: "", model_profiles: {} });
+      return jsonResp({});
+    }) as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter>
+        <SettingsView />
+      </MemoryRouter>,
+    );
+
+    await screen.findByTestId("magpie-autodetect-banner");
+    fireEvent.click(screen.getByTestId("magpie-oneclick-btn"));
+
+    const presetSelect = screen.getByLabelText("服务商预设") as HTMLSelectElement;
+    const providerSelect = screen.getByLabelText("协议类型") as HTMLSelectElement;
+    const baseInput = screen.getByLabelText("接口地址（Base URL）") as HTMLInputElement;
+    const modelInput = screen.getByLabelText("模型名称") as HTMLInputElement;
+    const keyInput = screen.getByLabelText("API Key") as HTMLInputElement;
+
+    expect(providerSelect.value).toBe("magpie");
+    expect(keyInput.value).toBe("magpie");
+
+    // 切到 DeepSeek 预设：默认模型为 deepseek-flash，且清除 magpie 占位密钥
+    fireEvent.change(presetSelect, { target: { value: "deepseek" } });
+    expect(baseInput.value).toBe("https://api.deepseek.com");
+    expect(modelInput.value).toBe("deepseek-flash");
+    expect(providerSelect.value).toBe("openai");
+    expect(keyInput.value).toBe("");
+
+    // 再切到自定义：协议类型重置为自动识别 ("")
+    fireEvent.change(presetSelect, { target: { value: "custom" } });
+    expect(providerSelect.value).toBe("");
+
+    // 从 Magpie 一键接入后直接手动改 Base URL 为远程地址：自动切回 custom 并清除 magpie 协议与占位密钥
+    fireEvent.click(screen.getByTestId("magpie-oneclick-btn"));
+    expect(providerSelect.value).toBe("magpie");
+    expect(keyInput.value).toBe("magpie");
+
+    fireEvent.change(baseInput, { target: { value: "https://relay.example.com/api/v3" } });
+    expect(presetSelect.value).toBe("custom");
+    expect(providerSelect.value).toBe("");
+    expect(keyInput.value).toBe("");
+  });
 });

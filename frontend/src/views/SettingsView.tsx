@@ -340,8 +340,16 @@ export function SettingsView() {
 
   function pickPreset(id: string) {
     setPreset(id);
+    setStatus({ kind: "", text: "" });
+    if (id !== "magpie" && key.trim() === "magpie") {
+      setKey("");
+    }
+    if (id === "custom") {
+      setProvider("");
+      return;
+    }
     const p = PRESETS.find((x) => x.id === id);
-    if (p && p.id !== "custom") {
+    if (p) {
       setBase(p.base);
       if (p.model) setModel(p.model);
       setProvider(p.provider);
@@ -351,6 +359,25 @@ export function SettingsView() {
           setKey("magpie");
         }
         void probeMagpie(MAGPIE_DEFAULT_BASE);
+      }
+    }
+  }
+
+  function handleBaseChange(nextBase: string) {
+    setBase(nextBase);
+    const trimmed = nextBase.trim();
+    const matched = PRESETS.find(
+      (p) => p.id !== "custom" && p.base && p.base === trimmed,
+    );
+    if (matched) {
+      setPreset(matched.id);
+      return;
+    }
+    if (preset !== "custom" && !(preset === "anthropic" && trimmed === "")) {
+      setPreset("custom");
+      if (!LOOPBACK_URL_RE.test(trimmed)) {
+        if (provider === "magpie") setProvider("");
+        if (key.trim() === "magpie") setKey("");
       }
     }
   }
@@ -673,7 +700,7 @@ export function SettingsView() {
               preset={preset}
               onPickPreset={pickPreset}
               base={base}
-              onBaseChange={setBase}
+              onBaseChange={handleBaseChange}
               model={model}
               onModelChange={setModel}
               keyValue={key}

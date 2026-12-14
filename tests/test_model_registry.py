@@ -126,6 +126,8 @@ class TestCommonModelCoverage:
         assert window_for("google/gemini-2.5-pro") == 1_048_576
         assert window_for("auto/deepseek-v4.1-flash") == 128_000
         assert price_for("auto/deepseek-v4.1-flash")["input"] > 0
+        assert window_for("deepseek-flash") == 128_000
+        assert price_for("deepseek-flash")["input"] > 0
 
     @pytest.mark.parametrize("model", ["gpt-4o", "gpt-4o-mini", "gemini-2.5-pro"])
     def test_cost_cap_is_enforceable_for_common_models(self, model):

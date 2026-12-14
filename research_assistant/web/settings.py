@@ -34,6 +34,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import socket
 import tempfile
 import time
@@ -728,13 +729,13 @@ async def test_settings(payload: SettingsPayload, request: Request):
     elif provider == "magpie" or is_loopback_base_url(base_url):
         api_key = (
             current["LLM_API_KEY"]
-            if (current["LLM_API_KEY"] and base_url == persisted_base_url)
+            if (current["LLM_API_KEY"] and base_url.rstrip("/") == persisted_base_url.rstrip("/"))
             else MAGPIE_DEFAULT_API_KEY
         )
     elif not current["LLM_API_KEY"]:
         api_key = ""
     else:
-        if base_url and base_url != persisted_base_url:
+        if base_url and base_url.rstrip("/") != persisted_base_url.rstrip("/"):
             raise HTTPException(
                 status_code=400,
                 detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
@@ -751,9 +752,10 @@ async def test_settings(payload: SettingsPayload, request: Request):
 
     client = create_llm_client(
         api_key=api_key,
-        base_url=base_url or None,
+        base_url=base_url,
         model=model,
-        provider=provider or None,
+        provider=provider,
+        use_env_fallback=False,
     )
     # R9：带 on_chunk 探测 → 走 stream:true 分支，与会话真实路径对称。
     # 旧实现测的是非流式——不少网关对流式表现不同（缓冲不出/挂起），
@@ -859,20 +861,29 @@ def _extract_model_ids(data: object) -> list[str]:
     return ids
 
 
+_MODELS_VERSIONED_PATH_RE = re.compile(r"/(?:v\d+(?:alpha|beta\d*)?|beta)(?:/|$)")
+
+
 def _candidate_models_urls(base_url: str, provider: str) -> list[str]:
-    """根据 provider 与 base_url 推导 /models 候选端点（兼容有/无 /v1 后缀）。"""
+    """根据 provider 与 base_url 推导 /models 候选端点（兼容有/无 /v1 后缀及完整端点粘贴）。"""
     if provider == "anthropic":
-        root = (base_url or "https://api.anthropic.com").rstrip("/")
-        if root.endswith("/models"):
+        root = (base_url or "https://api.anthropic.com").strip().rstrip("/")
+        if root.lower().endswith("/messages"):
+            root = root[:-len("/messages")].rstrip("/")
+        if root.lower().endswith("/models"):
             return [root]
-        if root.endswith("/v1"):
+        path = urlparse(root).path.rstrip("/").lower()
+        if _MODELS_VERSIONED_PATH_RE.search(path):
             return [f"{root}/models"]
         return [f"{root}/v1/models", f"{root}/models"]
 
-    root = (base_url or "https://api.openai.com/v1").rstrip("/")
-    if root.endswith("/models"):
+    root = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
+    if root.lower().endswith("/chat/completions"):
+        root = root[:-len("/chat/completions")].rstrip("/")
+    if root.lower().endswith("/models"):
         return [root]
-    if root.endswith("/v1") or root.endswith("/v1beta") or "/v1/" in root:
+    path = urlparse(root).path.rstrip("/").lower()
+    if _MODELS_VERSIONED_PATH_RE.search(path):
         return [f"{root}/models"]
     return [f"{root}/v1/models", f"{root}/models"]
 
@@ -985,13 +996,13 @@ async def list_provider_models(payload: SettingsPayload, request: Request):
         elif is_loopback_base_url(base_url):
             api_key = (
                 current["IMAGE_API_KEY"]
-                if (current["IMAGE_API_KEY"] and base_url == persisted_img_base)
+                if (current["IMAGE_API_KEY"] and base_url.rstrip("/") == persisted_img_base.rstrip("/"))
                 else MAGPIE_DEFAULT_API_KEY
             )
         elif not current["IMAGE_API_KEY"]:
             raise HTTPException(status_code=422, detail="请先填写 IMAGE_API_KEY")
         else:
-            if base_url != persisted_img_base:
+            if base_url.rstrip("/") != persisted_img_base.rstrip("/"):
                 raise HTTPException(
                     status_code=400,
                     detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
@@ -1016,13 +1027,13 @@ async def list_provider_models(payload: SettingsPayload, request: Request):
         elif raw_provider == "magpie" or is_loopback_base_url(base_url):
             api_key = (
                 current["LLM_API_KEY"]
-                if (current["LLM_API_KEY"] and base_url == persisted_base_url)
+                if (current["LLM_API_KEY"] and base_url.rstrip("/") == persisted_base_url.rstrip("/"))
                 else MAGPIE_DEFAULT_API_KEY
             )
         elif not current["LLM_API_KEY"]:
             api_key = ""
         else:
-            if base_url and base_url != persisted_base_url:
+            if base_url and base_url.rstrip("/") != persisted_base_url.rstrip("/"):
                 raise HTTPException(
                     status_code=400,
                     detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
@@ -1036,7 +1047,7 @@ async def list_provider_models(payload: SettingsPayload, request: Request):
             provider = "anthropic"
         elif raw_provider in ("openai", "magpie"):
             provider = "openai"
-        elif api_key.startswith("sk-ant-") and not base_url:
+        elif "anthropic" in base_url.lower() or (api_key.startswith("sk-ant-") and not base_url):
             provider = "anthropic"
         else:
             provider = "openai"

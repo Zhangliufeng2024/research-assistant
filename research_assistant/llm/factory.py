@@ -125,10 +125,12 @@ def create_llm_client(
     base_url: str | None = None,
     model: str | None = None,
     provider: str | None = None,
+    *,
+    use_env_fallback: bool = True,
 ) -> LLMClient:
     """Create an LLM client from explicit params or environment variables.
 
-    Environment variables (fallback when params are None):
+    Environment variables (fallback when params are None and ``use_env_fallback=True``):
         LLM_API_KEY — API key
         LLM_BASE_URL — base URL
         LLM_MODEL — model name
@@ -144,13 +146,20 @@ def create_llm_client(
     API key 与 base_url——跨 provider 混用时 key 也通常同源（聚合网关）。
     """
     # url 与 provider 先解析：本地 Magpie / loopback 网关可免密兜底
-    url = base_url or os.getenv("LLM_BASE_URL") or ""
-    raw_prov = (provider or os.getenv("LLM_PROVIDER") or "").strip().lower()
-    mdl = model or os.getenv("LLM_MODEL") or ""
+    if use_env_fallback:
+        url = base_url or os.getenv("LLM_BASE_URL") or ""
+        raw_prov = (provider or os.getenv("LLM_PROVIDER") or "").strip().lower()
+        mdl = model or os.getenv("LLM_MODEL") or ""
+        key = api_key or os.getenv("LLM_API_KEY") or ""
+    else:
+        url = (base_url or "").strip()
+        raw_prov = (provider or "").strip().lower()
+        mdl = (model or "").strip()
+        key = (api_key or "").strip()
+
     if raw_prov == "magpie" and not url:
         url = MAGPIE_DEFAULT_BASE_URL
 
-    key = api_key or os.getenv("LLM_API_KEY") or ""
     if not key:
         if raw_prov == "magpie" or is_loopback_base_url(url):
             key = MAGPIE_DEFAULT_API_KEY
@@ -163,6 +172,9 @@ def create_llm_client(
     wire_prov = "openai" if prov == "magpie" else prov
 
     primary = _build_client(api_key=key, base_url=url, provider=wire_prov, model=mdl)
+
+    if not use_env_fallback:
+        return primary
 
     fallback_spec = (os.getenv("RA_MODEL_FALLBACK") or "").strip()
     if not fallback_spec:

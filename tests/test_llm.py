@@ -457,3 +457,57 @@ class TestMagpieHybridProvider:
         monkeypatch.delenv("LLM_PROVIDER", raising=False)
         with pytest.raises(ValueError):
             get_api_key()
+
+
+class TestCustomUrlResolutionAndEnvIsolation:
+    @pytest.mark.parametrize(
+        ("base_url", "expected"),
+        [
+            ("https://api.deepseek.com", "https://api.deepseek.com/v1/chat/completions"),
+            ("https://api.openai.com/v1", "https://api.openai.com/v1/chat/completions"),
+            ("https://ark.cn-beijing.volces.com/api/v3", "https://ark.cn-beijing.volces.com/api/v3/chat/completions"),
+            ("https://generativelanguage.googleapis.com/v1beta/openai", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
+            ("https://api.groq.com/openai/v1", "https://api.groq.com/openai/v1/chat/completions"),
+            ("https://relay.example.com/beta", "https://relay.example.com/beta/chat/completions"),
+            ("https://relay.example.com/v1/chat/completions", "https://relay.example.com/v1/chat/completions"),
+            ("https://my.openai.azure.com/openai/deployments/gpt4o?api-version=2024-06-01", "https://my.openai.azure.com/openai/deployments/gpt4o/chat/completions?api-version=2024-06-01"),
+        ],
+    )
+    def test_resolve_chat_completions_url(self, base_url, expected):
+        from research_assistant.llm.openai_compat import _resolve_chat_completions_url
+
+        assert _resolve_chat_completions_url(base_url) == expected
+
+    @pytest.mark.parametrize(
+        ("base_url", "expected"),
+        [
+            ("https://api.anthropic.com", "https://api.anthropic.com/v1/messages"),
+            ("https://api.anthropic.com/v1", "https://api.anthropic.com/v1/messages"),
+            ("https://relay.example.com/v1beta", "https://relay.example.com/v1beta/messages"),
+            ("https://relay.example.com/v1/messages", "https://relay.example.com/v1/messages"),
+        ],
+    )
+    def test_resolve_messages_url(self, base_url, expected):
+        from research_assistant.llm.anthropic import _resolve_messages_url
+
+        assert _resolve_messages_url(base_url) == expected
+
+    @pytest.mark.asyncio
+    async def test_create_llm_client_without_env_fallback(self, monkeypatch):
+        monkeypatch.setenv("LLM_PROVIDER", "magpie")
+        monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:3425/v1")
+        monkeypatch.setenv("RA_MODEL_FALLBACK", "anthropic:claude-opus-4")
+
+        client = create_llm_client(
+            api_key="sk-custom-key",
+            base_url="https://custom.example.com/api/v3",
+            model="claude-sonnet-4-6",
+            provider="",
+            use_env_fallback=False,
+        )
+        try:
+            assert isinstance(client, OpenAICompatClient)
+            assert client.base_url == "https://custom.example.com/api/v3"
+            assert client.model == "claude-sonnet-4-6"
+        finally:
+            await client.close()
