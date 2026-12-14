@@ -4,13 +4,13 @@
 # 用法：把本脚本与 research-assistant-${APP_VERSION}-image.tar 放在同一目录后执行
 #       bash deploy-tumu.sh
 #       宿主端口默认 8000，被占用时换端口：PORT=8001 bash deploy-tumu.sh
-#       可选环境变量：APP_VERSION（默认 3.10.3）、BIND_ADDR（默认 127.0.0.1）、
+#       可选环境变量：APP_VERSION（默认 3.10.4）、BIND_ADDR（默认 127.0.0.1）、
 #                    HOST_IP（默认自动检测或 127.0.0.1）
 
 set -euo pipefail
 
 APP_NAME="research-assistant"
-APP_VERSION="${APP_VERSION:-3.10.3}"
+APP_VERSION="${APP_VERSION:-3.10.4}"
 APP_TAG="${APP_TAG:-$APP_VERSION}"
 IMAGE_TAR="${IMAGE_TAR:-research-assistant-${APP_VERSION}-image.tar}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/research-assistant}"
@@ -68,7 +68,7 @@ LLM_MODEL=deepseek-chat
 # SEMANTIC_SCHOLAR_API_KEY=
 # OPENALEX_EMAIL=
 
-# ==== 可选：预算硬闸门与自定义定价（主线统一使用声明式工作流含 quick_zh_paper；动态工作流已归档至 archive/dynamic-workflow-v3.10.3） ====
+# ==== 可选：预算硬闸门与自定义定价（主线统一使用声明式工作流含 quick_zh_paper；动态工作流已归档至 archive/dynamic-workflow-v3.10.4） ====
 # RA_MAX_COST_USD=10
 # RA_MAX_TOKENS=500000
 # RA_MAX_TURNS=50

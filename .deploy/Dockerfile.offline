@@ -1,7 +1,7 @@
 # Research Assistant — 离线 Dockerfile（适配无外网的内网 Linux 服务器）
 #
 # 用法（Windows 本机构建）：
-#   APP_VERSION=3.10.3
+#   APP_VERSION=3.10.4
 #   docker build --provenance=false --sbom=false --build-arg APP_VERSION=${APP_VERSION} -f Dockerfile.offline -t research-assistant:${APP_VERSION} .
 #
 # 离线要点：
@@ -16,7 +16,7 @@
 
 FROM python:3.11-slim
 
-ARG APP_VERSION=3.10.3
+ARG APP_VERSION=3.10.4
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
 ENV DEBIAN_FRONTEND=noninteractive \
