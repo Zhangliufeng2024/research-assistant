@@ -18,10 +18,11 @@ This skill should be used when:
 - Assessing methodology and experimental design rigor
 - Reviewing statistical analyses and reporting standards
 - Evaluating reproducibility and data availability
-- Checking compliance with reporting guidelines (CONSORT, STROBE, PRISMA)
+- Checking compliance with reporting guidelines and venue standards
+- Authoring point-by-point peer-review rebuttal letters and revision response matrices (see `references/rebuttal_response.md`)
 - Providing constructive feedback on scientific writing
 
-**Related Resource:** Combine with `scientific-writing` (for domain/venue conventions and reporting guidelines) and `statistical-analysis` (for statistical assumption checks) to calibrate your review standards to the target venue.
+**Related Resource:** Combine with `scientific-writing` (for domain/venue conventions and reporting guidelines), `statistical-analysis` (for statistical assumption checks), and `references/rebuttal_response.md` (for point-by-point revision rebuttal letters).
 
 ---
 

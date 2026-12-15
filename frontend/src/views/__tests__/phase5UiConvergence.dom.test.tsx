@@ -140,12 +140,13 @@ describe("LibraryView 全局快速导出", () => {
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
     render(
-      <MemoryRouter initialEntries={["/artifacts"]}>
+      <MemoryRouter initialEntries={["/sources"]}>
         <LibraryView />
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("tab", { name: "产物审阅" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "参考资料" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("tab", { name: "产物审阅" })).toBeNull();
     await waitFor(() => {
       expect(fetchCalls.some((c) => c.url === "/api/project/home")).toBe(true);
     });
@@ -153,13 +154,11 @@ describe("LibraryView 全局快速导出", () => {
     const headerExportBtn = screen.getByTestId("library-header-export");
     expect(headerExportBtn.textContent).toContain(".research.zip");
 
-    // 切换到「参考资料 (sources)」与「证据与主张 (evidence)」，header 导出入口依然可见
-    fireEvent.click(screen.getByRole("tab", { name: "参考资料" }));
+    // 切换到「审稿返修」，header 导出入口依然可见
     expect(await screen.findByText("导入资料")).toBeTruthy();
-    expect(screen.getByTestId("library-header-export")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: "证据与主张" }));
-    expect(await screen.findByText("研究工作台")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "审稿返修" }));
+    expect(await screen.findByText("审稿返修工作台")).toBeTruthy();
     expect(screen.getByTestId("library-header-export")).toBeTruthy();
 
     // 无需切回总览，直接点击顶部导出按钮即可触发下载

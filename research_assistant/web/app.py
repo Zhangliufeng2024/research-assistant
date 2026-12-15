@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -23,7 +24,7 @@ from ..config import (
 )
 from ..context import SourceStore
 from ..core import ensure_output_folder, setup_claude_skills
-from ..runtime import BackgroundTaskHub, DurableScheduler, PlatformStore, build_scheduler_dispatcher
+from ..runtime import BackgroundTaskHub, PlatformStore, build_task_dispatcher, start_janitor_loop
 from ..tools.academic_search import close_shared_clients as close_academic_clients
 from ..tools.citation_verify import close_shared_clients
 
@@ -485,15 +486,8 @@ async def lifespan(app: FastAPI):
     app.state.platform_store = platform_store
     app.state.project = platform_store.ensure_project(cwd)
     app.state.task_hub = BackgroundTaskHub(platform_store)
-    app.state.scheduler = DurableScheduler(platform_store, janitor_cwd=cwd)
     app.state.source_store = SourceStore(cwd / ".ra" / "sources.sqlite3")
 
-    # A+ 阶段 1 / F-1 存量修复：F-1 修复前，Janitor 淘汰快照 .bin 时并不改
-    # 索引，老工作区里因此可能残留一批「索引说有、磁盘没有」的悬空记录——
-    # 点「恢复」会删掉用户当前的真实文件。启动时把这类记录显性标记为已清理，
-    # 之后 UI 会禁用恢复入口、restore 也改为报 409 而非删文件。
-    #
-    # 幂等、且只在确有不一致时才回写 index.json；失败不得阻断启动。
     try:
         reconciled = ArtifactVersionStore(cwd).reconcile_snapshots()
         if reconciled:
@@ -501,7 +495,7 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 — 启动路径绝不能因治理逻辑失败而中断
         LOG.warning("版本快照索引修复失败（不影响启动）", exc_info=True)
 
-    dispatchers, _dispatch = build_scheduler_dispatcher(
+    app.state.task_dispatcher = build_task_dispatcher(
         store=platform_store,
         hub=app.state.task_hub,
         cwd=cwd,
@@ -509,16 +503,14 @@ async def lifespan(app: FastAPI):
         source_store=app.state.source_store,
         default_model=app.state.model,
     )
-    app.state.scheduler_dispatch = _dispatch
-    for workflow_id, dispatcher in dispatchers.items():
-        app.state.scheduler.register(workflow_id, dispatcher)
-    # The queue is a first-class runtime now: scheduled jobs continue even if
-    # the browser WebSocket disconnects.  FastAPI lifespan guarantees cleanup.
-    app.state.scheduler.start()
+    app.state.janitor_task = start_janitor_loop(cwd, platform_store)
     try:
         yield
     finally:
-        await app.state.scheduler.stop()
+        janitor_task = getattr(app.state, "janitor_task", None)
+        if janitor_task is not None and not janitor_task.done():
+            janitor_task.cancel()
+            await asyncio.gather(janitor_task, return_exceptions=True)
         await close_shared_clients()
         await close_academic_clients()
 

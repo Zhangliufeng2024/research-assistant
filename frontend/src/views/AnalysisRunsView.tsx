@@ -24,12 +24,6 @@ type AnalysisRun = {
   finished_at?: number | null;
 };
 
-type ResearchClaim = {
-  id: string;
-  text: string;
-  status?: string;
-};
-
 type AnalysisMatrixRun = {
   id: string;
   status?: string;
@@ -145,11 +139,9 @@ export function AnalysisRunsView() {
   const [searchParams] = useSearchParams();
   const deepId = searchParams.get("id");
   const [runs, setRuns] = useState<AnalysisRun[]>([]);
-  const [claims, setClaims] = useState<ResearchClaim[]>([]);
   const [selected, setSelected] = useState<AnalysisRun | null>(null);
   const [compareWith, setCompareWith] = useState("");
   const [comparison, setComparison] = useState<Record<string, unknown> | null>(null);
-  const [claimId, setClaimId] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -168,13 +160,11 @@ export function AnalysisRunsView() {
   const [pendingConfirm, setPendingConfirm] = useState<PendingExecConfirm | null>(null);
 
   const refresh = useCallback(async () => {
-    const [items, claimItems, matrixData] = await Promise.all([
+    const [items, matrixData] = await Promise.all([
       api.get<AnalysisRun[]>("/api/analysis/runs"),
-      api.get<ResearchClaim[]>("/api/research/claims").catch(() => [] as ResearchClaim[]),
       api.get<AnalysisMatrixResponse>("/api/analysis/runs/matrix").catch(() => null),
     ]);
     setRuns(items);
-    setClaims(Array.isArray(claimItems) ? claimItems : []);
     if (matrixData && Array.isArray(matrixData.runs)) {
       setMatrix(matrixData);
       setSelectedMatrixIds((prev) => {
@@ -286,22 +276,6 @@ export function AnalysisRunsView() {
     } catch (e) {
       toast.error(`复现运行失败：${e instanceof Error ? e.message : "未知错误"}`);
       setPendingConfirm(null);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function attachEvidence() {
-    if (!selected || !claimId.trim()) return;
-    setBusy(true);
-    try {
-      await api.post(`/api/analysis/runs/${selected.id}/evidence`, { claim_id: claimId.trim() });
-      const text = "分析结果已挂接到主张证据";
-      setMessage(text);
-      setClaimId("");
-      toast.success(text);
-    } catch (e) {
-      toast.error(`挂接证据失败：${e instanceof Error ? e.message : "未知错误"}`);
     } finally {
       setBusy(false);
     }
@@ -559,35 +533,6 @@ export function AnalysisRunsView() {
                 </pre>
               </section>
             )}
-
-            <section className="mt-4 rounded-xl border border-edge bg-surface p-4">
-              <h3 className="text-sm font-semibold">挂接主张证据</h3>
-              <div className="mt-2 flex gap-2">
-                <select
-                  aria-label="选择要挂接的主张"
-                  value={claimId}
-                  onChange={(e) => setClaimId(e.target.value)}
-                  className="min-w-0 flex-1 rounded-lg border border-edge bg-canvas px-3 py-2 text-xs"
-                >
-                  <option value="">
-                    {claims.length === 0 ? "暂无可选主张（请先在研究工作台创建主张）" : "选择主张…"}
-                  </option>
-                  {claims.map((claim) => (
-                    <option key={claim.id} value={claim.id}>
-                      {claim.text || claim.id.slice(0, 8)}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={busy || !claimId.trim()}
-                  onClick={() => void attachEvidence()}
-                  className="rounded-lg bg-accent-solid px-3 py-2 text-xs text-on-accent disabled:opacity-50"
-                >
-                  挂接
-                </button>
-              </div>
-            </section>
 
             {/* 多运行参数与指标对比矩阵 */}
             {matrix && matrix.runs.length > 0 && (

@@ -74,6 +74,8 @@ def test_ghost_routes_pruned_while_active_routes_kept(tmp_path: Path) -> None:
             ("POST", "/api/threads"),
             ("GET", "/api/scheduler/triggers"),
             ("POST", "/api/scheduler/triggers"),
+            ("GET", "/api/scheduler/jobs"),
+            ("GET", "/api/research/claims"),
             ("GET", "/api/research/runs"),
             ("GET", "/api/research/provenance"),
             ("GET", "/api/agent-runs"),
@@ -87,8 +89,7 @@ def test_ghost_routes_pruned_while_active_routes_kept(tmp_path: Path) -> None:
 
         assert client.get("/api/project/home").status_code == 200
         assert client.get("/api/tasks").status_code == 200
-        assert client.get("/api/scheduler/jobs").status_code == 200
-        assert client.get("/api/research/claims").status_code == 200
+        assert client.get("/api/research/rebuttal").status_code == 200
 
 
 def test_like_wildcards_escaped_in_search_methods(tmp_path: Path) -> None:

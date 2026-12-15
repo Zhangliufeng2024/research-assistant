@@ -204,37 +204,24 @@ After extracting metadata, scan the BibTeX file for entries missing key fields:
 
 Any `@article` entry missing `volume`, `pages`, or `doi` is considered **incomplete** and must be enriched.
 
-#### Step 2: Web Search for Missing Metadata
+#### Step 2: Search & Enrich Missing Metadata
 
-For each incomplete entry, search for the missing information:
+For each incomplete entry, use built-in academic search and citation scripts:
 
-**Option A — Search by title and author** (best for finding DOI):
-```bash
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
-  "FIRST_AUTHOR TITLE JOURNAL_NAME volume pages DOI" \
-  -o sources/search_YYYYMMDD_HHMMSS_citation_CITATIONKEY.md
+**Option A — Built-in `academic_search` & `verify_citations`** (recommended, queries Crossref/OpenAlex/Semantic Scholar/PubMed/DBLP):
+- Call `academic_search(query="FIRST_AUTHOR TITLE JOURNAL_NAME")` to locate the DOI and full bibliographic metadata.
+- Call `verify_citations(bib_file="references.bib", output_file="sources/CITATION_VERIFICATION.md")` to validate and check retractions.
+
+**Option B — Convert a known DOI to complete BibTeX**:
+```python
+# inside run_python
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ["10.XXXX/YYYY"])
 ```
 
-**Option B — Extract from DOI page** (best when DOI is known but volume/pages missing):
-```bash
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract'])
-  "https://doi.org/10.XXXX/YYYY" \
-  --objective "extract complete citation metadata: volume, issue, pages, publication date" \
-  -o sources/extract_YYYYMMDD_HHMMSS_doi_CITATIONKEY.md
-```
-
-**Option C — Search CrossRef API directly** (programmatic, fast):
-```bash
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
-  "crossref DOI metadata FIRST_AUTHOR TITLE" \
-  -o sources/search_YYYYMMDD_HHMMSS_crossref_CITATIONKEY.md
-```
-
-**Option D — Search Google Scholar** (fallback for hard-to-find papers):
-```bash
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
-  "google scholar FIRST_AUTHOR TITLE YEAR complete citation" \
-  -o sources/search_YYYYMMDD_HHMMSS_scholar_CITATIONKEY.md
+**Option C — Extract metadata from a local PDF/URL**:
+```python
+# inside run_python
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ["--doi", "10.XXXX/YYYY"])
 ```
 
 #### Step 3: Update BibTeX Entries
@@ -617,11 +604,7 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_schol
 - Access: https://www.engineeringvillage.com/ (institutional subscription)
 
 **Scopus** (multidisciplinary, strong in engineering):
-```bash
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search'])
-  "scopus structural health monitoring machine learning 2020 2024" \
-  -o sources/search_scopus_shm.md
-```
+- Use built-in `academic_search` (Crossref + OpenAlex + Semantic Scholar) or `browser` for institutional Scopus access.
 
 **DOE OSTI** (US Department of Energy — energy, buildings, materials):
 - Free, open access: https://www.osti.gov/

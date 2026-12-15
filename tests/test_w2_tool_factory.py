@@ -12,7 +12,6 @@ from research_assistant.kernel.memory import build_memory_store
 from research_assistant.tools.exec_provider import DockerExecProvider, sanitized_exec_env
 from research_assistant.tools.factory import build_tool_registry, build_tool_registry_async
 from research_assistant.tools.registry import (
-    _RESEARCH_LEDGER_TOOLS,
     ToolExtension,
     _snapshot_exec_outputs,
 )
@@ -70,15 +69,14 @@ class TestBuildToolRegistry:
         assert "search_project_sources" not in names_on
         assert {"save_memory", "recall_memory", "forget_memory"} <= names_on
 
-    def test_enable_research_os_false_excludes_ledger_tools(self, tmp_path: Path) -> None:
+    def test_extra_extensions_and_read_file_registered(self, tmp_path: Path) -> None:
         ext = ToolExtension(name="custom_ping", description="ping", handler=lambda: "pong")
         reg = build_tool_registry(
             tmp_path,
-            enable_research_os=False,
             extra_extensions=[ext],
         )
         names = _schema_names(reg)
-        assert not (names & _RESEARCH_LEDGER_TOOLS)
+        assert "record_research_claim" not in names
         assert "read_file" in names
         assert "custom_ping" in names
 

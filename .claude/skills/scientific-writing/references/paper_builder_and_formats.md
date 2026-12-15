@@ -205,10 +205,10 @@ run_script(
 )
 ```
 
-**Selective scientific illustration (`generate-image`)** — use only when data charts or technical schematics do not fit (e.g., lab apparatus, ecological scenes, prototype mockups):
+**Selective scientific illustration (`scientific-schematics`)** — use only when data charts do not fit (e.g., lab apparatus, architecture diagrams, prototype mockups):
 ```python
 run_script(
-    WS + "/.claude/skills/generate-image/scripts/generate_image.py",
+    WS + "/.claude/skills/scientific-schematics/scripts/generate_schematic.py",
     ["Clean schematic illustration of experimental test rig setup", "-o", "figures/fig_setup.png"],
 )
 ```
@@ -235,10 +235,10 @@ Image and schematic scripts are decoupled from the writing LLM and configured vi
 
 | Document Type | Dedicated Skill | Notes |
 |--------------|-----------------|-------|
-| Hypothesis generation | `hypothesis-generation` | Structured testable hypotheses |
-| Research grants (NSF/NIH/DOE/DARPA) | `research-grants` | Agency-specific aim & budget structure |
-| NSFC proposals (国家自然科学基金) | `nsfc-grants` | Chinese NSFC proposal structure & conventions |
+| Chinese research grants (NSFC / MOST / Provincial / RFIS) | `research-grants` | NSFC 面上/青年/重点/外国学者基金、省市基金与三类直接经费预算 |
 | Literature reviews | `literature-review` | Search strategy & thematic synthesis |
-| Systematic reviews / meta-analysis | `prisma-synthesis` | PRISMA 2020 screening & evidence synthesis |
-| Peer review & rebuttal | `peer-review` / `rebuttal-response` | Rigorous review & point-by-point responses |
+| Peer review & rebuttal | `peer-review` | Rigorous review & point-by-point rebuttal (`references/rebuttal_response.md`) |
+| Statistical analysis | `statistical-analysis` | Hypothesis tests, effect sizes & assumption checks |
+| Data visualization | `figure-generation` | Publication-ready matplotlib/seaborn plots |
+| Technical schematics | `scientific-schematics` | Vector diagrams & selective AI schematics |
 | LCA & carbon footprint | `lca-carbon` | ISO 14040/14044, GHG Protocol, carbon calculator |

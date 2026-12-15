@@ -14,18 +14,6 @@ export interface ParsedPlan {
   figures: Array<{ name: string; filename?: string }>;
 }
 
-export interface SchedulerJob {
-  id: string;
-  workflow_id: string;
-  status: string;
-  attempts?: number;
-  max_attempts?: number;
-  last_error?: string | null;
-  created_at?: number;
-  task_id?: string | null;
-  payload?: { query?: string } | null;
-}
-
 export interface NormalizedGateItem {
   key: string;
   label: string;

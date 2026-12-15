@@ -1,8 +1,12 @@
-"""Durable runtime services for projects, tasks, events, and background work."""
-
+from .janitor import start_janitor_loop
 from .platform_store import PlatformStore
-from .scheduler import DurableScheduler
-from .scheduler_dispatcher import build_scheduler_dispatcher
+from .scheduler_dispatcher import build_task_dispatcher
 from .task_hub import BackgroundTaskHub, TaskHandle
 
-__all__ = ["BackgroundTaskHub", "DurableScheduler", "PlatformStore", "TaskHandle", "build_scheduler_dispatcher"]
+__all__ = [
+    "BackgroundTaskHub",
+    "PlatformStore",
+    "TaskHandle",
+    "build_task_dispatcher",
+    "start_janitor_loop",
+]

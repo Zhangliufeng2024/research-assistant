@@ -509,27 +509,6 @@ async def run_finalize_stage(
         depends_on=final_deps,
     )
 
-    platform_db = work_dir / ".ra" / "platform.sqlite3"
-    if platform_db.is_file():
-        try:
-            from ..runtime.evidence_trace import generate_evidence_trace
-            from ..runtime.platform_store import PlatformStore
-
-            platform_store = PlatformStore(platform_db)
-            project = platform_store.ensure_project(work_dir)
-            generate_evidence_trace(
-                platform_store,
-                str(project["id"]),
-                output_dir,
-                task_id=task_id,
-            )
-        except Exception as exc:
-            LOG.warning(
-                "生成证据溯源矩阵 EVIDENCE_TRACE.md 失败: %s",
-                exc,
-                exc_info=True,
-            )
-
     if run_review and not cancelled_fn():
         try:
             box: list[Any] = []

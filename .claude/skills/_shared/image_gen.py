@@ -1,4 +1,4 @@
-"""Shared AI image generation helpers for generate-image and scientific-schematics."""
+"""Shared AI image generation helpers for scientific-schematics."""
 
 from __future__ import annotations
 

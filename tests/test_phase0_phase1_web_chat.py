@@ -133,7 +133,7 @@ def test_workspace_file_rejects_protected_suffixes(tmp_path, rel_path):
 # ---------------------------------------------------------------------------
 
 
-def test_switch_workspace_root_does_not_stop_old_scheduler_on_init_failure(
+def test_switch_workspace_root_does_not_cancel_old_janitor_on_init_failure(
     tmp_path, monkeypatch,
 ):
     ws_a = tmp_path / "ws_a"
@@ -141,14 +141,19 @@ def test_switch_workspace_root_does_not_stop_old_scheduler_on_init_failure(
     ws_a.mkdir()
     ws_b.mkdir()
 
-    class _FakeScheduler:
+    class _FakeJanitorTask:
         def __init__(self) -> None:
-            self.stop_calls = 0
+            self.cancel_calls = 0
 
-        async def stop(self, drain: bool = True) -> None:
-            self.stop_calls += 1
+        def cancel(self) -> None:
+            self.cancel_calls += 1
 
-    old_scheduler = _FakeScheduler()
+        def __await__(self):
+            async def _noop():
+                return None
+            return _noop().__await__()
+
+    old_janitor = _FakeJanitorTask()
     old_store = object()
 
     app = FastAPI()
@@ -156,20 +161,20 @@ def test_switch_workspace_root_does_not_stop_old_scheduler_on_init_failure(
     app.state.cwd = ws_a.resolve()
     app.state.output_folder = ws_a / "writing_outputs"
     app.state.active_tasks = {}
-    app.state.scheduler = old_scheduler
+    app.state.janitor_task = old_janitor
     app.state.platform_store = old_store
 
     def _boom(*args, **kwargs):
-        raise RuntimeError("scheduler init failed")
+        raise RuntimeError("task hub init failed")
 
-    monkeypatch.setattr("research_assistant.runtime.DurableScheduler", _boom)
+    monkeypatch.setattr("research_assistant.runtime.BackgroundTaskHub", _boom)
 
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/api/workspace/root", json={"path": str(ws_b)})
     assert resp.status_code == 500
-    assert old_scheduler.stop_calls == 0
+    assert old_janitor.cancel_calls == 0
     assert app.state.cwd == ws_a.resolve()
-    assert app.state.scheduler is old_scheduler
+    assert app.state.janitor_task is old_janitor
     assert app.state.platform_store is old_store
 
 
@@ -181,20 +186,28 @@ def test_switch_workspace_root_logs_reconcile_warning_and_serializes(
     ws_a.mkdir()
     ws_b.mkdir()
 
-    class _DummyScheduler:
+    class _DummyJanitorTask:
         def __init__(self) -> None:
-            self.stopped = False
+            self.cancelled = False
 
-        async def stop(self, drain: bool = True) -> None:
-            self.stopped = True
+        def done(self) -> bool:
+            return False
 
-    old_scheduler = _DummyScheduler()
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def __await__(self):
+            async def _noop():
+                return None
+            return _noop().__await__()
+
+    old_janitor = _DummyJanitorTask()
     app = FastAPI()
     app.include_router(workspace_router, prefix="/api")
     app.state.cwd = ws_a.resolve()
     app.state.output_folder = ws_a / "writing_outputs"
     app.state.active_tasks = {}
-    app.state.scheduler = old_scheduler
+    app.state.janitor_task = old_janitor
 
     monkeypatch.setattr(
         "research_assistant.artifacts.ArtifactVersionStore.reconcile_snapshots",
@@ -206,10 +219,10 @@ def test_switch_workspace_root_logs_reconcile_warning_and_serializes(
             resp = client.post("/api/workspace/root", json={"path": str(ws_b)})
 
     assert resp.status_code == 200
-    assert old_scheduler.stopped is True
+    assert old_janitor.cancelled is True
     assert any("reconcile_snapshots 失败" in rec.message for rec in caplog.records)
-    # Clean up the newly started scheduler task
-    asyncio.run(app.state.scheduler.stop(drain=False))
+    if getattr(app.state, "janitor_task", None) is not None:
+        app.state.janitor_task.cancel()
 
 
 # ---------------------------------------------------------------------------

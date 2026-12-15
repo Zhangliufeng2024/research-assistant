@@ -17,12 +17,13 @@ import os
 import platform
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from ..artifacts import ArtifactVersionStore
@@ -83,8 +84,22 @@ def _version_store(request: Request) -> ArtifactVersionStore:
 
 
 @router.get("/workspace/changes")
-async def list_workspace_changes(request: Request, limit: int = 200):
-    return _version_store(request).list(limit)
+async def list_workspace_changes(
+    request: Request,
+    limit: int = 200,
+    path: str | None = None,
+):
+    items = _version_store(request).list(limit)
+    if path and path.strip():
+        norm = path.strip().replace("\\", "/").strip("/")
+        if norm:
+            items = [
+                it
+                for it in items
+                if (p := str(it.get("path") or "").replace("\\", "/").strip("/")) == norm
+                or p.startswith(f"{norm}/")
+            ]
+    return items
 
 
 @router.get("/workspace/changes/{change_id}")
@@ -93,6 +108,44 @@ async def get_workspace_change(change_id: str, request: Request):
         return _version_store(request).diff(change_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="变更不存在") from exc
+
+
+@router.get("/workspace/changes/{change_id}/redline")
+async def export_workspace_change_redline(change_id: str, request: Request):
+    vstore = _version_store(request)
+    record = vstore.get(change_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="变更不存在")
+    rel_path = str(record.get("path") or "")
+    if not rel_path.lower().endswith(".docx"):
+        raise HTTPException(status_code=400, detail="仅支持 .docx 文件导出 Word 修订版")
+    before_path = vstore.snapshot_path(change_id, "before")
+    after_path = vstore.snapshot_path(change_id, "after")
+    if before_path is None or after_path is None:
+        raise HTTPException(
+            status_code=409,
+            detail="该变更缺少前后两版 .docx 快照（如新建文件或快照已清理），无法生成 Word 修订版",
+        )
+
+    def _build_redline() -> bytes:
+        from ..docgen.docx_diff import export_tracked_changes_docx
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = Path(tmpdir) / "redline.docx"
+            export_tracked_changes_docx(before_path, after_path, out_path)
+            return out_path.read_bytes()
+
+    try:
+        data = await asyncio.to_thread(_build_redline)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"生成 Word 修订版失败：{exc}") from exc
+
+    stem = Path(rel_path).stem or "document"
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": _content_disposition("attachment", f"{stem}_修订版.docx")},
+    )
 
 
 class RestoreChangePayload(BaseModel):
@@ -466,10 +519,8 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
                 status_code=409, detail="有生成任务正在运行，请等待完成（或先停止）再切换工作目录"
             )
 
-        # 先把新工作区的 store/hub/scheduler 全部初始化就绪，再停止旧 scheduler，
-        # 避免初始化中途抛错导致旧 scheduler 已被停掉而 app.state 仍停在旧根。
         boot = await asyncio.to_thread(_bootstrap_workspace_sync, target)
-        from ..runtime import DurableScheduler, build_scheduler_dispatcher
+        from ..runtime import build_task_dispatcher, start_janitor_loop
 
         platform_store = boot["platform_store"]
         project = boot["project"]
@@ -478,21 +529,16 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
         new_model = boot["model"]
         output_folder = boot["output_folder"]
 
-        new_scheduler = DurableScheduler(platform_store, janitor_cwd=target)
-        dispatchers, _dispatch = build_scheduler_dispatcher(
+        new_dispatcher = build_task_dispatcher(
             store=platform_store, hub=task_hub, cwd=target,
             project=project, source_store=source_store,
             default_model=new_model,
         )
-        for workflow_id, dispatcher in dispatchers.items():
-            new_scheduler.register(workflow_id, dispatcher)
 
-        old_scheduler = getattr(request.app.state, "scheduler", None)
-        if old_scheduler is not None:
-            # 切换不再等待旧工作区流水线排空（stop 默认 drain=True 会 gather 全部
-            # 活跃任务，可能把本 HTTP 请求挂起数小时）。drain=False 只让轮询退出，
-            # 活跃任务持有旧 store/hub 的绝对路径引用自然跑完并照常落库。
-            await old_scheduler.stop(drain=False)
+        old_janitor = getattr(request.app.state, "janitor_task", None)
+        if old_janitor is not None and not old_janitor.done():
+            old_janitor.cancel()
+            await asyncio.gather(old_janitor, return_exceptions=True)
 
         # 集中同步替换 app.state 关键字段，避免 await 期间出现新旧工作区状态撕裂
         request.app.state.cwd = target
@@ -502,9 +548,8 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
         request.app.state.project = project
         request.app.state.task_hub = task_hub
         request.app.state.source_store = source_store
-        request.app.state.scheduler = new_scheduler
-        request.app.state.scheduler_dispatch = _dispatch
-        new_scheduler.start()
+        request.app.state.task_dispatcher = new_dispatcher
+        request.app.state.janitor_task = start_janitor_loop(target, platform_store)
         from ..desktop import reconfigure_logging
         await asyncio.to_thread(reconfigure_logging, target)
         return {"ok": True, "root": str(target), "output_folder": str(output_folder)}

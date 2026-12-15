@@ -44,17 +44,11 @@ describe("P4: ResearchView Rebuttal SQLite migration & workflow trigger", () => 
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       calls.push({ url, method, body });
 
-      if (url === "/api/research/overview") {
-        return jsonResp({ counts: {}, uncovered_claims: 0 });
-      }
-      if (url === "/api/research/items" || url === "/api/research/claims" || url === "/api/research/decisions" || url === "/api/research/evidence" || url === "/api/sources") {
-        return jsonResp([]);
-      }
-      if (url === "/api/research/evidence-matrix") {
-        return jsonResp({ rows: [], unlinked_evidence: [], summary: { claims: { total: 0, supported: 0, uncovered: 0 }, ready_for_synthesis: true } });
-      }
       if (url === "/api/research/rebuttal" && method === "GET") {
         return jsonResp([]);
+      }
+      if (url === "/api/research/rebuttal/run" && method === "POST") {
+        return jsonResp({ ok: true, task_id: "reb-task-1", workflow_id: "rebuttal" });
       }
       if (url === "/api/research/rebuttal" && method === "POST") {
         return jsonResp({ id: "reb-sqlite-1", ...(body as Record<string, unknown>) });
@@ -92,8 +86,6 @@ describe("P4: ResearchView Rebuttal SQLite migration & workflow trigger", () => 
       ).toBe(true);
     });
     expect(localStorage.getItem("ra.rebuttalComments")).toBeNull();
-
-    fireEvent.click(screen.getByRole("tab", { name: /审稿返修矩阵/ }));
     expect(await screen.findByText("Legacy comment to migrate")).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("返修状态 R1"), { target: { value: "addressed" } });
@@ -103,9 +95,9 @@ describe("P4: ResearchView Rebuttal SQLite migration & workflow trigger", () => 
 
     fireEvent.click(screen.getByRole("button", { name: "一键触发 Rebuttal 工作流" }));
     await waitFor(() => {
-      const jobCall = calls.find((c) => c.url === "/api/scheduler/jobs" && c.method === "POST");
-      expect(jobCall).toBeTruthy();
-      expect((jobCall?.body as Record<string, unknown>)?.workflow_id).toBe("rebuttal");
+      const runCall = calls.find((c) => c.url === "/api/research/rebuttal/run" && c.method === "POST");
+      expect(runCall).toBeTruthy();
+      expect(String((runCall?.body as Record<string, unknown>)?.query || "")).toContain("Legacy comment to migrate");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "删除" }));

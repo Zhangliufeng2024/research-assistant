@@ -37,13 +37,6 @@ from .file_ops import (
 )
 from .py_kernel import PersistentPythonKernel
 from .python_exec import collect_figure_previews, format_kernel_result
-from .research_os import (
-    list_research_ledger,
-    record_research_claim,
-    record_research_decision,
-    record_research_evidence,
-    record_research_item,
-)
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -383,131 +376,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["bib_path"],
         },
     },
-    {
-        "name": "record_research_claim",
-        "description": (
-            "把一条可核查的科学论断写入项目研究台账。返回新记录的 claim_id，"
-            "后续挂证据时引用。记录会出现在 Project Home 证据矩阵并参与综合写作门禁。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "statement": {
-                    "type": "string",
-                    "description": "主张正文：一句可被证据支持或反驳的完整论断。",
-                },
-                "status": {
-                    "type": "string",
-                    "description": "主张状态，默认 proposed（ proposed / confirmed / rejected 等）。",
-                    "default": "proposed",
-                },
-                "confidence": {
-                    "type": "number",
-                    "description": "置信度，0 到 1 之间的小数，可省略。",
-                },
-            },
-            "required": ["statement"],
-        },
-    },
-    {
-        "name": "record_research_evidence",
-        "description": (
-            "为已有主张挂一条证据并建立 supports / contradicts / context 链接。"
-            "每条主张至少需要一条 supports 证据才能满足 Project Home 的综合写作门禁。"
-            "返回 evidence_id。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "claim_id": {
-                    "type": "string",
-                    "description": "目标主张 id（来自 record_research_claim 的返回或 list_research_ledger 查询）。",
-                },
-                "source_title": {
-                    "type": "string",
-                    "description": "证据出处名称，如论文标题、报告名。",
-                },
-                "source_url": {
-                    "type": "string",
-                    "description": "证据来源 URL 或 DOI，可省略。",
-                    "default": "",
-                },
-                "note": {
-                    "type": "string",
-                    "description": "证据摘录或说明文字，可省略。",
-                    "default": "",
-                },
-                "relation": {
-                    "type": "string",
-                    "enum": ["supports", "contradicts", "context"],
-                    "description": "证据与主张的关系：supports（支持，默认）/ contradicts（反驳）/ context（背景上下文）。",
-                    "default": "supports",
-                },
-                "source_id": {
-                    "type": "string",
-                    "description": "关联项目资料库的 source_id，可省略。",
-                    "default": "",
-                },
-            },
-            "required": ["claim_id", "source_title"],
-        },
-    },
-    {
-        "name": "record_research_item",
-        "description": (
-            "登记一个研究对象条目：研究问题(question)、假设(hypothesis)、"
-            "目标(objective)或备注(note)。返回 item_id。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "description": "条目标题。"},
-                "kind": {
-                    "type": "string",
-                    "description": "类型：question / hypothesis / objective / note，默认 question。",
-                    "default": "question",
-                },
-                "notes": {
-                    "type": "string",
-                    "description": "补充说明正文，可省略。",
-                    "default": "",
-                },
-            },
-            "required": ["title"],
-        },
-    },
-    {
-        "name": "record_research_decision",
-        "description": (
-            "把一个关键研究取舍（方法选型、口径确定、范围裁剪等）落账为决策记录，"
-            "便于审计追溯。返回 decision_id。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "description": "决策标题：概括做了什么决定。"},
-                "rationale": {
-                    "type": "string",
-                    "description": "决策理由与依据，可省略。",
-                    "default": "",
-                },
-                "status": {
-                    "type": "string",
-                    "description": "决策状态，默认 active。",
-                    "default": "active",
-                },
-            },
-            "required": ["title"],
-        },
-    },
-    {
-        "name": "list_research_ledger",
-        "description": (
-            "列出研究台账现有研究对象/主张/证据/决策概览。引用任何台账记录 id "
-            "之前应先用它自查有效 id，不要凭记忆猜测。"
-        ),
-        "parameters": {"type": "object", "properties": {}},
-    },
 ]
 
 
@@ -549,11 +417,6 @@ _TOOL_HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "snowball_citations": _snowball_citations_handler,
     "verify_citations": verify_citations,
     "fix_bibtex": fix_bibtex,
-    "record_research_claim": record_research_claim,
-    "record_research_evidence": record_research_evidence,
-    "record_research_item": record_research_item,
-    "record_research_decision": record_research_decision,
-    "list_research_ledger": list_research_ledger,
 }
 
 
@@ -580,17 +443,6 @@ class ToolExtension:
             "description": self.description,
             "parameters": self.schema or {"type": "object", "properties": {}},
         }
-
-# 研究台账工具：workspace 不面向模型暴露，由 registry 注入（见 execute）。
-# sandbox 围栏 work_dir 即工作区根，<root>/.ra/platform.sqlite3 恒在其下，
-# 因此无需给 ToolRegistry 增加任何构造参数。
-_RESEARCH_LEDGER_TOOLS = frozenset({
-    "record_research_claim",
-    "record_research_evidence",
-    "record_research_item",
-    "record_research_decision",
-    "list_research_ledger",
-})
 
 _EXEC_SNAPSHOT_EXCLUDES = frozenset({".ra", ".git", "__pycache__", "node_modules"})
 _EXEC_SNAPSHOT_MAX_FILES = 512
@@ -1090,10 +942,6 @@ class ToolRegistry:
             "academic_search", "verify_citations", "fix_bibtex",
         ):
             arguments["sandbox"] = self.work_dir
-        # 研究台账工具同理无条件覆盖注入 workspace（模型传入的一律丢弃）：
-        # 库路径由工作区根推导，模型不需要也不应该自己传路径。
-        if name in _RESEARCH_LEDGER_TOOLS:
-            arguments["workspace"] = self.work_dir
         # write_anchor 只能由 registry 配置决定：模型传入的一律丢弃
         if name in ("read_file", "read_document", "edit_file", "write_file", "fix_bibtex"):
             arguments.pop("write_anchor", None)

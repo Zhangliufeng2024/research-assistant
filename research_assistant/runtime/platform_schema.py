@@ -64,69 +64,6 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
                 error TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(task_id, id)
             );
-            -- First-class research objects.  These tables deliberately use
-            -- stable text ids and JSON extension columns so the schema can
-            -- evolve without invalidating existing projects.
-            CREATE TABLE IF NOT EXISTS research_items (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                body TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'open',
-                version INTEGER NOT NULL DEFAULT 1,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_research_items_project_kind
-                ON research_items(project_id, kind, updated_at DESC);
-            CREATE TABLE IF NOT EXISTS claims (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                text TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'proposed',
-                confidence REAL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_claims_project_updated
-                ON claims(project_id, updated_at DESC);
-            CREATE TABLE IF NOT EXISTS evidence (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                source_id TEXT,
-                source_anchor TEXT NOT NULL DEFAULT '',
-                excerpt TEXT NOT NULL DEFAULT '',
-                artifact_path TEXT,
-                kind TEXT NOT NULL DEFAULT 'source',
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_evidence_project_updated
-                ON evidence(project_id, updated_at DESC);
-            CREATE TABLE IF NOT EXISTS evidence_links (
-                claim_id TEXT NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
-                evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,
-                relation TEXT NOT NULL DEFAULT 'supports',
-                strength REAL,
-                created_at REAL NOT NULL,
-                PRIMARY KEY(claim_id, evidence_id, relation)
-            );
-            CREATE TABLE IF NOT EXISTS decisions (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                title TEXT NOT NULL,
-                rationale TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'active',
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_decisions_project_updated
-                ON decisions(project_id, updated_at DESC);
             CREATE TABLE IF NOT EXISTS research_runs (
                 id TEXT PRIMARY KEY,
                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -142,51 +79,6 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_research_runs_project_started
                 ON research_runs(project_id, started_at DESC);
-            CREATE TABLE IF NOT EXISTS provenance_edges (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                from_type TEXT NOT NULL,
-                from_id TEXT NOT NULL,
-                to_type TEXT NOT NULL,
-                to_id TEXT NOT NULL,
-                relation TEXT NOT NULL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                UNIQUE(project_id, from_type, from_id, to_type, to_id, relation)
-            );
-            CREATE INDEX IF NOT EXISTS idx_provenance_project
-                ON provenance_edges(project_id, created_at DESC);
-            CREATE TABLE IF NOT EXISTS job_queue (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                task_id TEXT,
-                workflow_id TEXT NOT NULL,
-                payload_json TEXT NOT NULL DEFAULT '{}',
-                status TEXT NOT NULL DEFAULT 'queued',
-                attempts INTEGER NOT NULL DEFAULT 0,
-                max_attempts INTEGER NOT NULL DEFAULT 3,
-                run_after REAL NOT NULL,
-                lease_until REAL,
-                last_error TEXT NOT NULL DEFAULT '',
-                priority INTEGER NOT NULL DEFAULT 0,
-                estimated_seconds REAL,
-                resource_key TEXT NOT NULL DEFAULT '',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_job_queue_ready
-                ON job_queue(status, run_after, priority DESC, created_at);
-            CREATE TABLE IF NOT EXISTS resource_leases (
-                id TEXT PRIMARY KEY,
-                resource_key TEXT NOT NULL,
-                worker_id TEXT NOT NULL,
-                job_id TEXT NOT NULL REFERENCES job_queue(id) ON DELETE CASCADE,
-                lease_until REAL NOT NULL,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_resource_leases_active
-                ON resource_leases(resource_key, lease_until);
             CREATE TABLE IF NOT EXISTS notifications (
                 id TEXT PRIMARY KEY,
                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -204,8 +96,8 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
                 id TEXT PRIMARY KEY,
                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                 task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-                thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
-                turn_id TEXT REFERENCES turns(id) ON DELETE SET NULL,
+                thread_id TEXT,
+                turn_id TEXT,
                 agent_id TEXT NOT NULL DEFAULT '',
                 role TEXT NOT NULL DEFAULT '',
                 tool_name TEXT NOT NULL,
@@ -218,83 +110,12 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_agent_approvals_project
                 ON agent_approvals(project_id, status, created_at DESC);
-            CREATE TABLE IF NOT EXISTS workflow_definitions (
-                id TEXT NOT NULL,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                version INTEGER NOT NULL DEFAULT 1,
-                definition_json TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY(project_id, id, version)
-            );
-            CREATE INDEX IF NOT EXISTS idx_workflow_defs_project
-                ON workflow_definitions(project_id, id, version DESC);
-            CREATE TABLE IF NOT EXISTS workflow_triggers (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                workflow_id TEXT NOT NULL,
-                interval_seconds REAL NOT NULL,
-                payload_json TEXT NOT NULL DEFAULT '{}',
-                enabled INTEGER NOT NULL DEFAULT 1,
-                next_run REAL NOT NULL,
-                last_run REAL,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_workflow_triggers_due
-                ON workflow_triggers(enabled, next_run);
-            CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                title TEXT NOT NULL DEFAULT '',
-                kind TEXT NOT NULL DEFAULT 'agent',
-                status TEXT NOT NULL DEFAULT 'idle',
-                parent_thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
-                source_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
-                context_summary TEXT NOT NULL DEFAULT '',
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL,
-                archived_at REAL
-            );
-            CREATE INDEX IF NOT EXISTS idx_threads_project_updated
-                ON threads(project_id, updated_at DESC);
-            CREATE TABLE IF NOT EXISTS turns (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                status TEXT NOT NULL DEFAULT 'queued',
-                user_input TEXT NOT NULL DEFAULT '',
-                error TEXT NOT NULL DEFAULT '',
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                started_at REAL,
-                finished_at REAL
-            );
-            CREATE INDEX IF NOT EXISTS idx_turns_thread_created
-                ON turns(thread_id, created_at);
-            CREATE TABLE IF NOT EXISTS agent_items (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                turn_id TEXT REFERENCES turns(id) ON DELETE CASCADE,
-                seq INTEGER NOT NULL,
-                type TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'complete',
-                role TEXT,
-                title TEXT NOT NULL DEFAULT '',
-                content_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL,
-                UNIQUE(thread_id, seq)
-            );
-            CREATE INDEX IF NOT EXISTS idx_agent_items_turn_seq
-                ON agent_items(turn_id, seq);
             CREATE TABLE IF NOT EXISTS agent_runs (
                 id TEXT PRIMARY KEY,
                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                 task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-                thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
-                turn_id TEXT REFERENCES turns(id) ON DELETE SET NULL,
+                thread_id TEXT,
+                turn_id TEXT,
                 agent_id TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT '',
                 model TEXT NOT NULL DEFAULT '',
@@ -332,7 +153,7 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
                 artifact_path TEXT NOT NULL,
                 task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
                 run_id TEXT REFERENCES research_runs(id) ON DELETE SET NULL,
-                thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+                thread_id TEXT,
                 status TEXT NOT NULL DEFAULT 'pending',
                 version INTEGER NOT NULL DEFAULT 1,
                 comment TEXT NOT NULL DEFAULT '',
@@ -420,14 +241,6 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
         task_step_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(task_steps)")}
         if "role" not in task_step_columns:
             conn.execute("ALTER TABLE task_steps ADD COLUMN role TEXT NOT NULL DEFAULT ''")
-        job_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(job_queue)")}
-        for name, definition in (
-            ("priority", "INTEGER NOT NULL DEFAULT 0"),
-            ("estimated_seconds", "REAL"),
-            ("resource_key", "TEXT NOT NULL DEFAULT ''"),
-        ):
-            if name not in job_columns:
-                conn.execute(f"ALTER TABLE job_queue ADD COLUMN {name} {definition}")
         # R17 v11：任务记录来源会话（对话↔任务互链的锚点）。
         task_columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(tasks)")}
         if "source_session_id" not in task_columns:

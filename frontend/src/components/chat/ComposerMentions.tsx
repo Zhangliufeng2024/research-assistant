@@ -22,16 +22,16 @@ export function ComposerMentionsPopover({
   return (
     <div
       role="listbox"
-      aria-label="引用资料与研究主张"
+      aria-label="引用项目资料"
       className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border border-edge bg-surface shadow-card"
     >
       <div className="border-b border-edge/60 px-3.5 py-1.5 text-[11px] font-medium text-ink-3">
-        引用项目资料或研究主张
+        引用项目资料
       </div>
       {loading && candidates.length === 0 ? (
-        <div className="px-3.5 py-2.5 text-[12px] text-ink-3">正在加载资料与主张…</div>
+        <div className="px-3.5 py-2.5 text-[12px] text-ink-3">正在加载资料…</div>
       ) : candidates.length === 0 ? (
-        <div className="px-3.5 py-2.5 text-[12px] text-ink-3">未找到匹配的资料或主张</div>
+        <div className="px-3.5 py-2.5 text-[12px] text-ink-3">未找到匹配的资料</div>
       ) : (
         candidates.map((item, i) => (
           <button
@@ -48,14 +48,8 @@ export function ComposerMentionsPopover({
               i === activeIdx ? "bg-surface-2" : ""
             }`}
           >
-            <span
-              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                item.kind === "source"
-                  ? "bg-accent-tint text-accent-hover dark:text-accent"
-                  : "bg-ok/15 text-ok"
-              }`}
-            >
-              {item.kind === "source" ? "资料" : "主张"}
+            <span className="shrink-0 rounded bg-accent-tint px-1.5 py-0.5 font-mono text-[10px] font-medium text-accent-hover dark:text-accent">
+              资料
             </span>
             <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{item.label}</span>
             <span className="shrink-0 text-[11px] text-ink-3">{item.sublabel}</span>

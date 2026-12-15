@@ -6,7 +6,6 @@ import {
   buildRebuttalMarkdown,
   errText,
   normalizeRebuttalRow,
-  type Claim,
   type RawRebuttalRow,
   type RebuttalComment,
 } from "@/components/research/researchTypes";
@@ -14,29 +13,26 @@ import {
 export function RebuttalMatrixTab({
   rebuttals,
   setRebuttals,
-  claims,
   busy,
   setBusy,
 }: {
   rebuttals: RebuttalComment[];
   setRebuttals: Dispatch<SetStateAction<RebuttalComment[]>>;
-  claims: Claim[];
   busy: string | null;
   setBusy: Dispatch<SetStateAction<string | null>>;
 }) {
   const [rebReviewer, setRebReviewer] = useState("R1");
   const [rebSeverity, setRebSeverity] = useState<"Major" | "Minor">("Major");
   const [rebComment, setRebComment] = useState("");
-  const [rebClaimId, setRebClaimId] = useState("");
   const [rebChange, setRebChange] = useState("");
   const [rebResponse, setRebResponse] = useState("");
   const fieldSeqRef = useRef<
-    Record<string, Partial<Record<"status" | "response" | "changeSummary" | "linkedClaimId", number>>>
+    Record<string, Partial<Record<"status" | "response" | "changeSummary", number>>>
   >({});
 
   function bumpFieldSeq(
     id: string,
-    field: "status" | "response" | "changeSummary" | "linkedClaimId",
+    field: "status" | "response" | "changeSummary",
   ): number {
     const rowSeq = (fieldSeqRef.current[id] ??= {});
     const next = (rowSeq[field] ?? 0) + 1;
@@ -53,13 +49,11 @@ export function RebuttalMatrixTab({
         severity: rebSeverity,
         status: "open",
         comment: rebComment.trim(),
-        linked_claim_id: rebClaimId,
         change_summary: rebChange.trim(),
         response: rebResponse.trim(),
       });
       setRebuttals((prev) => [normalizeRebuttalRow(created), ...prev]);
       setRebComment("");
-      setRebClaimId("");
       setRebChange("");
       setRebResponse("");
       toast.success("已添加审稿意见条目");
@@ -76,17 +70,14 @@ export function RebuttalMatrixTab({
     rollback?: Partial<RebuttalComment>,
   ) {
     const rowSeq = (fieldSeqRef.current[id] ??= {});
-    const sentSeqs: Partial<Record<"status" | "response" | "changeSummary" | "linkedClaimId", number>> =
-      {};
+    const sentSeqs: Partial<Record<"status" | "response" | "changeSummary", number>> = {};
     if (patch.status !== undefined) sentSeqs.status = bumpFieldSeq(id, "status");
     if (patch.response !== undefined) sentSeqs.response = bumpFieldSeq(id, "response");
     if (patch.changeSummary !== undefined) sentSeqs.changeSummary = bumpFieldSeq(id, "changeSummary");
-    if (patch.linkedClaimId !== undefined) sentSeqs.linkedClaimId = bumpFieldSeq(id, "linkedClaimId");
     const snapshot = {
       status: rowSeq.status ?? 0,
       response: rowSeq.response ?? 0,
       changeSummary: rowSeq.changeSummary ?? 0,
-      linkedClaimId: rowSeq.linkedClaimId ?? 0,
     };
 
     try {
@@ -96,7 +87,6 @@ export function RebuttalMatrixTab({
           ...(patch.status !== undefined ? { status: patch.status } : {}),
           ...(patch.response !== undefined ? { response: patch.response } : {}),
           ...(patch.changeSummary !== undefined ? { change_summary: patch.changeSummary } : {}),
-          ...(patch.linkedClaimId !== undefined ? { linked_claim_id: patch.linkedClaimId } : {}),
         },
       );
       const normalized = normalizeRebuttalRow(updated);
@@ -112,10 +102,6 @@ export function RebuttalMatrixTab({
               (cur.changeSummary ?? 0) === snapshot.changeSummary
                 ? normalized.changeSummary
                 : r.changeSummary,
-            linkedClaimId:
-              (cur.linkedClaimId ?? 0) === snapshot.linkedClaimId
-                ? normalized.linkedClaimId
-                : r.linkedClaimId,
           };
         }),
       );
@@ -148,14 +134,11 @@ export function RebuttalMatrixTab({
     if (rebuttals.length === 0) return;
     setBusy("rebuttal:workflow");
     try {
-      const md = buildRebuttalMarkdown(rebuttals, claims);
-      await api.post("/api/scheduler/jobs", {
-        workflow_id: "rebuttal",
-        payload: {
-          query: `请根据以下审稿返修矩阵执行 rebuttal 工作流，完善修改并撰写点对点回复：\n\n${md}`,
-        },
+      const md = buildRebuttalMarkdown(rebuttals);
+      await api.post("/api/research/rebuttal/run", {
+        query: `请根据以下审稿返修矩阵执行 rebuttal 工作流，完善修改并撰写点对点回复：\n\n${md}`,
       });
-      toast.success("已提交 Rebuttal 返修工作流到任务队列");
+      toast.success("已启动 Rebuttal 返修任务");
     } catch (e) {
       toast.error(`触发工作流失败：${errText(e)}`);
     } finally {
@@ -164,7 +147,7 @@ export function RebuttalMatrixTab({
   }
 
   async function exportRebuttalMarkdown() {
-    const md = buildRebuttalMarkdown(rebuttals, claims);
+    const md = buildRebuttalMarkdown(rebuttals);
     await copyText(md);
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -188,7 +171,7 @@ export function RebuttalMatrixTab({
           <div>
             <h2 className="text-sm font-semibold">审稿返修矩阵（Point-by-Point Rebuttal）</h2>
             <p className="mt-0.5 text-[11px] text-ink-3">
-              逐条跟踪审稿人意见、严重程度、关联主张、修改位置与回复正文。
+              逐条跟踪审稿人意见、严重程度、修改位置与回复正文，并支持一键生成返修回复。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -215,7 +198,7 @@ export function RebuttalMatrixTab({
             aria-label="审稿人"
             value={rebReviewer}
             onChange={(e) => setRebReviewer(e.target.value)}
-            className="rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs"
+            className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs"
           >
             <option value="R1">R1</option>
             <option value="R2">R2</option>
@@ -226,23 +209,10 @@ export function RebuttalMatrixTab({
             aria-label="严重程度"
             value={rebSeverity}
             onChange={(e) => setRebSeverity(e.target.value === "Minor" ? "Minor" : "Major")}
-            className="rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs"
+            className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs"
           >
             <option value="Major">Major</option>
             <option value="Minor">Minor</option>
-          </select>
-          <select
-            aria-label="关联研究主张"
-            value={rebClaimId}
-            onChange={(e) => setRebClaimId(e.target.value)}
-            className="sm:col-span-2 rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs"
-          >
-            <option value="">关联主张（可选）…</option>
-            {claims.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.text}
-              </option>
-            ))}
           </select>
           <textarea
             rows={2}
@@ -281,85 +251,77 @@ export function RebuttalMatrixTab({
             尚未添加审稿意见条目。
           </div>
         ) : (
-          rebuttals.map((item) => {
-            const linkedClaim = claims.find((c) => c.id === item.linkedClaimId);
-            return (
-              <div key={item.id} className="rounded-xl border border-edge bg-surface p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded bg-accent-tint px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-hover dark:text-accent">
-                      {item.reviewer}
-                    </span>
-                    <span
-                      className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                        item.severity === "Major"
-                          ? "bg-danger/10 text-danger"
-                          : "bg-surface-2 text-ink-2"
-                      }`}
-                    >
-                      {item.severity}
-                    </span>
-                    {linkedClaim && (
-                      <span className="max-w-md truncate text-[11px] text-ink-3">
-                        关联主张：{linkedClaim.text}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      aria-label={`返修状态 ${item.reviewer}`}
-                      value={item.status}
-                      onChange={(e) => {
-                        const prevStatus = item.status;
-                        const nextStatus = e.target.value as RebuttalComment["status"];
-                        setRebuttals((prev) =>
-                          prev.map((r) => (r.id === item.id ? { ...r, status: nextStatus } : r)),
-                        );
-                        void updateRebuttalItem(
-                          item.id,
-                          { status: nextStatus },
-                          { status: prevStatus },
-                        );
-                      }}
-                      className="rounded-lg border border-edge bg-canvas px-2 py-1 text-[11px]"
-                    >
-                      <option value="open">open（待处理）</option>
-                      <option value="addressed">addressed（已修改）</option>
-                      <option value="verified">verified（已核验）</option>
-                    </select>
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => void removeRebuttalItem(item.id)}
-                      className="rounded-lg px-2 py-1 text-[11px] text-ink-3 hover:text-danger disabled:opacity-50"
-                    >
-                      删除
-                    </button>
-                  </div>
+          rebuttals.map((item) => (
+            <div key={item.id} className="rounded-xl border border-edge bg-surface p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="rounded bg-accent-tint px-2 py-0.5 font-mono text-[11px] font-semibold text-accent-hover dark:text-accent">
+                    {item.reviewer}
+                  </span>
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                      item.severity === "Major"
+                        ? "bg-danger/10 text-danger"
+                        : "bg-surface-2 text-ink-2"
+                    }`}
+                  >
+                    {item.severity}
+                  </span>
                 </div>
-                <p className="mt-2 text-xs font-medium text-ink">{item.comment}</p>
-                {item.changeSummary && (
-                  <p className="mt-1 text-[11px] text-accent">修改位置：{item.changeSummary}</p>
-                )}
-                <textarea
-                  rows={2}
-                  value={item.response}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    bumpFieldSeq(item.id, "response");
-                    setRebuttals((prev) =>
-                      prev.map((r) => (r.id === item.id ? { ...r, response: val } : r)),
-                    );
-                  }}
-                  onBlur={(e) => {
-                    void updateRebuttalItem(item.id, { response: e.target.value });
-                  }}
-                  placeholder="填写作者回复…"
-                  className="mt-2 w-full rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs outline-none focus:border-accent"
-                />
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label={`返修状态 ${item.reviewer}`}
+                    value={item.status}
+                    onChange={(e) => {
+                      const prevStatus = item.status;
+                      const nextStatus = e.target.value as RebuttalComment["status"];
+                      setRebuttals((prev) =>
+                        prev.map((r) => (r.id === item.id ? { ...r, status: nextStatus } : r)),
+                      );
+                      void updateRebuttalItem(
+                        item.id,
+                        { status: nextStatus },
+                        { status: prevStatus },
+                      );
+                    }}
+                    className="rounded-lg border border-edge bg-canvas px-2 py-1 text-[11px]"
+                  >
+                    <option value="open">open（待处理）</option>
+                    <option value="addressed">addressed（已修改）</option>
+                    <option value="verified">verified（已核验）</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void removeRebuttalItem(item.id)}
+                    className="rounded-lg px-2 py-1 text-[11px] text-ink-3 hover:text-danger disabled:opacity-50"
+                  >
+                    删除
+                  </button>
+                </div>
               </div>
-            );
-          })
+              <p className="mt-2 text-xs font-medium text-ink">{item.comment}</p>
+              {item.changeSummary && (
+                <p className="mt-1 text-[11px] text-accent">修改位置：{item.changeSummary}</p>
+              )}
+              <textarea
+                rows={2}
+                value={item.response}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  bumpFieldSeq(item.id, "response");
+                  setRebuttals((prev) =>
+                    prev.map((r) => (r.id === item.id ? { ...r, response: val } : r)),
+                  );
+                }}
+                onBlur={(e) => {
+                  void updateRebuttalItem(item.id, { response: e.target.value });
+                }}
+                placeholder="填写作者回复…"
+                className="mt-2 w-full rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+              />
+            </div>
+          ))
         )}
       </div>
     </section>

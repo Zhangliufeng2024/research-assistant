@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
-import { api, createResearchEvidence } from "@/lib/api";
+import { api } from "@/lib/api";
 import { useChatStore } from "@/stores/chatStore";
 import { toast } from "@/stores/toastStore";
 
@@ -25,7 +25,6 @@ export interface PdfReaderDrawerProps {
     page: number;
     text: string;
   }) => void;
-  onEvidenceSaved?: () => void;
 }
 
 export function PdfReaderDrawer({
@@ -35,7 +34,6 @@ export function PdfReaderDrawer({
   initialPage = 1,
   onClose,
   onQuoteToChat,
-  onEvidenceSaved,
 }: PdfReaderDrawerProps) {
   const [page, setPage] = useState(Math.max(1, initialPage));
   const [jumpInput, setJumpInput] = useState(String(Math.max(1, initialPage)));
@@ -45,7 +43,6 @@ export function PdfReaderDrawer({
   const [viewMode, setViewMode] = useState<"text" | "pdf">("text");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [savingEvidence, setSavingEvidence] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState(false);
   const reqGenRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -152,26 +149,6 @@ export function PdfReaderDrawer({
     const sel = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
     const raw = sel || text.trim();
     return raw.length > 800 ? `${raw.slice(0, 800)}…` : raw;
-  }
-
-  async function saveAsEvidence() {
-    if (!sourceId || savingEvidence) return;
-    setSavingEvidence(true);
-    try {
-      const excerpt = selectedOrExcerpt() || `第 ${page} 页内容摘录`;
-      await createResearchEvidence({
-        source_id: sourceId,
-        source_anchor: `${displayName}#p${page}`,
-        excerpt,
-        kind: "source",
-      });
-      toast.success(`已将 ${displayName} 第 ${page} 页保存为研究证据`);
-      onEvidenceSaved?.();
-    } catch (e) {
-      toast.error(`保存证据失败：${e instanceof Error ? e.message : "未知错误"}`);
-    } finally {
-      setSavingEvidence(false);
-    }
   }
 
   function quoteToChat() {
@@ -284,14 +261,6 @@ export function PdfReaderDrawer({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={savingEvidence || loading}
-              onClick={() => void saveAsEvidence()}
-              className="rounded-lg bg-accent-solid px-3 py-1 text-[12px] font-medium text-on-accent hover:opacity-90 disabled:opacity-50"
-            >
-              {savingEvidence ? "保存中…" : "保存为证据"}
-            </button>
             <button
               type="button"
               onClick={quoteToChat}

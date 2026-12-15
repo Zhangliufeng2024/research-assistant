@@ -13,70 +13,7 @@ from .store_base import StoreMixinBase
 
 
 class ResearchRebuttalMixin(StoreMixinBase):
-    """决策记录、审稿意见逐条回复（Rebuttal）、科研/分析运行与溯源血缘 CRUD。"""
-
-    def create_decision(self, *, project_id: str, title: str, rationale: str = "", status: str = "active",
-                        metadata: dict[str, Any] | None = None, decision_id: str | None = None) -> dict[str, Any]:
-        now, decision_id = time.time(), decision_id or uuid.uuid4().hex
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "INSERT INTO decisions(id, project_id, title, rationale, status, metadata_json, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                (decision_id, project_id, title.strip(), rationale, status, json.dumps(metadata or {}, ensure_ascii=False), now, now),
-            )
-            row = conn.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,)).fetchone()
-        return self._decode_research_row(row) or {}
-
-    def list_decisions(self, project_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 1000))
-        with self._lock, self._connect() as conn:
-            rows = conn.execute("SELECT * FROM decisions WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?", (project_id, limit)).fetchall()
-        return [self._decode_research_row(row) or {} for row in rows]
-
-    def update_decision(
-        self,
-        decision_id: str,
-        *,
-        project_id: str,
-        title: str | None = None,
-        rationale: str | None = None,
-        status: str | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | None:
-        if title is not None and not str(title).strip():
-            raise ValueError("title 不能为空")
-        fields = ["updated_at = ?"]
-        values: list[Any] = [time.time()]
-        if title is not None:
-            fields.append("title = ?")
-            values.append(str(title).strip())
-        for field, value in (("rationale", rationale), ("status", status)):
-            if value is not None:
-                fields.append(f"{field} = ?")
-                values.append(value)
-        if metadata is not None:
-            fields.append("metadata_json = ?")
-            values.append(json.dumps(metadata, ensure_ascii=False))
-        values.extend([decision_id, project_id])
-        with self._lock, self._connect() as conn:
-            cursor = conn.execute(
-                f"UPDATE decisions SET {', '.join(fields)} WHERE id = ? AND project_id = ?",
-                values,
-            )
-            if cursor.rowcount == 0:
-                return None
-            row = conn.execute(
-                "SELECT * FROM decisions WHERE id = ? AND project_id = ?",
-                (decision_id, project_id),
-            ).fetchone()
-        return self._decode_research_row(row)
-
-    def delete_decision(self, decision_id: str, *, project_id: str) -> bool:
-        with self._lock, self._connect() as conn:
-            cursor = conn.execute(
-                "DELETE FROM decisions WHERE id = ? AND project_id = ?",
-                (decision_id, project_id),
-            )
-            return cursor.rowcount > 0
+    """审稿意见逐条回复（Rebuttal）与科研/分析运行 CRUD。"""
 
     def create_rebuttal_comment(
         self,
@@ -257,29 +194,3 @@ class ResearchRebuttalMixin(StoreMixinBase):
         for row in rows:
             result.append(self._decode_research_row(row) or {})
         return result
-
-    def add_provenance_edge(self, *, project_id: str, from_type: str, from_id: str, to_type: str, to_id: str,
-                            relation: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
-        edge_id = uuid.uuid4().hex
-        now = time.time()
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "INSERT INTO provenance_edges(id, project_id, from_type, from_id, to_type, to_id, relation, metadata_json, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(project_id, from_type, from_id, to_type, to_id, relation) DO UPDATE SET metadata_json = excluded.metadata_json",
-                (edge_id, project_id, from_type, from_id, to_type, to_id, relation, json.dumps(metadata or {}, ensure_ascii=False), now),
-            )
-            row = conn.execute("SELECT * FROM provenance_edges WHERE project_id = ? AND from_type = ? AND from_id = ? AND to_type = ? AND to_id = ? AND relation = ?", (project_id, from_type, from_id, to_type, to_id, relation)).fetchone()
-        return self._decode_research_row(row) or {}
-
-    def list_provenance(self, project_id: str, *, object_type: str | None = None, object_id: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 2000))
-        query = "SELECT * FROM provenance_edges WHERE project_id = ?"
-        args: list[Any] = [project_id]
-        if object_type and object_id:
-            query += " AND ((from_type = ? AND from_id = ?) OR (to_type = ? AND to_id = ?))"
-            args.extend([object_type, object_id, object_type, object_id])
-        query += " ORDER BY created_at DESC LIMIT ?"
-        args.append(limit)
-        with self._lock, self._connect() as conn:
-            rows = conn.execute(query, args).fetchall()
-        return [self._decode_research_row(row) or {} for row in rows]

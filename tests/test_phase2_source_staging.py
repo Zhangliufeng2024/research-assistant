@@ -13,7 +13,7 @@ from research_assistant.pipeline import runner as pipeline_runner
 from research_assistant.pipeline.context_staging import stage_prior_chat_sources
 from research_assistant.runtime import BackgroundTaskHub, PlatformStore
 from research_assistant.runtime import scheduler_dispatcher as dispatcher_module
-from research_assistant.runtime.scheduler_dispatcher import build_scheduler_dispatcher
+from research_assistant.runtime.scheduler_dispatcher import build_task_dispatcher
 from research_assistant.runtime.stage_rerun import start_paper_stage_rerun
 
 fastapi = pytest.importorskip("fastapi")
@@ -145,7 +145,7 @@ def test_scheduler_dispatcher_passes_full_query_and_source_store(
     project = store.ensure_project(tmp_path)
     hub = BackgroundTaskHub(store)
     source_store = _RecordingSourceStore()
-    _dispatchers, dispatch = build_scheduler_dispatcher(
+    dispatch = build_task_dispatcher(
         store=store,
         hub=hub,
         cwd=tmp_path,
@@ -155,15 +155,11 @@ def test_scheduler_dispatcher_passes_full_query_and_source_store(
     )
 
     long_query = "  quantify photovoltaic degradation rate under desert thermal cycling  "
-    job = store.enqueue_job(
-        project_id=project["id"],
-        workflow_id=workflow_id,
-        payload={"query": long_query},
-    )
-    claimed = store.claim_job(worker_id="test")
-    assert claimed and claimed["id"] == job["id"]
+    async def _run():
+        handle = dispatch(workflow_id, {"query": long_query})
+        await asyncio.wait_for(handle.task, timeout=3.0)
 
-    asyncio.run(dispatch(claimed))
+    asyncio.run(_run())
     assert source_store.calls == [[long_query.strip()]]
     assert captured["source_store"] is source_store
     assert "# Stub Context" in str(captured["retrieval_block"])

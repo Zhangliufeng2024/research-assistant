@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { isIgnoredTreeName, isNoiseArtifactName } from "@/lib/artifacts";
 import { FilePreview } from "@/components/chat/FilePreview";
+import { WorkspaceChangesPane, type ChangeRecord } from "@/components/chat/WorkspaceChangesPane";
+import { useUiStore } from "@/stores/uiStore";
+import { toast } from "@/stores/toastStore";
 
 const DELIVERABLE_DIRS = new Set(["final", "drafts", "figures", "sources", "references"]);
 
@@ -39,15 +42,44 @@ export function ArtifactsPanel({
   const [reloadTick, setReloadTick] = useState(0);
   const [deliverablesOnly, setDeliverablesOnly] = useState(true);
   const [autoExpandedRoot, setAutoExpandedRoot] = useState<string | null>(null);
-  const [toast, setToast] = useState("");
+  const [toastMsg, setToastMsg] = useState("");
+  const [docxRedlineChangeId, setDocxRedlineChangeId] = useState<string | null>(null);
+  const [redlineBusy, setRedlineBusy] = useState(false);
+  const inspectorTab = useUiStore((s) => s.inspectorTab);
+  const setInspectorTab = useUiStore((s) => s.setInspectorTab);
+  const inspectorChangeId = useUiStore((s) => s.inspectorChangeId);
+  const setInspectorChangeId = useUiStore((s) => s.setInspectorChangeId);
   const genRef = useRef(0);
 
   // 本地提示条自动消失（UI-16）：4s 后清空，卸载/重置时清理定时器。
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 4000);
+    if (!toastMsg) return;
+    const timer = setTimeout(() => setToastMsg(""), 4000);
     return () => clearTimeout(timer);
-  }, [toast]);
+  }, [toastMsg]);
+
+  useEffect(() => {
+    if (!previewFile || !/\.docx$/i.test(previewFile)) {
+      setDocxRedlineChangeId(null);
+      return;
+    }
+    let active = true;
+    api
+      .get<ChangeRecord[]>(`/api/workspace/changes?path=${encodeURIComponent(previewFile)}`)
+      .then((items) => {
+        if (!active || !Array.isArray(items)) return;
+        const hit = items.find(
+          (c) => c.path === previewFile && !c.before_evicted && c.size_before > 0,
+        );
+        setDocxRedlineChangeId(hit?.id ?? null);
+      })
+      .catch(() => {
+        if (active) setDocxRedlineChangeId(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [previewFile, refreshKey]);
 
   const fetchLayer = useCallback(
     (dirRel: string) => {
@@ -122,7 +154,7 @@ export function ArtifactsPanel({
       );
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "";
-      setToast(
+      setToastMsg(
         msg.includes("403") || msg.includes("未启用")
           ? "当前运行模式未启用系统打开"
           : "无法打开目录",
@@ -215,14 +247,34 @@ export function ArtifactsPanel({
             </span>
           </button>
         ) : (
-          <span
-            title={rootRelPath || undefined}
-            className="min-w-0 flex-1 truncate text-[12px] font-semibold text-ink-2"
-          >
-            产出文件{rootRelPath ? ` · ${rootRelPath.split("/").slice(1).join("/") || rootRelPath}` : ""}
-          </span>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <div className="inline-flex rounded-lg border border-edge bg-surface p-0.5 text-[11.5px]">
+              <button
+                type="button"
+                onClick={() => setInspectorTab("files")}
+                className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                  inspectorTab === "files"
+                    ? "bg-accent-tint font-semibold text-accent"
+                    : "text-ink-2 hover:text-ink"
+                }`}
+              >
+                产出文件
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectorTab("changes")}
+                className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                  inspectorTab === "changes"
+                    ? "bg-accent-tint font-semibold text-accent"
+                    : "text-ink-2 hover:text-ink"
+                }`}
+              >
+                变更与修订
+              </button>
+            </div>
+          </div>
         )}
-        {!previewFile && (
+        {!previewFile && inspectorTab === "files" && (
           <>
             <button
               type="button"
@@ -278,9 +330,58 @@ export function ArtifactsPanel({
         )}
       </div>
 
-      {/* 内容：行内预览 或 目录树 */}
+      {/* 内容：行内预览 / 目录树 / 变更与 Word 修订 */}
       {previewFile ? (
-        <FilePreview paths={[previewFile]} />
+        <div className="flex min-h-0 flex-1 flex-col">
+          {docxRedlineChangeId && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-edge/70 bg-accent-tint/35 px-3 py-1.5">
+              <span className="text-[11px] text-ink-2">检测到修订前快照</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={redlineBusy}
+                  onClick={() => {
+                    setRedlineBusy(true);
+                    const base = previewFile.split(/[\\/]/).pop() || "document.docx";
+                    const stem = base.replace(/\.docx$/i, "");
+                    void api
+                      .download(
+                        `/api/workspace/changes/${encodeURIComponent(docxRedlineChangeId)}/redline`,
+                        `${stem}_修订版.docx`,
+                      )
+                      .then(() => toast.success("已导出 Word 修订版 (.docx)"))
+                      .catch((e: unknown) =>
+                        toast.error(e instanceof Error ? e.message : "导出 Word 修订版失败"),
+                      )
+                      .finally(() => setRedlineBusy(false));
+                  }}
+                  className="rounded-md bg-accent-solid px-2 py-1 text-[11px] font-semibold text-on-accent hover:bg-accent-solid-hover disabled:opacity-50"
+                >
+                  {redlineBusy ? "导出中…" : "导出 Word 修订版"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectorChangeId(docxRedlineChangeId);
+                    setInspectorTab("changes");
+                    setPreviewFile(null);
+                  }}
+                  className="rounded-md border border-edge bg-surface px-2 py-1 text-[11px] font-medium text-ink-2 hover:text-ink"
+                >
+                  查看差异
+                </button>
+              </div>
+            </div>
+          )}
+          <FilePreview paths={[previewFile]} />
+        </div>
+      ) : inspectorTab === "changes" ? (
+        <WorkspaceChangesPane
+          rootRelPath={rootRelPath}
+          refreshKey={refreshKey}
+          initialChangeId={inspectorChangeId}
+          onClearInitialChangeId={() => setInspectorChangeId(null)}
+        />
       ) : (
         <div className="min-h-0 flex-1 overflow-auto py-1">
           {!rootRelPath ? (
@@ -298,9 +399,10 @@ export function ArtifactsPanel({
           )}
         </div>
       )}
-
-      {toast && (
-        <div className="shrink-0 px-3 pb-2 pt-1 text-center text-[11px] text-ink-3">{toast}</div>
+      {toastMsg && (
+        <div className="shrink-0 border-t border-edge bg-surface px-3 py-1.5 text-[11px] text-danger">
+          {toastMsg}
+        </div>
       )}
     </div>
   );

@@ -59,10 +59,8 @@ if TYPE_CHECKING:
             quality_id: str | None = None,
         ) -> dict[str, Any]: ...
 
-        def research_overview(self, project_id: str) -> dict[str, Any]: ...
-        def research_quality_report(self, project_id: str) -> dict[str, Any]: ...
-        def list_threads(
-            self, project_id: str, *, include_archived: bool = False, limit: int = 100,
+        def list_rebuttal_comments(
+            self, project_id: str, *, limit: int = 200,
         ) -> list[dict[str, Any]]: ...
         def list_quality_items(
             self, project_id: str, *, status: str | None = None,
@@ -71,9 +69,6 @@ if TYPE_CHECKING:
         ) -> list[dict[str, Any]]: ...
         def list_artifact_reviews(
             self, project_id: str, *, status: str | None = None, limit: int = 200,
-        ) -> list[dict[str, Any]]: ...
-        def list_decisions(
-            self, project_id: str, *, limit: int = 200,
         ) -> list[dict[str, Any]]: ...
         def resource_usage(self, project_id: str) -> dict[str, Any]: ...
 else:
@@ -91,11 +86,9 @@ class ResearchManifestMixin(_ManifestStoreBase):
         require shipping a live SQLite database or its WAL files.
         """
         tables = (
-            "projects", "threads", "turns", "agent_items", "agent_runs", "tasks", "task_steps",
-            "research_items", "claims", "evidence", "evidence_links", "decisions", "rebuttal_comments",
-            "research_runs", "analysis_runs", "provenance_edges", "quality_items",
-            "artifact_reviews", "job_queue", "workflow_definitions", "workflow_triggers",
-            "notifications", "agent_approvals",
+            "projects", "agent_runs", "tasks", "task_steps",
+            "rebuttal_comments", "research_runs", "analysis_runs",
+            "quality_items", "artifact_reviews", "notifications", "agent_approvals",
         )
         result: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "project_os_version": PROJECT_OS_VERSION}
         with self._lock, self._connect() as conn:
@@ -109,18 +102,8 @@ class ResearchManifestMixin(_ManifestStoreBase):
                 columns = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
                 if "project_id" in columns:
                     rows = conn.execute(f"SELECT * FROM {table} WHERE project_id = ?", (project_id,)).fetchall()
-                elif table in {"turns", "agent_items", "agent_runs", "evidence_links", "task_steps"}:
-                    # These tables are reached through project-owned parents.
-                    if table == "turns":
-                        rows = conn.execute("SELECT t.* FROM turns t JOIN threads p ON p.id=t.thread_id WHERE p.project_id=?", (project_id,)).fetchall()
-                    elif table == "agent_items":
-                        rows = conn.execute("SELECT a.* FROM agent_items a JOIN threads p ON p.id=a.thread_id WHERE p.project_id=?", (project_id,)).fetchall()
-                    elif table == "agent_runs":
-                        rows = conn.execute("SELECT a.* FROM agent_runs a WHERE a.project_id=?", (project_id,)).fetchall()
-                    elif table == "evidence_links":
-                        rows = conn.execute("SELECT l.* FROM evidence_links l JOIN claims c ON c.id=l.claim_id WHERE c.project_id=?", (project_id,)).fetchall()
-                    else:
-                        rows = conn.execute("SELECT s.* FROM task_steps s JOIN tasks t ON t.id=s.task_id WHERE t.project_id=?", (project_id,)).fetchall()
+                elif table == "task_steps":
+                    rows = conn.execute("SELECT s.* FROM task_steps s JOIN tasks t ON t.id=s.task_id WHERE t.project_id=?", (project_id,)).fetchall()
                 else:
                     continue
                 result[table] = [dict(row) for row in rows]
@@ -149,52 +132,26 @@ class ResearchManifestMixin(_ManifestStoreBase):
         if not isinstance(manifest, dict):
             return {}
         order = (
-            "tasks", "threads", "task_steps", "turns", "agent_items", "agent_runs", "research_items",
-            "claims", "evidence", "evidence_links", "decisions", "rebuttal_comments", "research_runs",
-            "analysis_runs", "artifact_reviews", "job_queue", "workflow_definitions",
-            "workflow_triggers", "provenance_edges", "quality_items", "notifications", "agent_approvals",
+            "tasks", "task_steps", "agent_runs", "rebuttal_comments", "research_runs",
+            "analysis_runs", "artifact_reviews", "quality_items", "notifications", "agent_approvals",
         )
-        composite_pk_tables = {"task_steps", "evidence_links", "workflow_definitions"}
+        composite_pk_tables = {"task_steps"}
         fk_table_map = {
             "task_id": "tasks",
             "source_task_id": "tasks",
-            "thread_id": "threads",
-            "parent_thread_id": "threads",
-            "turn_id": "turns",
-            "claim_id": "claims",
-            "linked_claim_id": "claims",
-            "evidence_id": "evidence",
             "run_id": "research_runs",
             "research_run_id": "research_runs",
         }
         non_null_fks: dict[str, set[str]] = {
             "task_steps": {"task_id"},
-            "turns": {"thread_id"},
-            "agent_items": {"thread_id"},
             "agent_runs": {"task_id"},
-            "evidence_links": {"claim_id", "evidence_id"},
         }
-        fk_empty_fallbacks: dict[tuple[str, str], str] = {
-            ("rebuttal_comments", "linked_claim_id"): "",
-        }
+        fk_empty_fallbacks: dict[tuple[str, str], str] = {}
         poly_type_map = {
             "task": "tasks",
             "tasks": "tasks",
-            "thread": "threads",
-            "threads": "threads",
-            "turn": "turns",
-            "turns": "turns",
-            "agent_item": "agent_items",
-            "agent_items": "agent_items",
             "agent_run": "agent_runs",
             "agent_runs": "agent_runs",
-            "research_item": "research_items",
-            "research_items": "research_items",
-            "claim": "claims",
-            "claims": "claims",
-            "evidence": "evidence",
-            "decision": "decisions",
-            "decisions": "decisions",
             "rebuttal_comment": "rebuttal_comments",
             "rebuttal_comments": "rebuttal_comments",
             "research_run": "research_runs",
@@ -204,27 +161,16 @@ class ResearchManifestMixin(_ManifestStoreBase):
             "artifact_review": "artifact_reviews",
             "artifact_reviews": "artifact_reviews",
             "artifact": "artifact_reviews",
-            "job": "job_queue",
-            "job_queue": "job_queue",
-            "workflow_trigger": "workflow_triggers",
-            "workflow_triggers": "workflow_triggers",
             "notification": "notifications",
             "notifications": "notifications",
             "quality_item": "quality_items",
             "quality_items": "quality_items",
-            "provenance_edge": "provenance_edges",
-            "provenance_edges": "provenance_edges",
             "agent_approval": "agent_approvals",
             "agent_approvals": "agent_approvals",
         }
 
         def _row_owner_project(conn: sqlite3.Connection, target_table: str, ref_id: str) -> str | None:
-            if target_table == "turns":
-                owner = conn.execute(
-                    "SELECT th.project_id FROM turns t JOIN threads th ON th.id = t.thread_id WHERE t.id = ?",
-                    (ref_id,),
-                ).fetchone()
-            elif target_table in {"tasks", "threads", "claims", "evidence", "research_runs"}:
+            if target_table in {"tasks", "research_runs"}:
                 owner = conn.execute(
                     f"SELECT project_id FROM {target_table} WHERE id = ?",
                     (ref_id,),
@@ -253,28 +199,6 @@ class ResearchManifestMixin(_ManifestStoreBase):
                 rows = manifest.get(table)
                 if not isinstance(rows, list) or not rows:
                     continue
-                if table == "threads":
-                    # Topologically sort forked threads so parent rows precede children.
-                    pending_rows = [r for r in rows if isinstance(r, dict)]
-                    ordered_rows: list[dict[str, Any]] = []
-                    seen_ids: set[str] = set()
-                    while pending_rows:
-                        progressed = False
-                        next_pending: list[dict[str, Any]] = []
-                        for row in pending_rows:
-                            parent = row.get("parent_thread_id")
-                            if not parent or str(parent) in seen_ids:
-                                ordered_rows.append(row)
-                                if row.get("id"):
-                                    seen_ids.add(str(row["id"]))
-                                progressed = True
-                            else:
-                                next_pending.append(row)
-                        if not progressed:
-                            ordered_rows.extend(next_pending)
-                            break
-                        pending_rows = next_pending
-                    rows = ordered_rows
                 columns = [str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")]
                 table_remap = remapped_by_table.setdefault(table, {})
                 for source in rows:
@@ -475,12 +399,6 @@ class ResearchManifestMixin(_ManifestStoreBase):
                     version=version, metadata=metadata,
                 )
                 records.append(record)
-                if task_id and record.get("id"):
-                    self.add_provenance_edge(
-                        project_id=project_id, from_type="task", from_id=task_id,
-                        to_type="artifact_review", to_id=str(record["id"]), relation="produced",
-                        metadata={"artifact_path": record.get("artifact_path"), "version": record.get("version")},
-                    )
                 for gate in (record.get("metadata") or {}).get("quality_gates", []):
                     if gate.get("passed") is False and record.get("id"):
                         self.create_quality_item(
@@ -521,11 +439,6 @@ class ResearchManifestMixin(_ManifestStoreBase):
                 f"WHERE t.project_id=? AND e.ts{sql_operator}? ORDER BY e.ts DESC LIMIT ?",
                 (project_id, threshold, fetch_limit),
             ).fetchall()
-            agent_rows = conn.execute(
-                "SELECT a.id, a.seq, a.created_at, a.type, a.status, a.role, a.title, a.content_json, a.thread_id "
-                f"FROM agent_items a JOIN threads t ON t.id=a.thread_id WHERE t.project_id=? AND a.created_at{sql_operator}? ORDER BY a.created_at DESC LIMIT ?",
-                (project_id, threshold, fetch_limit),
-            ).fetchall()
             notification_rows = conn.execute(
                 "SELECT id, created_at, kind, title, message, object_type, object_id "
                 f"FROM notifications WHERE project_id=? AND created_at{sql_operator}? ORDER BY created_at DESC LIMIT ?",
@@ -544,9 +457,6 @@ class ResearchManifestMixin(_ManifestStoreBase):
         for row in task_rows:
             payload = self._json_value(row["payload_json"])
             items.append({"id": f"task-event:{row['task_id']}:{row['seq']}", "kind": "task", "ts": row["ts"], "title": str(payload.get("type") or row["type"]), "message": str(payload.get("message") or row["query"]), "object_type": "task", "object_id": row["task_id"], "status": payload.get("status")})
-        for row in agent_rows:
-            content = self._json_value(row["content_json"])
-            items.append({"id": f"agent-item:{row['id']}", "kind": "agent", "ts": row["created_at"], "title": row["title"] or row["type"], "message": str(content.get("message") or content.get("text") or row["role"] or "Agent activity"), "object_type": "thread", "object_id": row["thread_id"], "status": row["status"]})
         for row in notification_rows:
             items.append({"id": f"notification:{row['id']}", "kind": "notification", "ts": row["created_at"], "title": row["title"], "message": row["message"], "object_type": row["object_type"], "object_id": row["object_id"]})
         for row in quality_rows:
@@ -571,18 +481,22 @@ class ResearchManifestMixin(_ManifestStoreBase):
             if row is None:
                 return {}
             project = dict(row)
+            rebuttals = self.list_rebuttal_comments(project_id, limit=500)
+            rebuttal_summary = {
+                "total": len(rebuttals),
+                "open": sum(1 for r in rebuttals if r.get("status") == "open"),
+                "addressed": sum(1 for r in rebuttals if r.get("status") == "addressed"),
+                "verified": sum(1 for r in rebuttals if r.get("status") == "verified"),
+            }
             return {
                 "project": project,
-                "overview": self.research_overview(project_id),
-                "quality": self.research_quality_report(project_id),
-                "threads": self.list_threads(project_id, limit=8),
                 "tasks": self.list_tasks(project_id, limit=8),
                 "quality_items": self.list_quality_items(project_id, status="open", limit=8),
                 "artifacts": self.list_artifact_reviews(project_id, status="pending", limit=8),
-                "decisions": self.list_decisions(project_id, limit=8),
                 "usage": self.resource_usage(project_id),
                 "notifications": self.list_notifications(project_id, unread_only=True, limit=8),
                 "activity": self.project_activity(project_id, limit=20)["items"],
+                "rebuttal_summary": rebuttal_summary,
             }
 
     def search_project(self, project_id: str, query: str, *, limit: int = 30) -> list[dict[str, Any]]:
@@ -593,11 +507,7 @@ class ResearchManifestMixin(_ManifestStoreBase):
         term = f"%{escaped}%"
         per_type = max(1, min(int(limit), 100))
         specs = (
-            ("thread", "threads", "id", "title", "context_summary", "updated_at"),
             ("task", "tasks", "id", "query", "error", "updated_at"),
-            ("research_item", "research_items", "id", "title", "body", "updated_at"),
-            ("claim", "claims", "id", "text", "status", "updated_at"),
-            ("decision", "decisions", "id", "title", "rationale", "updated_at"),
             ("artifact", "artifact_reviews", "id", "artifact_path", "comment", "updated_at"),
         )
         results: list[dict[str, Any]] = []

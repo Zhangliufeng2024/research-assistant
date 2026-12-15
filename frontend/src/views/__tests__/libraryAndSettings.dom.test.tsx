@@ -127,7 +127,7 @@ afterEach(() => {
 });
 
 describe("LibraryView（统一资料工作面）", () => {
-  it("呈现 4 个标签页，总览包含至多 3 个行动卡与写作就绪门禁", async () => {
+  it("呈现 3 个标签页，总览包含至多 3 个行动卡", async () => {
     render(
       <MemoryRouter initialEntries={["/library"]}>
         <LibraryView />
@@ -136,28 +136,23 @@ describe("LibraryView（统一资料工作面）", () => {
 
     expect(screen.getByRole("tab", { name: "项目总览" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "参考资料" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "产物审阅" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "证据与主张" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "审稿返修" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "产物审阅" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "成果文库" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "文件变更" })).toBeNull();
 
     const cards = await screen.findByTestId("library-action-cards");
     expect(cards.children).toHaveLength(3);
-    expect(screen.getByTestId("readiness-gate")).toBeTruthy();
-    expect(screen.getByText(/当前尚未满足综合写作就绪门禁/)).toBeTruthy();
+    expect(screen.queryByTestId("readiness-gate")).toBeNull();
 
     fireEvent.click(screen.getByRole("tab", { name: "参考资料" }));
     expect(await screen.findByText("导入资料")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: "产物审阅" }));
-    expect(await screen.findByRole("heading", { name: "产物审阅" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "文件变更" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("tab", { name: "证据与主张" }));
-    expect(await screen.findByText("研究工作台")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "审稿返修" }));
+    expect(await screen.findByText("审稿返修工作台")).toBeTruthy();
   });
 
-  it("兼容 /sources 与 /artifacts 深链初始落点", async () => {
+  it("兼容 /sources、/research 与 /rebuttal 深链初始落点", async () => {
     const { unmount } = render(
       <MemoryRouter initialEntries={["/sources"]}>
         <LibraryView />
@@ -166,12 +161,20 @@ describe("LibraryView（统一资料工作面）", () => {
     expect(screen.getByRole("tab", { name: "参考资料" }).getAttribute("aria-selected")).toBe("true");
     unmount();
 
-    render(
-      <MemoryRouter initialEntries={["/artifacts"]}>
+    const { unmount: unmount2 } = render(
+      <MemoryRouter initialEntries={["/research"]}>
         <LibraryView />
       </MemoryRouter>,
     );
-    expect(screen.getByRole("tab", { name: "产物审阅" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "审稿返修" }).getAttribute("aria-selected")).toBe("true");
+    unmount2();
+
+    render(
+      <MemoryRouter initialEntries={["/rebuttal"]}>
+        <LibraryView />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("tab", { name: "审稿返修" }).getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -412,10 +415,11 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
     });
 
     cleanup();
-    window.location.hash = "#/changes";
+    window.location.hash = "#/changes?id=chg-42";
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole("tab", { name: "产物审阅" }).getAttribute("aria-selected")).toBe("true");
+      expect(useUiStore.getState().inspectorTab).toBe("changes");
+      expect(useUiStore.getState().inspectorOpen).toBe(true);
     });
   });
 });

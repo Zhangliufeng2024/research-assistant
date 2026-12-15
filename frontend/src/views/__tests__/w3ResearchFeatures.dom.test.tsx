@@ -155,14 +155,6 @@ describe("W3 Task 1: SourcesView + PdfReaderDrawer", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "下一页" }));
       await within(dialog).findByText(/Page 5 content/);
 
-      // Save as evidence
-      fireEvent.click(within(dialog).getByRole("button", { name: "保存为证据" }));
-      await waitFor(() => {
-        const evCall = calls.find((c) => c.url === "/api/research/evidence" && c.method === "POST");
-        expect(evCall).toBeTruthy();
-        expect((evCall?.body as Record<string, unknown>).source_anchor).toBe("paper.pdf#p5");
-      });
-
       // Quote to chat
       useChatStore.setState((s) => ({ chat: { ...s.chat, sessionId: "sess-1" } }));
       fireEvent.click(within(dialog).getByRole("button", { name: "引用到对话" }));
@@ -174,14 +166,11 @@ describe("W3 Task 1: SourcesView + PdfReaderDrawer", () => {
 });
 
 describe("W3 Task 2: Composer @-mention popover", () => {
-  it("lists sources and claims on @ and inserts structured @[source:...] / @[claim:...]", async () => {
+  it("lists sources on @ and inserts structured @[source:...]", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/sources") {
         return jsonResp([{ id: "s1", name: "baseline_2024.pdf", kind: "pdf" }]);
-      }
-      if (url === "/api/research/claims") {
-        return jsonResp([{ id: "c1", text: "Method A improves F1 by 4.2%", status: "supported" }]);
       }
       return jsonResp([]);
     }) as typeof globalThis.fetch;
@@ -200,17 +189,10 @@ describe("W3 Task 2: Composer @-mention popover", () => {
     const textarea = screen.getByPlaceholderText("输入消息，与助手讨论…") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "请结合 @base", selectionStart: 9 } });
 
-    const listbox = await screen.findByRole("listbox", { name: "引用资料与研究主张" });
+    const listbox = await screen.findByRole("listbox", { name: "引用项目资料" });
     const srcOpt = await within(listbox).findByRole("option", { name: /baseline_2024\.pdf/ });
     fireEvent.mouseDown(srcOpt);
     expect(textarea.value).toContain("@[source:baseline_2024.pdf]");
-
-    fireEvent.change(textarea, {
-      target: { value: `${textarea.value}@Method`, selectionStart: textarea.value.length + 7 },
-    });
-    const claimOpt = await screen.findByRole("option", { name: /Method A improves F1/ });
-    fireEvent.mouseDown(claimOpt);
-    expect(textarea.value).toContain("@[claim:Method A improves F1 by 4.2%]");
   });
 });
 
@@ -318,8 +300,8 @@ describe("W3 Task 3: AnalysisRunsView matrix, gallery, preview & start modal", (
   });
 });
 
-describe("W3 Task 4: ResearchView full CRUD, clickable anchor & Rebuttal matrix", () => {
-  it("supports unlink/delete/status CRUD, clickable anchor reader, and Rebuttal tab", async () => {
+describe("W3 Task 4: ResearchView standalone Rebuttal matrix", () => {
+  it("supports creating, updating, and deleting rebuttal comments", async () => {
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -327,42 +309,6 @@ describe("W3 Task 4: ResearchView full CRUD, clickable anchor & Rebuttal matrix"
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       calls.push({ url, method, body });
 
-      if (url === "/api/research/overview") {
-        return jsonResp({ counts: { research_items: 1, claims: 1, evidence: 1, decisions: 1, research_runs: 0 }, uncovered_claims: 0 });
-      }
-      if (url === "/api/research/items") {
-        return jsonResp([{ id: "i1", kind: "question", title: "Q1", body: "", status: "active", version: 1 }]);
-      }
-      if (url === "/api/research/claims") {
-        return jsonResp([{ id: "c1", text: "Claim 1", status: "proposed", confidence: null, evidence_links: [{ evidence_id: "e1", relation: "supports" }] }]);
-      }
-      if (url === "/api/research/evidence") {
-        return jsonResp([{ id: "e1", source_id: "s1", source_anchor: "paper.pdf#p3", excerpt: "Result excerpt", kind: "source" }]);
-      }
-      if (url === "/api/research/decisions") {
-        return jsonResp([{ id: "d1", title: "Decision 1", rationale: "Because", status: "active" }]);
-      }
-      if (url === "/api/research/evidence-matrix") {
-        return jsonResp({
-          rows: [
-            {
-              claim: { id: "c1", text: "Claim 1", status: "proposed", confidence: null },
-              cells: [
-                {
-                  evidence_id: "e1",
-                  relation: "supports",
-                  evidence: { source_anchor: "paper.pdf#p3", excerpt: "Result excerpt" },
-                },
-              ],
-            },
-          ],
-          unlinked_evidence: [],
-          summary: { claims: { total: 1, supported: 1, uncovered: 0 }, ready_for_synthesis: true },
-        });
-      }
-      if (url === "/api/sources") {
-        return jsonResp([{ id: "s1", name: "paper.pdf" }]);
-      }
       if (url === "/api/research/rebuttal" && method === "GET") {
         return jsonResp([]);
       }
@@ -370,37 +316,12 @@ describe("W3 Task 4: ResearchView full CRUD, clickable anchor & Rebuttal matrix"
         const payload = (body ?? {}) as Record<string, unknown>;
         return jsonResp({ id: "reb-1", ...payload });
       }
-      if (url === "/api/sources/s1/pages/3") {
-        return jsonResp({ source_id: "s1", page: 3, total_pages: 10, text: "Anchor page 3 text" });
-      }
       return jsonResp({ ok: true });
     }) as typeof globalThis.fetch;
 
     renderWithRouter(<ResearchView />);
-    await screen.findByText("Claim 1");
+    await screen.findByText("审稿返修工作台");
 
-    // Clickable source_anchor opens PdfReaderDrawer at page 3
-    const anchorBtns = await screen.findAllByRole("button", { name: "paper.pdf#p3" });
-    fireEvent.click(anchorBtns[0]!);
-    const drawer = await screen.findByRole("dialog", { name: /文档阅读器：paper\.pdf/ });
-    await within(drawer).findByText("Anchor page 3 text");
-    fireEvent.click(within(drawer).getByLabelText("关闭阅读器"));
-
-    // Unlink evidence
-    fireEvent.click(screen.getByRole("button", { name: "取消关联" }));
-    await waitFor(() => {
-      expect(calls.some((c) => c.method === "DELETE" && c.url === "/api/research/claims/c1/evidence/e1")).toBe(true);
-    });
-
-    // Update claim status
-    fireEvent.change(screen.getByLabelText("主张状态 Claim 1"), { target: { value: "supported" } });
-    await waitFor(() => {
-      const patch = calls.find((c) => c.method === "PATCH" && c.url === "/api/research/claims/c1");
-      expect(patch?.body).toEqual({ status: "supported" });
-    });
-
-    // Switch to Rebuttal tab
-    fireEvent.click(screen.getByRole("tab", { name: /审稿返修矩阵/ }));
     fireEvent.change(screen.getByPlaceholderText("审稿人意见原文…"), {
       target: { value: "Please clarify ablation settings." },
     });

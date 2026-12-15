@@ -193,5 +193,5 @@ Is the figure built from data values?
 │   └── Show classifier performance → roc
 └── No → Is it a schematic/diagram?
     ├── Yes → scientific-schematics
-    └── No → generate-image (photorealistic)
+    └── No → scientific-schematics (photorealistic/conceptual)
 ```

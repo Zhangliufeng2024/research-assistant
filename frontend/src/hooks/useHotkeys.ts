@@ -189,8 +189,16 @@ export function buildCommands(): HotkeyCommand[] {
     { id: "nav.tasks", title: "前往：任务运行工作台", key: "", run: () => go("/runs") },
     { id: "nav.library", title: "前往：资料与项目库", key: "", run: () => go("/library") },
     { id: "nav.sources", title: "前往：参考资料库", key: "", run: () => go("/sources") },
-    { id: "nav.artifacts", title: "前往：产物审阅与文件变更", key: "", run: () => go("/artifacts") },
-    { id: "nav.research", title: "前往：研究工作台（证据矩阵）", key: "", run: () => go("/research") },
+    {
+      id: "nav.artifacts",
+      title: "打开：文件变更与 Word 修订",
+      key: "",
+      run: () => {
+        useUiStore.getState().openInspectorChanges();
+        go("/");
+      },
+    },
+    { id: "nav.research", title: "前往：审稿返修工作台", key: "", run: () => go("/rebuttal") },
     { id: "nav.analysis", title: "前往：可复现分析运行", key: "", run: () => go("/analysis") },
   ];
 }

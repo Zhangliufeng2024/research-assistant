@@ -324,6 +324,14 @@ class ArtifactVersionStore:
         with self._lock:
             return (self.root / change_id / f"{side}.bin").exists()
 
+    def snapshot_path(self, change_id: str, side: str) -> Path | None:
+        """Return the on-disk snapshot path for *side* if it exists."""
+        if side not in {"before", "after"}:
+            raise ValueError("side must be before or after")
+        with self._lock:
+            path = self.root / change_id / f"{side}.bin"
+            return path if path.is_file() else None
+
     def discard_snapshot(self, change_id: str, side: str) -> bool:
         """丢弃一侧快照，并**同步**在索引里标记 ``<side>_evicted``。
 
@@ -504,7 +512,30 @@ class ArtifactVersionStore:
                 before_text = (before or b"").decode("utf-8")
                 after_text = (after or b"").decode("utf-8")
             except UnicodeDecodeError:
-                return {**record, "binary": True, "diff": ""}
+                before_avail = self.snapshot_available(change_id, "before")
+                after_avail = self.snapshot_available(change_id, "after")
+                payload: dict[str, Any] = {
+                    **record,
+                    "binary": True,
+                    "diff": "",
+                    "before_available": before_avail,
+                    "after_available": after_avail,
+                    "docx_redline_available": False,
+                }
+                if str(record.get("path") or "").lower().endswith(".docx"):
+                    before_path = self.snapshot_path(change_id, "before")
+                    after_path = self.snapshot_path(change_id, "after")
+                    if before_path is not None and after_path is not None:
+                        try:
+                            from ..docgen.docx_diff import diff_docx
+
+                            res = diff_docx(before_path, after_path)
+                            payload["docx_diff"] = res.markdown_summary
+                            payload["docx_has_changes"] = res.has_changes
+                            payload["docx_redline_available"] = True
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("生成 .docx 结构化差异失败 (%s): %s", change_id, exc)
+                return payload
             lines = difflib.unified_diff(
                 before_text.splitlines(), after_text.splitlines(),
                 fromfile=f"a/{record['path']}", tofile=f"b/{record['path']}", lineterm="",

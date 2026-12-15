@@ -52,9 +52,8 @@ describe("NAV_ITEMS（Phase 5 · 3 工作面主导航）", () => {
       "/papers",
       "/sources",
       "/overview",
-      "/changes",
-      "/artifacts",
       "/research",
+      "/rebuttal",
     ]);
   });
 
@@ -87,15 +86,15 @@ describe("isNavActive（3 工作面侧栏激活态）", () => {
     expect(isNavActive("/changes", runs)).toBe(false);
   });
 
-  it("资料组：覆盖 /library、/papers、/sources、/overview、/artifacts、/research、/changes", () => {
+  it("资料组：覆盖 /library、/papers、/sources、/overview、/research（/artifacts 与 /changes 归属对话检查器）", () => {
     expect(isNavActive("/library", library)).toBe(true);
     expect(isNavActive("/papers", library)).toBe(true);
     expect(isNavActive("/sources", library)).toBe(true);
     expect(isNavActive("/overview", library)).toBe(true);
-    expect(isNavActive("/artifacts", library)).toBe(true);
+    expect(isNavActive("/artifacts", library)).toBe(false);
     expect(isNavActive("/research", library)).toBe(true);
     expect(isNavActive("/threads/t-123", library)).toBe(false);
-    expect(isNavActive("/changes", library)).toBe(true);
+    expect(isNavActive("/changes", library)).toBe(false);
   });
 });
 

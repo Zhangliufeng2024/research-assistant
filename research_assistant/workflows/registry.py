@@ -189,13 +189,6 @@ def get_workflow_registry() -> WorkflowRegistry:
     Definitions are immutable and cheap to construct; callers can copy or
     extend a registry in tests/plugins without mutating global state.
     """
-    _ledger_tools = (
-        "record_research_claim",
-        "record_research_evidence",
-        "record_research_item",
-        "record_research_decision",
-        "list_research_ledger",
-    )
     registry = WorkflowRegistry()
     registry.register_role(AgentRole(
         "planner", "研究规划 Agent", """<role_identity>
@@ -216,7 +209,7 @@ def get_workflow_registry() -> WorkflowRegistry:
 </output_contract>""", model_tier="fast",
         max_total_tokens=20_000, max_turns=12,
         tool_allowlist=(
-            "read_file", "read_document", "glob_files", "grep_search", "write_file", *_ledger_tools,
+            "read_file", "read_document", "glob_files", "grep_search", "write_file",
         ),
     ))
     registry.register_role(AgentRole(
@@ -240,7 +233,7 @@ def get_workflow_registry() -> WorkflowRegistry:
         tool_allowlist=(
             "read_file", "read_document", "glob_files", "grep_search", "browser",
             "academic_search", "verify_citations", "write_file",
-            "search_project_sources", "lookup_standard_clause", *_ledger_tools,
+            "search_project_sources", "lookup_standard_clause",
         ),
         approval_tools=(),
     ))
@@ -264,7 +257,7 @@ def get_workflow_registry() -> WorkflowRegistry:
         max_total_tokens=45_000, max_turns=25,
         tool_allowlist=(
             "read_file", "glob_files", "grep_search", "run_python",
-            "write_file", "edit_file", "apply_patch", *_ledger_tools,
+            "write_file", "edit_file", "apply_patch",
         ),
         approval_tools=("run_python",),
     ))
@@ -288,7 +281,7 @@ def get_workflow_registry() -> WorkflowRegistry:
         tool_allowlist=(
             "read_file", "read_document", "glob_files", "grep_search",
             "write_file", "edit_file", "apply_patch", "run_python", "verify_citations",
-            "lookup_standard_clause", *_ledger_tools,
+            "lookup_standard_clause",
         ),
     ))
     registry.register_role(AgentRole(
@@ -312,7 +305,7 @@ def get_workflow_registry() -> WorkflowRegistry:
         tool_allowlist=(
             "read_file", "read_document", "glob_files", "grep_search",
             "write_file", "edit_file", "apply_patch", "run_python",
-            "verify_citations", "lookup_standard_clause", *_ledger_tools,
+            "verify_citations", "lookup_standard_clause",
         ),
         approval_tools=(),
     ))
@@ -338,7 +331,7 @@ def get_workflow_registry() -> WorkflowRegistry:
         max_total_tokens=25_000, max_turns=12,
         tool_allowlist=(
             "read_file", "read_document", "glob_files", "grep_search",
-            "write_file", "verify_citations", *_ledger_tools,
+            "write_file", "verify_citations",
         ),
         approval_tools=(),
     ))

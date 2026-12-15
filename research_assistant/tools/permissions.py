@@ -155,13 +155,11 @@ _READ_ONLY_TOOLS = frozenset({"read_file", "read_document", "glob_files", "grep_
 
 #: 已知的非执行工具：路径安全归工作区围栏，内容不该被 shell 黑名单误伤。
 #: （write_file / edit_file / apply_patch 写的是文件内容；
-#:   verify_citations 走网络；record_research_* / list_research_ledger 写库。）
+#:   verify_citations 走网络；search_project_sources / lookup_standard_clause 读库。）
 _KNOWN_NON_EXEC_TOOLS = frozenset({
     "write_file", "edit_file", "apply_patch", "academic_search", "verify_citations", "browser",
     "save_memory", "recall_memory", "forget_memory",
-    "record_research_claim", "record_research_evidence",
-    "record_research_item", "record_research_decision",
-    "list_research_ledger", "search_project_sources", "lookup_standard_clause",
+    "search_project_sources", "lookup_standard_clause",
 })
 
 #: 直接携带可执行载荷的内建工具 → 取对应的参数键。

@@ -10,7 +10,6 @@ import { StageRerunModal } from "@/components/tasks/StageRerunModal";
 import { StageStepper } from "@/components/tasks/StageStepper";
 import {
   LogDrawer,
-  SchedulerQueueDrawer,
   TaskArtifactsDock,
 } from "@/components/tasks/TaskDrawers";
 import {
@@ -98,7 +97,6 @@ export function TasksView() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
-  const [queueOpen, setQueueOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
@@ -146,8 +144,6 @@ export function TasksView() {
     paperDetail,
     paperLoading,
     runEvents,
-    schedulerJobs,
-    retryingJobId,
     dockRefreshKey,
     liveDurableTask,
     selectedRunSummary,
@@ -171,14 +167,12 @@ export function TasksView() {
     primaryFiles,
     selectRun,
     selectDurableTask,
-    retrySchedulerJob,
   } = useTaskWorkspace({
     task,
     runs,
     durableTasks,
     workflows,
     deepId,
-    queueOpen,
     listFilter,
     statusFilter,
     refreshRuns,
@@ -619,14 +613,6 @@ export function TasksView() {
             </div>
           </div>
         )}
-
-        <SchedulerQueueDrawer
-          open={queueOpen}
-          onToggle={() => setQueueOpen((v) => !v)}
-          jobs={schedulerJobs}
-          retryingJobId={retryingJobId}
-          onRetry={(jobId) => void retrySchedulerJob(jobId)}
-        />
 
         <LogDrawer
           open={logsOpen}

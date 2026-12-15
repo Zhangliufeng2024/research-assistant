@@ -72,19 +72,6 @@ def _seed_task_with_relations(
         object_type="task",
         object_id=task_id,
     )
-    job = store.enqueue_job(
-        project_id=project_id,
-        workflow_id="paper",
-        task_id=task_id,
-        payload={"query": query},
-    )
-    with store._lock, store._connect() as conn:
-        conn.execute(
-            "INSERT INTO resource_leases(id, resource_key, worker_id, job_id, lease_until, created_at, updated_at) "
-            "VALUES(?, 'llm', 'w-1', ?, 9999999999, 1.0, 1.0)",
-            (f"lease-{task_id}", job["id"]),
-        )
-    store.create_thread(project_id=project_id, title="讨论", source_task_id=task_id)
     store.create_research_run(project_id=project_id, task_id=task_id, workflow_id="paper")
     store.create_analysis_run(project_id=project_id, task_id=task_id, script_path="run.py")
     store.review_artifact(
@@ -123,17 +110,15 @@ def test_delete_completed_and_failed_task_cleans_relations_without_fk_errors(tmp
         assert resp.json() == {"ok": True, "task_id": "task-done", "output_deleted": False}
         assert run_dir.is_dir()
 
-        # Verify task, detail, and scheduler jobs no longer return task-done
+        # Verify task and detail no longer return task-done
         assert all(t["id"] != "task-done" for t in client.get("/api/tasks").json())
         assert client.get("/api/tasks/task-done").status_code == 404
-        assert all(j.get("task_id") != "task-done" for j in client.get("/api/scheduler/jobs").json())
 
         # Delete failed task too
         resp2 = client.delete("/api/tasks/task-failed")
         assert resp2.status_code == 200
         assert resp2.json()["ok"] is True
         assert client.get("/api/tasks").json() == []
-        assert client.get("/api/scheduler/jobs").json() == []
 
     # Verify DB integrity and no orphan child rows
     with store._lock, store._connect() as conn:
@@ -143,8 +128,6 @@ def test_delete_completed_and_failed_task_cleans_relations_without_fk_errors(tmp
             "task_events",
             "agent_runs",
             "agent_approvals",
-            "job_queue",
-            "resource_leases",
         ):
             assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
         assert (
@@ -153,16 +136,9 @@ def test_delete_completed_and_failed_task_cleans_relations_without_fk_errors(tmp
             ).fetchone()[0]
             == 0
         )
-        assert (
-            conn.execute(
-                "SELECT COUNT(*) FROM provenance_edges WHERE from_type = 'task' OR to_type = 'task'"
-            ).fetchone()[0]
-            == 0
-        )
         assert conn.execute("SELECT task_id FROM research_runs").fetchone()[0] is None
         assert conn.execute("SELECT task_id FROM analysis_runs").fetchone()[0] is None
         assert conn.execute("SELECT task_id FROM artifact_reviews").fetchone()[0] is None
-        assert conn.execute("SELECT source_task_id FROM threads").fetchone()[0] is None
 
 
 def test_delete_active_task_returns_409_and_nonexistent_returns_404(tmp_path: Path):

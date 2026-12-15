@@ -27,7 +27,7 @@ AI-powered research and writing assistant that combines deep research with publi
   集成工作目录与已配置模型切换、空白新会话居中首屏）+ 产出文件预览；
   `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop`
   即可在原生窗口中开工（pywebview，零 node）
-- **15 specialized skills** — covering scientific writing, peer review, rebuttal response, literature & PRISMA synthesis, statistical analysis, NSFC/research grants, LCA/carbon accounting, and figure/schematic generation
+- **10 specialized skills** — covering scientific writing, peer review & rebuttal, literature synthesis, citation management, statistical analysis, data figures & schematics, LCA/carbon accounting, web research (`parallel-web`), and Chinese research grants (NSFC / MOST / provincial / RFIS)
 - **Built-in tools** — 19 core registry tools covering file & Word/PDF ops (`read_file`, `read_document` with Word comment anchors, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `snowball_citations`, `verify_citations`, `fix_bibtex`), and research ledger tools, plus workspace-scoped source/standard (`search_project_sources`, `lookup_standard_clause`) and memory (`save_memory`, `recall_memory`, `forget_memory`) tools
 - **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
 - **Layered memory** — confirmed workspace memory plus cross-workspace user memory, end-of-turn candidates, and optional real embedding retrieval

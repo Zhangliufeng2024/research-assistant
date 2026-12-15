@@ -55,7 +55,6 @@ class TaskMixin(StoreMixinBase):
             metadata = task.get("metadata") or {}
             thread_id = metadata.get("thread_id")
             turn_id = metadata.get("turn_id")
-            project_id = str(task.get("project_id") or "")
             now = time.time()
             conn.executemany(
                 "INSERT OR REPLACE INTO task_steps(task_id, id, title, role, depends_on_json, status) VALUES(?, ?, ?, ?, ?, 'pending')",
@@ -70,13 +69,6 @@ class TaskMixin(StoreMixinBase):
                     json.dumps({"depends_on": s.get("depends_on") or []}, ensure_ascii=False), now, now,
                 ) for s in steps],
             )
-            for step in steps:
-                agent_run_id = f"{task_id}:{str(step['id'])}"
-                self.add_provenance_edge(
-                    project_id=project_id, from_type="task", from_id=task_id,
-                    to_type="agent_run", to_id=agent_run_id, relation="delegated",
-                    metadata={"agent_id": str(step["id"]), "role": str(step.get("role") or "")},
-                )
 
     def _update_step_conn(
         self, conn: sqlite3.Connection, task_id: str, step_id: str, *,
@@ -388,25 +380,12 @@ class TaskMixin(StoreMixinBase):
             conn.execute("DELETE FROM agent_runs WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM agent_approvals WHERE task_id = ?", (task_id,))
             conn.execute(
-                "DELETE FROM resource_leases WHERE job_id IN "
-                "(SELECT id FROM job_queue WHERE task_id = ?)",
-                (task_id,),
-            )
-            conn.execute("DELETE FROM job_queue WHERE task_id = ?", (task_id,))
-            conn.execute(
                 "DELETE FROM notifications WHERE object_type = 'task' AND object_id = ?",
                 (task_id,),
-            )
-            conn.execute(
-                "DELETE FROM provenance_edges "
-                "WHERE (from_type = 'task' AND from_id = ?) "
-                "OR (to_type = 'task' AND to_id = ?)",
-                (task_id, task_id),
             )
             conn.execute("UPDATE research_runs SET task_id = NULL WHERE task_id = ?", (task_id,))
             conn.execute("UPDATE analysis_runs SET task_id = NULL WHERE task_id = ?", (task_id,))
             conn.execute("UPDATE artifact_reviews SET task_id = NULL WHERE task_id = ?", (task_id,))
-            conn.execute("UPDATE threads SET source_task_id = NULL WHERE source_task_id = ?", (task_id,))
             conn.execute("DELETE FROM artifacts WHERE session_id = ?", (task_id,))
             conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
             return summary
@@ -471,9 +450,14 @@ class TaskMixin(StoreMixinBase):
     def reconcile_startup_state(
         self, *, approval_ttl_seconds: float | None = None,
     ) -> dict[str, int]:
-        """Reconcile stuck analysis_runs and expired pending agent_approvals on startup."""
+        """Reconcile stuck tasks/analysis_runs and expired pending agent_approvals on startup."""
         now = time.time()
         with self._lock, self._connect() as conn:
+            t_cursor = conn.execute(
+                "UPDATE tasks SET status='interrupted', finished_at=?, updated_at=? "
+                "WHERE status IN ('queued', 'running', 'stopping')",
+                (now, now),
+            )
             ar_cursor = conn.execute(
                 "UPDATE analysis_runs SET status='interrupted', finished_at=? "
                 "WHERE status = 'running'",
@@ -493,6 +477,7 @@ class TaskMixin(StoreMixinBase):
                     (now, cutoff),
                 )
             return {
+                "tasks": int(t_cursor.rowcount),
                 "analysis_runs": int(ar_cursor.rowcount),
                 "agent_approvals": int(ap_cursor.rowcount),
             }

@@ -235,11 +235,6 @@ class StoreBase:
             ).fetchall()
             task_ids = [str(row["id"]) for row in rows]
             if task_ids:
-                # job_queue.task_id 是纯文本列（无 FK）：先置空防悬挂引用。
-                conn.executemany(
-                    "UPDATE job_queue SET task_id = NULL WHERE task_id = ?",
-                    [(tid,) for tid in task_ids],
-                )
                 for task_id in task_ids:
                     conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
                 removed["tasks"] = len(task_ids)
@@ -313,12 +308,6 @@ class StoreBase:
 if TYPE_CHECKING:
     class StoreMixinBase(StoreBase):
         """Typing-only host view of PlatformStore shared by store mixins."""
-
-        def add_provenance_edge(
-            self, *, project_id: str, from_type: str, from_id: str,
-            to_type: str, to_id: str, relation: str,
-            metadata: dict[str, Any] | None = None,
-        ) -> dict[str, Any]: ...
 
         def list_tasks(
             self, project_id: str | None = None, limit: int = 100,

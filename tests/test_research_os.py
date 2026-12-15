@@ -124,25 +124,7 @@ def test_v4_database_migrates_idempotently(tmp_path):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert meta["schema_version"] == str(SCHEMA_VERSION)
     assert meta["project_os_version"] == str(PROJECT_OS_VERSION)
-    assert {"threads", "turns", "agent_items", "agent_runs", "quality_items", "artifact_reviews", "notifications"} <= tables
-
-
-def test_thread_turn_item_fork_and_archive(tmp_path):
-    store = PlatformStore(tmp_path / "platform.sqlite3")
-    project = store.ensure_project(tmp_path)
-    thread = store.create_thread(project_id=project["id"], title="主线程")
-    turn = store.create_turn(thread_id=thread["id"], project_id=project["id"], user_input="研究问题")
-    item = store.append_agent_item(
-        thread_id=thread["id"], project_id=project["id"], turn_id=turn["id"],
-        item_type="research_claim", content={"text": "结论"}, role="literature",
-    )
-    assert item["seq"] == 1
-    assert store.list_thread_items(thread["id"])[0]["content"]["text"] == "结论"
-    assert store.finish_turn(turn["id"], status="complete")["status"] == "complete"
-    fork = store.fork_thread(thread["id"], project_id=project["id"])
-    assert fork["parent_thread_id"] == thread["id"]
-    assert store.archive_thread(fork["id"], project_id=project["id"])
-    assert all(row["id"] != fork["id"] for row in store.list_threads(project["id"]))
+    assert {"agent_runs", "quality_items", "artifact_reviews", "notifications", "rebuttal_comments"} <= tables
 
 
 def test_quality_artifact_and_project_home_api(tmp_path):
@@ -268,21 +250,13 @@ def test_artifact_index_imports_gate_failures(tmp_path):
 
 
 def test_scheduler_payload_drops_credentials(tmp_path):
-    app = FastAPI()
-    app.include_router(router, prefix="/api")
-    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-    project = store.ensure_project(tmp_path)
-    app.state.platform_store = store
-    app.state.project = project
-    app.state.cwd = tmp_path  # data_files 围栏根（生产由 app.py 设置）
-    app.state.output_folder = tmp_path / "writing_outputs"
-    app.state.active_tasks = {}
-    response = TestClient(app).post("/api/scheduler/jobs", json={
-        "workflow_id": "paper",
-        "payload": {"query": "safe", "api_key": "DO_NOT_PERSIST", "base_url": "https://secret.invalid"},
-    })
-    assert response.status_code == 200
-    assert store.list_jobs(project["id"])[0]["payload"] == {"query": "safe"}
+    from research_assistant.web.routes import _safe_scheduler_payload
+
+    cleaned = _safe_scheduler_payload(
+        {"query": "safe", "api_key": "DO_NOT_PERSIST", "base_url": "https://secret.invalid"},
+        cwd=tmp_path,
+    )
+    assert cleaned == {"query": "safe"}
 
 
 def test_usage_and_notifications_are_project_scoped(tmp_path):
@@ -336,28 +310,7 @@ def test_multipart_source_upload_persists_starlette_upload(tmp_path):
     assert len(app.state.source_store.list_sources()) == 1
 
 
-def test_deleted_source_marks_linked_claims_for_review(tmp_path):
-    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-    project = store.ensure_project(tmp_path)
-    source_store = SourceStore(tmp_path / ".ra" / "sources.sqlite3")
-    source_file = tmp_path / "source.md"
-    source_file.write_text("evidence", encoding="utf-8")
-    source = source_store.ingest_file(source_file)
-    claim = store.create_claim(project_id=project["id"], text="可复核结论")
-    evidence = store.create_evidence(project_id=project["id"], source_id=source["id"], excerpt="evidence")
-    store.link_evidence(project_id=project["id"], claim_id=claim["id"], evidence_id=evidence["id"])
-    app = FastAPI()
-    app.include_router(router, prefix="/api")
-    app.state.platform_store = store
-    app.state.project = project
-    app.state.source_store = source_store
-    response = TestClient(app).delete(f"/api/sources/{source['id']}")
-    assert response.status_code == 200
-    assert response.json()["impact"]["claims"] == 1
-    assert any(item["gate"] == "source_integrity" for item in store.list_quality_items(project["id"]))
-
-
-def test_task_step_rerun_enqueues_auditable_job(tmp_path):
+def test_task_step_rerun_dispatches_auditable_task(tmp_path):
     app = FastAPI()
     app.include_router(router, prefix="/api")
     store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
@@ -369,15 +322,21 @@ def test_task_step_rerun_enqueues_auditable_job(tmp_path):
     )
     store.create_steps(task["id"], [{"id": "scope", "title": "范围", "depends_on": []}])
     store.update_task(task["id"], status="complete")
+    dispatched: list[tuple[str, dict]] = []
+
+    class _DummyHandle:
+        task_id = "task-rerun-2"
+
     app.state.platform_store = store
     app.state.project = project
-    app.state.cwd = tmp_path  # data_files 围栏根（生产由 app.py 设置）
+    app.state.cwd = tmp_path
     app.state.output_folder = tmp_path / "writing_outputs"
     app.state.active_tasks = {}
+    app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
     response = TestClient(app).post("/api/tasks/task-rerun/steps/scope/rerun")
     assert response.status_code == 200
     assert response.json()["rerun_step"] == "scope"
-    assert store.list_jobs(project["id"])[0]["payload"]["rerun_step"] == "scope"
+    assert dispatched[0][1]["rerun_step"] == "scope"
     skipped = TestClient(app).post("/api/tasks/task-rerun/steps/scope/skip")
     assert skipped.status_code == 200
     assert store.list_steps(task["id"])[0]["status"] == "skipped"
@@ -386,11 +345,10 @@ def test_task_step_rerun_enqueues_auditable_job(tmp_path):
 def test_task_agents_endpoint_exposes_roster(tmp_path):
     store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
     project = store.ensure_project(tmp_path)
-    thread = store.create_thread(project_id=project["id"], title="Agent thread")
     task = store.create_task(
         task_id="task-agents", project_id=project["id"], query="研究问题",
         mode="workflow:research_sprint", output_dir=str(tmp_path / "writing_outputs"),
-        metadata={"workflow_id": "research_sprint", "thread_id": thread["id"]},
+        metadata={"workflow_id": "research_sprint"},
     )
     store.create_steps(task["id"], [{"id": "scope", "title": "问题界定", "depends_on": []}])
     store.update_step(task["id"], "scope", status="running")
@@ -406,20 +364,12 @@ def test_task_agents_endpoint_exposes_roster(tmp_path):
     assert store.list_agent_runs(project["id"], task_id=task["id"])[0]["role"] == ""
 
 
-def test_project_activity_stream_and_quality_conflict_report(tmp_path):
+def test_project_activity_stream_paginates(tmp_path):
     store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
     project = store.ensure_project(tmp_path)
     task = store.create_task(task_id="activity-task", project_id=project["id"], query="activity", mode="test")
     store.append_event(task["id"], {"type": "status", "message": "started"})
     store.append_event(task["id"], {"type": "status", "message": "finished"})
-    claim = store.create_claim(project_id=project["id"], text="有冲突的结论")
-    support = store.create_evidence(project_id=project["id"], excerpt="support")
-    contradiction = store.create_evidence(project_id=project["id"], excerpt="contradiction")
-    store.link_evidence(project_id=project["id"], claim_id=claim["id"], evidence_id=support["id"], relation="supports")
-    store.link_evidence(project_id=project["id"], claim_id=claim["id"], evidence_id=contradiction["id"], relation="contradicts")
-    report = store.research_quality_report(project["id"])
-    assert report["claims"]["conflicted"] == 1
-    assert report["ready_for_synthesis"] is False
     activity = store.project_activity(project["id"])
     assert any(item["object_id"] == task["id"] for item in activity["items"])
     first = store.project_activity(project["id"], limit=1)
@@ -429,18 +379,16 @@ def test_project_activity_stream_and_quality_conflict_report(tmp_path):
     assert not ({item["id"] for item in first["items"]} & {item["id"] for item in second["items"]})
 
 
-def test_artifact_inspector_preview_provenance_and_request_changes(tmp_path):
+def test_artifact_inspector_preview_and_request_changes(tmp_path):
     store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
     project = store.ensure_project(tmp_path)
-    thread = store.create_thread(project_id=project["id"], title="审阅线程")
     artifact = tmp_path / "writing_outputs" / "draft.md"
     artifact.parent.mkdir(parents=True)
     artifact.write_text("# draft\n", encoding="utf-8")
     review = store.review_artifact(
         project_id=project["id"], artifact_path="writing_outputs/draft.md",
-        status="pending", thread_id=thread["id"], metadata={"sha256": "x", "quality_gate_status": "passed"},
+        status="pending", metadata={"sha256": "x", "quality_gate_status": "passed"},
     )
-    store.add_provenance_edge(project_id=project["id"], from_type="task", from_id="t1", to_type="artifact_review", to_id=review["id"], relation="produced")
     app = FastAPI()
     app.include_router(router, prefix="/api")
     app.state.platform_store = store
@@ -450,7 +398,7 @@ def test_artifact_inspector_preview_provenance_and_request_changes(tmp_path):
     client = TestClient(app)
     detail = client.get(f"/api/artifacts/reviews/{review['id']}")
     assert detail.status_code == 200
-    assert detail.json()["provenance"][0]["relation"] == "produced"
+    assert detail.json()["provenance"] == []
     assert client.get(f"/api/artifacts/reviews/{review['id']}/preview").json()["content"].startswith("# draft")
     requested = client.post(f"/api/artifacts/reviews/{review['id']}/request-changes", json={"comment": "补充限制"})
     assert requested.status_code == 200
@@ -543,8 +491,8 @@ async def test_approval_center_resolve_persists_task_id_and_wakes_approver(tmp_p
     assert decision.approved is True
 
 
-def test_export_import_roundtrip_with_tasks_threads_and_evidence_links(tmp_path):
-    """含任务线程、分叉线程与 evidence_links 的项目导出再导入不得因 FK 崩溃且保留 links。"""
+def test_export_import_roundtrip_with_tasks_and_rebuttals(tmp_path):
+    """含任务与审稿返修条目的项目导出再导入不得因 FK 崩溃且保留记录。"""
     src_dir = tmp_path / "src"
     dst_dir = tmp_path / "dst"
     src_dir.mkdir()
@@ -552,27 +500,17 @@ def test_export_import_roundtrip_with_tasks_threads_and_evidence_links(tmp_path)
 
     src_store = PlatformStore(src_dir / ".ra" / "platform.sqlite3")
     src_proj = src_store.ensure_project(src_dir)
-    task = src_store.create_task(task_id="task-exp-1", project_id=src_proj["id"], query="exp", mode="single")
-    root_thread = src_store.create_thread(
-        project_id=src_proj["id"], title="任务线程", kind="task", source_task_id=task["id"],
-    )
-    fork_thread = src_store.create_thread(
-        project_id=src_proj["id"], title="分叉线程", kind="agent", parent_thread_id=root_thread["id"],
-    )
-    claim = src_store.create_claim(project_id=src_proj["id"], text="核心结论")
-    ev = src_store.create_evidence(project_id=src_proj["id"], excerpt="实验支撑")
-    src_store.link_evidence(project_id=src_proj["id"], claim_id=claim["id"], evidence_id=ev["id"], relation="supports")
+    src_store.create_task(task_id="task-exp-1", project_id=src_proj["id"], query="exp", mode="single")
+    src_store.create_rebuttal_comment(project_id=src_proj["id"], comment="Clarify Table 2")
 
     manifest = src_store.export_project_manifest(src_proj["id"])
-    assert len(manifest.get("evidence_links") or []) == 1
+    assert len(manifest.get("rebuttal_comments") or []) == 1
 
     dst_store = PlatformStore(dst_dir / ".ra" / "platform.sqlite3")
     dst_proj = dst_store.ensure_project(dst_dir)
     inserted = dst_store.import_project_manifest(dst_proj["id"], manifest)
     assert inserted.get("tasks") == 1
-    assert inserted.get("threads") == 2
-    assert inserted.get("evidence_links") == 1
-    assert dst_store.get_thread(fork_thread["id"], dst_proj["id"]) is not None
+    assert inserted.get("rebuttal_comments") == 1
 
 
 def test_ws_observe_completed_task_terminates_cleanly(tmp_path):

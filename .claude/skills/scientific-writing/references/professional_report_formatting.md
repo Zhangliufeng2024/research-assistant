@@ -654,7 +654,7 @@ Before finalizing your report, verify:
 
 - `figure-generation` - For publication-quality matplotlib/seaborn data figures
 - `scientific-schematics` - For generating diagrams and figures
-- `generate-image` - For creating illustrations and graphics
+- `scientific-schematics` - For creating technical schematics and illustrations
 
 ### External Resources
 

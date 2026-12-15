@@ -9,7 +9,7 @@
  */
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { MotionConfig } from "framer-motion";
-import { HashRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { HashRouter, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { PageSkeleton } from "@/components/common/PageSkeleton";
 import { Toaster } from "@/components/common/Toaster";
@@ -34,6 +34,16 @@ const AnalysisRunsView = lazy(() =>
 const SettingsView = lazy(() =>
   import("@/views/SettingsView").then((m) => ({ default: m.SettingsView })),
 );
+
+/** 兼容 /artifacts 与 /changes 深链：直接切回对话工作台并打开右侧「变更与修订」面板。 */
+function OpenChangesRedirect() {
+  const [searchParams] = useSearchParams();
+  const id = searchParams.get("id");
+  useEffect(() => {
+    useUiStore.getState().openInspectorChanges(id);
+  }, [id]);
+  return <Navigate to="/" replace />;
+}
 
 /** 是否处于会话区路由（/、/chat 或 /chat/:sessionId）——默认首页即对话工作台。 */
 function isChatPath(pathname: string): boolean {
@@ -119,12 +129,10 @@ function MainContent({
               <Route path="/overview" element={<LibraryView defaultTab="overview" />} />
               <Route path="/sources" element={<LibraryView defaultTab="sources" />} />
               <Route path="/papers" element={<Navigate to="/library" replace />} />
-              <Route
-                path="/artifacts"
-                element={<LibraryView defaultTab="reviews" />}
-              />
-              <Route path="/changes" element={<Navigate to="/artifacts" replace />} />
+              <Route path="/artifacts" element={<OpenChangesRedirect />} />
+              <Route path="/changes" element={<OpenChangesRedirect />} />
               <Route path="/research" element={<LibraryView defaultTab="evidence" />} />
+              <Route path="/rebuttal" element={<LibraryView defaultTab="evidence" />} />
               {/* /threads 已下线（后端从不创建 thread，该视图是空壳）：保留兼容重定向 */}
               <Route path="/threads/*" element={<Navigate to="/runs" replace />} />
               <Route path="/notifications" element={<Navigate to="/" replace />} />

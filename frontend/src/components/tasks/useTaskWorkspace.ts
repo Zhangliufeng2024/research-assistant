@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   mapRunEventsToActivity,
   runNameFromOutputDir,
   type ParsedPlan,
-  type SchedulerJob,
   type SelectionState,
   type StatusFilter,
 } from "@/components/tasks/tasksViewModel";
@@ -13,7 +12,6 @@ import { sessionTitle } from "@/lib/format";
 import { derivePipelineStages, isCompleteStatus } from "@/lib/protocolTask";
 import type { PaperDetail, RunEventRecord, TaskState } from "@/lib/types";
 import type { DurableTask, RunSummary, WorkflowSummary } from "@/stores/taskStore";
-import { toast } from "@/stores/toastStore";
 
 export type WorkflowStepStatus = "pending" | "running" | "done" | "failed" | "cancelled";
 
@@ -71,7 +69,6 @@ export function useTaskWorkspace(params: {
   durableTasks: DurableTask[];
   workflows: WorkflowSummary[];
   deepId: string | null;
-  queueOpen: boolean;
   listFilter: string;
   statusFilter: StatusFilter;
   refreshRuns: () => Promise<void>;
@@ -85,7 +82,6 @@ export function useTaskWorkspace(params: {
     durableTasks,
     workflows,
     deepId,
-    queueOpen,
     listFilter,
     statusFilter,
     refreshRuns,
@@ -120,10 +116,7 @@ export function useTaskWorkspace(params: {
   const [runEvents, setRunEvents] = useState<RunEventRecord[]>([]);
   const [taskEvents, setTaskEvents] = useState<RunEventRecord[]>([]);
   const [planData, setPlanData] = useState<ParsedPlan | null>(null);
-  const [schedulerJobs, setSchedulerJobs] = useState<SchedulerJob[]>([]);
-  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const mountedRef = useRef(true);
-  const schedulerInFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -132,39 +125,13 @@ export function useTaskWorkspace(params: {
     };
   }, []);
 
-  const fetchSchedulerJobs = useCallback(async () => {
-    if (schedulerInFlightRef.current) return;
-    schedulerInFlightRef.current = true;
-    try {
-      const res = await api.get<SchedulerJob[]>("/api/scheduler/jobs");
-      if (!mountedRef.current) return;
-      setSchedulerJobs(Array.isArray(res) ? res : []);
-    } catch {
-      /* 后台队列查询失败或未在测试中 mock 时静默忽略 */
-    } finally {
-      schedulerInFlightRef.current = false;
-    }
-  }, []);
-
   // 初始加载
   useEffect(() => {
     document.title = "研究助手 · 任务";
     refreshRuns().catch(() => {});
     refreshDurableTasks().catch(() => {});
     refreshWorkflows().catch(() => {});
-    void fetchSchedulerJobs();
-  }, [refreshRuns, refreshDurableTasks, refreshWorkflows, fetchSchedulerJobs]);
-
-  // 展开后台任务队列时，每 5s 轮询一次（带 hidden 与 in-flight 守卫）
-  useEffect(() => {
-    if (!queueOpen) return;
-    void fetchSchedulerJobs();
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void fetchSchedulerJobs();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [queueOpen, fetchSchedulerJobs]);
+  }, [refreshRuns, refreshDurableTasks, refreshWorkflows]);
 
   const [dockRefreshKey, setDockRefreshKey] = useState(0);
   const prevPhaseRef = useRef(task.phase);
@@ -567,26 +534,11 @@ export function useTaskWorkspace(params: {
     return list;
   }, [paperDetail, dockRoot]);
 
-  async function retrySchedulerJob(jobId: string) {
-    setRetryingJobId(jobId);
-    try {
-      await api.post(`/api/scheduler/jobs/${encodeURIComponent(jobId)}/retry`);
-      toast.success("已重新加入后台任务队列");
-      await fetchSchedulerJobs();
-    } catch (e) {
-      toast.error(`重试失败：${e instanceof Error ? e.message : "未知错误"}`);
-    } finally {
-      setRetryingJobId((cur) => (cur === jobId ? null : cur));
-    }
-  }
-
   return {
     setSelection,
     paperDetail,
     paperLoading,
     runEvents,
-    schedulerJobs,
-    retryingJobId,
     dockRefreshKey,
     liveDurableTask,
     selectedRunSummary,
@@ -610,6 +562,5 @@ export function useTaskWorkspace(params: {
     primaryFiles,
     selectRun,
     selectDurableTask,
-    retrySchedulerJob,
   };
 }

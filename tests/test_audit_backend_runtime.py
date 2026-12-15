@@ -23,9 +23,7 @@ from research_assistant.kernel.approval import ToolApprovalRequest
 from research_assistant.kernel.memory import _PATH_LOCKS, MemoryStore, _canonical_lock_key
 from research_assistant.mcp_client import McpServerConnection, connect_mcp_servers
 from research_assistant.pipeline.artifacts import ArtifactStore
-from research_assistant.runtime import PlatformStore
 from research_assistant.runtime.approval_push import _BACKGROUND_TASKS, push_platform_approval
-from research_assistant.runtime.evidence_trace import generate_evidence_trace
 from research_assistant.tools import browser_automation as ba_mod
 from research_assistant.tools import citation_import as ci_mod
 from research_assistant.tools.browser_automation import BrowserAutomation
@@ -180,110 +178,6 @@ async def test_approval_push_tracks_tasks_and_logs_failures(
 
     assert not _BACKGROUND_TASKS
     assert any("审批请求持久化或广播失败" in rec.message for rec in caplog.records)
-
-
-# ---------------------------------------------------------------------------
-# 5. store_research.py + evidence_trace.py
-# ---------------------------------------------------------------------------
-
-
-def test_mark_source_stale_atomic_idempotent_and_updates_claims(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-    pid = store.ensure_project(tmp_path)["id"]
-    claim = store.create_claim(project_id=pid, text="Supported claim", status="confirmed")
-    ev = store.create_evidence(project_id=pid, source_id="src-1", excerpt="quote")
-    store.link_evidence(project_id=pid, claim_id=claim["id"], evidence_id=ev["id"])
-
-    res1 = store.mark_source_stale(project_id=pid, source_id="src-1", reason="source deleted")
-    assert res1 == {"claims": 1, "evidence": 1}
-
-    updated_claim = store.list_claims(pid)[0]
-    assert updated_claim["status"] == "needs_review"
-    assert updated_claim["metadata"]["stale"] is True
-    assert updated_claim["metadata"]["stale_reason"] == "source deleted"
-    updated_ev = store.list_evidence(pid)[0]
-    assert updated_ev["metadata"]["stale"] is True
-
-    # Idempotent on repeated calls: only 1 open quality_item per claim
-    res2 = store.mark_source_stale(project_id=pid, source_id="src-1", reason="source updated")
-    assert res2 == {"claims": 1, "evidence": 1}
-    q_items = store.list_quality_items(pid, status="open", object_type="claim", object_id=claim["id"])
-    assert len(q_items) == 1
-    assert q_items[0]["message"] == "source updated"
-
-    # Atomicity: if quality_items insert fails mid-transaction, evidence & claim roll back
-    claim2 = store.create_claim(project_id=pid, text="Clean claim", status="confirmed")
-    ev2 = store.create_evidence(project_id=pid, source_id="src-2", excerpt="quote 2")
-    store.link_evidence(project_id=pid, claim_id=claim2["id"], evidence_id=ev2["id"])
-
-    with store._lock, store._connect() as conn:
-        conn.execute(
-            "CREATE TRIGGER fail_qi_insert BEFORE INSERT ON quality_items "
-            f"WHEN NEW.object_id = '{claim2['id']}' "
-            "BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
-        )
-    with pytest.raises(sqlite3.IntegrityError, match="simulated failure"):
-        store.mark_source_stale(project_id=pid, source_id="src-2", reason="boom")
-
-    clean_claim = next(c for c in store.list_claims(pid) if c["id"] == claim2["id"])
-    clean_ev = next(e for e in store.list_evidence(pid) if e["id"] == ev2["id"])
-    assert clean_claim["status"] == "confirmed"
-    assert "stale" not in clean_claim["metadata"]
-    assert "stale" not in clean_ev["metadata"]
-
-
-def test_evidence_trace_scopes_task_strictly_and_paginates_past_1000(tmp_path: Path) -> None:
-    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-    pid = store.ensure_project(tmp_path)["id"]
-    store.create_task(task_id="task-a", project_id=pid, query="qa", mode="pipeline")
-    store.create_task(task_id="task-b", project_id=pid, query="qb", mode="pipeline")
-
-    # Task-scoped claim linked to untagged evidence -> linked evidence MUST appear;
-    # untagged claim & untagged orphan evidence MUST NOT appear by default.
-    c_a = store.create_claim(project_id=pid, text="Task A Claim", metadata={"task_id": "task-a"})
-    c_untagged = store.create_claim(project_id=pid, text="Untagged Claim")
-    ev_linked = store.create_evidence(
-        project_id=pid, source_id="src-linked", source_anchor="Linked Doc", excerpt="Linked excerpt",
-    )
-    ev_orphan_untagged = store.create_evidence(
-        project_id=pid, source_id="src-orphan", source_anchor="Orphan Doc", excerpt="Orphan excerpt",
-    )
-    store.link_evidence(project_id=pid, claim_id=c_a["id"], evidence_id=ev_linked["id"])
-    run_untagged = store.create_analysis_run(project_id=pid, script_path="untagged.py")
-    store.finish_analysis_run(run_untagged["id"], status="complete", exit_code=0)
-
-    out_path = generate_evidence_trace(store, pid, tmp_path / "trace1", task_id="task-a")
-    assert out_path is not None
-    content = out_path.read_text(encoding="utf-8")
-    assert "Task A Claim" in content
-    assert "Linked Doc" in content
-    assert c_untagged["id"] not in content
-    assert "Untagged Claim" not in content
-    assert ev_orphan_untagged["id"] not in content
-    assert run_untagged["id"] not in content
-
-    # Pagination past 1000 rows
-    with store._lock, store._connect() as conn:
-        now = time.time()
-        conn.executemany(
-            "INSERT INTO claims(id, project_id, text, status, metadata_json, created_at, updated_at) "
-            "VALUES(?, ?, ?, 'proposed', '{}', ?, ?)",
-            [(f"c-bulk-{i:04d}", pid, f"Bulk Claim {i}", now, now) for i in range(1005)],
-        )
-        conn.executemany(
-            "INSERT INTO evidence(id, project_id, source_id, source_anchor, excerpt, kind, metadata_json, created_at, updated_at) "
-            "VALUES(?, ?, ?, ?, ?, 'source', '{}', ?, ?)",
-            [(f"e-bulk-{i:04d}", pid, f"s-{i}", f"A-{i}", f"Ex-{i}", now, now) for i in range(1005)],
-        )
-
-    assert len(store.list_all_claims(pid)) == 1007
-    assert len(store.list_all_evidence(pid)) == 1007
-    out_all = generate_evidence_trace(store, pid, tmp_path / "trace2")
-    assert out_all is not None
-    all_text = out_all.read_text(encoding="utf-8")
-    assert "**Claims**: 1007 | **Evidence**: 1007" in all_text
 
 
 # ---------------------------------------------------------------------------

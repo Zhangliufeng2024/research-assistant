@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /* Phase 4：TasksView 合并后台任务队列 + 质量门控/引文审计面板，以及 FilePreview .docx Markdown 富文本预览。 */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FilePreview } from "@/components/chat/FilePreview";
 import { emptyTask } from "@/lib/protocolTask";
@@ -65,88 +65,6 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
-});
-
-describe("TasksView · 合并后台任务队列", () => {
-  it("渲染折叠摘要计数，展开后展示任务详情并对失败任务点击「重试」触发 POST retry 并立即刷新", async () => {
-    let retried = false;
-    const calls: Array<{ url: string; method: string }> = [];
-
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init?.method || "GET").toUpperCase();
-      calls.push({ url, method });
-
-      if (url === "/api/scheduler/jobs" && method === "GET") {
-        return jsonResp([
-          {
-            id: "job-q-1",
-            workflow_id: "research_sprint",
-            status: "queued",
-            last_error: "",
-            payload: { query: "锂电池固态电解质综述" },
-          },
-          {
-            id: "job-r-1",
-            workflow_id: "data_analysis",
-            status: "running",
-            last_error: "",
-            payload: { query: "电化学阻抗谱拟合" },
-          },
-          {
-            id: "job-fail-1",
-            workflow_id: "paper",
-            status: retried ? "queued" : "failed",
-            last_error: retried ? "" : "OpenAlex 请求超时 (504)",
-            payload: { query: "钙钛矿光伏效率演化分析" },
-          },
-        ]);
-      }
-
-      if (url === "/api/scheduler/jobs/job-fail-1/retry" && method === "POST") {
-        retried = true;
-        return jsonResp({ id: "job-retry-2", status: "queued" });
-      }
-
-      return jsonResp({});
-    }) as typeof globalThis.fetch;
-
-    renderWithRouter(<TasksView />);
-
-    const drawer = await screen.findByTestId("scheduler-queue-drawer");
-    expect(drawer.textContent).toContain("后台任务队列 (3)");
-    await waitFor(() => {
-      expect(drawer.textContent).toContain("排队 1");
-      expect(drawer.textContent).toContain("运行 1");
-      expect(drawer.textContent).toContain("失败 1");
-    });
-
-    // 默认折叠：展开后显示任务、错误信息与「重试」按钮
-    expect(screen.queryByText("OpenAlex 请求超时 (504)")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /后台任务队列/ }));
-
-    expect(await screen.findByText("OpenAlex 请求超时 (504)")).toBeTruthy();
-    expect(screen.getByText("钙钛矿光伏效率演化分析")).toBeTruthy();
-
-    const retryBtn = screen.getByRole("button", { name: "重试" });
-    fireEvent.click(retryBtn);
-
-    await waitFor(() =>
-      expect(
-        calls.some(
-          (c) => c.url === "/api/scheduler/jobs/job-fail-1/retry" && c.method === "POST",
-        ),
-      ).toBe(true),
-    );
-
-    await waitFor(() => {
-      expect(drawer.textContent).toContain("排队 2");
-      expect(drawer.textContent).toContain("失败 0");
-    });
-    expect(
-      useToastStore.getState().toasts.some((t) => t.kind === "success" && t.message.includes("队列")),
-    ).toBe(true);
-  });
 });
 
 describe("TasksView · 质量门控与引文审计面板", () => {

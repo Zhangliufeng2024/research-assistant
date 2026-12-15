@@ -135,19 +135,6 @@ class TestDbRetention:
         assert store.list_steps(old) == []
         assert store.read_events(old) == []
 
-    def test_job_task_reference_nulled_on_task_purge(self, store, project_id):
-        task_id = self._terminal_old_task(store, project_id, "t" + "2" * 11)
-        job = store.enqueue_job(project_id=project_id, workflow_id="single")
-        store.attach_job_task(job["id"], task_id)
-
-        store.purge_old_db_events(0)
-
-        refreshed = next(
-            (j for j in store.list_jobs(project_id) if j["id"] == job["id"]), None
-        )
-        assert refreshed is not None
-        assert refreshed.get("task_id") is None  # 无 FK 的悬挂引用被置空
-
     def test_artifacts_retention_by_mtime(self, store, tmp_path):
         import os
 
@@ -221,37 +208,6 @@ class TestSearchRuns:
         assert result["total"] == 2
 
 
-class TestTriggerManagement:
-    def _make_trigger(self, store: PlatformStore, project_id: str) -> str:
-        return store.create_workflow_trigger(
-            project_id=project_id, workflow_id="single", interval_seconds=60,
-        )["id"]
-
-    def test_disable_and_enable(self, store, project_id):
-        tid = self._make_trigger(store, project_id)
-        item = store.set_workflow_trigger_enabled(tid, project_id, enabled=False)
-        assert item["enabled"] is False
-        item = store.set_workflow_trigger_enabled(tid, project_id, enabled=True)
-        assert item["enabled"] is True
-
-    def test_disabled_trigger_not_released(self, store, project_id):
-        tid = self._make_trigger(store, project_id)
-        store.set_workflow_trigger_enabled(tid, project_id, enabled=False)
-        assert store.release_due_triggers() == 0
-
-    def test_delete(self, store, project_id):
-        tid = self._make_trigger(store, project_id)
-        assert store.delete_workflow_trigger(tid, project_id) is True
-        assert store.delete_workflow_trigger(tid, project_id) is False
-        assert store.list_workflow_triggers(project_id) == []
-
-    def test_cross_project_isolation(self, store, project_id, tmp_path):
-        other = store.ensure_project(tmp_path / "other")["id"]
-        tid = self._make_trigger(store, project_id)
-        assert store.set_workflow_trigger_enabled(tid, other, enabled=False) is None
-        assert store.delete_workflow_trigger(tid, other) is False
-
-
 # ---------------------------------------------------------------------------
 # chat REST：flags / 列表合并 / promote
 # ---------------------------------------------------------------------------
@@ -315,30 +271,38 @@ class TestSessionFlagsApi:
 
 
 class TestPromoteApi:
-    def test_promote_enqueues_job_with_source(self, tmp_path):
-        client = TestClient(_make_app(tmp_path))
+    def test_promote_dispatches_task_with_source(self, tmp_path):
+        app = _make_app(tmp_path)
+        dispatched: list[tuple[str, dict]] = []
+
+        class _DummyHandle:
+            task_id = "task-r17-1"
+
+        app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
+        client = TestClient(app)
         sid = _create_session(client, "能耗讨论")
         resp = client.post(f"/api/chat/sessions/{sid}/promote", json={})
         assert resp.status_code == 200
-        job_id = resp.json()["job_id"]
-        assert job_id
-        store: PlatformStore = client.app.state.platform_store
-        jobs = store.list_jobs(client.app.state.project["id"])
-        job = next(j for j in jobs if j["id"] == job_id)
-        assert job["payload"]["source_session_id"] == sid
-        assert "能耗讨论" in job["payload"]["query"]
+        assert resp.json()["task_id"] == "task-r17-1"
+        assert dispatched[0][1]["source_session_id"] == sid
+        assert "能耗讨论" in dispatched[0][1]["query"]
 
     def test_promote_with_custom_prompt(self, tmp_path):
-        client = TestClient(_make_app(tmp_path))
+        app = _make_app(tmp_path)
+        dispatched: list[tuple[str, dict]] = []
+
+        class _DummyHandle:
+            task_id = "task-r17-2"
+
+        app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
+        client = TestClient(app)
         sid = _create_session(client)
         resp = client.post(
             f"/api/chat/sessions/{sid}/promote",
             json={"prompt": "把讨论整理成报告"},
         )
         assert resp.status_code == 200
-        store: PlatformStore = client.app.state.platform_store
-        jobs = store.list_jobs(client.app.state.project["id"])
-        assert jobs[0]["payload"]["query"].startswith("把讨论整理成报告")
+        assert dispatched[0][1]["query"].startswith("把讨论整理成报告")
 
     def test_promote_unknown_404(self, tmp_path):
         client = TestClient(_make_app(tmp_path))
@@ -466,11 +430,6 @@ class TestTaskBudgetAndStopEscalation:
         assert len(store.read_events(handle.task_id)) >= 2
 
         with closing(sqlite3.connect(store.path)) as conn, conn:
-            for table in ("threads", "turns", "agent_items", "research_runs"):
-                count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-                assert count == 0, f"expected 0 shadow rows in {table}, got {count}"
-            exec_edges = conn.execute(
-                "SELECT COUNT(*) FROM provenance_edges WHERE relation = 'executed_as'"
-            ).fetchone()[0]
-            assert exec_edges == 0
+            count = conn.execute("SELECT COUNT(*) FROM research_runs").fetchone()[0]
+            assert count == 0, f"expected 0 shadow rows in research_runs, got {count}"
 

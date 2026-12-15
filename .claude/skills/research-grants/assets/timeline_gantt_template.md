@@ -1,149 +1,47 @@
-# Timeline and Gantt Chart Templates
+# 中国科研基金申报倒排甘特图模板 (Grant Preparation Timeline)
 
-## 3-Year NSF Project Template
+以 **NSFC 集中接收期（每年 3 月中下旬截止，依托单位内部截止通常提前 1–2 周）** 为例，推荐提前 4–6 个月启动系统准备；省市自科基金与科技部重点研发计划可按实际申报截止日（`T-0`）等比例缩放。
 
-### Year-by-Year Summary
+---
 
-| Year | Focus | Key Deliverables |
-|------|-------|------------------|
-| Year 1 | Foundation | Preliminary data, method development, student recruitment |
-| Year 2 | Core Research | Main experiments/analysis, model development, conference presentations |
-| Year 3 | Completion | Final experiments, publications, broader impacts activities |
+## 一、倒排里程碑（T-16 周 → T-0 提交）
 
-### Quarterly Gantt Chart
+| 阶段 | 相对时间 | 核心交付物 | 关键动作 |
+|---|---|---|---|
+| **1. 选题定调与代码匹配** | `T-16` 至 `T-12` 周 | 一页纸研究设想（1-Page Concept Note） | 确定申报类别（面上/青年/重点/RFIS）；核对当年《项目指南》一级/二级申请代码；完成近 5 年文献缺口扫描 |
+| **2. 预实验与研究基础补齐** | `T-14` 至 `T-8` 周 | 关键预实验图表与初稿框架 | 补充关键对照组/数值模拟/预研数据；整理申请人及团队前期代表性论文（核验 DOI） |
+| **3. 立项依据与科学问题定稿** | `T-10` 至 `T-6` 周 | 《立项依据》与《研究内容/关键科学问题》完整初稿 | 明确科学问题属性；打磨 1–2 个“关键科学问题”；完成研究内容与技术路线的逻辑闭环 |
+| **4. 方案细节、预算与形式规范** | `T-6` 至 `T-3` 周 | 全文初稿 + 三类直接费用预算（或包干制确认） | 绘制高质量技术路线图；按财教〔2021〕177 号编制设备费/业务费/劳务费；准备伦理/合作协议/在华依托证明（外籍学者） |
+| **5. 同行专家模拟评审（红队打磨）** | `T-3` 至 `T-1.5` 周 | 评审意见清单与修改版 | 邀请 2–3 位小同行专家（含近年获批者）模拟函评，重点检查“摘要 400 字”“关键科学问题是否空泛”“工作量是否失衡” |
+| **6. 依托单位科研院形式审查** | `T-1.5` 周至 `T-2` 天 | 形式审查零问题版本 | 在科学基金网络信息系统（ISIS）填报基本信息、参与者与代表作；配合校级科技处完成查重、限项与签章提交 |
+| **7. 正式提交** | `T-0` | 系统状态显示“已提交 NSFC” | 留存最终 PDF 归档副本 |
 
-```
-Task                              | Y1Q1 | Y1Q2 | Y1Q3 | Y1Q4 | Y2Q1 | Y2Q2 | Y2Q3 | Y2Q4 | Y3Q1 | Y3Q2 | Y3Q3 | Y3Q4 |
-----------------------------------|------|------|------|------|------|------|------|------|------|------|------|------|
-AIM 1: [Title]                    |      |      |      |      |      |      |      |      |      |      |      |      |
-  - Task 1.1: [Description]       | ████ | ████ |      |      |      |      |      |      |      |      |      |      |
-  - Task 1.2: [Description]       |      | ████ | ████ | ████ |      |      |      |      |      |      |      |      |
-  - Task 1.3: [Description]       |      |      |      | ████ | ████ |      |      |      |      |      |      |      |
-AIM 2: [Title]                    |      |      |      |      |      |      |      |      |      |      |      |      |
-  - Task 2.1: [Description]       |      |      | ████ | ████ | ████ |      |      |      |      |      |      |      |
-  - Task 2.2: [Description]       |      |      |      |      | ████ | ████ | ████ |      |      |      |      |      |
-  - Task 2.3: [Description]       |      |      |      |      |      |      | ████ | ████ |      |      |      |      |
-AIM 3: [Title]                    |      |      |      |      |      |      |      |      |      |      |      |      |
-  - Task 3.1: [Description]       |      |      |      |      |      |      |      | ████ | ████ | ████ |      |      |
-  - Task 3.2: [Description]       |      |      |      |      |      |      |      |      |      | ████ | ████ | ████ |
-MILESTONES                        |      |      |      |      |      |      |      |      |      |      |      |      |
-  M1: Preliminary results         |      |      |      | ◆    |      |      |      |      |      |      |      |      |
-  M2: Method validated            |      |      |      |      |      |      |      | ◆    |      |      |      |      |
-  M3: Design recommendations      |      |      |      |      |      |      |      |      |      |      |      | ◆    |
-STUDENT TRAINING                  |      |      |      |      |      |      |      |      |      |      |      |      |
-  PhD Student 1 recruitment       | ████ |      |      |      |      |      |      |      |      |      |      |      |
-  PhD Student 1 coursework        | ████ | ████ | ████ | ████ | ████ | ████ |      |      |      |      |      |      |
-  PhD Student 1 research          |      |      |      | ████ | ████ | ████ | ████ | ████ | ████ | ████ | ████ | ████ |
-  REU Student (summers)           |      | ████ |      |      |      | ████ |      |      |      | ████ |      |      |
-BROADER IMPACTS                   |      |      |      |      |      |      |      |      |      |      |      |      |
-  Workshop 1                      |      |      |      |      |      | ◆    |      |      |      |      |      |      |
-  Workshop 2                      |      |      |      |      |      |      |      |      |      |      | ◆    |      |
-  Curriculum development          |      |      | ████ | ████ | ████ |      |      |      |      |      |      |      |
-  Industry advisory meeting       |      |      |      | ◆    |      |      |      | ◆    |      |      |      | ◆    |
+---
+
+## 二、研究实施年度甘特图模板（以 4 年期面上项目为例）
+
+```text
+研究阶段 / 里程碑                 第1年       第2年       第3年       第4年
+--------------------------------------------------------------------------------
+任务 1：基础数据获取与模型构建    [████████]
+任务 2：多尺度机理揭示与实验验证              [████████████]
+任务 3：耦合算法优化与工程示范                            [████████████]
+任务 4：系统集成、论文专利与结题                                      [████████]
+--------------------------------------------------------------------------------
+阶段性可考核成果：
+- 第 1 年：完成[数据集/试验装置/基础模型]构建，投稿高水平论文 1 篇；
+- 第 2 年：揭示[核心耦合机制]，完成[关键实验/数值对照]，申请发明专利 1–2 项；
+- 第 3 年：建立[预测/优化方法]并在[典型工程/场景]验证，发表高水平论文 2–3 篇；
+- 第 4 年：形成开源工具/技术规范建议稿，培养研究生 2–4 名，高质量完成结题验收。
 ```
 
-## 5-Year NIH R01 Template
+---
 
-### Annual Summary
+## 三、使用倒排脚本生成精确日期
 
-| Year | Aim 1 | Aim 2 | Aim 3 | Milestones |
-|------|-------|-------|-------|------------|
-| Year 1 | Design & pilot | Literature review | - | M1: Validated protocol |
-| Year 2 | Full data collection | Method development | Pilot study | M2: Dataset complete |
-| Year 3 | Analysis | Validation | Full study | M3: Methods validated |
-| Year 4 | Completion | Integration | Analysis | M4: Key findings |
-| Year 5 | Publications | Publications | Synthesis | M5: Final report |
-
-### Quarterly Gantt Chart (Year 1 Detail)
-
+```python
+run_script(
+    f"{WS}/.claude/skills/research-grants/scripts/deadline_tracker.py",
+    ["--agency", "NSFC", "--mechanism", "General", "--deadline", "2027-03-15"],
+)
 ```
-Task                              | Y1Q1 | Y1Q2 | Y1Q3 | Y1Q4 |
-----------------------------------|------|------|------|------|
-AIM 1: [Title]                    |      |      |      |      |
-  - Protocol development          | ████ | ████ |      |      |
-  - IRB approval                  | ████ |      |      |      |
-  - Recruitment                   |      | ████ | ████ |      |
-  - Pilot testing                 |      |      | ████ | ████ |
-  - Data collection begins        |      |      |      | ████ |
-AIM 2: [Title]                    |      |      |      |      |
-  - Literature review             | ████ | ████ |      |      |
-  - Method development            |      | ████ | ████ | ████ |
-  - Preliminary validation        |      |      |      | ████ |
-AIM 3: [Title]                    |      |      |      |      |
-  - Study design                  |      |      | ████ | ████ |
-  - IRB submission                |      |      |      | ████ |
-MILESTONE M1                      |      |      |      | ◆    |
-```
-
-## DARPA Phased Project Template
-
-### Phase Structure
-
-| Phase | Duration | Focus | Go/No-Go Criteria |
-|-------|----------|-------|-------------------|
-| Phase 1 | 12-18 months | Feasibility | Technical feasibility demonstrated |
-| Phase 2 | 18-24 months | Development | Prototype meets performance targets |
-| Phase 3 | 12+ months | Demonstration | System demonstrated in operational environment |
-
-### Phase 1 Gantt Chart
-
-```
-Task                              | M1-3  | M4-6  | M7-9  | M10-12 | M13-15 | M16-18 |
-----------------------------------|-------|-------|-------|--------|--------|--------|
-TASK 1: [Technical Area 1]        |       |       |       |        |        |        |
-  - Analysis and modeling         | █████ | ████  |       |        |        |        |
-  - Initial prototyping           |       | █████ | ████  |        |        |        |
-  - Lab validation                |       |       |       | █████  | █████  |        |
-TASK 2: [Technical Area 2]        |       |       |       |        |        |        |
-  - Component design             | ████  | █████ |       |        |        |        |
-  - Fabrication                   |       |       | █████ | ████   |        |        |
-  - Testing                       |       |       |       |        | █████  | ████   |
-TASK 3: [Integration]             |       |       |       |        |        |        |
-  - Integration planning          |       |       | ████  |        |        |        |
-  - System integration            |       |       |       | █████  | █████  |        |
-  - Demonstration                 |       |       |       |        |        | █████  |
-MILESTONES                        |       |       |       |        |        |        |
-  MS1: Design review              | ◆     |       |       |        |        |        |
-  MS2: Component test             |       |       | ◆     |        |        |        |
-  MS3: Feasibility demo           |       |       |       |        |        | ◆      |
-REVIEWS                           |       |       |       |        |        |        |
-  PM Review                       |       | ◆     |       | ◆      |        | ◆      |
-  Go/No-Go Decision               |       |       |       |        | ◆      |        |
-```
-
-## Text-Based Timeline Template
-
-For proposals that don't require visual Gantt charts:
-
-### Year 1
-
-**Quarter 1 (Months 1-3)**:
-- Task 1.1: [Description] ([Person])
-- Task 2.1: [Description] ([Person])
-- Milestone: [Description]
-
-**Quarter 2 (Months 4-6)**:
-- Task 1.2: [Description] ([Person])
-- Task 2.1 (continued): [Description]
-- Milestone: [Description]
-
-**Quarter 3 (Months 7-9)**:
-- Task 1.3: [Description] ([Person])
-- Task 2.2: [Description] ([Person])
-- Milestone: [Description]
-
-**Quarter 4 (Months 10-12)**:
-- Task 1.3 (completion): [Description]
-- Task 2.2 (completion): [Description]
-- Milestone: [Description]
-- Annual Report due
-
-## Generating Visual Gantt Charts
-
-To generate professional Gantt charts, use the `scientific-schematics` skill:
-
-```bash
-run_script(f"{WS}/.claude/skills/research-grants/.claude/skills/scientific-schematics/scripts/generate_schematic.py", ["Gantt chart for 3-year research project with 3 aims: Aim 1 (blue) runs Y1Q1-Y2Q2, Aim 2 (green) runs Y1Q3-Y3Q1, Aim 3 (orange) runs Y2Q4-Y3Q4. Milestones at Y1Q4, Y2Q3, Y3Q4.", "-o", "figures/gantt_chart.png"])
-```
-
-This will create a publication-quality Gantt chart image suitable for inclusion in your proposal.

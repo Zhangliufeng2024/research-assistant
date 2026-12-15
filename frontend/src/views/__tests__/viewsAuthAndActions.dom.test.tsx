@@ -10,7 +10,7 @@ import { EVENT_COMPOSER_SEND } from "@/hooks/useHotkeys";
 import { renderWithRouter } from "@/test/domTestUtils";
 import { useToastStore } from "@/stores/toastStore";
 import { AnalysisRunsView } from "@/views/AnalysisRunsView";
-import { ArtifactReviewView } from "@/views/ArtifactReviewView";
+import { WorkspaceChangesPane } from "@/components/chat/WorkspaceChangesPane";
 import { LibraryView } from "@/views/LibraryView";
 import { ResearchView } from "@/views/ResearchView";
 import { SourcesView } from "@/views/SourcesView";
@@ -157,26 +157,51 @@ describe("核心视图鉴权与交互回归锁", () => {
     );
   });
 
-  it("FilePreview 与 ArtifactReviewView 的二进制预览携带 X-RA-Token", async () => {
+  it("FilePreview 与 WorkspaceChangesPane 的下载/预览均携带 X-RA-Token", async () => {
     const seenUrls: Array<{ url: string; token: string | null }> = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       seenUrls.push({ url, token: new Headers(init?.headers).get("X-RA-Token") });
-      if (url === "/api/artifacts/reviews") {
-        return jsonResponse([{ id: "rev1", artifact_path: "figures/fig.png", status: "pending", version: 1, comment: "", updated_at: 1000 }]);
+      if (url.startsWith("/api/workspace/changes?") || url === "/api/workspace/changes") {
+        return jsonResponse([
+          {
+            id: "chg-docx-1",
+            path: "outputs/s1/draft.docx",
+            tool: "run_python",
+            created_at: 1000,
+            status: "applied",
+            size_before: 100,
+            size_after: 200,
+          },
+        ]);
       }
-      if (url === "/api/artifacts/reviews/rev1") {
+      if (url === "/api/workspace/changes/chg-docx-1") {
         return jsonResponse({
-          review: { id: "rev1", artifact_path: "figures/fig.png", status: "pending", version: 1, comment: "", updated_at: 1000 },
-          provenance: [],
-          quality_items: [],
+          id: "chg-docx-1",
+          path: "outputs/s1/draft.docx",
+          tool: "run_python",
+          created_at: 1000,
+          status: "applied",
+          size_before: 100,
+          size_after: 200,
+          binary: true,
+          diff: "",
+          before_available: true,
+          after_available: true,
+          docx_redline_available: true,
+          docx_has_changes: true,
+          docx_diff: "### 段落变更\n- 修改了结果数值",
         });
       }
-      if (url === "/api/artifacts/reviews/rev1/preview") {
-        return jsonResponse({ kind: "binary", mime: "image/png", url: "/api/workspace/file?path=figures/fig.png" });
-      }
-      if (url === "/api/artifacts/reviews/rev1/diff") {
-        return jsonResponse({ changes: [] });
+      if (url === "/api/workspace/changes/chg-docx-1/redline") {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            "content-type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          }),
+          blob: async () => new Blob(["docx"]),
+        } as unknown as Response;
       }
       if (url.startsWith("/api/workspace/file")) {
         return {
@@ -195,15 +220,22 @@ describe("核心视图鉴权与交互回归锁", () => {
     fp.unmount();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock-object-url");
 
-    renderWithRouter(<ArtifactReviewView />);
-    const img2 = await screen.findByAltText("figures/fig.png");
-    expect((img2 as HTMLImageElement).src).toBe("blob:mock-object-url");
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<WorkspaceChangesPane rootRelPath="outputs/s1" refreshKey={0} />);
+    fireEvent.click(await screen.findByText("outputs/s1/draft.docx"));
+    const redlineBtn = await screen.findByRole("button", { name: "导出 Word 修订版 (.docx)" });
+    fireEvent.click(redlineBtn);
+    await waitFor(() => {
+      const redlineReq = seenUrls.find((c) => c.url === "/api/workspace/changes/chg-docx-1/redline");
+      expect(redlineReq?.token).toBe("secret-local-token");
+    });
+    expect(clickSpy).toHaveBeenCalled();
     expect(
       seenUrls.filter((c) => c.url.startsWith("/api/workspace/file")).every((c) => c.token === "secret-local-token"),
     ).toBe(true);
   });
 
-  it("AnalysisRunsView 图库走 /api/workspace/file+鉴权、复现走确认框带 confirm:true 与 X-RA-Confirmed，失败弹 toast 且挂接证据清空输入框", async () => {
+  it("AnalysisRunsView 图库走 /api/workspace/file+鉴权、复现走确认框带 confirm:true 与 X-RA-Confirmed，失败弹 toast", async () => {
     const seen: Array<{ url: string; method: string; token: string | null; confirmed: string | null; body: unknown }> = [];
     const runItem = {
       id: "run-12345678",
@@ -265,13 +297,6 @@ describe("核心视图鉴权与交互回归锁", () => {
     expect(rerunCall?.body).toEqual({ confirm: true });
     expect(rerunCall?.confirmed).toBe("1");
     expect(rerunCall?.token).toBe("secret-local-token");
-
-    const claimSelect = (await screen.findByLabelText("选择要挂接的主张")) as HTMLSelectElement;
-    await waitFor(() => expect(screen.getByRole("option", { name: "主张 9" })).toBeTruthy());
-    fireEvent.change(claimSelect, { target: { value: "claim-9" } });
-    fireEvent.click(screen.getByRole("button", { name: "挂接" }));
-    await waitFor(() => expect(claimSelect.value).toBe(""));
-    expect(screen.getByText("分析结果已挂接到主张证据")).toBeTruthy();
   });
 
   it("PdfReaderDrawer 原文 iframe 走 useAuthedBlobUrl 鉴权，打开原文件走带 Token 下载而非裸链接", async () => {
@@ -386,24 +411,24 @@ describe("核心视图鉴权与交互回归锁", () => {
     expect(clickSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("ResearchView 记主张失败展示错误 toast", async () => {
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+  it("ResearchView 添加返修条目失败展示错误 toast", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "/api/research/overview") return jsonResponse({ counts: {}, uncovered_claims: 0 });
-      if (url === "/api/research/evidence-matrix") {
-        return jsonResponse({ rows: [], unlinked_evidence: [], summary: { claims: { total: 0, supported: 0, uncovered: 0 }, ready_for_synthesis: false } });
+      const method = (init?.method || "GET").toUpperCase();
+      if (url === "/api/research/rebuttal" && method === "GET") return jsonResponse([]);
+      if (url === "/api/research/rebuttal" && method === "POST") {
+        return jsonResponse({ detail: "审稿意见格式无效" }, 422);
       }
-      if (url === "/api/research/claims") return jsonResponse({ detail: "主张格式无效" }, 422);
       return jsonResponse([]);
     }) as typeof globalThis.fetch;
 
     renderWithRouter(<ResearchView />);
-    const claimBox = await screen.findByPlaceholderText(/方法 A 在三个数据集上优于基线/);
-    fireEvent.change(claimBox, { target: { value: "测试主张" } });
-    fireEvent.click(screen.getByRole("button", { name: "记录" }));
+    const commentBox = await screen.findByPlaceholderText("审稿人意见原文…");
+    fireEvent.change(commentBox, { target: { value: "测试意见" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加返修条目" }));
 
     await waitFor(() =>
-      expect(useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("主张格式无效"))).toBe(true),
+      expect(useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("审稿意见格式无效"))).toBe(true),
     );
   });
 

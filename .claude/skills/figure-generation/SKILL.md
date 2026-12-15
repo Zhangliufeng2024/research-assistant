@@ -5,7 +5,7 @@ description: >
   box, violin, histogram, error bar, ROC, forest, contour) using matplotlib with
   IEEE/Nature/ASCE compliant styling. Use this skill for ANY figure built from
   actual data values. Do NOT use it for conceptual diagrams, flowcharts, or
-  AI-generated images — those belong to scientific-schematics or generate-image.
+  AI-generated images — those belong to `scientific-schematics`.
 allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
@@ -28,9 +28,9 @@ Okabe-Ito colorblind-safe palette and IEEE/Nature/ASCE compliant defaults.
 |----------|-------|
 | Bar chart, scatter plot, line graph, heatmap, box plot, violin plot, histogram, error bar chart, ROC curve, survival curve, forest plot, contour plot — **any figure derived from data** | **figure-generation** (matplotlib) |
 | Flowcharts, architecture diagrams, biological pathways, CONSORT/PRISMA diagrams, graphical abstracts, conceptual frameworks | scientific-schematics (AI image generation) |
-| Photorealistic images, artistic illustrations, cover art, lab setup photos | generate-image (AI image generation) |
+| Technical schematics, conceptual illustrations, flowcharts | `scientific-schematics` (vector / AI) |
 
-**Rule of thumb:** If the figure is built by plotting numeric/categorical data from a CSV, JSON, or Excel file, use **figure-generation**. If it is a schematic, diagram, or conceptual illustration, use **scientific-schematics** or **generate-image**.
+**Rule of thumb:** If the figure is built by plotting numeric/categorical data from a CSV, JSON, or Excel file, use **figure-generation**. If it is a schematic, diagram, or conceptual illustration, use **scientific-schematics**.
 
 ## Quick Start
 
@@ -144,4 +144,4 @@ fig.savefig("figures/output.pdf", dpi=300, bbox_inches="tight")
 - Need a **flowchart or architecture diagram**? Use `scientific-schematics`.
 - Need a **PRISMA or CONSORT diagram**? Use `scientific-schematics`.
 - Need a **graphical abstract**? Use `scientific-schematics`.
-- Need a **photorealistic illustration**? Use `generate-image`.
+- Need a **technical schematic or conceptual illustration**? Use `scientific-schematics`.

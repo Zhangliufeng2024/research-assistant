@@ -19,20 +19,17 @@ def test_rebuttal_comments_crud_and_manifest_roundtrip(tmp_path: Path) -> None:
     p1 = store.ensure_project(tmp_path / "proj1", name="proj1")
     p2 = store.ensure_project(tmp_path / "proj2", name="proj2")
 
-    claim = store.create_claim(project_id=p1["id"], text="Method A outperforms baseline")
     created = store.create_rebuttal_comment(
         project_id=p1["id"],
         reviewer="R1",
         severity="Major",
         status="open",
         comment="Please add ablation study on alpha.",
-        linked_claim_id=claim["id"],
         change_summary="Section 4.2",
         response="We added Table 3.",
     )
     assert created["reviewer"] == "R1"
     assert created["severity"] == "Major"
-    assert created["linked_claim_id"] == claim["id"]
 
     listed = store.list_rebuttal_comments(p1["id"])
     assert len(listed) == 1
@@ -53,12 +50,10 @@ def test_rebuttal_comments_crud_and_manifest_roundtrip(tmp_path: Path) -> None:
 
     imported_counts = store.import_project_manifest(p2["id"], manifest)
     assert imported_counts.get("rebuttal_comments") == 1
-    p2_claims = store.list_claims(p2["id"])
     p2_rebuttals = store.list_rebuttal_comments(p2["id"])
-    assert len(p2_claims) == 1
     assert len(p2_rebuttals) == 1
     assert p2_rebuttals[0]["id"] != created["id"]
-    assert p2_rebuttals[0]["linked_claim_id"] == p2_claims[0]["id"]
+    assert p2_rebuttals[0]["change_summary"] == "Section 4.2"
 
     assert store.delete_rebuttal_comment(created["id"], project_id=p1["id"]) is True
     assert store.list_rebuttal_comments(p1["id"]) == []
@@ -116,10 +111,8 @@ def test_rebuttal_rest_endpoints(tmp_path: Path) -> None:
         assert r_missing.status_code == 404
 
 
-def test_resolve_mention_context_sources_and_claims(tmp_path: Path) -> None:
+def test_resolve_mention_context_sources(tmp_path: Path) -> None:
     source_store = SourceStore(tmp_path / "sources.db")
-    platform_store = PlatformStore(tmp_path / "platform.db")
-    project = platform_store.ensure_project(tmp_path, name="test-proj")
 
     refs_dir = tmp_path / "references"
     refs_dir.mkdir(parents=True, exist_ok=True)
@@ -143,35 +136,17 @@ def test_resolve_mention_context_sources_and_claims(tmp_path: Path) -> None:
     )
     source_store.ingest_file(md_file)
 
-    claim = platform_store.create_claim(
-        project_id=project["id"],
-        text="Sparse attention reduces memory usage by 50%",
-        status="supported",
-    )
-    ev = platform_store.create_evidence(
-        project_id=project["id"],
-        source_anchor="smith2024_attention.md#p1",
-        excerpt="Memory complexity drops to O(n).",
-    )
-    platform_store.link_evidence(
-        project_id=project["id"],
-        claim_id=claim["id"],
-        evidence_id=ev["id"],
-    )
-
     ctx = chat_mod._resolve_mention_context(
-        "请对比 @[source:smith2024_attention.md] 与 @[claim:Sparse attention reduces memory usage] 中的复杂度结论",
+        "请分析 @[source:smith2024_attention.md] 中的复杂度结论",
         cwd=tmp_path,
         source_store=source_store,
-        platform_store=platform_store,
-        project_id=project["id"],
+        platform_store=None,
+        project_id="",
     )
     assert "Sparse Attention Mechanisms for Long Context" in ctx
     assert "smith2024_attention" in ctx
     assert "10.1000/sparse.2024" in ctx
     assert "[p." in ctx
-    assert "Sparse attention reduces memory usage by 50%" in ctx
-    assert "smith2024_attention.md#p1" in ctx
 
 
 def test_chat_tools_vision_enabled_by_default(tmp_path: Path, monkeypatch) -> None:

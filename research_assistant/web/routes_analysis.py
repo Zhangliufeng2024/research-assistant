@@ -341,50 +341,6 @@ async def finish_analysis_run(run_id: str, request: Request):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/analysis/runs/{run_id}/evidence")
-async def attach_analysis_run_evidence(run_id: str, request: Request):
-    from . import routes as _routes
-
-    body = await _routes._json_dict(request)
-    claim_id = str((body or {}).get("claim_id") or "").strip()
-    if not claim_id:
-        raise HTTPException(status_code=422, detail="claim_id 不能为空")
-    store, project_id = _routes._research_store(request)
-    run = await asyncio.to_thread(_get_analysis_run, store, project_id, run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="分析运行不存在")
-    try:
-        evidence = await asyncio.to_thread(
-            store.create_evidence,
-            project_id=project_id,
-            kind="analysis_run",
-            source_anchor=f"analysis_run:{run_id}",
-            excerpt=str(body.get("excerpt") or "分析运行输出"),
-            artifact_path=(run.get("outputs") or {}).get("artifact_path") if isinstance(run.get("outputs"), dict) else None,
-            metadata={"analysis_run_id": run_id, "script_sha256": run.get("script_sha256"), "outputs": run.get("outputs") or {}},
-        )
-        link = await asyncio.to_thread(
-            store.link_evidence,
-            project_id=project_id,
-            claim_id=claim_id,
-            evidence_id=evidence["id"],
-            relation=str(body.get("relation") or "supports"),
-            strength=body.get("strength"),
-        )
-        await asyncio.to_thread(
-            store.add_provenance_edge,
-            project_id=project_id,
-            from_type="analysis_run",
-            from_id=run_id,
-            to_type="evidence",
-            to_id=evidence["id"],
-            relation="produced",
-        )
-        return {"evidence": evidence, "link": link}
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 def _is_frozen() -> bool:
     """PyInstaller 冻结态判定（独立小函数，便于测试打桩）。"""
     return bool(getattr(sys, "frozen", False))
@@ -953,15 +909,6 @@ async def rerun_analysis_run(run_id: str, request: Request):
         inputs=original.get("inputs") if isinstance(original.get("inputs"), dict) else {},
         parameters=original.get("parameters") if isinstance(original.get("parameters"), dict) else {},
         environment=original.get("environment") if isinstance(original.get("environment"), dict) else {},
-    )
-    await asyncio.to_thread(
-        store.add_provenance_edge,
-        project_id=project_id,
-        from_type="analysis_run",
-        from_id=run_id,
-        to_type="analysis_run",
-        to_id=fresh["id"],
-        relation="reproduced_from",
     )
     repro_fn = _routes_override(
         "_reproduce_analysis",

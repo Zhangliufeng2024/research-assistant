@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
-Grant Deadline Tracker
+Chinese Research Grant Deadline Tracker
 
-Tracks submission deadlines for major funding agencies and generates
-working-backwards timelines for proposal preparation.
+Tracks submission cycles for major Chinese funding agencies (NSFC, MOST, NSSFC,
+provincial natural science foundations, and China Postdoctoral Science Foundation)
+and generates working-backwards preparation timelines.
 
-Usage:
-    python deadline_tracker.py --agency NIH --mechanism R01 --deadline 2025-06-05
-    python deadline_tracker.py --list-agencies
-    python deadline_tracker.py --list-mechanisms NIH
+Example (frozen-safe inside run_python):
+    run_script(
+        f"{WS}/.claude/skills/research-grants/scripts/deadline_tracker.py",
+        ["--agency", "NSFC", "--mechanism", "General", "--deadline", "2027-03-15"],
+    )
 """
+
+from __future__ import annotations
 
 import argparse
 import json
 import sys
+from datetime import datetime, timedelta
 
-# Fix Windows console encoding for emoji/non-ASCII characters
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -23,319 +27,211 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from datetime import datetime, timedelta
-
-# Standard deadline databases (these should be updated regularly)
-DEADLINES = {
-    "NIH": {
-        "R01": {
-            "deadlines": ["February 5", "June 5", "October 5"],
-            "cycle": "Standard dates",
-            "typical_review": "6-9 months",
-            "typical_award": "9-12 months after submission"
-        },
-        "R21": {
-            "deadlines": ["February 16", "June 16", "October 16"],
-            "cycle": "Standard dates",
-            "typical_review": "6-9 months",
-            "typical_award": "9-12 months after submission"
-        },
-        "R03": {
-            "deadlines": ["February 16", "June 16", "October 16"],
-            "cycle": "Standard dates",
-            "typical_review": "6-9 months",
-            "typical_award": "9-12 months after submission"
-        },
-        "K99": {
-            "deadlines": ["February 12", "June 12", "October 12"],
-            "cycle": "Standard dates",
-            "typical_review": "6-9 months",
-            "typical_award": "9-12 months after submission"
-        }
-    },
-    "NSF": {
-        "Standard": {
-            "deadlines": ["Varies by program"],
-            "cycle": "Annual or biannual",
-            "typical_review": "6-12 months",
-            "typical_award": "12-18 months after submission"
-        },
-        "CAREER": {
-            "deadlines": ["July (annual)"],
+DEADLINES: dict[str, dict[str, dict[str, object]]] = {
+    "NSFC": {
+        "General": {
+            "label": "面上项目 (General Program)",
+            "deadlines": ["March (annual, 集中接收期; host university due 1-2 weeks earlier)"],
             "cycle": "Annual",
-            "typical_review": "6-9 months",
-            "typical_award": "October following submission"
+            "typical_review": "5-6 months",
+            "typical_award": "August announcement; starts January next year (4 years)",
         },
-        "RAPID": {
-            "deadlines": ["Anytime"],
-            "cycle": "Rolling",
-            "typical_review": "2-4 weeks",
-            "typical_award": "1-2 months after submission"
+        "Youth": {
+            "label": "青年科学基金项目 (C类/原青年, lump-sum budget)",
+            "deadlines": ["March (annual, 集中接收期)"],
+            "cycle": "Annual",
+            "typical_review": "5-6 months",
+            "typical_award": "August announcement; starts January next year (3 years)",
         },
-        "EAGER": {
-            "deadlines": ["Anytime (contact PO first)"],
-            "cycle": "Rolling",
+        "Key": {
+            "label": "重点项目 (Key Program)",
+            "deadlines": ["March (annual, 集中接收期)"],
+            "cycle": "Annual",
+            "typical_review": "5-6 months (correspondence + panel defense)",
+            "typical_award": "August announcement; starts January next year (4-5 years)",
+        },
+        "RFIS": {
+            "label": "外国学者研究基金项目 (Research Fund for International Scientists)",
+            "deadlines": ["March (annual, 集中接收期; check annual guide for autumn round)"],
+            "cycle": "Annual / Biannual",
+            "typical_review": "4-6 months",
+            "typical_award": "1-3 years; English or Chinese proposal supported",
+        },
+    },
+    "MOST": {
+        "Key_RD": {
+            "label": "国家重点研发计划 (National Key R&D Program)",
+            "deadlines": ["Varies by annual guide (typically May-July)"],
+            "cycle": "Annual",
+            "typical_review": "3-5 months",
+            "typical_award": "3-5 years",
+        },
+        "Foreign_Expert": {
+            "label": "国家外国专家项目 (MOST Foreign Expert Program)",
+            "deadlines": ["Varies by institutional quota (typically Q1-Q2)"],
+            "cycle": "Annual",
             "typical_review": "2-4 months",
-            "typical_award": "3-6 months after submission"
-        }
-    },
-    "DOE": {
-        "Office of Science": {
-            "deadlines": ["Varies by program"],
-            "cycle": "Annual or periodic",
-            "typical_review": "4-8 months",
-            "typical_award": "6-12 months after submission"
+            "typical_award": "1-2 years (submitted via host university international office)",
         },
-        "ARPA-E": {
-            "deadlines": ["Varies by FOA"],
-            "cycle": "Periodic",
-            "typical_review": "3-6 months",
-            "typical_award": "6-12 months after submission"
-        }
     },
-    "DARPA": {
-        "BAA": {
-            "deadlines": ["Varies by program"],
-            "cycle": "Program-specific",
-            "typical_review": "3-6 months",
-            "typical_award": "6-12 months after submission"
+    "NSSFC": {
+        "General": {
+            "label": "国家社会科学基金一般/青年/重点项目",
+            "deadlines": ["April-May (annual)"],
+            "cycle": "Annual",
+            "typical_review": "4-5 months",
+            "typical_award": "3-5 years",
         },
-        "YFA": {
-            "deadlines": ["Varies (typically fall)"],
+    },
+    "PROVINCIAL": {
+        "Zhejiang": {
+            "label": "浙江省自然科学基金 (一般/青年/重点)",
+            "deadlines": ["March-April (annual)"],
+            "cycle": "Annual",
+            "typical_review": "3-5 months",
+            "typical_award": "2-3 years",
+        },
+        "Jiangsu": {
+            "label": "江苏省自然科学基金",
+            "deadlines": ["February-March (annual)"],
+            "cycle": "Annual",
+            "typical_review": "3-5 months",
+            "typical_award": "3 years",
+        },
+        "Guangdong": {
+            "label": "广东省自然科学基金",
+            "deadlines": ["Varies by annual call (typically Q2-Q3)"],
+            "cycle": "Annual",
+            "typical_review": "3-5 months",
+            "typical_award": "2-3 years",
+        },
+        "Beijing": {
+            "label": "北京市自然科学基金",
+            "deadlines": ["April-May (annual)"],
             "cycle": "Annual",
             "typical_review": "4-6 months",
-            "typical_award": "6-12 months after submission"
-        }
-    },
-    "NSFC": {
-        "General Program": {
-            "deadlines": ["March (annual)"],
-            "cycle": "Annual",
-            "typical_review": "6-8 months",
-            "typical_award": "January following submission"
+            "typical_award": "2-3 years",
         },
-        "Young Scientists": {
-            "deadlines": ["March (annual)"],
+        "Shanghai": {
+            "label": "上海市自然科学基金",
+            "deadlines": ["Varies by annual call"],
             "cycle": "Annual",
-            "typical_review": "6-8 months",
-            "typical_award": "January following submission"
-        }
-    },
-    "DOT": {
-        "UTC": {
-            "deadlines": ["Varies by competition"],
-            "cycle": "5-year competitions",
-            "typical_review": "6-12 months",
-            "typical_award": "12-18 months after submission"
+            "typical_review": "3-5 months",
+            "typical_award": "2-3 years",
         },
-        "SPR": {
-            "deadlines": ["Varies by state"],
+    },
+    "POSTDOC": {
+        "General": {
+            "label": "中国博士后科学基金面上资助",
+            "deadlines": ["March and September (biannual)"],
+            "cycle": "Biannual",
+            "typical_review": "2-3 months",
+            "typical_award": "Up to 2 years",
+        },
+        "Special": {
+            "label": "中国博士后科学基金特别资助",
+            "deadlines": ["March-April (annual)"],
             "cycle": "Annual",
-            "typical_review": "3-6 months",
-            "typical_award": "6-12 months after submission"
-        }
-    }
+            "typical_review": "2-3 months",
+            "typical_award": "1-2 years",
+        },
+    },
 }
 
 
-def get_preparation_timeline(deadline_date: datetime) -> list[dict]:
-    """Generate a working-backwards preparation timeline."""
-
-    timeline = [
-        {
-            "milestone": "Final submission",
-            "date": deadline_date,
-            "description": "Submit proposal through agency portal"
-        },
-        {
-            "milestone": "Final review and formatting",
-            "date": deadline_date - timedelta(days=3),
-            "description": "Final proofreading, formatting check, PDF conversion"
-        },
-        {
-            "milestone": "Internal review complete",
-            "date": deadline_date - timedelta(days=14),
-            "description": "Incorporate feedback from internal reviewers"
-        },
-        {
-            "milestone": "Internal review submitted",
-            "date": deadline_date - timedelta(days=21),
-            "description": "Send draft to 2-3 colleagues for feedback"
-        },
-        {
-            "milestone": "Budget finalized",
-            "date": deadline_date - timedelta(days=28),
-            "description": "Finalize budget with grants office"
-        },
-        {
-            "milestone": "Full draft complete",
-            "date": deadline_date - timedelta(days=35),
-            "description": "Complete first full draft of all sections"
-        },
-        {
-            "milestone": "Specific Aims/Project Summary drafted",
-            "date": deadline_date - timedelta(days=49),
-            "description": "Draft the 1-page summary/aims"
-        },
-        {
-            "milestone": "Research plan outlined",
-            "date": deadline_date - timedelta(days=63),
-            "description": "Detailed outline of research approach"
-        },
-        {
-            "milestone": "Literature review complete",
-            "date": deadline_date - timedelta(days=77),
-            "description": "Complete literature search and synthesis"
-        },
-        {
-            "milestone": "Project initiated",
-            "date": deadline_date - timedelta(days=90),
-            "description": "Begin proposal preparation, identify collaborators"
-        }
+def generate_timeline(deadline_str: str, weeks_before: int = 16) -> list[dict[str, str]]:
+    """Generate a working-backwards milestone schedule for a Chinese grant deadline."""
+    deadline = datetime.strptime(deadline_str, "%Y-%m-%d")
+    milestones = [
+        (weeks_before, "选题定调、核对当年指南与一级/二级申请代码"),
+        (max(12, weeks_before - 4), "补齐关键预实验数据与代表作清单（核验 DOI）"),
+        (10, "完成《立项依据》与《关键科学问题》初稿"),
+        (6, "完成《研究内容》《技术路线》与可行性分析初稿"),
+        (4, "编制财教〔2021〕177 号三类直接费用预算（或确认包干制）"),
+        (3, "邀请 2-3 位小同行专家模拟函评（红队修改）"),
+        (2, "依托单位科研院/科技处形式审查与 ISIS 系统预提交"),
+        (1, "完成合作单位签章、伦理审查与查重定稿"),
+        (0, "正式提交基金委系统并留存 PDF 归档"),
     ]
-
-    return timeline
-
-
-def check_upcoming_deadlines(agency: str | None = None) -> list[dict]:
-    """Check for upcoming deadlines in the next 12 months."""
-    upcoming = []
-    today = datetime.now()
-    cutoff = today + timedelta(days=365)
-
-    for agency_name, mechanisms in DEADLINES.items():
-        if agency and agency.upper() != agency_name.upper():
-            continue
-
-        for mechanism, info in mechanisms.items():
-            for deadline_str in info["deadlines"]:
-                try:
-                    # Try to parse the deadline
-                    if "varies" in deadline_str.lower() or "anytime" in deadline_str.lower():
-                        continue
-
-                    # Parse month names
-                    for year in range(today.year, today.year + 2):
-                        try:
-                            deadline = datetime.strptime(f"{deadline_str} {year}", "%B %d %Y")
-                            if today <= deadline <= cutoff:
-                                days_until = (deadline - today).days
-                                upcoming.append({
-                                    "agency": agency_name,
-                                    "mechanism": mechanism,
-                                    "deadline": deadline.strftime("%Y-%m-%d"),
-                                    "days_until": days_until,
-                                    "status": "URGENT" if days_until <= 30 else "UPCOMING"
-                                })
-                        except ValueError:
-                            continue
-                except Exception:
-                    continue
-
-    # Sort by days until deadline
-    upcoming.sort(key=lambda x: x["days_until"])
-    return upcoming
+    schedule: list[dict[str, str]] = []
+    for offset_weeks, task in milestones:
+        target = deadline - timedelta(weeks=offset_weeks)
+        schedule.append(
+            {
+                "date": target.strftime("%Y-%m-%d"),
+                "relative": f"T-{offset_weeks}w" if offset_weeks else "T-0",
+                "milestone": task,
+            }
+        )
+    return schedule
 
 
-def print_timeline(timeline: list[dict], deadline_date: datetime):
-    """Print preparation timeline."""
-    print(f"\n{'='*60}")
-    print("Proposal Preparation Timeline")
-    print(f"Deadline: {deadline_date.strftime('%Y-%m-%d')}")
-    print(f"{'='*60}\n")
-
-    for item in timeline:
-        days_before = (deadline_date - item["date"]).days
-        print(f"[DATE] {item['date'].strftime('%Y-%m-%d')} ({days_before:3d} days before)")
-        print(f"   {item['milestone']}")
-        print(f"   {item['description']}")
-        print()
-
-
-def print_upcoming(upcoming: list[dict]):
-    """Print upcoming deadlines."""
-    print(f"\n{'='*60}")
-    print("Upcoming Deadlines (next 12 months)")
-    print(f"{'='*60}\n")
-
-    if not upcoming:
-        print("No upcoming deadlines found.")
-        return
-
-    for item in upcoming:
-        status_icon = "[URGENT]" if item["status"] == "URGENT" else "[SOON]"
-        print(f"{status_icon} {item['agency']} {item['mechanism']}")
-        print(f"   Deadline: {item['deadline']} ({item['days_until']} days)")
-        print()
-
-
-def list_agencies():
-    """List all supported agencies."""
-    print("\nSupported Agencies:")
-    for agency in DEADLINES.keys():
-        print(f"  - {agency}")
-
-
-def list_mechanisms(agency: str):
-    """List mechanisms for an agency."""
-    mechanisms = DEADLINES.get(agency.upper())
-    if not mechanisms:
-        print(f"Unknown agency: {agency}")
-        return
-
-    print(f"\n{agency.upper()} Mechanisms:")
-    for mechanism, info in mechanisms.items():
-        deadlines = ", ".join(info["deadlines"])
-        print(f"  - {mechanism}: {deadlines}")
-
-
-def main():
-    parser = argparse.ArgumentParser(description='Track grant deadlines')
-    parser.add_argument('--agency', help='Funding agency')
-    parser.add_argument('--mechanism', help='Funding mechanism')
-    parser.add_argument('--deadline', help='Specific deadline date (YYYY-MM-DD)')
-    parser.add_argument('--list-agencies', action='store_true', help='List all agencies')
-    parser.add_argument('--list-mechanisms', help='List mechanisms for an agency')
-    parser.add_argument('--upcoming', action='store_true', help='Show upcoming deadlines')
-    parser.add_argument('--json', action='store_true', help='Output as JSON')
-
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Chinese Research Grant Deadline Tracker")
+    parser.add_argument("--agency", help="Funding agency (NSFC, MOST, NSSFC, PROVINCIAL, POSTDOC)")
+    parser.add_argument("--mechanism", help="Program mechanism (e.g. General, Youth, Key, RFIS)")
+    parser.add_argument("--deadline", help="Target submission date (YYYY-MM-DD)")
+    parser.add_argument("--list-agencies", action="store_true", help="List supported Chinese funding agencies")
+    parser.add_argument("--list-mechanisms", metavar="AGENCY", help="List mechanisms for an agency")
+    parser.add_argument("--json", action="store_true", help="Output JSON")
     args = parser.parse_args()
 
     if args.list_agencies:
-        list_agencies()
-        return
+        agencies = sorted(DEADLINES.keys())
+        if args.json:
+            print(json.dumps({"agencies": agencies}, ensure_ascii=False, indent=2))
+        else:
+            print("Supported Chinese funding agencies:")
+            for ag in agencies:
+                print(f"  - {ag}: {', '.join(DEADLINES[ag].keys())}")
+        return 0
 
     if args.list_mechanisms:
-        list_mechanisms(args.list_mechanisms)
-        return
-
-    if args.upcoming:
-        upcoming = check_upcoming_deadlines(args.agency)
+        ag = args.list_mechanisms.upper()
+        if ag not in DEADLINES:
+            print(f"Unknown agency: {ag}", file=sys.stderr)
+            return 1
         if args.json:
-            print(json.dumps(upcoming, indent=2))
+            print(json.dumps(DEADLINES[ag], ensure_ascii=False, indent=2))
         else:
-            print_upcoming(upcoming)
-        return
+            print(f"Mechanisms for {ag}:")
+            for mech, info in DEADLINES[ag].items():
+                print(f"  - {mech}: {info['label']} ({info['cycle']})")
+        return 0
 
-    if args.deadline:
-        try:
-            deadline_date = datetime.strptime(args.deadline, "%Y-%m-%d")
-            timeline = get_preparation_timeline(deadline_date)
-
-            if args.json:
-                print(json.dumps([{
-                    "milestone": t["milestone"],
-                    "date": t["date"].strftime("%Y-%m-%d"),
-                    "description": t["description"]
-                } for t in timeline], indent=2))
-            else:
-                print_timeline(timeline, deadline_date)
-        except ValueError:
-            print("Error: Invalid date format. Use YYYY-MM-DD.")
-            sys.exit(1)
-    else:
+    if not args.deadline:
         parser.print_help()
+        return 1
+
+    ag = (args.agency or "NSFC").upper()
+    mech = args.mechanism or "General"
+    info = DEADLINES.get(ag, {}).get(mech)
+    schedule = generate_timeline(args.deadline)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "agency": ag,
+                    "mechanism": mech,
+                    "info": info,
+                    "deadline": args.deadline,
+                    "schedule": schedule,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(f"=== {ag} / {mech} — Target Deadline: {args.deadline} ===")
+        if info:
+            print(f"Program: {info['label']}")
+            print(f"Cycle: {info['cycle']} | Review: {info['typical_review']}")
+        print("\nWorking-Backwards Schedule:")
+        for item in schedule:
+            print(f"  [{item['relative']:>5}] {item['date']}  {item['milestone']}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -192,8 +192,6 @@ async def upload_source(request: Request):
     content_type = request.headers.get("content-type", "")
     saved: list[dict] = []
     replaced_source_ids: list[str] = []
-    platform_store = getattr(request.app.state, "platform_store", None)
-    project_id = getattr(request.app.state, "project", {}).get("id") if platform_store is not None else None
     root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
 
     allowed = {".pdf", ".docx", ".md", ".txt", ".bib", *_TABULAR_EXTENSIONS}
@@ -216,13 +214,6 @@ async def upload_source(request: Request):
             existing = await asyncio.to_thread(store.list_sources, limit=500)
             for source_row in existing:
                 if str(source_row.get("name") or "") == name:
-                    if platform_store is not None and project_id:
-                        await asyncio.to_thread(
-                            platform_store.mark_source_stale,
-                            project_id=project_id,
-                            source_id=str(source_row["id"]),
-                            reason="资料已重新导入，原证据需要复审",
-                        )
                     await asyncio.to_thread(store.delete_source, str(source_row["id"]))
                     replaced_source_ids.append(str(source_row["id"]))
         return await asyncio.to_thread(
@@ -923,8 +914,4 @@ async def delete_source(source_id: str, request: Request):
     if rel_path:
         root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
         await asyncio.to_thread(_cleanup_deleted_upload, store, root, rel_path)
-    platform_store, project_id = _routes._research_store(request)
-    impact = await asyncio.to_thread(
-        platform_store.mark_source_stale, project_id=project_id, source_id=source_id,
-    )
-    return {"ok": True, "source_id": source_id, "impact": impact}
+    return {"ok": True, "source_id": source_id}

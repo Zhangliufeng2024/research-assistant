@@ -52,16 +52,10 @@ def test_overview_empty_workspace(tmp_path):
     resp = client.get("/api/research/overview")
     assert resp.status_code == 200
     data = resp.json()
-    # 原 research_overview 键保持
-    assert data["counts"] == {
-        "research_items": 0, "claims": 0, "evidence": 0,
-        "decisions": 0, "research_runs": 0, "provenance_edges": 0,
-    }
-    assert data["uncovered_claims"] == 0
+    assert data["counts"] == {"tasks": 0, "rebuttals": 0}
     # 工作区快照
     assert data["sessions"] == {"total": 0, "recent": []}
     assert data["tasks"] == {"total": 0, "by_status": {}, "recent": []}
-    assert data["jobs"] == {"total": 0, "by_status": {}, "recent": []}
     assert data["artifacts"] == {"total": 0, "sessions": 0, "by_ext": {}}
     assert data["recent_events"] == []
 
@@ -84,22 +78,18 @@ def test_overview_sessions_match_disk(tmp_path):
     assert new_item["last_message"].startswith("新问题 第")
 
 
-def test_overview_task_and_job_counts_match_db(tmp_path):
+def test_overview_task_and_rebuttal_counts_match_db(tmp_path):
     client, store, project = _make_app(tmp_path)
     store.create_task(task_id="t1", project_id=project["id"], query="任务一", mode="chat")
     store.create_task(task_id="t2", project_id=project["id"], query="任务二", mode="pipeline")
     store.update_task("t1", status="running")
-    store.enqueue_job(project_id=project["id"], workflow_id="wf-a")
-    store.enqueue_job(project_id=project["id"], workflow_id="wf-b")
-    store.enqueue_job(project_id=project["id"], workflow_id="wf-c")
+    store.create_rebuttal_comment(project_id=project["id"], comment="Clarify Table 1")
 
     data = client.get("/api/research/overview").json()
     assert data["tasks"]["total"] == 2
     assert data["tasks"]["by_status"] == {"running": 1, "queued": 1}
     assert {t["id"] for t in data["tasks"]["recent"]} == {"t1", "t2"}
-    assert data["jobs"]["total"] == 3
-    assert data["jobs"]["by_status"] == {"queued": 3}
-    assert {j["workflow_id"] for j in data["jobs"]["recent"]} == {"wf-a", "wf-b", "wf-c"}
+    assert data["counts"] == {"tasks": 2, "rebuttals": 1}
 
 
 def test_overview_artifacts_match_table(tmp_path):

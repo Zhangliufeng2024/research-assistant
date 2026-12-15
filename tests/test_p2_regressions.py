@@ -39,7 +39,6 @@ from research_assistant.kernel.context import externalize_tool_result
 from research_assistant.llm.errors import ServerError
 from research_assistant.llm.openai_compat import OpenAICompatClient
 from research_assistant.runtime.janitor import JanitorConfig, _sweep_cold
-from research_assistant.runtime.platform_store import PlatformStore
 from research_assistant.web.chat_protocol import _image_parts_from_entry
 
 # ---------------------------------------------------------------------------
@@ -410,55 +409,6 @@ class TestPathFences:
 # ---------------------------------------------------------------------------
 # 任务队列（cancel_job / claim_job poison-pill）
 # ---------------------------------------------------------------------------
-
-
-class TestJobQueue:
-    def test_cancel_queued_job(self, tmp_path: Path) -> None:
-        """P2：cancel_job 可取消 queued 任务，且不再被 claim。"""
-        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-        project = store.ensure_project(tmp_path)
-        job = store.enqueue_job(
-            project_id=project["id"], workflow_id="wf", payload={"q": 1}
-        )
-        row = store.cancel_job(job["id"])
-        assert row is not None
-        assert row["status"] == "cancelled"
-        assert store.claim_job(worker_id="w1") is None
-
-    def test_cancel_unknown_job_returns_none(self, tmp_path: Path) -> None:
-        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-        store.ensure_project(tmp_path)
-        assert store.cancel_job("no-such-job") is None
-
-    def test_claim_job_skips_poison_and_continues(self, tmp_path: Path) -> None:
-        """P2：超过最大尝试次数的行标记 failed 并跳过，不阻塞后续任务。"""
-        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-        project = store.ensure_project(tmp_path)
-        pid = project["id"]
-
-        poison = store.enqueue_job(
-            project_id=pid, workflow_id="poison", payload={}, max_attempts=1
-        )
-        claimed = store.claim_job(worker_id="w1", lease_seconds=300)
-        assert claimed["id"] == poison["id"]
-
-        # 直接把 lease_until 改到过去模拟 worker 崩溃（effective_lease 有下限，
-        # 不能通过负 lease_seconds 触发）。
-        with store._connect() as conn:
-            conn.execute(
-                "UPDATE job_queue SET lease_until = ? WHERE id = ?",
-                (time.time() - 10, poison["id"]),
-            )
-
-        healthy = store.enqueue_job(project_id=pid, workflow_id="healthy", payload={})
-        nxt = store.claim_job(worker_id="w2", lease_seconds=300)
-        assert nxt is not None
-        assert nxt["id"] == healthy["id"]
-
-        rows = store.list_jobs(pid, limit=10)
-        poison_row = next(r for r in rows if r["id"] == poison["id"])
-        assert poison_row["status"] == "failed"
-        assert "超过最大尝试次数" in (poison_row["last_error"] or "")
 
 
 # ---------------------------------------------------------------------------

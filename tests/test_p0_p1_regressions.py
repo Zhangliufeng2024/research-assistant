@@ -103,32 +103,6 @@ class TestResourceUsageFallsBackToAgentRuns:
         assert usage["summary"]["total_tokens"] >= 1000
 
 
-class TestResearchEvidenceRelation:
-    def test_contradicts_linked_and_surfaced(self, tmp_path):
-        store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-        project = store.ensure_project(tmp_path)
-        claim = store.create_claim(project_id=project["id"], text="A 优于 B")
-        support = store.create_evidence(
-            project_id=project["id"], source_anchor="支持论文", excerpt="A 更优"
-        )
-        refute = store.create_evidence(
-            project_id=project["id"], source_anchor="反例论文", excerpt="B 更优"
-        )
-        store.link_evidence(
-            project_id=project["id"], claim_id=claim["id"],
-            evidence_id=support["id"], relation="supports",
-        )
-        store.link_evidence(
-            project_id=project["id"], claim_id=claim["id"],
-            evidence_id=refute["id"], relation="contradicts",
-        )
-        report = store.research_quality_report(project["id"])
-        assert report["claims"]["contradicted"] == 1
-        assert report["claims"]["conflicted"] == 1
-        # 冲突未解决时综合写作门禁必须保持关闭
-        assert report["ready_for_synthesis"] is False
-
-
 # ---------------------------------------------------------------------------
 # P0 回归：安全边界与科研闭环
 # ---------------------------------------------------------------------------
@@ -328,6 +302,12 @@ class TestPromoteDataFileFence:
         store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
         app.state.platform_store = store
         app.state.project = store.ensure_project(tmp_path)
+        dispatched: list[tuple[str, dict]] = []
+
+        class _DummyHandle:
+            task_id = "task-fence-1"
+
+        app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
         client = TestClient(app)
 
         resp = client.post("/api/chat/sessions", json={"title": "数据会话"})
@@ -348,10 +328,8 @@ class TestPromoteDataFileFence:
                                  r"C:\Users\x\.ssh\id_rsa"]},
         )
         assert promoted.status_code == 200
-        job_id = promoted.json()["job_id"]
-        jobs = store.list_jobs(app.state.project["id"])
-        job = next(j for j in jobs if j["id"] == job_id)
-        assert job["payload"]["data_files"] == [str(upload.resolve())]
+        assert promoted.json()["task_id"] == "task-fence-1"
+        assert dispatched[0][1]["data_files"] == [str(upload.resolve())]
 
         blocked = client.post(
             f"/api/chat/sessions/{sid}/promote",
@@ -643,6 +621,13 @@ class TestPromoteWorkflowValidation:
         store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
         app.state.platform_store = store
         app.state.project = store.ensure_project(tmp_path)
+        dispatched: list[tuple[str, dict]] = []
+
+        class _DummyHandle:
+            task_id = "task-wf-1"
+
+        app.state.dispatched = dispatched
+        app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
         return TestClient(app)
 
     def _session(self, client) -> str:
@@ -660,8 +645,7 @@ class TestPromoteWorkflowValidation:
         )
         assert resp.status_code == 422
         assert "未知工作流" in resp.json()["detail"]
-        store: PlatformStore = client.app.state.platform_store
-        assert store.list_jobs(client.app.state.project["id"]) == []
+        assert client.app.state.dispatched == []
 
     @pytest.mark.parametrize("workflow_id", ["single", "paper", "research_sprint", "data_analysis"])
     def test_known_workflows_accepted(self, tmp_path, workflow_id):

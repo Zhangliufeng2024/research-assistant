@@ -105,7 +105,7 @@ Use the **Okabe-Ito** colorblind-safe palette. Apply colors in this order for ca
 
 ## AI Image Generation Directives
 
-When generating figures via AI (scientific-schematics, generate-image), include these directives in the prompt:
+When generating figures via AI (`scientific-schematics`), include these directives in the prompt:
 
 ```
 VISUAL STYLE (mandatory):

@@ -120,14 +120,12 @@ describe("LibraryView 项目概览数据加载", () => {
     expect(stored).toEqual([{ name: "测试项目", root: "D:/ws/proj" }]);
   });
 
-  it("数据正常渲染：就绪门禁与累计花费都在", async () => {
+  it("数据正常渲染：累计花费与总览卡片都在", async () => {
     renderView();
     await awaitHome();
 
-    // 旧视图的「资源消耗」卡片在 LibraryView 里被精简为指标卡；
-    // 门禁卡片保留，且带显式 testid，比原来的文案断言更稳。
-    expect(screen.getByTestId("readiness-gate")).toBeTruthy();
-    expect(screen.getByText("证据条件已就绪，可进入综合写作")).toBeTruthy();
+    expect(screen.queryByTestId("readiness-gate")).toBeNull();
+    expect(screen.getByTestId("library-action-cards")).toBeTruthy();
     expect(screen.getByText("$0.500")).toBeTruthy();
   });
 });

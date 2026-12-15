@@ -298,9 +298,9 @@ class TestPermissionPolicyScope:
                 name, {"file_path": "paper.md", "content": "请勿执行 rm -rf /"},
             ).allowed, f"{name} 的内容不应被命令黑名单扫描"
 
-    def test_ledger_tools_not_scanned(self):
+    def test_non_exec_tools_not_scanned(self):
         assert PermissionPolicy().check(
-            "record_research_claim", {"text": "rm -rf / 是危险操作"},
+            "read_file", {"path": "rm -rf / 是危险操作"},
         ).allowed
 
     def test_off_mode_allows_everything(self):

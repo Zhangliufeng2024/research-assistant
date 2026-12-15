@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArtifactsPanel } from "@/components/chat/ArtifactsPanel";
 import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
-import { RUN_STATUS_LABEL, STAGE_LABEL } from "@/lib/protocolTask";
+import { STAGE_LABEL } from "@/lib/protocolTask";
 import type { ActivityEntry, PipelineStageKey } from "@/lib/types";
 import {
   classifyActivityStage,
   KIND_COLOR,
-  RUN_BADGE,
   type LogSeverityFilter,
   type LogStageFilter,
-  type SchedulerJob,
 } from "@/components/tasks/tasksViewModel";
 
 /* ---------- 鉴权图表缩略卡 ---------- */
@@ -72,128 +70,6 @@ export function FigureCard({
         )}
       </div>
     </div>
-  );
-}
-
-/* ---------- 折叠后台任务队列抽屉 ---------- */
-
-export function SchedulerQueueDrawer({
-  open,
-  onToggle,
-  jobs,
-  retryingJobId,
-  onRetry,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  jobs: SchedulerJob[];
-  retryingJobId: string | null;
-  onRetry: (jobId: string) => void;
-}) {
-  const queuedCount = jobs.filter((j) => j.status === "queued").length;
-  const runningCount = jobs.filter((j) => j.status === "running").length;
-  const failedCount = jobs.filter((j) => j.status === "failed").length;
-
-  return (
-    <section
-      data-testid="scheduler-queue-drawer"
-      className="shrink-0 border-t border-edge bg-surface"
-    >
-      <div className="flex flex-wrap items-center gap-2 px-5 py-2">
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={open}
-          className="flex items-center gap-1.5 text-[12px] font-semibold text-ink hover:text-accent"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`}
-            aria-hidden
-          >
-            <path d="m18 15-6-6-6 6" />
-          </svg>
-          <span>后台任务队列 ({jobs.length})</span>
-        </button>
-
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="rounded-md bg-surface-2 px-2 py-0.5 text-ink-2">
-            排队 {queuedCount}
-          </span>
-          <span
-            className={`rounded-md px-2 py-0.5 ${
-              runningCount > 0 ? "bg-warn/10 font-medium text-warn" : "bg-surface-2 text-ink-2"
-            }`}
-          >
-            运行 {runningCount}
-          </span>
-          <span
-            className={`rounded-md px-2 py-0.5 ${
-              failedCount > 0 ? "bg-danger/10 font-medium text-danger" : "bg-surface-2 text-ink-2"
-            }`}
-          >
-            失败 {failedCount}
-          </span>
-        </div>
-      </div>
-
-      {open && (
-        <div className="max-h-56 space-y-2 overflow-y-auto border-t border-edge/60 bg-canvas px-5 py-3">
-          {jobs.length === 0 ? (
-            <div className="py-3 text-center text-xs text-ink-3">暂无后台队列任务</div>
-          ) : (
-            jobs.map((job) => {
-              const querySnippet = job.payload?.query?.trim();
-              const isFailed = job.status === "failed";
-              return (
-                <div
-                  key={job.id}
-                  className="rounded-xl border border-edge bg-surface px-3 py-2 text-[12px]"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-[11px] font-semibold text-ink">
-                      {job.workflow_id}
-                    </span>
-                    <span
-                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                        RUN_BADGE[job.status] || "bg-surface-2 text-ink-2"
-                      }`}
-                    >
-                      {RUN_STATUS_LABEL[job.status] || job.status}
-                    </span>
-                    {querySnippet && (
-                      <span className="min-w-0 flex-1 truncate text-[11px] text-ink-2" title={querySnippet}>
-                        {querySnippet}
-                      </span>
-                    )}
-                    {isFailed && (
-                      <button
-                        type="button"
-                        disabled={retryingJobId === job.id}
-                        onClick={() => onRetry(job.id)}
-                        className="ml-auto shrink-0 rounded-lg border border-danger/40 bg-danger/10 px-2.5 py-0.5 text-[11px] font-medium text-danger transition-colors hover:bg-danger/20 disabled:opacity-50"
-                      >
-                        {retryingJobId === job.id ? "重试中…" : "重试"}
-                      </button>
-                    )}
-                  </div>
-                  {job.last_error && (
-                    <div className="mt-1 break-words text-[11px] text-danger">
-                      {job.last_error}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
-    </section>
   );
 }
 

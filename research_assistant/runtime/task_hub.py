@@ -166,9 +166,17 @@ class TaskHandle:
 class BackgroundTaskHub:
     """Own task execution independently from any browser connection."""
 
-    def __init__(self, store: PlatformStore) -> None:
+    def __init__(self, store: PlatformStore, *, max_concurrency: int | None = None) -> None:
         self.store = store
         self.handles: dict[str, TaskHandle] = {}
+        configured = max_concurrency
+        if configured is None:
+            try:
+                configured = int(os.getenv("RA_MAX_CONCURRENT_TASKS", "2"))
+            except ValueError:
+                configured = 2
+        self.max_concurrency = max(1, min(int(configured), 16))
+        self._semaphore = asyncio.Semaphore(self.max_concurrency)
 
     def start(
         self,
@@ -195,8 +203,17 @@ class BackgroundTaskHub:
             source_session_id=source_session_id,
         )
         self.store.create_steps(task_id, steps or [])
-        handle.task = asyncio.create_task(self._drive(handle, runner_factory))
+        handle.task = asyncio.create_task(self._run_with_limit(handle, runner_factory))
         return handle
+
+    async def _run_with_limit(self, handle: TaskHandle, runner_factory: RunnerFactory) -> None:
+        async with self._semaphore:
+            if handle.cancel_event.is_set():
+                handle.status = "cancelled"
+                await asyncio.to_thread(self._finalize_task_records, handle)
+                await self.publish(handle.task_id, {"type": "done", "status": handle.status})
+                return
+            await self._drive(handle, runner_factory)
 
     def _finalize_task_records(self, handle: TaskHandle) -> str | None:
         """Persist final task status, notification, and terminal step states in one transaction."""

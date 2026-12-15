@@ -241,7 +241,7 @@ class TestLoadTask:
         registry = get_workflow_registry()
         tasks_dir = Path(__file__).parent.parent / "eval" / "golden_tasks"
         files = sorted(tasks_dir.glob("*.yaml"))
-        assert len(files) == 8
+        assert len(files) == 7
         by_id: dict[str, dict] = {}
         for f in files:
             raw_text = f.read_text(encoding="utf-8")

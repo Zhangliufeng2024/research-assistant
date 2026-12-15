@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactsPanel } from "@/components/chat/ArtifactsPanel";
 import { Composer } from "@/components/chat/Composer";
 import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
 import { RebuttalMatrixTab } from "@/components/research/RebuttalMatrixTab";
-import { ResearchGraphColumns } from "@/components/research/ResearchGraphColumns";
 import { REBUTTAL_STORAGE_KEY, type RebuttalComment } from "@/components/research/researchTypes";
 import { PdfReaderDrawer } from "@/components/sources/PdfReaderDrawer";
 import {
@@ -22,7 +20,7 @@ import { applyUserMessage, emptyChat, reduceChat } from "@/lib/protocolChat";
 import { emptyTask } from "@/lib/protocolTask";
 import { useChatStore } from "@/stores/chatStore";
 import { useToastStore } from "@/stores/toastStore";
-import { ArtifactReviewView } from "@/views/ArtifactReviewView";
+import { WorkspaceChangesPane } from "@/components/chat/WorkspaceChangesPane";
 import { ResearchView } from "@/views/ResearchView";
 
 function deferred<T>() {
@@ -185,7 +183,6 @@ describe("P0 ResearchView legacy rebuttal 迁移与局部失败保留", () => {
       expect(remaining).toHaveLength(1);
       expect(remaining[0]!.comment).toBe("Second");
     });
-    fireEvent.click(screen.getByRole("tab", { name: /审稿返修矩阵/ }));
     expect(await screen.findByText("First")).toBeTruthy();
   });
 });
@@ -203,7 +200,6 @@ describe("P0 RebuttalMatrixTab 并发 PUT 保护与状态回滚", () => {
           severity: "Major",
           status: "open",
           comment: "Need ablation",
-          linkedClaimId: "",
           changeSummary: "",
           response: "",
         },
@@ -213,7 +209,6 @@ describe("P0 RebuttalMatrixTab 并发 PUT 保护与状态回滚", () => {
         <RebuttalMatrixTab
           rebuttals={rows}
           setRebuttals={setRows}
-          claims={[]}
           busy={busy}
           setBusy={setBusy}
         />
@@ -290,67 +285,38 @@ describe("P0 useChatWaitWatchdog + reduceChat usage 帧回归", () => {
 });
 
 describe("P1 竞态与交互修复", () => {
-  it("ArtifactReviewView 切换 selectedReview 立即清空旧状态，openChange 忽略乱序响应", async () => {
-    const r1Preview = deferred<{ kind: string; content: string }>();
-    const r2Preview = deferred<{ kind: string; content: string }>();
-    const ch1Def = deferred<{ id: string; path: string; tool: string; created_at: number; status: string; size_before: number; size_after: number }>();
-    const ch2Def = deferred<{ id: string; path: string; tool: string; created_at: number; status: string; size_before: number; size_after: number }>();
+  it("WorkspaceChangesPane 切换选区时 openChange 忽略乱序响应", async () => {
+    const ch1Def = deferred<{ id: string; path: string; tool: string; created_at: number; status: string; size_before: number; size_after: number; diff: string }>();
+    const ch2Def = deferred<{ id: string; path: string; tool: string; created_at: number; status: string; size_before: number; size_after: number; diff: string }>();
 
     vi.spyOn(api, "get").mockImplementation((url: string) => {
-      if (url === "/api/artifacts/reviews") {
-        return Promise.resolve([
-          { id: "rev1", artifact_path: "a.md", status: "pending", version: 1, comment: "", updated_at: 1 },
-          { id: "rev2", artifact_path: "b.md", status: "pending", version: 1, comment: "", updated_at: 2 },
-        ]);
-      }
       if (url === "/api/workspace/changes") {
         return Promise.resolve([
           { id: "chg1", path: "c1.py", tool: "edit", created_at: 1, status: "applied", size_before: 1, size_after: 2 },
           { id: "chg2", path: "c2.py", tool: "edit", created_at: 2, status: "applied", size_before: 1, size_after: 2 },
         ]);
       }
-      if (url === "/api/artifacts/reviews/rev1") return Promise.resolve({ review: { id: "rev1", artifact_path: "a.md", status: "pending", version: 1, comment: "", updated_at: 1 }, provenance: [], quality_items: [] });
-      if (url === "/api/artifacts/reviews/rev2") return Promise.resolve({ review: { id: "rev2", artifact_path: "b.md", status: "pending", version: 1, comment: "", updated_at: 2 }, provenance: [], quality_items: [] });
-      if (url === "/api/artifacts/reviews/rev1/preview") return r1Preview.promise;
-      if (url === "/api/artifacts/reviews/rev2/preview") return r2Preview.promise;
-      if (url.endsWith("/diff")) return Promise.resolve({ changes: [] });
       if (url === "/api/workspace/changes/chg1") return ch1Def.promise;
       if (url === "/api/workspace/changes/chg2") return ch2Def.promise;
       return Promise.resolve({});
     });
 
-    render(
-      <MemoryRouter>
-        <ArtifactReviewView />
-      </MemoryRouter>,
-    );
+    render(<WorkspaceChangesPane rootRelPath={null} refreshKey={0} />);
 
-    await screen.findByRole("button", { name: /b\.md/ });
+    // 先点 chg1，立即返回列表并点 chg2，chg1 晚到不得覆盖 chg2
+    fireEvent.click(await screen.findByText("c1.py"));
+    fireEvent.click(await screen.findByText("c2.py"));
     await act(async () => {
-      r1Preview.resolve({ kind: "text", content: "FIRST_PREVIEW_BODY" });
+      ch2Def.resolve({ id: "chg2", path: "c2.py", tool: "edit", created_at: 2, status: "applied", size_before: 1, size_after: 2, diff: "@@ -1 +1 @@\n-old2\n+new2" });
       await Promise.resolve();
     });
-    expect(await screen.findByText("FIRST_PREVIEW_BODY")).toBeTruthy();
-
-    // 切到 rev2 后立即清掉 rev1 预览
-    fireEvent.click(screen.getByRole("button", { name: /b\.md/ }));
-    expect(screen.queryByText("FIRST_PREVIEW_BODY")).toBeNull();
-
-    // 先点 chg1 再快速点 chg2，chg1 晚到不得覆盖 chg2
-    fireEvent.click(screen.getByRole("button", { name: /c1\.py/ }));
-    fireEvent.click(screen.getByRole("button", { name: /c2\.py/ }));
-    await act(async () => {
-      ch2Def.resolve({ id: "chg2", path: "c2.py", tool: "edit", created_at: 2, status: "applied", size_before: 1, size_after: 2 });
-      await Promise.resolve();
-    });
-    const detailPane = screen.getByLabelText("产物审阅详情");
-    expect(await within(detailPane).findByText("c2.py")).toBeTruthy();
+    expect(await screen.findByText("new2")).toBeTruthy();
 
     await act(async () => {
-      ch1Def.resolve({ id: "chg1", path: "c1.py", tool: "edit", created_at: 1, status: "applied", size_before: 1, size_after: 2 });
+      ch1Def.resolve({ id: "chg1", path: "c1.py", tool: "edit", created_at: 1, status: "applied", size_before: 1, size_after: 2, diff: "@@ -1 +1 @@\n-old1\n+new1" });
       await Promise.resolve();
     });
-    expect(within(detailPane).queryByText("c1.py")).toBeNull();
+    expect(screen.queryByText("new1")).toBeNull();
   });
 
   it("useTaskWorkspace 切换 run 时重置旧数据，同 run 轮询不闪烁且空 content 清空 planData", async () => {
@@ -398,7 +364,6 @@ describe("P1 竞态与交互修复", () => {
           durableTasks: [],
           workflows: [],
           deepId: null,
-          queueOpen: false,
           listFilter: "",
           statusFilter: "all",
           refreshRuns,
@@ -588,37 +553,6 @@ describe("P1 竞态与交互修复", () => {
 
     fireEvent.click(closeBtn);
     expect(document.activeElement).toBe(trigger);
-  });
-
-  it("ResearchGraphColumns 超过 12 条显示总数提示与展开/收起切换", () => {
-    const items = Array.from({ length: 14 }, (_, idx) => ({
-      id: `i-${idx}`,
-      kind: "question",
-      title: `Question ${idx + 1}`,
-      body: "",
-      status: "active",
-      version: 1,
-    }));
-
-    render(
-      <ResearchGraphColumns
-        items={items}
-        evidenceList={[]}
-        decisions={[]}
-        setBusy={vi.fn()}
-        refresh={vi.fn().mockResolvedValue(undefined)}
-        onOpenAnchorInReader={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText("共 14 条")).toBeTruthy();
-    expect(screen.queryByText("Question 14")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "展开全部 (14)" }));
-    expect(screen.getByText("Question 14")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "收起" }));
-    expect(screen.queryByText("Question 14")).toBeNull();
   });
 
   it("LogDrawer 向上滚动取消自动置底并显示「跳至最新」按钮", () => {

@@ -61,6 +61,10 @@ interface UiStore {
   inspectorWidth: number;
   /** 视口是否 ≥1280px（App 用 useMediaQuery 同步，供全局命令分流）。 */
   wideLayout: boolean;
+  /** 右侧检查器当前标签（文件列表 / 变更与 Word 修订）。 */
+  inspectorTab: "files" | "changes";
+  /** 深链直达的变更 ID（WorkspaceChangesPane 消费后置空）。 */
+  inspectorChangeId: string | null;
   /** 自增信号：请求把焦点拉到会话输入框（Ctrl+J / 草稿行点击）。 */
   composerFocusTick: number;
 
@@ -72,6 +76,9 @@ interface UiStore {
   setInspectorWidth(w: number): void;
   resetInspectorWidth(): void;
   setWideLayout(v: boolean): void;
+  setInspectorTab(tab: "files" | "changes"): void;
+  setInspectorChangeId(id: string | null): void;
+  openInspectorChanges(changeId?: string | null): void;
   bumpComposerFocus(): void;
   /** Esc 关闭最上层浮层；无浮层打开时返回 false（无操作）。 */
   closeTopOverlay(): boolean;
@@ -85,6 +92,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   inspectorOpen: readInitialInspectorOpen(),
   inspectorWidth: readInitialInspectorWidth(),
   wideLayout: true,
+  inspectorTab: "files",
+  inspectorChangeId: null,
   composerFocusTick: 0,
 
   setPaletteOpen: (v) => set({ paletteOpen: v }),
@@ -107,6 +116,24 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     set({ inspectorWidth: DEFAULT_INSPECTOR_WIDTH });
   },
   setWideLayout: (v) => set({ wideLayout: v }),
+  setInspectorTab: (tab) => set({ inspectorTab: tab }),
+  setInspectorChangeId: (id) => set({ inspectorChangeId: id }),
+  openInspectorChanges: (changeId) =>
+    set((s) => {
+      if (s.wideLayout) {
+        saveDockCollapsed(false);
+        return {
+          inspectorOpen: true,
+          inspectorTab: "changes",
+          inspectorChangeId: changeId ?? null,
+        };
+      }
+      return {
+        inspectorDrawerOpen: true,
+        inspectorTab: "changes",
+        inspectorChangeId: changeId ?? null,
+      };
+    }),
   bumpComposerFocus: () => set((s) => ({ composerFocusTick: s.composerFocusTick + 1 })),
   closeTopOverlay: () => {
     const s = get();

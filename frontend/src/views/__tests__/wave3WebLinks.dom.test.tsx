@@ -8,7 +8,7 @@ import { useChatStore } from "@/stores/chatStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useToastStore } from "@/stores/toastStore";
 import { AnalysisRunsView } from "@/views/AnalysisRunsView";
-import { ArtifactReviewView } from "@/views/ArtifactReviewView";
+import { WorkspaceChangesPane } from "@/components/chat/WorkspaceChangesPane";
 import { ChatView } from "@/views/ChatView";
 import { SettingsView } from "@/views/SettingsView";
 
@@ -208,73 +208,50 @@ describe("Wave 3.1 前端断链修复回归测试", () => {
     });
   });
 
-  it("ArtifactReviewView 渲染 .docx Markdown 预览并如实提示 dispatched=false", async () => {
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  it("WorkspaceChangesPane 渲染 .docx 结构化修订差异并禁用已淘汰快照恢复", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === "/api/artifacts/reviews") {
+      if (url === "/api/workspace/changes") {
         return jsonResp([
           {
-            id: "rev-docx",
-            artifact_path: "writing_outputs/run-1/final/manuscript.docx",
-            status: "pending",
-            version: 1,
-            comment: "",
-            updated_at: 1000,
+            id: "chg-docx",
+            path: "writing_outputs/run-1/final/manuscript.docx",
+            tool: "run_python",
+            created_at: 1000,
+            status: "applied",
+            size_before: 1024,
+            size_after: 2048,
           },
         ]);
       }
-      if (url === "/api/artifacts/reviews/rev-docx") {
+      if (url === "/api/workspace/changes/chg-docx") {
         return jsonResp({
-          review: {
-            id: "rev-docx",
-            artifact_path: "writing_outputs/run-1/final/manuscript.docx",
-            status: "pending",
-            version: 1,
-            comment: "",
-            updated_at: 1000,
-          },
-          provenance: [],
-          quality_items: [],
-        });
-      }
-      if (url === "/api/artifacts/reviews/rev-docx/preview") {
-        return jsonResp({
-          kind: "markdown",
+          id: "chg-docx",
           path: "writing_outputs/run-1/final/manuscript.docx",
-          content: "# Word 交付标题\n\n这是来自 docx 的正文预览。",
-          truncated: false,
-          size: 2048,
-        });
-      }
-      if (url === "/api/artifacts/reviews/rev-docx/diff") {
-        return jsonResp({ changes: [] });
-      }
-      if (url === "/api/artifacts/reviews/rev-docx/request-changes" && init?.method === "POST") {
-        return jsonResp({
-          dispatched: false,
-          task_id: null,
-          reason: "后台任务中心未装配",
+          tool: "run_python",
+          created_at: 1000,
+          status: "applied",
+          size_before: 1024,
+          size_after: 2048,
+          binary: true,
+          diff: "",
+          before_evicted: true,
+          before_available: false,
+          docx_redline_available: true,
+          docx_has_changes: true,
+          docx_diff: "### 段落差异\n- 修正了实验样本量描述",
         });
       }
       return jsonResp({});
     }) as typeof globalThis.fetch;
 
-    render(
-      <MemoryRouter>
-        <ArtifactReviewView />
-      </MemoryRouter>,
-    );
+    render(<WorkspaceChangesPane rootRelPath={null} refreshKey={0} />);
 
-    await screen.findByText("Word 交付标题");
-    expect(screen.getByText("这是来自 docx 的正文预览。")).toBeTruthy();
-    expect(screen.queryByText("无法预览此文件类型")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "要求 Agent 修改" }));
-    await waitFor(() => {
-      const toasts = useToastStore.getState().toasts;
-      expect(toasts.some((t) => t.kind === "error" && t.message.includes("后台任务中心未装配"))).toBe(true);
-      expect(toasts.some((t) => t.kind === "success")).toBe(false);
-    });
+    fireEvent.click(await screen.findByText("writing_outputs/run-1/final/manuscript.docx"));
+    await screen.findByText("修正了实验样本量描述");
+    expect(screen.getByRole("button", { name: "导出 Word 修订版 (.docx)" })).toBeTruthy();
+    const restoreBtn = screen.getByRole("button", { name: "无基线快照" }) as HTMLButtonElement;
+    expect(restoreBtn.disabled).toBe(true);
   });
 
   it("AnalysisRunsView 展示 stdout/stderr 并支持停止运行中任务", async () => {

@@ -227,16 +227,8 @@ async def test_pipeline_merges_project_bib_cleans_figure_preserves_gate_and_pass
         encoding="utf-8",
     )
 
-    # Seed platform.sqlite3 so generate_evidence_trace is invoked
     pstore = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-    proj = pstore.ensure_project(tmp_path)
-
-    trace_calls: list[dict[str, Any]] = []
-
-    def fake_trace(store: Any, project_id: str, output_dir: Any, *, task_id: str | None = None) -> None:
-        trace_calls.append({"project_id": project_id, "task_id": task_id})
-
-    monkeypatch.setattr("research_assistant.runtime.evidence_trace.generate_evidence_trace", fake_trace)
+    pstore.ensure_project(tmp_path)
 
     out_dir = tmp_path / "paper_run"
 
@@ -324,10 +316,7 @@ async def test_pipeline_merges_project_bib_cleans_figure_preserves_gate_and_pass
     assert "proj2025" in merged_bib
     assert "sec2024" in merged_bib
 
-    # 3. task_id was passed to generate_evidence_trace
-    assert trace_calls == [{"project_id": proj["id"], "task_id": "task-123"}]
-
-    # 4. Usage frames include agent_id for pipeline stages
+    # 3. Usage frames include agent_id for pipeline stages
     agent_usage_ids = {
         f["agent_id"] for f in frames if f.get("type") == "usage" and f.get("agent_id")
     }

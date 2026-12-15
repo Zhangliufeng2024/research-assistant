@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from research_assistant.artifacts import ArtifactVersionStore
 from research_assistant.context import SourceStore
 from research_assistant.runtime import BackgroundTaskHub, PlatformStore
-from research_assistant.runtime.evidence_trace import generate_evidence_trace
 from research_assistant.tools.doc_reader import _parse_docx_sync
 from research_assistant.web import routes, routes_analysis, workspace
 from research_assistant.workflows.runner import _load_checkpoint, _query_fingerprint
@@ -60,50 +59,6 @@ def test_store_base_connect_reuses_tx_local_without_deadlock(tmp_path: Path) -> 
 
     # Outer rollback must have rolled back the inner _connect() write too.
     assert store.get_task("t-inner") is None
-
-
-# ---------------------------------------------------------------------------
-# 2. evidence_trace.py task_id scoping + legacy fallback
-# ---------------------------------------------------------------------------
-
-def test_evidence_trace_scopes_by_task_id_with_legacy_fallback(tmp_path: Path) -> None:
-    store = PlatformStore(tmp_path / ".ra" / "platform.sqlite3")
-    pid = store.ensure_project(tmp_path)["id"]
-    store.create_task(task_id="task-1", project_id=pid, query="q1", mode="pipeline")
-    store.create_task(task_id="task-2", project_id=pid, query="q2", mode="pipeline")
-
-    c_t1 = store.create_claim(project_id=pid, text="Claim for task 1", metadata={"task_id": "task-1"})
-    c_t2 = store.create_claim(project_id=pid, text="Claim for task 2", metadata={"task_id": "task-2"})
-    c_legacy = store.create_claim(project_id=pid, text="Legacy claim without task_id")
-
-    ev_t1 = store.create_evidence(
-        project_id=pid, source_id="s1", source_anchor="A1", excerpt="Ev for task 1",
-        metadata={"task_id": "task-1"},
-    )
-    ev_t2 = store.create_evidence(
-        project_id=pid, source_id="s2", source_anchor="A2", excerpt="Ev for task 2",
-        metadata={"task_id": "task-2"},
-    )
-    ev_legacy = store.create_evidence(
-        project_id=pid, source_id="s3", source_anchor="A3", excerpt="Legacy ev",
-    )
-
-    store.link_evidence(project_id=pid, claim_id=c_t1["id"], evidence_id=ev_t1["id"])
-    store.link_evidence(project_id=pid, claim_id=c_t2["id"], evidence_id=ev_t2["id"])
-
-    out_path = generate_evidence_trace(
-        store, pid, tmp_path / "out", task_id="task-1", include_untagged=True,
-    )
-    assert out_path is not None
-    content = out_path.read_text(encoding="utf-8")
-    assert "Claim for task 1" in content
-    assert "Legacy claim without task_id" in content
-    assert "Claim for task 2" not in content
-    assert "Ev for task 1" in content
-    assert "Legacy ev" in content
-    assert "Ev for task 2" not in content
-    assert c_legacy["id"] in content
-    assert ev_legacy["id"] in content
 
 
 # ---------------------------------------------------------------------------
@@ -393,9 +348,17 @@ def test_step_skip_writes_checkpoint_and_rerun_preserves_metadata(tmp_path: Path
     loaded = _load_checkpoint(cp_path, _query_fingerprint("Analyze exp.csv"))
     assert loaded is not None
 
+    dispatched: list[tuple[str, dict]] = []
+
+    class _DummyHandle:
+        task_id = "rerun-task-1"
+
+    app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
     rerun_resp = client.post(f"/api/tasks/{task['id']}/steps/step-clean/rerun")
     assert rerun_resp.status_code == 200
-    payload = rerun_resp.json()["job"]["payload"]
+    assert rerun_resp.json()["task_id"] == "rerun-task-1"
+    wf_id, payload = dispatched[0]
+    assert wf_id == "data_analysis"
     assert payload["data_files"] == [str((tmp_path / "data" / "exp.csv").resolve())]
     assert payload["model"] == "gpt-custom"
     assert payload["provider"] == "openai"

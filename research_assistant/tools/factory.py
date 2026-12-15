@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .memory_tools import build_memory_extensions
-from .registry import _RESEARCH_LEDGER_TOOLS, TOOL_DEFINITIONS, ToolRegistry
+from .registry import ToolRegistry
 from .source_tools import build_source_store_extension, build_standard_lookup_extension
 
 if TYPE_CHECKING:
@@ -87,21 +87,11 @@ def _resolve_allowed_tools(
     registry: ToolRegistry,
     *,
     allowed_tools: Iterable[str] | None,
-    enable_research_os: bool,
+    enable_research_os: bool = False,
 ) -> frozenset[str] | None:
+    del registry, enable_research_os
     if allowed_tools is not None:
-        filtered = {str(name) for name in allowed_tools}
-        if not enable_research_os:
-            filtered -= _RESEARCH_LEDGER_TOOLS
-        return frozenset(filtered)
-    if not enable_research_os:
-        allowed = {
-            str(td["name"])
-            for td in TOOL_DEFINITIONS
-            if td.get("name") not in _RESEARCH_LEDGER_TOOLS
-        }
-        allowed.update(registry.extensions.keys())
-        return frozenset(allowed)
+        return frozenset(str(name) for name in allowed_tools)
     return None
 
 

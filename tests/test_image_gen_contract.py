@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-GEN_IMAGE = REPO / ".claude" / "skills" / "generate-image" / "scripts" / "generate_image.py"
+GEN_IMAGE = REPO / ".claude" / "skills" / "_shared" / "image_gen.py"
 SCHEMATIC_AI = REPO / ".claude" / "skills" / "scientific-schematics" / "scripts" / "generate_schematic_ai.py"
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake-image-payload"
@@ -77,9 +77,9 @@ def test_default_model_is_standard_openai_image():
     mod = _load_module(GEN_IMAGE, "gen_image_contract")
     assert mod.DEFAULT_IMAGE_MODEL == "gpt-image-1"
     assert mod.DEFAULT_OPENAI_BASE_URL == "https://api.openai.com/v1"
-    assert mod._is_images_api_model("gpt-image-1")
-    assert mod._is_images_api_model("dall-e-3")
-    assert not mod._is_images_api_model("gpt-4o-mini")
+    assert mod.is_images_api_model("gpt-image-1")
+    assert mod.is_images_api_model("dall-e-3")
+    assert not mod.is_images_api_model("gpt-4o-mini")
     assert "agnes" not in mod.DEFAULT_IMAGE_MODEL.lower()
     assert "agnes" not in mod.DEFAULT_OPENAI_BASE_URL.lower()
 
@@ -88,19 +88,22 @@ def test_images_api_payload_matches_agnes_contract(no_throttle, monkeypatch):
     mod = _load_module(GEN_IMAGE, "gen_image_contract2")
     captured: dict[str, Any] = {}
 
+    png_valid = _make_ihdr_png(1024, 1024)
+
     def fake_post(url, headers=None, json=None, timeout=None):  # noqa: A002
         captured["url"] = url
         captured["headers"] = headers
         captured["payload"] = json
-        return _FakeResponse(_agnes_response(b64=base64.b64encode(PNG_BYTES).decode()))
+        return _FakeResponse(_agnes_response(b64=base64.b64encode(png_valid).decode()))
 
     import requests
 
     monkeypatch.setattr(requests, "post", fake_post)
-    out = mod._generate_images_api(
-        prompt="glass cube", model="agnes-image-2.0-flash",
-        api_key="sk-test", base_url="https://apihub.agnes-ai.com/v1",
-        scientific_mode=False,
+    out = mod.request_images_api(
+        base_url="https://apihub.agnes-ai.com/v1",
+        api_key="sk-test",
+        model="agnes-image-2.0-flash",
+        prompt="glass cube",
     )
 
     assert captured["url"] == "https://apihub.agnes-ai.com/v1/images/generations"
@@ -112,7 +115,7 @@ def test_images_api_payload_matches_agnes_contract(no_throttle, monkeypatch):
         "size": "1024x1024",
         "return_base64": True,
     }
-    assert out == PNG_BYTES
+    assert out == png_valid
 
 
 def test_images_api_rejects_null_url_without_b64(no_throttle, monkeypatch):
@@ -126,9 +129,11 @@ def test_images_api_rejects_null_url_without_b64(no_throttle, monkeypatch):
 
     monkeypatch.setattr(requests, "post", fake_post)
     with pytest.raises(RuntimeError):
-        mod._generate_images_api(
-            prompt="x", model="agnes-image-2.0-flash",
-            api_key="k", base_url="http://mock/v1", scientific_mode=False,
+        mod.request_images_api(
+            base_url="http://mock/v1",
+            api_key="k",
+            model="agnes-image-2.0-flash",
+            prompt="x",
         )
 
 
@@ -416,7 +421,6 @@ def test_parallel_web_cli_exits_nonzero_without_writing_dirty_output_and_falls_b
     assert mod.main() == 1
     assert not out_fail.exists()
 
-    # Now with TAVILY_API_KEY set: 402 from Parallel falls back cleanly to Tavily.
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
 
     def fake_post(url, headers=None, json=None, timeout=None):  # noqa: A002
@@ -437,28 +441,18 @@ def test_parallel_web_cli_exits_nonzero_without_writing_dirty_output_and_falls_b
     assert "Tavily synthesized summary" in out_ok.read_text(encoding="utf-8")
 
 
-def test_parallel_web_tavily_fallback_still_works_when_present():
-    assert True
-
-
 def test_magpie_loopback_image_config_and_prefixed_model(monkeypatch):
     monkeypatch.setenv("RA_SKILL_NO_DOTENV", "1")
     mod = _load_module(GEN_IMAGE, "gen_image_magpie_test")
-    assert mod._is_images_api_model("openai/gpt-image-2")
-    assert mod._is_images_api_model("openai/dall-e-3")
-    assert not mod._is_images_api_model("google/gemini-2.5-flash-image-preview")
-
-    monkeypatch.delenv("IMAGE_API_KEY", raising=False)
-    monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425")
-    monkeypatch.setenv("IMAGE_MODEL", "openai/gpt-image-2")
-    api_key, base_url, model = mod.get_image_config()
-    assert api_key == "magpie"
-    assert base_url == "http://127.0.0.1:3425/v1"
-    assert model == "openai/gpt-image-2"
+    assert mod.is_images_api_model("openai/gpt-image-2")
+    assert mod.is_images_api_model("openai/dall-e-3")
+    assert not mod.is_images_api_model("google/gemini-2.5-flash-image-preview")
+    assert mod.is_loopback_url("http://127.0.0.1:3425")
+    assert mod.normalize_openai_base("http://127.0.0.1:3425") == "http://127.0.0.1:3425/v1"
 
     # Non-GPT Magpie drawer models (e.g. workbuddy/hunyuan-image-alpha) must also route to /images/generations
-    assert mod._is_images_api_model("workbuddy/hunyuan-image-alpha")
-    assert mod._is_images_api_model("qwen-image")
+    assert mod.is_images_api_model("workbuddy/hunyuan-image-alpha")
+    assert mod.is_images_api_model("qwen-image")
     schematic_mod = _load_module(SCHEMATIC_AI, "schematic_ai_magpie_test")
     assert schematic_mod.ScientificSchematicGenerator._is_images_api_model("workbuddy/hunyuan-image-alpha")
     assert not schematic_mod.ScientificSchematicGenerator._is_images_api_model("google/gemini-2.5-flash-image-preview")
@@ -506,21 +500,18 @@ def test_urllib_fallback_when_requests_missing(no_throttle, monkeypatch, tmp_pat
         return _FakeUrllibResp(body)
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    out_file = tmp_path / "out.png"
-    res = mod.generate_image(
-        prompt="autumn canal",
-        output_path=str(out_file),
-        model="workbuddy/hunyuan-image-alpha",
-        api_key="magpie",
+    raw = mod.request_images_api(
         base_url="http://127.0.0.1:3425/v1",
-        aspect="9:16",
-        style="art",
+        api_key="magpie",
+        model="workbuddy/hunyuan-image-alpha",
+        prompt="autumn canal",
+        size="896x1600",
     )
-    assert out_file.read_bytes() == png_bytes
-    assert res["width"] == 896
-    assert res["height"] == 1600
-    assert res["format"] == "PNG"
-    assert res["endpoint"] == "images"
+    info = mod.validate_and_inspect_image(raw)
+    assert raw == png_bytes
+    assert info["width"] == 896
+    assert info["height"] == 1600
+    assert info["format"] == "PNG"
 
 
 def test_parse_retry_after_handles_numbers_http_date_and_garbage():
@@ -567,13 +558,13 @@ def test_chat_completions_respects_scientific_mode_false(no_throttle, monkeypatc
     import requests
 
     monkeypatch.setattr(requests, "post", fake_post)
-    out = mod._generate_chat_completions(
-        prompt="watercolor painting",
-        model="google/gemini-3-pro-image-preview",
-        api_key="sk-test",
+    resp = mod.request_chat_completions(
         base_url="http://mock/v1",
-        scientific_mode=False,
+        api_key="sk-test",
+        model="google/gemini-3-pro-image-preview",
+        messages=[{"role": "user", "content": "watercolor painting"}],
     )
+    out = mod.extract_image_from_chat_response(resp)
     assert out == png_bytes
     sent_prompt = captured["payload"]["messages"][0]["content"]
     assert sent_prompt == "watercolor painting"
@@ -826,27 +817,6 @@ def test_download_image_url_enforces_streaming_size_limit(monkeypatch):
     monkeypatch.setattr(urllib.request, "build_opener", lambda *_a, **_kw: _FakeOpener())
     with pytest.raises(RuntimeError, match="maximum size limit"):
         image_gen.download_image_url("https://93.184.216.34/urllib.png", max_retries=0, max_bytes=1024)
-
-
-def test_preflight_check_warns_not_fails_when_drawer_model_not_in_models(monkeypatch, capsys):
-    monkeypatch.setenv("RA_SKILL_NO_DOTENV", "1")
-    mod = _load_module(GEN_IMAGE, "gen_image_check_test")
-    monkeypatch.delenv("IMAGE_API_KEY", raising=False)
-    monkeypatch.setenv("IMAGE_BASE_URL", "http://127.0.0.1:3425/v1")
-    monkeypatch.setenv("IMAGE_MODEL", "workbuddy/hunyuan-image-alpha")
-
-    import requests
-
-    def fake_get(url, headers=None, timeout=None):
-        assert url == "http://127.0.0.1:3425/v1/models"
-        return _FakeResponse({"data": [{"id": "group/smart-split"}]})
-
-    monkeypatch.setattr(requests, "get", fake_get)
-    rc = mod.run_preflight_check()
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "[WARN]" in out
-    assert "magpie" not in out  # key must stay masked
 
 
 def test_build_py_bundles_requests():

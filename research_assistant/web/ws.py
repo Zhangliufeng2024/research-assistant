@@ -303,20 +303,7 @@ async def ws_generate(websocket: WebSocket):
                 try:
                     workflow = registry.get_workflow(workflow_id)
                 except KeyError as exc:
-                    from ..runtime.scheduler_dispatcher import _persisted_workflow
-
-                    persisted_workflow = (
-                        _persisted_workflow(
-                            app_platform_store,
-                            app_project_id,
-                            workflow_id,
-                        )
-                        if app_platform_store is not None and isinstance(app_project_id, str) and app_project_id
-                        else None
-                    )
-                    if persisted_workflow is None:
-                        raise ValueError(str(exc)) from exc
-                    workflow = persisted_workflow
+                    raise ValueError(str(exc)) from exc
             else:
                 workflow = None
                 workflow_id = "single"

@@ -45,7 +45,6 @@ from ..tools.registry import ToolRegistry
 from ..workflows.registry import get_workflow_registry
 from .chat_history import router as _chat_history_router
 from .chat_mentions import (
-    _CLAIM_MENTION_RE,
     _SKILL_MAX_CHARS,
     _SOURCE_MENTION_RE,
     BRIEF_LLM_TIMEOUT_S,
@@ -160,7 +159,6 @@ __all__ = [
     "VISION_IMAGE_MAX_BYTES",
     "VISION_MAX_IMAGES",
     "_ACTIVE",
-    "_CLAIM_MENTION_RE",
     "_DELETING_SESSIONS",
     "_LIVE",
     "_NETWORK_HINT",
@@ -662,7 +660,6 @@ async def _build_chat_tools(
             analysis_project_id=project_id,
             artifact_store=platform_store,
             enable_mcp=False,
-            enable_research_os=True,
             enable_memory_tools=True,
             enable_vision_tool_results=enable_vision_tool_results,
         )

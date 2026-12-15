@@ -57,7 +57,6 @@ BRIEF_LLM_TIMEOUT_S = 20
 
 _SOURCE_MENTION_RE = re.compile(r"@\[source:([^\]]+)\]")
 _SOURCE_PAGE_SUFFIX_RE = re.compile(r"^(?P<target>.+?)\s*#p(?P<page>\d+)$", re.IGNORECASE)
-_CLAIM_MENTION_RE = re.compile(r"@\[claim:([^\]]+)\]")
 
 _ORIG_GENERATE_PAPER = generate_paper
 
@@ -144,13 +143,13 @@ def _resolve_mention_context(
     platform_store: Any,
     project_id: str | None,
 ) -> str:
-    """Resolve @[source:...] and @[claim:...] mentions into grounded context."""
+    """Resolve @[source:...] mentions into grounded context."""
+    del platform_store, project_id
     source_refs = list(dict.fromkeys(m.group(1).strip() for m in _SOURCE_MENTION_RE.finditer(text) if m.group(1).strip()))
-    claim_refs = list(dict.fromkeys(m.group(1).strip() for m in _CLAIM_MENTION_RE.finditer(text) if m.group(1).strip()))
-    if not source_refs and not claim_refs:
+    if not source_refs:
         return ""
 
-    clean_query = _CLAIM_MENTION_RE.sub("", _SOURCE_MENTION_RE.sub("", text)).strip()
+    clean_query = _SOURCE_MENTION_RE.sub("", text).strip()
     bib_entries: list[Any] = []
     bib_path = cwd / "references" / "project_library.bib"
     if bib_path.is_file():
@@ -319,39 +318,6 @@ def _resolve_mention_context(
                     limit = 1200 if hit.get("_explicit_page") else 400
                     excerpt = " ".join(str(hit.get("snippet") or hit.get("text") or "").split())[:limit]
                     lines.append(f"  - [{page_label}] {excerpt}")
-            blocks.append("\n".join(lines))
-
-    if claim_refs and platform_store is not None and project_id:
-        claims = platform_store.list_claims(project_id, limit=500)
-        for ref in claim_refs[:8]:
-            ref_clean = ref.rstrip("…").strip()
-            ref_low = ref_clean.lower()
-            claim = next((c for c in claims if str(c.get("id") or "") == ref), None)
-            if claim is None:
-                claim = next(
-                    (
-                        c
-                        for c in claims
-                        if str(c.get("text") or "").lower().startswith(ref_low)
-                        or ref_low in str(c.get("text") or "").lower()
-                    ),
-                    None,
-                )
-            if claim is None:
-                continue
-            cid = str(claim.get("id") or "")
-            lines = [
-                f"### @[claim:{ref}]",
-                f"- 主张 ID: `{cid}` | 状态: {claim.get('status')}",
-                f"- 主张内容: {claim.get('text')}",
-            ]
-            evidences = platform_store.list_evidence(project_id, claim_id=cid, limit=5)
-            if evidences:
-                lines.append("- 关联证据:")
-                for ev in evidences:
-                    anchor = str(ev.get("source_anchor") or "").strip() or "未标注锚点"
-                    excerpt = " ".join(str(ev.get("excerpt") or "").split())[:300]
-                    lines.append(f"  - [{anchor}] {excerpt}")
             blocks.append("\n".join(lines))
 
     if not blocks:
@@ -661,27 +627,7 @@ async def list_session_derived_tasks(session_id: str, request: Request):
             "artifacts": artifacts,
         })
 
-    all_jobs = await asyncio.to_thread(store.list_jobs, project_id, limit=100)
-    pending_jobs: list[dict[str, Any]] = []
-    for job in all_jobs:
-        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
-        if payload.get("source_session_id") != session_id:
-            continue
-        if job.get("task_id"):
-            continue
-        if job.get("status") not in ("queued", "running"):
-            continue
-        raw_q = str(payload.get("query") or "")
-        pending_jobs.append({
-            "id": job.get("id"),
-            "workflow_id": job.get("workflow_id"),
-            "status": job.get("status"),
-            "title": str(payload.get("title") or "").strip() or raw_q.splitlines()[0].strip()[:60],
-            "created_at": job.get("created_at"),
-            "updated_at": job.get("updated_at"),
-        })
-
-    return {"tasks": enriched_tasks, "jobs": pending_jobs}
+    return {"tasks": enriched_tasks, "jobs": []}
 
 
 @router.post("/chat/sessions/{session_id}/promote")
@@ -715,16 +661,9 @@ async def promote_session_to_task(session_id: str, request: Request):
         try:
             get_workflow_registry().get_workflow(workflow_id)
         except KeyError:
-            persisted = await asyncio.to_thread(
-                store.list_workflow_definitions,
-                project_id,
-                workflow_id=workflow_id,
-                limit=1,
-            )
-            if not persisted:
-                raise HTTPException(
-                    status_code=422, detail=f"未知工作流: {workflow_id}"
-                ) from None
+            raise HTTPException(
+                status_code=422, detail=f"未知工作流: {workflow_id}"
+            ) from None
     if goal:
         query = goal
     else:
@@ -746,13 +685,33 @@ async def promote_session_to_task(session_id: str, request: Request):
                 detail="data_files 路径越界或文件不存在（仅允许本会话 uploads 目录内的文件）",
             )
         job_payload["data_files"] = safe_files
-    job = await asyncio.to_thread(
-        store.enqueue_job,
-        project_id=project_id,
-        workflow_id=workflow_id,
-        payload=job_payload,
-    )
-    return {"ok": True, "job_id": job.get("id"), "workflow_id": workflow_id}
+    dispatcher = getattr(request.app.state, "task_dispatcher", None)
+    if dispatcher is None:
+        hub = getattr(request.app.state, "task_hub", None)
+        if hub is None:
+            raise HTTPException(status_code=503, detail="后台任务中心不可用")
+        from ..runtime import build_task_dispatcher
+
+        dispatcher = build_task_dispatcher(
+            store=store,
+            hub=hub,
+            cwd=_cwd_of(request),
+            project=getattr(request.app.state, "project", None) or store.ensure_project(_cwd_of(request)),
+            source_store=getattr(request.app.state, "source_store", None),
+            default_model=str(getattr(request.app.state, "model", "") or ""),
+        )
+    try:
+        handle = dispatcher(workflow_id, job_payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "task_id": handle.task_id,
+        "job_id": handle.task_id,
+        "workflow_id": workflow_id,
+    }
 
 
 def _parse_rerun_slash(rest: str) -> tuple[str, list[str] | None, str | None]:
@@ -806,48 +765,24 @@ async def trigger_session_stage_rerun(
     canonical_stage = normalize_pipeline_stage(start_from_stage)
     hub = getattr(app_state, "task_hub", None)
     gen_fn = _chat_override("generate_paper", generate_paper, _ORIG_GENERATE_PAPER)
-    if hub is not None and task.get("output_dir"):
-        handle = start_paper_stage_rerun(
-            hub=hub,
-            store=store,
-            project=project,
-            cwd=cwd,
-            task_record=task,
-            start_from_stage=canonical_stage,
-            rerun_targets=rerun_targets,
-            stage_instructions=stage_instructions,
-            source_store=getattr(app_state, "source_store", None),
-            generate_fn=gen_fn,
-        )
-        return {
-            "ok": True,
-            "mode": "task",
-            "task_id": handle.task_id,
-            "rerun_from": task.get("id"),
-            "start_from_stage": canonical_stage,
-            "rerun_targets": rerun_targets or [],
-        }
-
-    payload: dict[str, Any] = {
-        "query": task.get("query") or f"阶段重跑：{canonical_stage}",
-        "output_dir": task.get("output_dir"),
-        "source_session_id": session_id,
-        "start_from_stage": canonical_stage,
-    }
-    if rerun_targets:
-        payload["rerun_targets"] = list(rerun_targets)
-    if stage_instructions:
-        payload["stage_instructions"] = stage_instructions
-    job = await asyncio.to_thread(
-        store.enqueue_job,
-        project_id=str(project["id"]),
-        workflow_id="paper",
-        payload=payload,
+    if hub is None or not task.get("output_dir"):
+        raise RuntimeError("后台任务中心或产物目录不可用，无法重跑派生任务")
+    handle = start_paper_stage_rerun(
+        hub=hub,
+        store=store,
+        project=project,
+        cwd=cwd,
+        task_record=task,
+        start_from_stage=canonical_stage,
+        rerun_targets=rerun_targets,
+        stage_instructions=stage_instructions,
+        source_store=getattr(app_state, "source_store", None),
+        generate_fn=gen_fn,
     )
     return {
         "ok": True,
-        "mode": "job",
-        "job_id": job.get("id"),
+        "mode": "task",
+        "task_id": handle.task_id,
         "rerun_from": task.get("id"),
         "start_from_stage": canonical_stage,
         "rerun_targets": rerun_targets or [],

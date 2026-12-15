@@ -71,7 +71,6 @@ class TestModularRoutesStructure:
             ("/analysis/runs/compare", frozenset({"GET"})),
             ("/analysis/runs", frozenset({"POST"})),
             ("/analysis/runs/{run_id}", frozenset({"PATCH"})),
-            ("/analysis/runs/{run_id}/evidence", frozenset({"POST"})),
             ("/analysis/runs/{run_id}/rerun", frozenset({"POST"})),
         }
 

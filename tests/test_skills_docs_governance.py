@@ -116,16 +116,29 @@ def test_off_mission_and_consolidated_skills_removed() -> None:
         "research-grants/references/nsfc_guidelines.md",
         "research-grants/scripts/compliance_checker.py",
         "research-grants/scripts/budget_calculator.py",
+        "research-grants/references/nih_guidelines.md",
+        "research-grants/references/nsf_guidelines.md",
+        "research-grants/references/darpa_guidelines.md",
+        "prisma-synthesis",
+        "nsfc-grants",
+        "rebuttal-response",
+        "generate-image",
+        "hypothesis-generation",
     ]:
         assert not (skills / removed).exists(), f"Should be removed: {removed}"
     skill_dirs = sorted(
         p.name for p in skills.iterdir() if p.is_dir() and not p.name.startswith("_")
     )
-    assert len(skill_dirs) == 15, f"Expected 15 skills, got {len(skill_dirs)}: {skill_dirs}"
+    assert len(skill_dirs) == 10, f"Expected 10 skills, got {len(skill_dirs)}: {skill_dirs}"
     assert (skills / "lca-carbon" / "SKILL.md").is_file()
     assert (skills / "lca-carbon" / "assets" / "emission_factors.json").is_file()
-    assert (skills / "generate-image" / "SKILL.md").is_file()
+    assert (skills / "parallel-web" / "SKILL.md").is_file()
+    assert (skills / "research-grants" / "SKILL.md").is_file()
+    assert (skills / "research-grants" / "references" / "foreign_scholars_in_china.md").is_file()
+    assert (skills / "research-grants" / "references" / "provincial_grants.md").is_file()
+    assert (skills / "peer-review" / "references" / "rebuttal_response.md").is_file()
     assert (skills / "peer-review" / "scripts" / "calculate_scores.py").is_file()
+    assert (skills / "scientific-schematics" / "SKILL.md").is_file()
     assert (skills / "_shared" / "image_gen.py").is_file()
 
 
@@ -151,23 +164,23 @@ def test_no_anthropic_proprietary_license_files_in_repo() -> None:
 
 
 def test_nsfc_general_program_duration_and_cross_reference() -> None:
-    """NSFC skill must be the single authoritative guide with current codes/budget and cross-refs."""
+    """China-localized research-grants skill must be the single authoritative guide with current codes/budget and RFIS."""
     rg_skill = (REPO_ROOT / ".claude" / "skills" / "research-grants" / "SKILL.md").read_text(encoding="utf-8")
-    nsfc_skill = (REPO_ROOT / ".claude" / "skills" / "nsfc-grants" / "SKILL.md").read_text(encoding="utf-8")
 
-    # Authoritative NSFC skill covers current durations, discipline codes, and 3-category direct costs
-    assert "面上项目" in nsfc_skill and "4 年" in nsfc_skill
-    assert "青年科学基金" in nsfc_skill and "3 年" in nsfc_skill
+    # Authoritative Chinese grants skill covers current durations, discipline codes, 3-category direct costs, and RFIS
+    assert "面上项目" in rg_skill and "4 年" in rg_skill
+    assert "青年科学基金" in rg_skill and "3 年" in rg_skill
+    assert "外国学者研究基金" in rg_skill
     for code in ("E08", "E0802", "E0805", "E0808"):
-        assert code in nsfc_skill, f"Missing NSFC discipline code {code} in nsfc-grants/SKILL.md"
+        assert code in rg_skill, f"Missing NSFC discipline code {code} in research-grants/SKILL.md"
     for budget_cat in ("设备费", "业务费", "劳务费"):
-        assert budget_cat in nsfc_skill, f"Missing current NSFC budget category {budget_cat}"
+        assert budget_cat in rg_skill, f"Missing current NSFC budget category {budget_cat}"
 
-    # Grants skills cross-reference cleanly without obsolete files or stale NSF/NIH rules
-    assert "nsfc-grants" in rg_skill
-    assert "research-grants" in nsfc_skill
-    assert "Voluntary committed cost sharing is prohibited" in rg_skill
-    assert "Simplified Review Framework" in rg_skill
+    # US agency guidelines removed; Chinese provincial and foreign-scholar guides present
+    for us_ref in ("nih_guidelines.md", "nsf_guidelines.md", "darpa_guidelines.md"):
+        assert not (REPO_ROOT / ".claude" / "skills" / "research-grants" / "references" / us_ref).exists()
+    assert (REPO_ROOT / ".claude" / "skills" / "research-grants" / "references" / "foreign_scholars_in_china.md").is_file()
+    assert (REPO_ROOT / ".claude" / "skills" / "research-grants" / "references" / "provincial_grants.md").is_file()
 
 
 def test_claude_settings_disallows_wildcard_rm() -> None:
@@ -185,6 +198,8 @@ def test_retained_skills_hygiene_no_mojibake_or_stale_refs() -> None:
         r"venue-templates|scientific-slides|latex-posters|pptx-posters|document-skills|"
         r"research-lookup|markitdown|_shared/ooxml|nsfc_guidelines\.md|"
         r"compliance_checker\.py|budget_calculator\.py|"
+        r"prisma-synthesis|hypothesis-generation|"
+        r"generate-image|rebuttal-response|nsfc-grants|"
         r"sci_figure_style|datacommons-client",
         re.IGNORECASE,
     )
@@ -230,3 +245,6 @@ def test_lca_carbon_ch4_biogenic_factor() -> None:
     )
     assert "emission_factors.json" in calc
     assert "--factors-file" in calc
+
+
+

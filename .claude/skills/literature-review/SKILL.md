@@ -10,7 +10,7 @@ allowed-tools: [read_file, write_file, edit_file, bash, run_python, academic_sea
 
 Conduct systematic, comprehensive literature reviews following rigorous academic methodology. Search multiple literature databases, synthesize findings thematically, verify all citations for accuracy, and generate professional output documents in Markdown, `.docx` (`PaperBuilder`), and optional PDF formats.
 
-This skill integrates with the built-in `academic_search` and `verify_citations` tools as well as `citation-management` and `prisma-synthesis` for systematic search, citation verification, result aggregation, and document generation.
+This skill integrates with the built-in `academic_search` and `verify_citations` tools as well as `citation-management` for systematic search, citation verification, result aggregation, and document generation.
 
 ## When to Use This Skill
 
@@ -777,7 +777,7 @@ This skill works seamlessly with other installed skills and built-in tools:
 ### Search & Citation Skills
 - **`academic_search` & `verify_citations`** (built-in tools): Primary scholarly search (PubMed, Semantic Scholar, OpenAlex, Crossref, arXiv) and DOI verification
 - **`citation-management`**: Metadata extraction, BibTeX formatting, and validation
-- **`prisma-synthesis`**: PRISMA 2020 screening, risk-of-bias appraisal, and meta-analysis workflows
+- **`citation-management`**: BibTeX formatting, DOI resolution, and reference validation
 
 ### Analysis & Visualization Skills
 - **`statistical-analysis`**: Quantitative synthesis, effect sizes, and heterogeneity tests

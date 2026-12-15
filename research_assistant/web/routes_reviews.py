@@ -104,18 +104,15 @@ async def get_artifact_review(review_id: str, request: Request):
     project_id = request.app.state.project["id"]
     return {
         "review": review,
-        "provenance": await asyncio.to_thread(store.list_provenance, project_id, object_type="artifact_review", object_id=review_id),
+        "provenance": [],
         "quality_items": await asyncio.to_thread(store.list_quality_items, project_id, object_type="artifact", object_id=review_id, limit=100),
     }
 
 
 @router.get("/artifacts/reviews/{review_id}/provenance")
 async def get_artifact_review_provenance(review_id: str, request: Request):
-    store, _, _ = await _artifact_review_or_404(review_id, request)
-    return await asyncio.to_thread(
-        store.list_provenance, request.app.state.project["id"],
-        object_type="artifact_review", object_id=review_id,
-    )
+    await _artifact_review_or_404(review_id, request)
+    return []
 
 
 @router.get("/artifacts/reviews/{review_id}/preview")

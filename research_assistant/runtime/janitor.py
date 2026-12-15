@@ -411,3 +411,33 @@ def run_janitor(cwd: Path, store: Any = None, config: JanitorConfig | None = Non
     if any(stats.values()):
         LOG.info("janitor: %s", stats)
     return stats
+
+
+def start_janitor_loop(
+    cwd: Path,
+    store: Any = None,
+    *,
+    interval_seconds: float | None = None,
+) -> Any:
+    """Spawn a lightweight background coroutine that periodically runs ``run_janitor``."""
+    import asyncio
+
+    if interval_seconds is None:
+        try:
+            interval_seconds = float(os.getenv("RA_JANITOR_INTERVAL_SECONDS", "3600"))
+        except ValueError:
+            interval_seconds = 3600.0
+    if interval_seconds <= 0:
+        return None
+
+    async def _loop() -> None:
+        while True:
+            try:
+                await asyncio.to_thread(run_janitor, cwd, store)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                LOG.warning("后台 Janitor 轮次异常（已忽略）", exc_info=True)
+            await asyncio.sleep(interval_seconds)
+
+    return asyncio.create_task(_loop())

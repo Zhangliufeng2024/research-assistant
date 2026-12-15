@@ -453,10 +453,10 @@ def _add_chapters_5_to_10(doc: Document) -> None:
     )
     _p(
         doc,
-        "17 项核心科研技能通过 <available_skills> 索引按需加载，覆盖科研写作与评审（scientific-writing、peer-review、rebuttal-response、hypothesis-generation）、"
-        "文献与引文（literature-review、prisma-synthesis、citation-management、research-lookup）、"
-        "统计分析与图表（statistical-analysis、figure-generation、scientific-schematics、generate-image、markitdown）"
-        "以及基金申请、领域工程与联网研究（nsfc-grants、research-grants、lca-carbon、parallel-web）。",
+        "10 项核心科研技能通过 <available_skills> 索引按需加载，覆盖科研写作与评审（scientific-writing、peer-review 含逐条返修参考）、"
+        "文献与引文（literature-review、citation-management、parallel-web）、"
+        "统计分析与图表（statistical-analysis、figure-generation、scientific-schematics）、"
+        "绿色建筑与碳核算（lca-carbon）以及中国科研基金申请（research-grants，覆盖 NSFC 面上/青年/重点/外国学者基金 RFIS、科技部重点研发计划与省市基金）。",
     )
 
     _h1(doc, "6. 任务工作台与 Word 论文生成流水线")

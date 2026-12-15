@@ -9,15 +9,9 @@ export interface MentionSourceItem {
   kind?: string;
 }
 
-export interface MentionClaimItem {
-  id: string;
-  text: string;
-  status?: string;
-}
-
 export interface MentionCandidate {
   key: string;
-  kind: "source" | "claim";
+  kind: "source";
   label: string;
   sublabel: string;
   insertText: string;
@@ -76,7 +70,6 @@ export function useComposerMentions(params: {
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [mentionSources, setMentionSources] = useState<MentionSourceItem[]>([]);
-  const [mentionClaims, setMentionClaims] = useState<MentionClaimItem[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
 
   const mentionTrigger = useMemo(
@@ -90,14 +83,12 @@ export function useComposerMentions(params: {
     let cancelled = false;
     const fetchMentions = () => {
       setMentionLoading(true);
-      Promise.all([
-        api.get<MentionSourceItem[]>("/api/sources").catch(() => [] as MentionSourceItem[]),
-        api.get<MentionClaimItem[]>("/api/research/claims").catch(() => [] as MentionClaimItem[]),
-      ])
-        .then(([srcs, clms]) => {
+      api
+        .get<MentionSourceItem[]>("/api/sources")
+        .catch(() => [] as MentionSourceItem[])
+        .then((srcs) => {
           if (cancelled) return;
           setMentionSources(Array.isArray(srcs) ? srcs : []);
-          setMentionClaims(Array.isArray(clms) ? clms : []);
         })
         .finally(() => {
           if (!cancelled) setMentionLoading(false);
@@ -127,20 +118,8 @@ export function useComposerMentions(params: {
         insertText: `@[source:${s.name}]`,
       });
     }
-    for (const c of mentionClaims) {
-      if (!c?.text) continue;
-      if (q && !c.text.toLowerCase().includes(q)) continue;
-      const short = c.text.length > 60 ? `${c.text.slice(0, 60)}…` : c.text;
-      out.push({
-        key: `claim:${c.id}`,
-        kind: "claim",
-        label: short,
-        sublabel: `研究主张 · ${c.status || "proposed"}`,
-        insertText: `@[claim:${short}]`,
-      });
-    }
     return out.slice(0, 12);
-  }, [mentionTrigger, mentionSources, mentionClaims]);
+  }, [mentionTrigger, mentionSources]);
 
   const activeMentionIdx =
     mentionCandidates.length > 0 ? mentionIdx % mentionCandidates.length : 0;

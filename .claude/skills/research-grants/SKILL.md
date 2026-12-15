@@ -1,891 +1,134 @@
 ---
 name: research-grants
-description: "Write competitive research proposals for NSF, NIH, DOE, and DARPA. Agency-specific formatting, review criteria, budget preparation, broader impacts, significance statements, innovation narratives, and compliance with submission requirements."
+description: "Chinese research grant proposal writing guide covering NSFC (国家自然科学基金: 面上/青年/重点/外国学者研究基金 RFIS), MOST 国家重点研发计划, NSSFC 国家社科基金, Chinese provincial/municipal grants (省市自科基金), and foreign faculty working at Chinese universities: 立项依据, 研究内容, 关键科学问题, 技术路线, 创新点, and 3-category direct cost budgets (财教〔2021〕177 号)."
 allowed-tools: [read_file, write_file, edit_file, bash, run_python]
 ---
 
-# Research Grant Writing
+# 中国科研基金申请书撰写规范 (Chinese Research Grants)
 
 ## Overview
 
-Research grant writing is the process of developing competitive funding proposals for federal agencies and foundations. Master agency-specific requirements, review criteria, narrative structure, budget preparation, and compliance for NSF (National Science Foundation), NIH (National Institutes of Health), DOE (Department of Energy), and DARPA (Defense Advanced Research Projects Agency) submissions.
+本技能面向**在中国高校与科研院所工作的科研人员（含在华外籍教师/学者）**，聚焦中国主流纵向科研基金的选题凝练、正文撰写、学科代码匹配、经费预算与时间规划：
+- **国家自然科学基金（NSFC）**：面上项目（4 年）、青年科学基金项目（C类，3 年，包干制）、重点项目（4–5 年）、**外国学者研究基金项目（RFIS，含外青/外优青/外资深，支持英文或中文申报）**、国际（地区）合作项目
+- **科技部（MOST）**：国家重点研发计划、政府间国际科技创新合作、国家外国专家项目
+- **国家社会科学基金（NSSFC）**：一般项目、青年项目、重点项目（人文社科/交叉管理类）
+- **省市级自然科学基金与科技计划**：浙江、宁波、江苏、广东、北京、上海等地方基金（详见 `references/provincial_grants.md`）
+- **中国博士后科学基金**：面上资助、特别资助
 
-**Critical Principle: Grants are persuasive documents that must simultaneously demonstrate scientific rigor, innovation, feasibility, and broader impact.** Each agency has distinct priorities, review criteria, formatting requirements, and strategic goals that must be addressed.
+> **在华外籍学者专项指南**：如申请人为在华高校任教的外籍教师（含美国籍教师），请同步阅读 `references/foreign_scholars_in_china.md`，了解 **NSFC 外国学者研究基金（RFIS）** 与依托单位常规 NSFC 申报的语言选择、限项规则及实操要点。
 
-> **Skill Scope & Cross-Reference with `nsfc-grants`**:
-> - Use **`research-grants`** (this skill) for international/US federal funding proposals (NSF, NIH, DOE, DARPA, DOT) and provincial/municipal grant overviews (`references/provincial_grants.md`).
-> - Use **`nsfc-grants`** (`.claude/skills/nsfc-grants/SKILL.md`) as the single authoritative guide for all **国家自然科学基金（NSFC 面上项目 4 年 / 青年科学基金 3 年 / 重点项目 4–5 年）** proposals (现行学科代码、科学问题属性、立项依据、关键科学问题、技术路线、创新点、现行三类直接经费预算规范与预期成果).
+---
 
 ## When to Use This Skill
 
-This skill should be used when:
-- Writing research proposals for NSF, NIH, DOE, or DARPA programs
-- Preparing project descriptions, specific aims, or technical narratives
-- Developing broader impacts or significance statements
-- Creating research timelines and milestone plans
-- Preparing budget justifications and personnel allocation plans
-- Responding to program solicitations or funding announcements
-- Addressing reviewer comments in resubmissions
-- Planning multi-institutional collaborative proposals
-- Writing preliminary data or feasibility sections
-- Preparing biosketches, CVs, or facilities descriptions
+Use this skill when:
+- 撰写或打磨 **NSFC 面上项目（4 年）、青年科学基金项目（3 年）、重点项目（4–5 年）、外国学者研究基金（RFIS）** 申请书正文
+- 凝练**科学问题属性**、**关键科学问题（1–2 个）**与**核心科学假说**
+- 梳理**立项依据**逻辑链、国内外研究现状述评与参考文献规范
+- 设计**研究内容、研究目标、拟解决的关键科学问题**之间的对应关系
+- 规划**技术路线图**、可行性分析、年度计划与特色创新点
+- 编制符合 **财教〔2021〕177 号** 的三类直接经费预算或省市基金/重点研发计划申报书
 
 ---
 
-## Agency-Specific Overview
-
-### NSF (National Science Foundation)
-**Mission**: Promote the progress of science and advance national health, prosperity, and welfare
-
-**Key Features**:
-- Intellectual Merit + Broader Impacts (equally weighted)
-- 15-page project description limit (most programs)
-- Emphasis on education, diversity, and societal benefit
-- Collaborative research encouraged
-- Open data and open science emphasis
-- Merit review process with panel + ad hoc reviewers
-
-### NIH (National Institutes of Health)
-**Mission**: Enhance health, lengthen life, and reduce illness and disability
-
-**Key Features**:
-- Specific Aims (1 page) + Research Strategy (12 pages for R01)
-- Simplified Review Framework (effective Jan 25, 2025): Factor 1 Importance of the Research (Significance & Innovation, scored 1-9), Factor 2 Rigor and Feasibility (Approach, scored 1-9), and Factor 3 Expertise and Resources (Investigator & Environment, evaluated for sufficiency)
-- Preliminary data typically required for R01s
-- Emphasis on rigor, reproducibility, and clinical relevance
-- Modular budgets ($250K increments) for most R01s
-- Multiple resubmission opportunities
-
-### DOE (Department of Energy)
-**Mission**: Ensure America's security and prosperity through energy, environmental, and nuclear challenges
-
-**Key Features**:
-- Focus on energy, climate, computational science, basic energy sciences
-- Often requires cost sharing or industry partnerships
-- Emphasis on national laboratory collaboration
-- Strong computational and experimental integration
-- Energy innovation and commercialization pathways
-- Varies by office (ARPA-E, Office of Science, EERE, etc.)
-
-### DARPA (Defense Advanced Research Projects Agency)
-**Mission**: Make pivotal investments in breakthrough technologies for national security
-
-**Key Features**:
-- High-risk, high-reward transformative research
-- Focus on "DARPA-hard" problems (what if true, who cares)
-- Emphasis on prototypes, demonstrations, and transition paths
-- Often requires multiple phases (feasibility, development, demonstration)
-- Strong project management and milestone tracking
-- Teaming and collaboration often required
-- Varies dramatically by program manager and BAA (Broad Agency Announcement)
-
-## Core Components of Research Proposals
-
-### 1. Executive Summary / Project Summary / Abstract
-
-Every proposal needs a concise overview that communicates the essential elements of the research to both technical reviewers and program officers.
-
-**Purpose**: Provide a standalone summary that captures the research vision, significance, and approach
-
-**Length**: 
-- NSF: 1 page (Project Summary with separate Overview, Intellectual Merit, Broader Impacts)
-- NIH: 30 lines (Project Summary/Abstract)
-- DOE: Varies (typically 1 page)
-- DARPA: Varies (often 1-2 pages)
-
-**Essential Elements**:
-- Clear statement of the problem or research question
-- Why this problem matters (significance, urgency, impact)
-- Novel approach or innovation
-- Expected outcomes and deliverables
-- Qualifications of the team
-- Broader impacts or translational pathway
-
-**Writing Strategy**:
-- Open with a compelling hook that establishes importance
-- Use accessible language (avoid jargon in opening sentences)
-- State specific, measurable objectives
-- Convey enthusiasm and confidence
-- Ensure every sentence adds value (no filler)
-- End with transformative vision or impact statement
-
-**Common Mistakes to Avoid**:
-- Being too technical or detailed (save for project description)
-- Failing to articulate "why now" or "why this team"
-- Vague objectives or outcomes
-- Neglecting broader impacts or significance
-- Generic statements that could apply to any proposal
-
-### 2. Project Description / Research Strategy
-
-The core technical narrative that presents the research plan in detail.
-
-**Structure Varies by Agency:**
-
-**NSF Project Description** (typically 15 pages):
-- Introduction and background
-- Research objectives and questions
-- Preliminary results (if applicable)
-- Research plan and methodology
-- Timeline and milestones
-- Broader impacts (integrated throughout or separate section)
-- Prior NSF support (if applicable)
-
-**NIH Research Strategy** (12 pages for R01):
-- Significance (why the problem matters)
-- Innovation (what's novel and transformative)
-- Approach (detailed research plan)
-  - Preliminary data
-  - Research design and methods
-  - Expected outcomes
-  - Potential problems and alternative approaches
-
-**DOE Project Narrative** (varies):
-- Background and significance
-- Technical approach and innovation
-- Qualifications and experience
-- Facilities and resources
-- Project management and timeline
-
-**DARPA Technical Volume** (varies):
-- Technical challenge and innovation
-- Approach and methodology
-- Schedule and milestones
-- Deliverables and metrics
-- Team qualifications
-- Risk assessment and mitigation
-
-For detailed agency-specific guidance, refer to:
-- `references/nsf_guidelines.md`
-- `references/nih_guidelines.md`
-- `references/doe_guidelines.md`
-- `references/darpa_guidelines.md`
-
-### 3. Specific Aims (NIH) or Objectives (NSF/DOE/DARPA)
-
-Clear, testable goals that structure the research plan.
-
-**NIH Specific Aims Page** (1 page):
-- Opening paragraph: Gap in knowledge and significance
-- Long-term goal and immediate objectives
-- Central hypothesis or research question
-- 2-4 specific aims with sub-aims
-- Expected outcomes and impact
-- Payoff paragraph: Why this matters
-
-**Structure for Each Aim:**
-- Aim statement (1-2 sentences, starts with action verb)
-- Rationale (why this aim, preliminary data support)
-- Working hypothesis (testable prediction)
-- Approach summary (brief methods overview)
-- Expected outcomes and interpretation
-
-**Writing Strategy**:
-- Make aims independent but complementary
-- Ensure each aim is achievable within timeline and budget
-- Provide enough detail to judge feasibility
-- Include contingency plans or alternative approaches
-- Use parallel structure across aims
-- Clearly state what will be learned from each aim
-
-For detailed guidance, refer to `references/specific_aims_guide.md`.
-
-### 4. Broader Impacts (NSF) / Significance (NIH)
-
-Articulate the societal, educational, or translational value of the research.
-
-**NSF Broader Impacts** (critical component, equal weight with Intellectual Merit):
-
-NSF explicitly evaluates broader impacts. Address at least one of these areas:
-1. **Advancing discovery and understanding while promoting teaching, training, and learning**
-   - Integration of research and education
-   - Training of students and postdocs
-   - Curriculum development
-   - Educational materials and resources
-
-2. **Broadening participation of underrepresented groups**
-   - Recruitment and retention strategies
-   - Partnerships with minority-serving institutions
-   - Outreach to underrepresented communities
-   - Mentoring programs
-
-3. **Enhancing infrastructure for research and education**
-   - Shared facilities or instrumentation
-   - Cyberinfrastructure and data resources
-   - Community-wide tools or databases
-   - Open-source software or methods
-
-4. **Broad dissemination to enhance scientific and technological understanding**
-   - Public outreach and science communication
-   - K-12 educational programs
-   - Museum exhibits or media engagement
-   - Policy briefs or stakeholder engagement
-
-5. **Benefits to society**
-   - Economic impact or commercialization
-   - Health, environment, or national security benefits
-   - Informed decision-making
-   - Workforce development
-
-**Writing Strategy for NSF Broader Impacts**:
-- Be specific with concrete activities, not vague statements
-- Provide timeline and milestones for broader impacts activities
-- Explain how impacts will be measured and assessed
-- Connect to institutional resources and existing programs
-- Show commitment through preliminary efforts or partnerships
-- Integrate with research plan (not tacked on)
-
-**NIH Significance**:
-- Addresses important problem or critical barrier to progress
-- Improves scientific knowledge, technical capability, or clinical practice
-- Potential to lead to better outcomes, interventions, or understanding
-- Rigor of prior research in the field
-- Alignment with NIH mission and institute priorities
-
-For detailed guidance, refer to `references/broader_impacts.md`.
-
-### 5. Innovation and Transformative Potential
-
-Articulate what is novel, creative, and paradigm-shifting about the research.
-
-**Innovation Elements to Highlight**:
-- **Conceptual Innovation**: New frameworks, models, or theories
-- **Methodological Innovation**: Novel techniques, approaches, or technologies
-- **Integrative Innovation**: Combining disciplines or approaches in new ways
-- **Translational Innovation**: New pathways from discovery to application
-- **Scale Innovation**: Unprecedented scope or resolution
-
-**Writing Strategy**:
-- Clearly state what is innovative (don't assume it's obvious)
-- Explain why current approaches are insufficient
-- Describe how your innovation overcomes limitations
-- Provide evidence that innovation is feasible (preliminary data, proof-of-concept)
-- Distinguish incremental from transformative advances
-- Balance innovation with feasibility (not too risky)
-
-**Common Mistakes**:
-- Claiming novelty without demonstrating knowledge of prior work
-- Confusing "new to me" with "new to the field"
-- Over-promising without supporting evidence
-- Being too incremental (minor variation on existing work)
-- Being too speculative (no path to success)
-
-### 6. Research Approach and Methods
-
-Detailed description of how the research will be conducted.
-
-**Essential Components**:
-- Overall research design and framework
-- Detailed methods for each aim/objective
-- Sample sizes, statistical power, and analysis plans
-- Timeline and sequence of activities
-- Data collection, management, and analysis
-- Quality control and validation approaches
-- Potential problems and alternative strategies
-- Rigor and reproducibility measures
-
-**Writing Strategy**:
-- Provide enough detail for reproducibility and feasibility assessment
-- Use subheadings and figures to improve organization
-- Justify choice of methods and approaches
-- Address potential limitations proactively
-- Include preliminary data demonstrating feasibility
-- Show that you've thought through the research process
-- Balance detail with readability (use supplementary materials for extensive details)
-
-**For Experimental Research**:
-- Describe experimental design (controls, replicates, blinding)
-- Specify materials, reagents, and equipment
-- Detail data collection protocols
-- Explain statistical analysis plans
-- Address rigor and reproducibility
-
-**For Computational Research**:
-- Describe algorithms, models, and software
-- Specify datasets and validation approaches
-- Explain computational resources required
-- Address code availability and documentation
-- Describe benchmarking and performance metrics
-
-**For Clinical or Translational Research**:
-- Describe study population and recruitment
-- Detail intervention or treatment protocols
-- Explain outcome measures and assessments
-- Address regulatory approvals (IRB, IND, IDE)
-- Describe clinical trial design and monitoring
-
-For detailed methodology guidance by discipline, refer to `references/research_methods.md`.
-
-### 7. Preliminary Data and Feasibility
-
-Demonstrate that the research is achievable and the team is capable.
-
-**Purpose**:
-- Prove that the proposed approach can work
-- Show that the team has necessary expertise
-- Demonstrate access to required resources
-- Reduce perceived risk for reviewers
-- Provide foundation for proposed work
-
-**What to Include**:
-- Pilot studies or proof-of-concept results
-- Method development or optimization
-- Access to unique resources (samples, data, collaborators)
-- Relevant publications from your team
-- Preliminary models or simulations
-- Feasibility assessments or power calculations
-
-**NIH Requirements**:
-- R01 applications typically require substantial preliminary data
-- R21 applications may have less stringent requirements
-- New investigators may have less preliminary data
-- Preliminary data should directly support proposed aims
-
-**NSF Approach**:
-- Preliminary data less commonly required than NIH
-- May be important for high-risk or novel approaches
-- Can strengthen proposal for competitive programs
-
-**Writing Strategy**:
-- Present most compelling data that supports your approach
-- Clearly connect preliminary data to proposed aims
-- Acknowledge limitations and how proposed work will address them
-- Use figures and data visualizations effectively
-- Avoid over-interpreting or overstating preliminary findings
-- Show trajectory of your research program
-
-### 8. Timeline, Milestones, and Management Plan
-
-Demonstrate that the project is well-planned and achievable within the proposed timeframe.
-
-**Essential Elements**:
-- Phased timeline with clear milestones
-- Logical sequence and dependencies
-- Realistic timeframes for each activity
-- Decision points and go/no-go criteria
-- Risk mitigation strategies
-- Resource allocation across time
-- Coordination plan for multi-institutional teams
-
-**Presentation Formats**:
-- Gantt charts showing overlapping activities
-- Year-by-year breakdown of activities
-- Quarterly milestones and deliverables
-- Table of aims/tasks with timeline and personnel
-
-**Writing Strategy**:
-- Be realistic about what can be accomplished
-- Build in time for unexpected delays or setbacks
-- Show that timeline aligns with budget and personnel
-- Demonstrate understanding of regulatory timelines (IRB, IACUC)
-- Include time for dissemination and broader impacts
-- Address how progress will be monitored and assessed
-
-**DARPA Emphasis**:
-- Particularly important for DARPA proposals
-- Clear technical milestones with measurable metrics
-- Quarterly deliverables and reporting
-- Phase-based structure with exit criteria
-- Demonstration and transition planning
-
-For detailed guidance, refer to `references/timeline_planning.md`.
-
-### 9. Team Qualifications and Collaboration
-
-Demonstrate that the team has the expertise, experience, and resources to succeed.
-
-**Essential Elements**:
-- PI qualifications and relevant expertise
-- Co-I and collaborator roles and contributions
-- Track record in the research area
-- Complementary expertise across team
-- Institutional support and resources
-- Prior collaboration history (if applicable)
-- Mentoring and training plan (for students/postdocs)
-
-**Writing Strategy**:
-- Highlight most relevant publications and accomplishments
-- Clearly define roles and responsibilities
-- Show that team composition is necessary (not just convenient)
-- Demonstrate successful prior collaborations
-- Address how team will be managed and coordinated
-- Explain institutional commitment and support
-
-**Biosketches / CVs**:
-- Follow agency-specific formats (NSF, NIH, DOE, DARPA differ)
-- Highlight most relevant publications and accomplishments
-- Include synergistic activities and collaborations
-- Show trajectory and productivity
-- Address any career gaps or interruptions
-
-**Letters of Collaboration**:
-- Specific commitments and contributions
-- Demonstrates genuine partnership
-- Includes resource sharing or access agreements
-- Signed and on letterhead
-
-For detailed guidance, refer to `references/team_building.md`.
-
-### 10. Budget and Budget Justification
-
-Develop realistic budgets that align with the proposed work and agency guidelines.
-
-**Budget Categories** (typical):
-- **Personnel**: Salary and fringe for PI, co-Is, postdocs, students, staff
-- **Equipment**: Items >$5,000 (varies by agency)
-- **Travel**: Conferences, collaborations, fieldwork
-- **Materials and Supplies**: Consumables, reagents, software
-- **Other Direct Costs**: Publication costs, participant incentives, consulting
-- **Indirect Costs (F&A)**: Institutional overhead (rates vary)
-- **Subawards**: Costs for collaborating institutions
-
-**Agency-Specific Considerations**:
-
-**NSF**:
-- Full budget justification required
-- **Voluntary committed cost sharing is prohibited** under NSF PAPPG (cost sharing is neither evaluated in merit review nor permitted unless explicitly required by the program solicitation)
-- Up to 2 months total NSF salary support per year across all NSF grants (unless explicitly approved)
-- Graduate student support encouraged
-
-**NIH**:
-- Modular budgets for ≤$250K direct costs per year (R01)
-- Detailed budgets for >$250K or complex awards
-- Executive Level II salary cap applies (verify current fiscal-year NIH Notice)
-- PI effort must be commensurate with project scope (no universal 1-month cap; follow NOFO requirements)
-
-**DOE**:
-- Often requires cost sharing (especially ARPA-E)
-- Detailed budget with quarterly breakdown
-- Requires institutional commitment letters
-- National laboratory collaboration budgets separate
-
-**DARPA**:
-- Detailed budgets by phase and task
-- Requires supporting cost data for large procurements
-- Often requires cost-plus or firm-fixed-price structures
-- Travel budget for program meetings
-
-**Budget Justification Writing**:
-- Justify each line item in terms of the research plan
-- Explain effort percentages for personnel
-- Describe specific equipment and why necessary
-- Justify travel (conferences, collaborations)
-- Explain consultant roles and rates
-- Show how budget aligns with timeline
-
-For detailed budget guidance, refer to `references/budget_preparation.md`.
-
-## Review Criteria by Agency
-
-Understanding how proposals are evaluated is critical for writing competitive applications.
-
-### NSF Review Criteria
-
-**Intellectual Merit** (primary):
-- What is the potential for the proposed activity to advance knowledge?
-- How well-conceived and organized is the proposed activity?
-- Is there sufficient access to resources?
-- How well-qualified is the individual, team, or institution to conduct proposed activities?
-
-**Broader Impacts** (equally important):
-- What is the potential for the proposed activity to benefit society?
-- To what extent does the proposal address broader impacts in meaningful ways?
-
-**Additional Considerations**:
-- Integration of research and education
-- Diversity and inclusion
-- Results from prior NSF support (if applicable)
-
-### NIH Review Criteria (Simplified Review Framework, Effective Jan 25, 2025)
-
-Under the NIH Simplified Review Framework (NOT-OD-24-010 / NOT-OD-24-085) for most research project grants (including R01, R21, R03, R15), peer review is organized into **three factors** plus an **Overall Impact Score** (1-9 scale, 1 = exceptional, 9 = poor):
-
-1. **Factor 1: Importance of the Research (Significance & Innovation)** — *Scored 1-9*
-   - Addresses an important problem or critical barrier to progress
-   - Improves scientific knowledge, technical capability, or clinical practice
-   - Novel concepts, approaches, methodologies, or interventions that challenge existing paradigms
-   - Aligns with NIH mission
-
-2. **Factor 2: Rigor and Feasibility (Approach)** — *Scored 1-9*
-   - Well-reasoned, appropriate, rigorous, and reproducible experimental/analytical design
-   - Adequately accounts for potential problems, biological variables, and alternative approaches
-   - Feasible within the proposed timeline and scope
-
-3. **Factor 3: Expertise and Resources (Investigator & Environment)** — *Evaluated as Sufficient / Gaps Identified (not individually scored; informs Overall Impact)*
-   - Investigator(s) have appropriate training, track record, and complementary expertise
-   - Institutional support, facilities, and scientific environment are adequate for project success
-
-**Additional Review Criteria & Considerations** (not individually scored; Additional Review Criteria factor into Overall Impact):
-- Protections for human subjects
-- Inclusion of women, minorities, and individuals across the lifespan
-- Vertebrate animal welfare
-- Biohazards
-- Resubmission / Renewal / Revision response (if applicable)
-- Budget and period of support appropriateness (Additional Review Consideration)
-
-### DOE Review Criteria
-
-Varies by program office, but generally includes:
-- Scientific and/or technical merit
-- Appropriateness of proposed method or approach
-- Competency of personnel and adequacy of facilities
-- Reasonableness and appropriateness of budget
-- Relevance to DOE mission and program goals
-
-### DARPA Review Criteria
-
-**DARPA-specific considerations**:
-- Overall scientific and technical merit
-- Potential contribution to DARPA mission
-- Relevance to stated program goals
-- Plans and capability to accomplish technology transition
-- Qualifications and experience of proposed team
-- Realism of proposed costs and availability of funds
-
-**Key Questions DARPA Asks**:
-- **What if you succeed?** (Impact if the research works)
-- **What if you're right?** (Implications of your hypothesis)
-- **Who cares?** (Why it matters for national security)
-
-For detailed review criteria by agency, refer to `references/review_criteria.md`.
-
-## Writing Principles for Competitive Proposals
-
-### Clarity and Accessibility
-
-**Write for Multiple Audiences**:
-- Technical reviewers in your field (will scrutinize methods)
-- Reviewers in related but not identical fields (need context)
-- Program officers (look for alignment with agency goals)
-- Panel members reading 15+ proposals (need clear organization)
-
-**Strategies**:
-- Use clear section headings and subheadings
-- Start sections with overview paragraphs
-- Define technical terms and abbreviations
-- Use figures, diagrams, and tables to clarify complex ideas
-- Avoid jargon when possible; explain when necessary
-- Use topic sentences to guide readers
-
-### Persuasive Argumentation
-
-**Build a Compelling Narrative**:
-- Establish the problem and its importance
-- Show gaps in current knowledge or approaches
-- Present your solution as innovative and feasible
-- Demonstrate that you're the right team
-- Show that success will have significant impact
-
-**Structure of Persuasion**:
-1. **Hook**: Capture attention with significance
-2. **Problem**: Establish what's not known or not working
-3. **Solution**: Present your innovative approach
-4. **Evidence**: Support with preliminary data
-5. **Impact**: Show transformative potential
-6. **Team**: Demonstrate capability to deliver
-
-**Language Choices**:
-- Use active voice for clarity and confidence
-- Choose strong verbs (investigate, elucidate, discover vs. look at, study)
-- Be confident but not arrogant (avoid "obviously," "clearly")
-- Acknowledge uncertainty appropriately
-- Use precise language (avoid vague terms like "several," "various")
-
-### Visual Communication
-
-**Effective Use of Figures**:
-- Conceptual diagrams showing research framework
-- Preliminary data demonstrating feasibility
-- Timelines and Gantt charts
-- Workflow diagrams showing methodology
-- Expected results or predictions
-
-**Design Principles**:
-- Make figures self-explanatory with complete captions
-- Use consistent color schemes and fonts
-- Ensure readability (large enough fonts, clear labels)
-- Integrate figures with text (refer to specific figures)
-- Follow agency-specific formatting requirements
-
-### Addressing Risk and Feasibility
-
-**Balance Innovation and Risk**:
-- Acknowledge potential challenges
-- Provide alternative approaches
-- Show preliminary data reducing risk
-- Demonstrate expertise to handle challenges
-- Include contingency plans
-
-**Common Concerns**:
-- Too ambitious for timeline/budget
-- Technically infeasible
-- Team lacks necessary expertise
-- Preliminary data insufficient
-- Methods not adequately described
-- Lack of innovation or significance
-
-### Integration and Coherence
-
-**Ensure All Parts Align**:
-- Budget supports activities in project description
-- Timeline matches aims and milestones
-- Team composition matches required expertise
-- Broader impacts connect to research plan
-- Letters of support confirm stated collaborations
-
-**Avoid Contradictions**:
-- Preliminary data vs. stated gaps
-- Claimed expertise vs. publication record
-- Stated aims vs. actual methods
-- Budget vs. stated activities
-
-## Common Proposal Types
-
-### NSF Proposal Types
-
-- **Standard Research Proposals**: Most common, up to $500K and 5 years
-- **CAREER Awards**: Early career faculty, integrated research/education, $400-500K over 5 years
-- **Collaborative Research**: Multiple institutions, separately submitted, shared research plan
-- **RAPID**: Urgent research opportunities, up to $200K, no preliminary data required
-- **EAGER**: High-risk, high-reward exploratory research, up to $300K
-- **EArly-concept Grants for Exploratory Research (EAGER)**: Early-stage exploratory work
-
-### NIH Award Mechanisms
-
-- **R01**: Research Project Grant, $250K+ per year, 3-5 years, most common
-- **R21**: Exploratory/Developmental Research, up to $275K over 2 years, no preliminary data
-- **R03**: Small Grant Program, up to $100K over 2 years
-- **R15**: Academic Research Enhancement Awards (AREA), for primarily undergraduate institutions
-- **R35**: MIRA (Maximizing Investigators' Research Award), program-specific
-- **P01**: Program Project Grant, multi-project integrated research
-- **U01**: Research Project Cooperative Agreement, NIH involvement in conduct
-
-**Fellowship Mechanisms**:
-- **F30**: Predoctoral MD/PhD Fellowship
-- **F31**: Predoctoral Fellowship
-- **F32**: Postdoctoral Fellowship
-- **K99/R00**: Pathway to Independence Award
-- **K08**: Mentored Clinical Scientist Research Career Development Award
-
-### DOE Programs
-
-- **Office of Science**: Basic research in physical sciences, biological sciences, computing
-- **ARPA-E**: Transformative energy technologies, requires cost sharing
-- **EERE**: Applied research in renewable energy and energy efficiency
-- **National Laboratories**: Collaborative research with DOE labs
-
-### DARPA Programs
-
-- **Varies by Office**: BTO, DSO, I2O, MTO, STO, TTO
-- **Program-Specific BAAs**: Broad Agency Announcements for specific thrusts
-- **Young Faculty Award (YFA)**: Early career researchers, up to $500K
-- **Director's Fellowship**: High-risk, paradigm-shifting research
-
-For detailed program guidance, refer to `references/funding_mechanisms.md`.
-
-## Resubmission Strategies
-
-### NIH Resubmission (A1)
-
-**Introduction to Resubmission** (1 page):
-- Summarize major criticisms from previous review
-- Describe specific changes made in response
-- Use bullet points for clarity
-- Be respectful of reviewers' comments
-- Highlight substantial improvements
-
-**Strategies**:
-- Address every major criticism
-- Make changes visible (but don't use track changes in final)
-- Strengthen weak areas (preliminary data, methods, significance)
-- Consider changing aims if fundamentally flawed
-- Get external feedback before resubmitting
-- Use full 37-month window if needed for new data
-
-**When Not to Resubmit**:
-- Fundamental conceptual flaws
-- Lack of innovation or significance
-- Missing key expertise or resources
-- Extensive revisions needed (consider new submission)
-
-### NSF Resubmission
-
-**NSF allows resubmission after revision**:
-- Address reviewer concerns in revised proposal
-- No formal "introduction to resubmission" section
-- May be reviewed by same or different panel
-- Consider program officer feedback
-- May need to wait for next submission cycle
-
-For detailed resubmission guidance, refer to `references/resubmission_strategies.md`.
-
-## Common Mistakes to Avoid
-
-### Conceptual Mistakes
-
-1. **Failing to Address Review Criteria**: Not explicitly discussing significance, innovation, approach, etc.
-2. **Mismatch with Agency Mission**: Proposing research that doesn't align with agency goals
-3. **Unclear Significance**: Failing to articulate why the research matters
-4. **Insufficient Innovation**: Incremental work presented as transformative
-5. **Vague Objectives**: Goals that are not specific or measurable
-
-### Writing Mistakes
-
-1. **Poor Organization**: Lack of clear structure and flow
-2. **Excessive Jargon**: Inaccessible to broader review panel
-3. **Verbosity**: Unnecessarily complex or wordy writing
-4. **Missing Context**: Assuming reviewers know your field deeply
-5. **Inconsistent Terminology**: Using different terms for same concept
-
-### Technical Mistakes
-
-1. **Inadequate Methods**: Insufficient detail to judge feasibility
-2. **Overly Ambitious**: Too much proposed for timeline/budget
-3. **No Preliminary Data**: For mechanisms requiring demonstrated feasibility
-4. **Poor Timeline**: Unrealistic or poorly justified schedule
-5. **Misaligned Budget**: Budget doesn't support proposed activities
-
-### Formatting Mistakes
-
-1. **Exceeding Page Limits**: Automatic rejection
-2. **Wrong Font or Margins**: Non-compliant formatting
-3. **Missing Required Sections**: Incomplete application
-4. **Poor Figure Quality**: Illegible or unprofessional figures
-5. **Inconsistent Citations**: Formatting errors in references
-
-### Strategic Mistakes
-
-1. **Wrong Program or Mechanism**: Proposing to inappropriate opportunity
-2. **Weak Team**: Insufficient expertise or missing key collaborators
-3. **No Broader Impacts**: For NSF, failing to adequately address
-4. **Ignoring Program Priorities**: Not aligning with current emphasis areas
-5. **Late Submission**: Technical issues or rushed preparation
-
-## Workflow for Grant Development
-
-### Phase 1: Planning and Preparation (2-6 months before deadline)
-
-**Activities**:
-- Identify appropriate funding opportunities
-- Review program announcements and requirements
-- Consult with program officers (if appropriate)
-- Assemble team and confirm collaborations
-- Develop preliminary data (if needed)
-- Outline research plan and specific aims
-- Review successful proposals (if available)
-
-**Outputs**:
-- Selected funding opportunity
-- Assembled team with defined roles
-- Preliminary outline of specific aims
-- Gap analysis of needed preliminary data
-
-### Phase 2: Drafting (2-3 months before deadline)
-
-**Activities**:
-- Write specific aims or objectives (start here!)
-- Develop project description/research strategy
-- Create figures and data visualizations
-- Draft timeline and milestones
-- Prepare preliminary budget
-- Write broader impacts or significance sections
-- Request letters of support/collaboration
-
-**Outputs**:
-- Complete first draft of narrative sections
-- Preliminary budget with justification
-- Timeline and management plan
-- Requested letters from collaborators
-
-### Phase 3: Internal Review (1-2 months before deadline)
-
-**Activities**:
-- Circulate draft to co-investigators
-- Seek feedback from colleagues and mentors
-- Request institutional review (if required)
-- Mock review session (if possible)
-- Revise based on feedback
-- Refine budget and budget justification
-
-**Outputs**:
-- Revised draft incorporating feedback
-- Refined budget aligned with revised plan
-- Identified weaknesses and mitigation strategies
-
-### Phase 4: Finalization (2-4 weeks before deadline)
-
-**Activities**:
-- Final revisions to narrative
-- Prepare all required forms and documents
-- Finalize budget and budget justification
-- Compile biosketches, CVs, and current & pending
-- Collect letters of support
-- Prepare data management plan (if required)
-- Write project summary/abstract
-- Proofread all materials
-
-**Outputs**:
-- Complete, polished proposal
-- All required supplementary documents
-- Formatted according to agency requirements
-
-### Phase 5: Submission (1 week before deadline)
-
-**Activities**:
-- Institutional review and approval
-- Upload to submission portal
-- Verify all documents and formatting
-- Submit 24-48 hours before deadline
-- Confirm successful submission
-- Receive confirmation and proposal number
-
-**Outputs**:
-- Submitted proposal
-- Submission confirmation
-- Archived copy of all materials
-
-**Critical Tip**: Never wait until the deadline. Portals crash, files corrupt, and emergencies happen. Aim for 48 hours early.
-
-## Integration with Other Skills
-
-This skill works effectively with:
-- **Scientific Writing**: For clear, compelling prose and manuscript preparation
-- **Literature Review**: For comprehensive background sections
-- **Peer Review**: For self-assessment before submission
-- **NSFC Grants**: Use `.claude/skills/nsfc-grants/SKILL.md` for all Chinese-language NSFC (国家自然科学基金) proposals
-- **Built-in Literature Tools (`academic_search` / `verify_citations`)**: For finding and verifying relevant citations and prior work
-- **Figure Generation**: For creating publication-quality data figures
-
-## Resources
-
-This skill includes comprehensive reference files covering specific aspects of grant writing:
-
-- `references/nsf_guidelines.md`: NSF-specific requirements, formatting, and strategies
-- `references/nih_guidelines.md`: NIH mechanisms, review criteria, and submission requirements
-- `references/doe_guidelines.md`: DOE programs, emphasis areas, and application procedures
-- `references/darpa_guidelines.md`: DARPA BAAs, program offices, and proposal strategies
-- `references/broader_impacts.md`: Strategies for compelling broader impacts statements
-- `references/specific_aims_guide.md`: Writing effective specific aims pages
-- `references/budget_preparation.md`: Budget development and justification
-- `references/review_criteria.md`: Detailed review criteria by agency
-- `references/timeline_planning.md`: Creating realistic timelines and milestones
-- `references/team_building.md`: Assembling and presenting effective teams
-- `references/resubmission_strategies.md`: Responding to reviews and revising proposals
-
-Load these references as needed when working on specific aspects of grant writing.
-
-## Templates and Assets
-
-- `assets/nsf_project_summary_template.md`: NSF project summary structure
-- `assets/nih_specific_aims_template.md`: NIH specific aims page template
-- `assets/timeline_gantt_template.md`: Timeline and Gantt chart examples
-- `assets/budget_justification_template.md`: Budget justification structure
-- `assets/biosketch_templates/`: Agency-specific biosketch formats
-
-## Scripts and Tools
-
-- `scripts/deadline_tracker.py`: Track submission deadlines and milestones
+## NSFC 核心项目类别定位差异
+
+| 项目类型 | 核心评审侧重点 | 体量与边界建议 |
+|---|---|---|
+| **青年科学基金（C类/原青年）** | 独立科研能力、科学问题清晰度、方案可行性、前期工作连续性 | 聚焦 1 个核心科学问题、2–3 项研究内容，切忌贪大求全（3 年，实行经费**包干制**） |
+| **面上项目** | 原创性与科学价值、假说深度、系统性研究方案、扎实前期基础 | 1–2 个紧密关联的关键科学问题、3–4 项递进式研究内容（4 年） |
+| **重点项目** | 学科前沿突破或国家重大需求牵引、多尺度/多团队协同、标志性成果产出 | 明确总目标与分课题逻辑耦合，突出不可替代性与平台支撑（4–5 年） |
+| **外国学者研究基金（RFIS）** | 国际学者学术水平、科学问题前沿性、与在华依托单位的实质性融合与合作 | 分青年/优秀青年/资深三档（1–3 年），支持**英文或中文**撰写，须明确在华工作时间与团队支撑 |
 
 ---
 
-**Final Note**: Grant writing is both an art and a science. Success requires not only excellent research ideas but also clear communication, strategic positioning, and meticulous attention to detail. Start early, seek feedback, and remember that even the best researchers face rejection—persistence and revision are key to funding success.
+## 现行申请代码与经费预算规范
+
+### 1. 学科申请代码核对（切勿沿用过时代码）
+
+申请代码直接决定函评专家池，必须以**当年《国家自然科学基金项目指南》及科学基金网络信息系统最新代码表**为准，精准匹配一级与二级代码（并规范填报研究方向与关键词）：
+
+- **常见工程与材料科学部（E）土木建筑领域现行代码示例**：
+  - **`E08`**：建筑与土木工程
+  - **`E0802`**：岩土工程（岩土力学、地基基础、地下工程等）
+  - **`E0805`**：结构工程（工程结构设计、抗震抗风、钢/混凝土/组合结构、结构健康监测等）
+  - **`E0808`**：智能建造（数字建造、土木工程智能化、施工机器人与信息化等）
+- **其他学部**（数理 `A`、化学 `B`、生命 `C`、地球 `D`、工程与材料 `E`、信息 `F`、管理 `G`、医学 `H`、交叉科学 `T`）：均须核对当年 NSFC 官方指南中的现行两级申请代码，确认代码名称与研究内涵一致。
+
+### 2. 现行经费预算编报规则（三类直接费用 + 间接费用）
+
+依据现行《国家自然科学基金资助项目资金管理办法》（财教〔2021〕177 号及简化预算编报要求），**已废止旧版 9 类预算科目**，现行规范如下：
+- **直接费用仅设 3 大科目**（模板见 `assets/budget_justification_template.md`）：
+  1. **设备费**（购置/试制专用仪器设备、设备改造与租赁等，单台/套达到规定额度需在预算说明书中重点论证必要性）
+  2. **业务费**（合并原材料费、测试化验加工费、燃料动力费、差旅/会议/国际合作交流费、出版/文献/信息传播/知识产权事务费等）
+  3. **劳务费**（研究生、博士后、访问学者及项目聘用人员劳务费与专家咨询费）
+- **间接费用**：由依托单位按规定比例核定并统筹管理，申请人无需在直接费用中重复列支。
+- **经费包干制**：青年科学基金项目、外国学者研究基金等按规定实行包干制的项目，**无需编制详细预算表**，依托单位与负责人签署合规使用承诺书即可（具体以当年项目指南为准）。
+
+---
+
+## 报告正文核心结构与写作规范
+
+### 1. 项目的立项依据（约 3000–5000 字，逻辑金字塔）
+
+按四段式递进，避免写成“文献罗列式综述”：
+1. **研究背景与需求牵引**：从国家重大战略/工程实际或学科基础理论痛点切入，给出定量事实与明确缺口。
+2. **国内外研究现状与评述（述评结合）**：按技术路线或科学机制分类梳理（建议 2–3 条主线），每条主线末尾必须给出**客观局限性**（而非简单否定前人），自然引出本研究的切入点。
+3. **核心科学假说与研究思路**：明确提出“针对上述瓶颈，申请人基于前期发现提出如下科学假说……”，用 1–2 句话点明破局机制。
+4. **科学问题属性契合度**：结合所选科学问题属性（如“聚焦前沿、独辟蹊径”或“需求牵引、突破瓶颈”），呼应指南导向与研究意义。
+
+> **文献规范**：近 5 年高水平期刊/会议文献占比建议 $\ge 50\%$；引文须真实可核验，避免大段照搬或漏引同行重要工作。
+
+### 2. 研究内容、研究目标及拟解决的关键科学问题
+
+三者必须一一对应、边界清晰、不可混为一谈：
+- **研究目标**：用 1–2 段高度概括本项目最终要揭示什么规律、建立什么模型/方法或验证什么机制（可衡量、可验收）。
+- **研究内容**（建议 3–4 项，呈递进或平行耦合关系）：每项包含“研究对象 + 核心方法 + 揭示的规律/建立的模型”，避免写成实验操作流水账。
+- **拟解决的关键科学问题**（**1–2 个，切忌泛化为工程问题或技术难点**）：
+  - 写法模板：**“……条件/尺度下，……与……之间的非线性耦合机制及……演化规律”** 或 **“如何突破……约束，实现……的理论表征与定量预测”**。
+  - 每个关键科学问题后附 2–3 句阐释：为什么难？本研究如何攻克？
+
+### 3. 拟采取的研究方案及可行性分析
+
+- **研究方法与技术手段**：对应每项研究内容给出具体实验设计、理论推导、数值模拟或算法架构，注明关键参数、对照设置、样本量/精度指标与评价标准。
+- **技术路线**：建议按“基础数据/模型构建 → 机理揭示/方法创新 → 耦合验证/示范应用”分层设计，并与逻辑框图一致。
+- **可行性分析（四维论证）**：
+  1. **理论/思路可行性**（数学物理逻辑或前期预实验数据支撑）；
+  2. **技术/方法可行性**（团队已掌握的关键实验/计算工具）；
+  3. **研究基础与条件**（依托单位平台、仪器设备、数据库）；
+  4. **团队与时间保障**（人员梯队合理，3–4 年进度可控）。
+
+### 4. 本项目的特色与创新之处
+
+凝练 **2–3 条** 真正有别于现有文献的实质创新，杜绝空泛修饰词（如“首次”“国际领先”“填补空白”）：
+- **理论/视角创新**：揭示了何种被忽略的机制或提出了何种新表征；
+- **方法/模型创新**：构建了何种兼具精度与可解释性/计算效率的新方法；
+- **交叉/范式创新**：如何将不同学科工具深度融合解决本领域长期痛点。
+
+### 5. 年度研究计划与预期研究结果
+
+- **年度计划**：按年度（如第 1 年至第 4 年）列出可考核的阶段里程碑（数据获取、模型建立、实验验证、论文/专利总结），时间倒排工具用法见下文。
+- **预期结果**：区分**科学发现/理论成果**与**可量化指标**（高水平论文、开源代码/数据集、发明专利、人才培养），指标须实事求是。
+
+---
+
+## 截稿倒排时间表工具 (Deadline Tracker)
+
+通过 `run_python` 中的 `run_script` 调用内置时间规划脚本（支持 `NSFC`、`MOST`、`NSSFC`、`PROVINCIAL`、`POSTDOC`）：
+
+```python
+# inside run_python
+run_script(f"{WS}/.claude/skills/research-grants/scripts/deadline_tracker.py", ["--list-agencies"])
+run_script(f"{WS}/.claude/skills/research-grants/scripts/deadline_tracker.py", ["--agency", "NSFC", "--mechanism", "General", "--deadline", "2027-03-15"])
+```
+
+---
+
+## 高频扣分点自查清单
+
+- [ ] **题目与摘要**：题目是否精准聚焦（一般不超过 25 字）？400 字摘要是否完整覆盖“背景痛点—科学问题—研究内容—方法路线—预期意义”？
+- [ ] **关键科学问题空泛**：是否把“开发一套软件/提高精度”这类工程目标当成了科学问题？
+- [ ] **前后脱节**：立项依据提出的痛点、研究内容、技术路线与创新点是否完全对齐？
+- [ ] **文献与数据失真**：引用年份、作者、指标是否全部核实，无幻觉文献或夸大表述？
+- [ ] **预算合规**：预算科目是否严格按现行三类直接费用（设备费/业务费/劳务费）编报？包干制项目是否误填了繁琐明细？
+- [ ] **工作量失衡**：青年/面上项目内容是否过于庞杂导致评审认为“经费与时间无法完成”？

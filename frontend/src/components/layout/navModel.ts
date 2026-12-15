@@ -43,9 +43,8 @@ export const NAV_ITEMS: readonly NavItemDef[] = [
       "/papers",
       "/sources",
       "/overview",
-      "/changes",
-      "/artifacts",
       "/research",
+      "/rebuttal",
     ],
   },
 ] as const;

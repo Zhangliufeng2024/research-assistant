@@ -84,30 +84,11 @@ from .routes_papers import (
 from .routes_papers import router as _papers_router
 from .routes_rebuttal import (
     _workspace_snapshot,  # noqa: F401
-    create_research_claim,  # noqa: F401
-    create_research_decision,  # noqa: F401
-    create_research_evidence,  # noqa: F401
-    create_research_item,  # noqa: F401
     create_research_rebuttal,  # noqa: F401
-    delete_research_claim,  # noqa: F401
-    delete_research_decision,  # noqa: F401
-    delete_research_evidence,  # noqa: F401
-    delete_research_item,  # noqa: F401
     delete_research_rebuttal,  # noqa: F401
-    link_research_evidence,  # noqa: F401
-    list_research_claims,  # noqa: F401
-    list_research_decisions,  # noqa: F401
-    list_research_evidence,  # noqa: F401
-    list_research_items,  # noqa: F401
     list_research_rebuttals,  # noqa: F401
-    research_evidence_matrix,  # noqa: F401
     research_overview,  # noqa: F401
-    research_quality,  # noqa: F401
-    unlink_research_evidence,  # noqa: F401
-    update_research_claim,  # noqa: F401
-    update_research_decision,  # noqa: F401
-    update_research_evidence,  # noqa: F401
-    update_research_item,  # noqa: F401
+    run_rebuttal_workflow,  # noqa: F401
     update_research_rebuttal,  # noqa: F401
 )
 from .routes_rebuttal import router as _rebuttal_router
@@ -491,11 +472,33 @@ async def rerun_task_step(task_id: str, step_id: str, request: Request):
         if val not in (None, "", []):
             raw_payload[key] = val
     payload = _safe_scheduler_payload(raw_payload, cwd=_workspace_root(request))
-    job = await asyncio.to_thread(
-        store.enqueue_job, project_id=project_id, workflow_id=workflow_id,
-        payload=payload, max_attempts=3,
-    )
-    return {"ok": True, "job": job, "rerun_step": step_id, "workflow_id": workflow_id}
+    dispatcher = getattr(request.app.state, "task_dispatcher", None)
+    if dispatcher is None:
+        hub = getattr(request.app.state, "task_hub", None)
+        if hub is None:
+            raise HTTPException(status_code=503, detail="后台任务中心未装配")
+        from ..runtime import build_task_dispatcher
+
+        dispatcher = build_task_dispatcher(
+            store=store,
+            hub=hub,
+            cwd=_workspace_root(request),
+            project=request.app.state.project,
+            source_store=getattr(request.app.state, "source_store", None),
+            default_model=str(getattr(request.app.state, "model", "") or ""),
+        )
+    try:
+        handle = dispatcher(workflow_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "task_id": handle.task_id,
+        "rerun_step": step_id,
+        "workflow_id": workflow_id,
+    }
 
 
 def _write_step_control_checkpoint(
@@ -620,9 +623,7 @@ async def get_task_agents(task_id: str, request: Request):
             "seconds": seconds, "started_at": started, "finished_at": finished,
             "budget": run.get("budget") or {}, "outputs": run.get("outputs") or {},
         })
-    thread_id = metadata.get("thread_id")
-    items = await asyncio.to_thread(store.list_thread_items, str(thread_id), limit=500) if thread_id else []
-    return {"task_id": task_id, "workflow_id": workflow_id, "status": task.get("status"), "agents": agents, "items": items[-100:]}
+    return {"task_id": task_id, "workflow_id": workflow_id, "status": task.get("status"), "agents": agents, "items": []}
 
 
 @router.get("/project/instructions")
@@ -718,13 +719,6 @@ async def delete_platform_task(
     }
 
 
-@router.get("/scheduler/jobs")
-async def list_scheduler_jobs(request: Request, status: str | None = None, limit: int = 100):
-    store, project_id = _research_store(request)
-    await asyncio.to_thread(store.recover_expired_jobs)
-    return await asyncio.to_thread(store.list_jobs, project_id, status=status, limit=limit)
-
-
 @router.get("/settings/{key}")
 async def get_ui_setting(key: str, request: Request):
     """R17：跨端 UI 设置读取（如 verbosity）。"""
@@ -802,35 +796,6 @@ async def unified_search(request: Request, q: str = "", scope: str = "all", limi
                 project_id=str(project_id or ""),
             )
     return result
-
-
-@router.post("/scheduler/jobs")
-async def enqueue_scheduler_job(request: Request):
-    body = await _json_dict(request)
-    workflow_id = str((body or {}).get("workflow_id") or "").strip()
-    if not workflow_id:
-        raise HTTPException(status_code=422, detail="workflow_id 不能为空")
-    store, project_id = _research_store(request)
-    if workflow_id != "single":
-        try:
-            get_workflow_registry().get_workflow(workflow_id)
-        except KeyError:
-            persisted = await asyncio.to_thread(
-                store.list_workflow_definitions, project_id, workflow_id=workflow_id, limit=1,
-            )
-            if not persisted:
-                raise HTTPException(status_code=422, detail=f"未知工作流: {workflow_id}") from None
-    return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=workflow_id, payload=_safe_scheduler_payload(body.get("payload"), cwd=_workspace_root(request)), max_attempts=body.get("max_attempts") or 3, run_after=body.get("run_after"), priority=body.get("priority") or 0, estimated_seconds=body.get("estimated_seconds"), resource_key=str(body.get("resource_key") or ""))
-
-
-@router.post("/scheduler/jobs/{job_id}/retry")
-async def retry_scheduler_job(job_id: str, request: Request):
-    store, project_id = _research_store(request)
-    jobs = await asyncio.to_thread(store.list_jobs, project_id, limit=1000)
-    job = next((item for item in jobs if item.get("id") == job_id), None)
-    if job is None:
-        raise HTTPException(status_code=404, detail="队列任务不存在")
-    return await asyncio.to_thread(store.enqueue_job, project_id=project_id, workflow_id=str(job["workflow_id"]), payload=_safe_scheduler_payload(job.get("payload"), cwd=_workspace_root(request)), max_attempts=int(job.get("max_attempts") or 3))
 
 
 @router.get("/tasks/{task_id}/events")

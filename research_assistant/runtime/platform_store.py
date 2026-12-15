@@ -13,12 +13,11 @@ from __future__ import annotations
 
 from .platform_schema import PROJECT_OS_VERSION, SCHEMA_VERSION, initialize_schema  # noqa: F401
 from .store_base import StoreBase
-from .store_queue import QueueMixin
 from .store_research import ResearchMixin
 from .store_tasks import TaskMixin
 
 
-class PlatformStore(TaskMixin, ResearchMixin, QueueMixin, StoreBase):
+class PlatformStore(TaskMixin, ResearchMixin, StoreBase):
     """Small transactional repository built on the Python stdlib SQLite driver."""
 
     pass

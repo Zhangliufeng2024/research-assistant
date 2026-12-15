@@ -55,22 +55,15 @@ run_script(
 ### Data Charts First, Schematics & Illustrations Selectively
 
 1. **Data visualizations (`run_python` first)**: Use `matplotlib`/`seaborn` in `run_python` for all quantitative results, distributions, ablations, and comparisons.
-2. **Technical schematics (`scientific-schematics` when needed)**: Use for study design/PRISMA/CONSORT flowcharts, system architectures, pipelines, pathways, or complex experimental workflows:
+2. **Technical schematics (`scientific-schematics` when needed)**: Use for system architectures, pipelines, experimental rig diagrams, or complex workflows:
 ```python
 run_script(
     WS + "/.claude/skills/scientific-schematics/scripts/generate_schematic.py",
     ["your diagram description", "-o", "figures/output.png"],
 )
 ```
-3. **Scientific illustrations (`generate-image` selectively)**: Use only when neither data charts nor schematics fit (e.g., lab apparatus setups, ecological scenes, prototype mockups):
-```python
-run_script(
-    WS + "/.claude/skills/generate-image/scripts/generate_image.py",
-    ["your image description", "-o", "figures/output.png"],
-)
-```
 
-For detailed diagram and image options, refer to the `scientific-schematics` and `generate-image` skill documentation.
+For detailed diagram options, refer to the `scientific-schematics` skill documentation.
 
 ---
 

@@ -167,11 +167,6 @@ class TestSessionDerivedTasksAndPromote:
             source_session_id=sid,
         )
         store.create_steps("t-1", [{"id": "s1", "title": "绘图", "role": "data_analyst", "depends_on": []}])
-        store.enqueue_job(
-            project_id=project["id"],
-            workflow_id="research_sprint",
-            payload={"query": "排队任务", "title": "排队研究", "source_session_id": sid},
-        )
 
         resp = client.get(f"/api/chat/sessions/{sid}/tasks")
         assert resp.status_code == 200
@@ -185,11 +180,14 @@ class TestSessionDerivedTasksAndPromote:
         assert len(t["steps"]) == 1
         assert [a["name"] for a in t["artifacts"]] == ["chart.png"]
 
-        assert len(body["jobs"]) == 1
-        assert body["jobs"][0]["title"] == "排队研究"
-
     def test_promote_supports_title_and_skip_context(self, tmp_path):
         app = _make_app(tmp_path)
+        dispatched: list[tuple[str, dict]] = []
+
+        class _DummyHandle:
+            task_id = "task-promote-1"
+
+        app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
         client = TestClient(app)
         sid = _create_session(client, "话题")
         _write_history(
@@ -207,11 +205,9 @@ class TestSessionDerivedTasksAndPromote:
             },
         )
         assert resp.status_code == 200
-        store: PlatformStore = app.state.platform_store
-        jobs = store.list_jobs(app.state.project["id"])
-        assert jobs[0]["workflow_id"] == "research_sprint"
-        assert jobs[0]["payload"]["title"] == "精准标题"
-        assert jobs[0]["payload"]["query"] == "只执行这段新目标"
+        assert dispatched[0][0] == "research_sprint"
+        assert dispatched[0][1]["title"] == "精准标题"
+        assert dispatched[0][1]["query"] == "只执行这段新目标"
 
     def test_ws_generate_start_records_source_session_id_and_title(self, tmp_path, monkeypatch):
         async def fake_workflow(**kwargs):
@@ -513,6 +509,12 @@ class TestDualModeHandoffAndColdArchive:
             [{"role": "user", "content": "旧对话闲聊不应污染query"}],
         )
 
+        dispatched: list[tuple[str, dict]] = []
+
+        class _DummyHandle:
+            task_id = "task-plan-1"
+
+        app.state.task_dispatcher = lambda wf_id, payload: (dispatched.append((wf_id, payload)), _DummyHandle())[1]
         resp = client.post(
             f"/api/chat/sessions/{sid}/promote",
             json={
@@ -523,11 +525,9 @@ class TestDualModeHandoffAndColdArchive:
             },
         )
         assert resp.status_code == 200
-        store: PlatformStore = app.state.platform_store
-        job = store.list_jobs(app.state.project["id"])[0]
-        assert job["payload"]["query"] == "严格执行这三步"
-        assert job["payload"]["handoff_mode"] == "plan"
-        assert job["payload"]["include_context"] is True
+        assert dispatched[0][1]["query"] == "严格执行这三步"
+        assert dispatched[0][1]["handoff_mode"] == "plan"
+        assert dispatched[0][1]["include_context"] is True
 
         captured: dict = {}
 
