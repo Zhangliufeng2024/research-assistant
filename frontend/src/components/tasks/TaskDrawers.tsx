@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ArtifactsPanel } from "@/components/chat/ArtifactsPanel";
+import { MAX_INSPECTOR_WIDTH, MIN_INSPECTOR_WIDTH, useUiStore } from "@/stores/uiStore";
 import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
 import { STAGE_LABEL } from "@/lib/protocolTask";
 import type { ActivityEntry, PipelineStageKey } from "@/lib/types";
@@ -256,6 +257,7 @@ export function TaskArtifactsDock({
   dockRefreshKey,
   onToggleDock,
   onCloseDrawer,
+  containerRef,
 }: {
   dockCollapsed: boolean;
   inspectorDrawerOpen: boolean;
@@ -263,7 +265,79 @@ export function TaskArtifactsDock({
   dockRefreshKey: number;
   onToggleDock: () => void;
   onCloseDrawer: () => void;
+  containerRef?: RefObject<HTMLDivElement | null>;
 }) {
+  const inspectorWidth = useUiStore((s) => s.inspectorWidth);
+  const setInspectorWidth = useUiStore((s) => s.setInspectorWidth);
+  const resetInspectorWidth = useUiStore((s) => s.resetInspectorWidth);
+  const [resizing, setResizing] = useState(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+
+  const startResize = useCallback(
+    (mode: "inline" | "drawer") => (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragCleanupRef.current?.();
+
+      const startX = e.clientX;
+      const startW = inspectorWidth;
+      setResizing(true);
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.userSelect = "none";
+
+      const onMove = (ev: PointerEvent) => {
+        const delta = startX - ev.clientX;
+        const measuredW = containerRef?.current?.clientWidth ?? 0;
+        const containerW = measuredW > 0 ? measuredW : window.innerWidth;
+        const maxW =
+          mode === "inline"
+            ? Math.min(
+                MAX_INSPECTOR_WIDTH,
+                Math.max(MIN_INSPECTOR_WIDTH, containerW - 360),
+              )
+            : Math.min(
+                MAX_INSPECTOR_WIDTH,
+                Math.max(MIN_INSPECTOR_WIDTH, Math.floor(window.innerWidth * 0.9)),
+              );
+        const next = Math.min(maxW, Math.max(MIN_INSPECTOR_WIDTH, Math.round(startW + delta)));
+        setInspectorWidth(next);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        document.body.style.userSelect = prevUserSelect;
+        setResizing(false);
+        dragCleanupRef.current = null;
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+    },
+    [containerRef, inspectorWidth, setInspectorWidth],
+  );
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setInspectorWidth(inspectorWidth + 24);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setInspectorWidth(inspectorWidth - 24);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        resetInspectorWidth();
+      }
+    },
+    [inspectorWidth, setInspectorWidth, resetInspectorWidth],
+  );
+
   const emptyHint = (
     <>
       暂无选中的运行。
@@ -274,16 +348,44 @@ export function TaskArtifactsDock({
   return (
     <>
       {!dockCollapsed && (
-        <div className="hidden shrink-0 border-l border-edge bg-canvas xl:flex">
-          <div className="flex h-full w-72 flex-col">
-            <ArtifactsPanel
-              rootRelPath={dockRoot}
-              refreshKey={dockRefreshKey}
-              emptyRootHint={emptyHint}
-              onCollapse={onToggleDock}
-            />
+        <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整产出文件面板宽度"
+            aria-valuemin={MIN_INSPECTOR_WIDTH}
+            aria-valuemax={MAX_INSPECTOR_WIDTH}
+            aria-valuenow={inspectorWidth}
+            tabIndex={0}
+            title="拖动调整宽度（双击恢复默认）"
+            data-testid="task-inspector-resize-handle"
+            onPointerDown={startResize("inline")}
+            onDoubleClick={resetInspectorWidth}
+            onKeyDown={handleKeyDown}
+            className={`group relative hidden w-1 shrink-0 cursor-col-resize select-none border-l border-edge transition-colors hover:bg-accent/40 focus:bg-accent/50 focus:outline-none xl:block ${
+              resizing ? "bg-accent/55" : "bg-transparent"
+            }`}
+          >
+            <span aria-hidden className="absolute inset-y-0 -left-1 -right-1" />
           </div>
-        </div>
+          <div
+            data-testid="task-inspector-inline-pane"
+            style={{
+              width: `${inspectorWidth}px`,
+              maxWidth: `min(${MAX_INSPECTOR_WIDTH}px, calc(100% - 360px))`,
+            }}
+            className="hidden h-full shrink-0 flex-col bg-canvas xl:flex"
+          >
+            <div className="flex h-full w-full flex-col">
+              <ArtifactsPanel
+                rootRelPath={dockRoot}
+                refreshKey={dockRefreshKey}
+                emptyRootHint={emptyHint}
+                onCollapse={onToggleDock}
+              />
+            </div>
+          </div>
+        </>
       )}
 
       {inspectorDrawerOpen && (
@@ -293,9 +395,27 @@ export function TaskArtifactsDock({
         >
           <aside
             aria-label="产出文件树抽屉"
-            className="flex h-full w-80 max-w-[85vw] flex-col border-l border-edge bg-canvas shadow-2xl"
+            style={{ width: `${inspectorWidth}px`, maxWidth: "90vw" }}
+            className="relative flex h-full flex-col border-l border-edge bg-canvas shadow-2xl"
             onMouseDown={(e) => e.stopPropagation()}
           >
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整产出文件面板宽度"
+              aria-valuemin={MIN_INSPECTOR_WIDTH}
+              aria-valuemax={MAX_INSPECTOR_WIDTH}
+              aria-valuenow={inspectorWidth}
+              tabIndex={0}
+              title="拖动调整宽度（双击恢复默认）"
+              data-testid="task-inspector-drawer-resize-handle"
+              onPointerDown={startResize("drawer")}
+              onDoubleClick={resetInspectorWidth}
+              onKeyDown={handleKeyDown}
+              className={`absolute bottom-0 left-0 top-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize select-none transition-colors hover:bg-accent/40 focus:bg-accent/50 focus:outline-none ${
+                resizing ? "bg-accent/55" : "bg-transparent"
+              }`}
+            />
             <ArtifactsPanel
               rootRelPath={dockRoot}
               refreshKey={dockRefreshKey}

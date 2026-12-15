@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
@@ -105,6 +105,7 @@ export function TasksView() {
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
   const navigate = useNavigate();
+  const tasksRootRef = useRef<HTMLDivElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<DurableTask | null>(null);
   const [deleteRunTarget, setDeleteRunTarget] = useState<RunSummary | null>(null);
   const [deleteOutput, setDeleteOutput] = useState(false);
@@ -400,7 +401,7 @@ export function TasksView() {
   );
 
   return (
-    <div className="flex h-full min-h-0">
+    <div ref={tasksRootRef} className="flex h-full min-h-0">
       {/* 桌面端左栏（>=1024px） */}
       <aside className="hidden w-72 shrink-0 border-r border-edge bg-canvas lg:block">
         {masterListContent}
@@ -670,6 +671,7 @@ export function TasksView() {
         dockRefreshKey={dockRefreshKey}
         onToggleDock={toggleDock}
         onCloseDrawer={() => useUiStore.getState().setInspectorDrawerOpen(false)}
+        containerRef={tasksRootRef}
       />
 
       {previewPath && (

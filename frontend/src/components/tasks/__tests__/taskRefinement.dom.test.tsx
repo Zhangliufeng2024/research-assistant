@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TaskArtifactsDock } from "@/components/tasks/TaskDrawers";
 import { TaskFilesPanel } from "@/components/tasks/TaskFilesPanel";
 import { api } from "@/lib/api";
 import type { PaperDetail } from "@/lib/types";
+import { DEFAULT_INSPECTOR_WIDTH, useUiStore } from "@/stores/uiStore";
 
 function makePaperDetail(drafts: string[], docxFinal: string | null): PaperDetail {
   return {
@@ -95,5 +97,41 @@ describe("TaskFilesPanel · 送入对话精修与导出修订版", () => {
 
     expect(screen.getByRole("button", { name: "送入对话精修" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "导出修订版" })).toBeNull();
+  });
+
+  it("TaskArtifactsDock 支持拖拽分隔条、方向键调宽（最高 960px）与双击复位", async () => {
+    useUiStore.setState({ inspectorWidth: 320 });
+    vi.spyOn(api, "get").mockResolvedValue({ files: [] } as never);
+
+    render(
+      <TaskArtifactsDock
+        dockCollapsed={false}
+        inspectorDrawerOpen={false}
+        dockRoot={null}
+        dockRefreshKey={0}
+        onToggleDock={vi.fn()}
+        onCloseDrawer={vi.fn()}
+      />,
+    );
+
+    const pane = await screen.findByTestId("task-inspector-inline-pane");
+    const handle = screen.getByTestId("task-inspector-resize-handle");
+    expect(pane.style.width).toBe("320px");
+
+    handle.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 700 }));
+    window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 540 }));
+    window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+
+    await waitFor(() => {
+      expect(useUiStore.getState().inspectorWidth).toBe(480);
+      expect(pane.style.width).toBe("480px");
+    });
+
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(useUiStore.getState().inspectorWidth).toBe(504);
+
+    fireEvent.doubleClick(handle);
+    expect(useUiStore.getState().inspectorWidth).toBe(DEFAULT_INSPECTOR_WIDTH);
+    expect(pane.style.width).toBe("320px");
   });
 });

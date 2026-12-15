@@ -121,7 +121,7 @@ export function ChatInspectorPane({
           data-testid="inspector-inline-pane"
           style={{
             width: `${inspectorWidth}px`,
-            maxWidth: "min(720px, calc(100% - 360px))",
+            maxWidth: `min(${MAX_INSPECTOR_WIDTH}px, calc(100% - 360px))`,
           }}
           className="flex h-full shrink-0 flex-col bg-canvas"
         >

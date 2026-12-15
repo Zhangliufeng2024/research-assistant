@@ -10,7 +10,7 @@ import { DOCK_COLLAPSED_KEY, saveDockCollapsed } from "@/lib/artifacts";
 export const INSPECTOR_WIDTH_KEY = "ra.inspector-width.v1";
 export const DEFAULT_INSPECTOR_WIDTH = 320;
 export const MIN_INSPECTOR_WIDTH = 240;
-export const MAX_INSPECTOR_WIDTH = 720;
+export const MAX_INSPECTOR_WIDTH = 960;
 
 export function clampInspectorWidth(w: number): number {
   if (!Number.isFinite(w)) return DEFAULT_INSPECTOR_WIDTH;
