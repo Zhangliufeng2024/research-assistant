@@ -7,6 +7,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -96,17 +97,41 @@ def _content_disposition(disposition: str, filename: str) -> str:
 
 
 def _is_sensitive_export_path(rel: Path) -> bool:
-    """Return True if *rel* is a hidden, dotenv, private key, or credential path."""
+    """Return True if *rel* is a hidden, dotenv, temp/backup, private key, or credential path."""
     for part in rel.parts:
         low = part.lower()
         if part.startswith(".") or low.startswith(_EXPORT_SENSITIVE_PREFIXES):
             return True
-    name_low = rel.name.lower()
+    name = rel.name
+    name_low = name.lower()
     if name_low == ".env" or name_low.startswith(".env."):
+        return True
+    if name.startswith("~$") or name_low.startswith("_ra_exec_out_"):
+        return True
+    if ".bak" in name_low or "_bak_" in name_low or name_low.endswith(".tmp"):
         return True
     if rel.suffix.lower() in _EXPORT_SENSITIVE_SUFFIXES:
         return True
     return False
+
+
+def _friendly_download_filename(paper_dir: Path, full_path: Path) -> str:
+    """Return a readable attachment filename for ``final/manuscript.docx`` downloads."""
+    if full_path.parent.name != "final" or full_path.name.lower() != "manuscript.docx":
+        return full_path.name
+    title = extract_title_from_docx(str(full_path))
+    if not title:
+        parts = paper_dir.name.split("_", 2)
+        candidate = parts[2] if len(parts) >= 3 else ""
+        # Strip trailing 6-char hex suffix if present (e.g. "topic_3065e9")
+        candidate = re.sub(r"_[0-9a-f]{6}$", "", candidate)
+        title = candidate.replace("_", " ").strip()
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (title or "").strip()).strip(" ._")
+    if not cleaned:
+        return full_path.name
+    if len(cleaned) > 64:
+        cleaned = cleaned[:64].rstrip(" ._")
+    return f"{cleaned}.docx"
 
 
 def _paper_summary(paper_dir: Path) -> dict:
@@ -405,11 +430,16 @@ async def serve_file(paper_name: str, file_path: str, request: Request):
     # 一律走 attachment 下载（浏览器直接打开才会执行其中的脚本）。
     inline_types = {"application/pdf", "image/png", "image/jpeg", "image/gif"}
     disposition = "inline" if mime in inline_types else "attachment"
+    download_name = (
+        _friendly_download_filename(paper_dir, full_path)
+        if disposition == "attachment"
+        else full_path.name
+    )
 
     return FileResponse(
         path=str(full_path),
         media_type=mime,
-        headers={"Content-Disposition": _content_disposition(disposition, full_path.name)},
+        headers={"Content-Disposition": _content_disposition(disposition, download_name)},
     )
 
 
@@ -489,6 +519,105 @@ async def export_paper(paper_name: str, request: Request):
         )
     except BaseException:
         _unlink_quietly(tmp_zip)
+        raise
+
+
+def _resolve_redline_pair(
+    paper_dir: Path,
+    before: str | None,
+    after: str | None,
+) -> tuple[Path, Path]:
+    """Resolve two distinct ``.docx`` files inside *paper_dir* for tracked-changes export."""
+    if before or after:
+        if not (before and after):
+            raise HTTPException(status_code=400, detail="请同时指定对比的旧版与新版 Word 文件路径")
+        try:
+            before_path = safe_resolve(paper_dir / before, paper_dir)
+            after_path = safe_resolve(paper_dir / after, paper_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="路径不合法") from exc
+        if (
+            not before_path.is_file()
+            or not after_path.is_file()
+            or before_path.suffix.lower() != ".docx"
+            or after_path.suffix.lower() != ".docx"
+        ):
+            raise HTTPException(status_code=404, detail="指定的对比 Word 文件不存在")
+    else:
+        info = scan_paper_directory(paper_dir)
+        versions: list[Path] = []
+        seen: set[Path] = set()
+        for raw in [*info.get("docx_drafts", []), info.get("docx_final")]:
+            if not raw:
+                continue
+            p = Path(raw).resolve()
+            if p.is_file() and p not in seen:
+                seen.add(p)
+                versions.append(p)
+        if len(versions) < 2:
+            raise HTTPException(
+                status_code=400,
+                detail="至少需要两版有效 Word 稿件才能生成修订对比版",
+            )
+        before_path, after_path = versions[0], versions[-1]
+
+    if before_path.resolve() == after_path.resolve():
+        raise HTTPException(
+            status_code=400,
+            detail="至少需要两版有效 Word 稿件才能生成修订对比版",
+        )
+    return before_path, after_path
+
+
+@router.get("/papers/{paper_name}/redline")
+async def export_paper_redline(
+    paper_name: str,
+    request: Request,
+    before: str | None = None,
+    after: str | None = None,
+):
+    """Export native OOXML Track Changes (w:ins / w:del) comparing two docx versions in a run."""
+    output_folder = Path(request.app.state.output_folder)
+    if not output_folder.is_dir():
+        raise HTTPException(status_code=404, detail="输出目录不存在")
+    try:
+        paper_dir = _safe_run_dir(output_folder, paper_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="路径不合法") from exc
+    if not paper_dir.is_dir():
+        raise HTTPException(status_code=404, detail="文档不存在")
+
+    before_path, after_path = _resolve_redline_pair(paper_dir, before, after)
+
+    def _build_redline() -> Path:
+        from ..docgen.docx_diff import export_tracked_changes_docx
+
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix="ra_redline_", suffix=".docx", delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+            export_tracked_changes_docx(before_path, after_path, tmp_path)
+            return tmp_path
+        except BaseException:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+    tmp_docx = await asyncio.to_thread(_build_redline)
+    friendly = _friendly_download_filename(paper_dir, after_path)
+    stem = friendly[:-5] if friendly.lower().endswith(".docx") else friendly
+    redline_name = f"{stem}_修订版.docx"
+    try:
+        return FileResponse(
+            path=str(tmp_docx),
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": _content_disposition("attachment", redline_name)},
+            background=BackgroundTask(_unlink_quietly, tmp_docx),
+        )
+    except BaseException:
+        _unlink_quietly(tmp_docx)
         raise
 
 

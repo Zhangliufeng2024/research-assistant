@@ -88,6 +88,7 @@ Publication layout & anti-overlap rules:
 - Use generous canvas sizes (at least `(10, 6)` or `(12, 7)` for multi-panel/architecture schematics), readable fonts (`>= 10pt`), `constrained_layout=True` (or ample `subplots_adjust`), and opaque white `bbox` backgrounds on callout/edge labels.
 - Keep all text strictly separated from axis ticks, curves, arrows, and box borders. Before saving, call `fig.canvas.draw()` and check pairwise `Text.get_window_extent()` overlaps; adjust positions if any labels collide.
 - The output file MUST be exactly {output_file}; verify it exists after saving.
+- Directory hygiene: `figures/` is ONLY for rendered image files (`.png`/`.svg`/`.pdf`). If you save any plotting `.py` script, place it under `scripts/` (never inside `figures/`); put any scratch/preview files inside `.scratch/` (never in the workspace root).
 - If the schematic script fails, fall back to a clean matplotlib diagram."""
 
 _ANALYSIS_PROMPT = """You are a quantitative data analysis agent for an empirical scientific paper.

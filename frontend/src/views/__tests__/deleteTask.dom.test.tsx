@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatExecutionPanel } from "@/components/chat/ChatExecutionPanel";
 import { useChatDerivedTasks } from "@/hooks/useChatDerivedTasks";
@@ -296,5 +296,51 @@ describe("TasksView · 删除历史任务", () => {
     expect(dialog.className).toContain("max-h-[85vh]");
     expect(dialog.textContent || "").not.toContain("后续报告正文内容");
     expect(dialog.textContent || "").toContain("…");
+  });
+
+  it("纯磁盘旧运行记录也渲染删除按钮并调用 DELETE /api/papers/:name", async () => {
+    vi.spyOn(api, "get").mockImplementation(async (url: string) => {
+      if (url.includes("/api/scheduler/jobs")) return [];
+      if (url.includes("/api/runs/")) return { total: 0, events: [] };
+      return {};
+    });
+    const delSpy = vi.spyOn(api, "del").mockResolvedValue({ ok: true });
+
+    useTaskStore.setState({
+      runs: [
+        {
+          name: "20260823_100000_legacy_run",
+          mode: "legacy",
+          stage: "complete",
+          status: "legacy",
+          created_at: 1000,
+          updated_at: 1000,
+          query: "20260214_自动化科研方向",
+          paper: {
+            name: "20260823_100000_legacy_run",
+            topic: "legacy_run",
+            date: "2026-08-23 10:00",
+            status: "success",
+            title: "20260214_自动化科研方向",
+            word_count: 1200,
+            figures_count: 1,
+            citations_count: 5,
+          },
+        },
+      ],
+      durableTasks: [],
+    });
+
+    renderWithRouter(<TasksView />);
+
+    const delBtn = await screen.findByRole("button", { name: "删除旧记录 20260214_自动化科研方向" });
+    fireEvent.click(delBtn);
+
+    const dialog = await screen.findByRole("alertdialog", { name: "删除本地任务目录？" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
+
+    await waitFor(() => {
+      expect(delSpy).toHaveBeenCalledWith("/api/papers/20260823_100000_legacy_run");
+    });
   });
 });

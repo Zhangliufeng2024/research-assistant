@@ -403,7 +403,8 @@ def get_workflow_registry() -> WorkflowRegistry:
                     "优先调用 `search_project_sources` 与 `lookup_standard_clause` 检索已入库工程资料与现行工程规范条文 `[S]`，"
                     "并结合 `academic_search` 快速检索 8–15 篇近 5 年工程技术文献（控制查询收敛，不空转）。"
                     "调用 `verify_citations` 核验学术文献后，将核验文献与现行工程规范（`@standard` 条目使用机构作者 `{...}` 及 `number`/`standard_number` 字段）"
-                    "写入 `sources/references.bib`，输出精炼的中文工程/职称论文结构化大纲与证据包（含工程概况、关键技术/工艺、检测数据与规范条文锚点）。"
+                    "同时写入 `sources/references.bib` 与 `references/references.bib`（临时缓存或脚本放 `.scratch/`），"
+                    "输出精炼的中文工程/职称论文结构化大纲与证据包（含工程概况、关键技术/工艺、检测数据与规范条文锚点）。"
                 ),
             ),
             WorkflowStep(
@@ -412,11 +413,13 @@ def get_workflow_registry() -> WorkflowRegistry:
                 "scientific_writer",
                 ("gather_material",),
                 prompt=(
-                    "基于上一步工程资料、规范条文与 `sources/references.bib`，严格按中文工程/职称论文标准结构"
+                    "基于上一步工程资料、规范条文与 `references/references.bib`（若缺失则读 `sources/references.bib`），严格按中文工程/职称论文标准结构"
                     "（中英文标题/摘要/关键词 → 1 引言与工程概况 → 2 关键技术/工艺/检测方案 → 3 工程应用与成效分析 → 4 结论与展望）"
                     "一次性成文，全程无需中间审批等待。"
                     "调用 `run_python` 使用 `PaperBuilder(..., template=\"gbt7714\", page_size=\"a4\", language=\"zh\")`"
-                    "（未提供真实作者/单位时传 `authors=None, affiliation=None`，严禁写入 `[Author Name]` 等占位符；"
+                    "并将最终稿明确保存至 `final/manuscript.docx`（`paper.save(\"final/manuscript.docx\")`；严禁把 `.docx` 散落在任务根目录；"
+                    "图表成品放 `figures/`，绘图脚本放 `scripts/`，临时草稿放 `.scratch/`；"
+                    "未提供真实作者/单位时传 `authors=None, affiliation=None`，严禁写入 `[Author Name]` 等占位符；"
                     "图表标题不重复写 `图1`/`表1` 前缀，正文交叉引用使用 `{ref:label}`，公式使用 LaTeX `$...$`/`add_equation`，"
                     "调用 `add_references_from_bibtex` 输出 GB/T 7714-2015 顺序编码参考文献 `[1]`/`[S]`/`[J]`），"
                     "生成中文 A4 + 黑体/宋体排版的 `.docx` 稿件，必要时可用 `lookup_standard_clause` 复核规范条文号。"
@@ -428,7 +431,8 @@ def get_workflow_registry() -> WorkflowRegistry:
                 "reviewer",
                 ("draft_docx",),
                 prompt=(
-                    "对产出的 `.docx` 稿件执行轻量质量核查（使用 `read_document` 读取 `.docx`，严禁使用 `read_file` 读取二进制）："
+                    "对产出的 `final/manuscript.docx` 执行轻量质量核查（优先用 `read_document` 读取 `final/manuscript.docx`，"
+                    "若仅在 `drafts/` 或根目录找到 `.docx`，核查后确认其已归位到 `final/manuscript.docx`；严禁使用 `read_file` 读取二进制）："
                     "确认 `.docx` 非空可读、包含中英文标题摘要关键词与 1–4 标准结构、无 `[Author Name]`/TODO 等占位符、"
                     "无未解析的 `[bib_key]` 或 `{ref:...}` 残余、图表编号连续且与正文引用一致、引用规范号准确后直接交付"
                     "（不因无 DOI 的现行工程规范 `[S]` 或中文工程期刊文献阻断交付）。"

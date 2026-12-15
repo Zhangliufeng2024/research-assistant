@@ -114,6 +114,26 @@ def detect_paper_reference(user_input: str, existing_papers: list[dict[str, Any]
     return None
 
 
+_FIGURE_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".pdf"})
+
+
+def _is_hidden_or_temp_file(file: Path) -> bool:
+    """Return True for hidden, Office lock, backup, or internal execution temp files."""
+    name = file.name
+    low = name.lower()
+    if name.startswith(".") or name.startswith("~$") or low.startswith("_ra_exec_out_"):
+        return True
+    if low.endswith(".tmp") or ".tmp." in low:
+        return True
+    return False
+
+
+def _is_backup_draft_file(file: Path) -> bool:
+    """Return True for intermediate backup drafts (e.g. ``v1_draft.bak_before_*.docx``)."""
+    low = file.name.lower()
+    return ".bak" in low or "_bak_" in low or low.endswith(".bak")
+
+
 def scan_paper_directory(paper_dir: Path) -> dict[str, Any]:
     """
     Scan a paper directory and collect all file information.
@@ -145,26 +165,30 @@ def scan_paper_directory(paper_dir: Path) -> dict[str, Any]:
     # Scan final/ directory
     final_dir = paper_dir / "final"
     if final_dir.exists():
-        for file in final_dir.iterdir():
-            if file.is_file():
-                if file.suffix == '.pdf':
-                    result['pdf_final'] = str(file)
-                elif file.suffix == '.tex':
-                    result['tex_final'] = str(file)
-                elif file.suffix == '.docx':
-                    result['docx_final'] = str(file)
+        for file in sorted(final_dir.iterdir()):
+            if not file.is_file() or _is_hidden_or_temp_file(file) or _is_backup_draft_file(file):
+                continue
+            ext = file.suffix.lower()
+            if ext == '.pdf':
+                result['pdf_final'] = str(file)
+            elif ext == '.tex':
+                result['tex_final'] = str(file)
+            elif ext == '.docx':
+                result['docx_final'] = str(file)
 
-    # Scan drafts/ directory
+    # Scan drafts/ directory (skip Office lock files, hidden files, and .bak backups)
     drafts_dir = paper_dir / "drafts"
     if drafts_dir.exists():
         for file in sorted(drafts_dir.iterdir()):
-            if file.is_file():
-                if file.suffix == '.pdf':
-                    result['pdf_drafts'].append(str(file))
-                elif file.suffix == '.tex':
-                    result['tex_drafts'].append(str(file))
-                elif file.suffix == '.docx':
-                    result['docx_drafts'].append(str(file))
+            if not file.is_file() or _is_hidden_or_temp_file(file) or _is_backup_draft_file(file):
+                continue
+            ext = file.suffix.lower()
+            if ext == '.pdf':
+                result['pdf_drafts'].append(str(file))
+            elif ext == '.tex':
+                result['tex_drafts'].append(str(file))
+            elif ext == '.docx':
+                result['docx_drafts'].append(str(file))
 
     # Scan references/ directory
     references_dir = paper_dir / "references"
@@ -173,25 +197,29 @@ def scan_paper_directory(paper_dir: Path) -> dict[str, Any]:
         if bib_file.exists():
             result['bibliography'] = str(bib_file)
 
-    # Scan figures/ directory
+    # Scan figures/ directory (only rendered figure image files, never .py scripts or temp files)
     figures_dir = paper_dir / "figures"
     if figures_dir.exists():
         for file in sorted(figures_dir.iterdir()):
-            if file.is_file():
+            if (
+                file.is_file()
+                and not _is_hidden_or_temp_file(file)
+                and file.suffix.lower() in _FIGURE_IMAGE_EXTS
+            ):
                 result['figures'].append(str(file))
 
     # Scan data/ directory
     data_dir = paper_dir / "data"
     if data_dir.exists():
         for file in sorted(data_dir.iterdir()):
-            if file.is_file():
+            if file.is_file() and not _is_hidden_or_temp_file(file):
                 result['data'].append(str(file))
 
     # Scan sources/ directory
     sources_dir = paper_dir / "sources"
     if sources_dir.exists():
         for file in sorted(sources_dir.iterdir()):
-            if file.is_file():
+            if file.is_file() and not _is_hidden_or_temp_file(file):
                 result['sources'].append(str(file))
 
     # Check for progress.md and SUMMARY.md

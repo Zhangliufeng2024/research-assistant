@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { useShallow } from "zustand/react/shallow";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
@@ -29,7 +29,9 @@ import { api } from "@/lib/api";
 import { RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import type { TaskGateCtx } from "@/lib/taskGate";
 import type { PipelineStageKey } from "@/lib/types";
-import { type DurableTask, useTaskStore } from "@/stores/taskStore";
+import { type DurableTask, type RunSummary, useTaskStore } from "@/stores/taskStore";
+import { useChatStore } from "@/stores/chatStore";
+import { useSessionStore } from "@/stores/sessionStore";
 import { toast } from "@/stores/toastStore";
 import { useUiStore } from "@/stores/uiStore";
 
@@ -50,6 +52,7 @@ export function TasksView() {
     steer,
     stop,
     deleteTask,
+    deleteRun,
     refreshRuns,
     durableTasks,
     refreshDurableTasks,
@@ -72,6 +75,7 @@ export function TasksView() {
       steer: s.steer,
       stop: s.stop,
       deleteTask: s.deleteTask,
+      deleteRun: s.deleteRun,
       refreshRuns: s.refreshRuns,
       durableTasks: s.durableTasks,
       refreshDurableTasks: s.refreshDurableTasks,
@@ -100,7 +104,9 @@ export function TasksView() {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
+  const navigate = useNavigate();
   const [deleteTarget, setDeleteTarget] = useState<DurableTask | null>(null);
+  const [deleteRunTarget, setDeleteRunTarget] = useState<RunSummary | null>(null);
   const [deleteOutput, setDeleteOutput] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -252,6 +258,36 @@ export function TasksView() {
     }
   }
 
+  async function performDeleteRun() {
+    if (!deleteRunTarget) return;
+    setDeleteBusy(true);
+    const targetName = deleteRunTarget.name;
+    try {
+      await deleteRun(targetName);
+      if (effectiveRunName === targetName) {
+        setSelection({ taskId: null, runName: null });
+      }
+      toast.success("已删除本地任务目录");
+      setDeleteRunTarget(null);
+    } catch (e) {
+      toast.error(`删除失败：${e instanceof Error ? e.message : "未知错误"}`);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  const handleRefineInChat = useCallback(
+    (docxRelPath: string) => {
+      const fullRel = dockRoot ? `${dockRoot}/${docxRelPath}` : docxRelPath;
+      useChatStore.getState().newSession();
+      const prompt = `请使用 read_document 读取 @${fullRel} ，帮我对其指定章节进行深度精修与论证加强（修改后请保留原结构以便导出 Word 原生修订版）。\n\n我想先精修的部分与要求：`;
+      useSessionStore.getState().setDraft(null, prompt);
+      useChatStore.getState().bumpDraftSync();
+      navigate("/");
+    },
+    [dockRoot, navigate],
+  );
+
   function addDataFile(path: string) {
     const clean = path.trim();
     if (!clean) return;
@@ -359,6 +395,7 @@ export function TasksView() {
         });
       }}
       onDeleteTask={openDeleteConfirm}
+      onDeleteRun={(r) => setDeleteRunTarget(r)}
     />
   );
 
@@ -483,7 +520,7 @@ export function TasksView() {
                 </button>
               )}
 
-              {effectiveTaskId && (
+              {(effectiveTaskId || (!selectedDurableTask && selectedRunSummary)) && (
                 <button
                   type="button"
                   disabled={isSelectedRunning || isStopping}
@@ -492,19 +529,23 @@ export function TasksView() {
                       ? "任务正在运行中，请先停止后再删除"
                       : "删除当前任务"
                   }
-                  onClick={() =>
-                    openDeleteConfirm(
-                      selectedDurableTask ?? {
-                        id: effectiveTaskId,
-                        query: selectedTitle,
-                        mode: task.mode || "pipeline",
-                        status: selectedStatus,
-                        created_at: 0,
-                        updated_at: 0,
-                        output_dir: dockRoot,
-                      },
-                    )
-                  }
+                  onClick={() => {
+                    if (effectiveTaskId) {
+                      openDeleteConfirm(
+                        selectedDurableTask ?? {
+                          id: effectiveTaskId,
+                          query: selectedTitle,
+                          mode: task.mode || "pipeline",
+                          status: selectedStatus,
+                          created_at: 0,
+                          updated_at: 0,
+                          output_dir: dockRoot,
+                        },
+                      );
+                    } else if (selectedRunSummary) {
+                      setDeleteRunTarget(selectedRunSummary);
+                    }
+                  }}
                   className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-danger transition-colors hover:border-danger/50 hover:bg-danger/5 disabled:cursor-not-allowed disabled:text-ink-3 disabled:opacity-45"
                 >
                   删除
@@ -578,6 +619,7 @@ export function TasksView() {
             runEvents={runEvents}
             onPreviewPath={setPreviewPath}
             onOpenRerun={(stage, targets) => setRerunModal({ open: true, stage, targets })}
+            onRefineInChat={handleRefineInChat}
           />
         </div>
 
@@ -692,6 +734,21 @@ export function TasksView() {
           <span>同时删除该任务的输出目录文件</span>
         </label>
       </ConfirmDialog>
+
+      <ConfirmDialog
+        open={deleteRunTarget !== null}
+        title="删除本地任务目录？"
+        description={
+          deleteRunTarget
+            ? `确定要删除本地运行目录「${deleteRunTarget.paper?.title || deleteRunTarget.name}」吗？该操作会移除磁盘上的生成文件且不可恢复。`
+            : undefined
+        }
+        confirmLabel="确认删除"
+        danger
+        busy={deleteBusy}
+        onCancel={() => setDeleteRunTarget(null)}
+        onConfirm={() => void performDeleteRun()}
+      />
     </div>
   );
 }

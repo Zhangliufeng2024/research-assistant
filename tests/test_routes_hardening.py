@@ -463,3 +463,81 @@ class TestP1HardeningAdditions:
 
         assert created_paper_zips and all(not p.exists() for p in created_paper_zips)
         assert created_proj_zips and all(not p.exists() for p in created_proj_zips)
+
+    def test_paper_export_excludes_temp_and_bak_and_friendly_manuscript_name(self, tmp_path):
+        from docx import Document
+
+        from research_assistant.web import routes_papers as rp
+
+        paper_dir = tmp_path / "20261215_120000_绿色建筑研究_abc123"
+        (paper_dir / "final").mkdir(parents=True)
+        (paper_dir / "drafts").mkdir(parents=True)
+        (paper_dir / ".scratch").mkdir(parents=True)
+
+        doc = Document()
+        doc.add_heading("绿色建筑全生命周期碳排放分析", level=0)
+        final_docx = paper_dir / "final" / "manuscript.docx"
+        doc.save(str(final_docx))
+
+        (paper_dir / "drafts" / "v1_draft.docx").write_bytes(b"ok")
+        (paper_dir / "drafts" / "v1_draft.bak_before_r2.docx").write_bytes(b"bak")
+        (paper_dir / "drafts" / "~$v1_draft.docx").write_bytes(b"lock")
+        (paper_dir / "_ra_exec_out_xyz.txt").write_text("tmp", encoding="utf-8")
+        (paper_dir / ".scratch" / "sec1.md").write_text("scratch", encoding="utf-8")
+
+        zip_path = rp._build_paper_export_zip(paper_dir)
+        try:
+            with zipfile.ZipFile(zip_path) as zf:
+                names = set(zf.namelist())
+            assert "final/manuscript.docx" in names
+            assert "drafts/v1_draft.docx" in names
+            assert "drafts/v1_draft.bak_before_r2.docx" not in names
+            assert "drafts/~$v1_draft.docx" not in names
+            assert "_ra_exec_out_xyz.txt" not in names
+            assert ".scratch/sec1.md" not in names
+        finally:
+            zip_path.unlink(missing_ok=True)
+
+        assert rp._friendly_download_filename(paper_dir, final_docx) == "绿色建筑全生命周期碳排放分析.docx"
+        assert rp._friendly_download_filename(paper_dir, paper_dir / "drafts" / "v1_draft.docx") == "v1_draft.docx"
+
+    def test_paper_redline_endpoint_returns_tracked_changes_docx_and_validates_inputs(self, tmp_path):
+        from docx import Document
+        from fastapi.testclient import TestClient
+
+        app, out_root, _, _ = _make_app(tmp_path)
+        paper_dir = out_root / "20261215_120000_绿色建筑研究_abc123"
+        (paper_dir / "drafts").mkdir(parents=True)
+        (paper_dir / "final").mkdir(parents=True)
+
+        d1 = Document()
+        d1.add_heading("绿色建筑碳排放研究", level=0)
+        d1.add_paragraph("原始第一段内容。")
+        d1.save(str(paper_dir / "drafts" / "v1_draft.docx"))
+
+        d2 = Document()
+        d2.add_heading("绿色建筑碳排放研究", level=0)
+        d2.add_paragraph("修订后的第一段内容。")
+        d2.save(str(paper_dir / "final" / "manuscript.docx"))
+
+        single_dir = out_root / "20261215_120001_single_def456"
+        (single_dir / "final").mkdir(parents=True)
+        d2.save(str(single_dir / "final" / "manuscript.docx"))
+
+        with TestClient(app) as client:
+            ok = client.get(f"/api/papers/{paper_dir.name}/redline")
+            assert ok.status_code == 200
+            assert "officedocument.wordprocessingml.document" in ok.headers["content-type"]
+            assert "_%E4%BF%AE%E8%AE%A2%E7%89%88.docx" in ok.headers["content-disposition"]
+            with zipfile.ZipFile(io.BytesIO(ok.content)) as zf:
+                doc_xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+            assert ("w:ins" in doc_xml) or ("w:del" in doc_xml)
+
+            too_few = client.get(f"/api/papers/{single_dir.name}/redline")
+            assert too_few.status_code == 400
+
+            traversal = client.get(
+                f"/api/papers/{paper_dir.name}/redline",
+                params={"before": "../single/final/manuscript.docx", "after": "final/manuscript.docx"},
+            )
+            assert traversal.status_code == 403

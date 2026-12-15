@@ -181,8 +181,8 @@ async def run_python_inprocess(
     if not work_dir.is_dir():
         return f"Error: working directory does not exist: {work_dir}"
 
-    fd, out_path = tempfile.mkstemp(
-        prefix="_ra_exec_out_", suffix=".txt", dir=str(work_dir))
+    # 将子进程输出暂存到系统临时目录而非 work_dir，避免强杀/崩溃后在论文目录遗留 _ra_exec_out_*.txt
+    fd, out_path = tempfile.mkstemp(prefix="_ra_exec_out_", suffix=".txt")
     os.close(fd)
 
     # 窗口闪烁结论（Bug B 排查证据）：CPython 的 spawn 启动器

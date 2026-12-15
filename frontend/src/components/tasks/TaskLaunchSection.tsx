@@ -6,6 +6,39 @@ import { isCompleteStatus, RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import { gateReason, type TaskGateCtx } from "@/lib/taskGate";
 import type { DurableTask, RunSummary, WorkflowSummary } from "@/stores/taskStore";
 
+interface TaskModeOption {
+  id: string;
+  label: string;
+  hint: string;
+}
+
+const TASK_MODE_META: Record<string, { label: string; hint: string }> = {
+  paper: {
+    label: "论文流水线",
+    hint: "研究生综述/期刊初稿 · 多阶段并行检索制图与门禁定稿",
+  },
+  quick_zh_paper: {
+    label: "工程/职称论文一键快写",
+    hint: "工程师职称论文 · 规范快搜直出 GB/T 7714 Word",
+  },
+  research_sprint: {
+    label: "深度调研",
+    hint: "选题论证与多角度文献证据包",
+  },
+  data_analysis: {
+    label: "数据分析",
+    hint: "统计检验与出版级图表脚本",
+  },
+  rebuttal: {
+    label: "审稿返修",
+    hint: "逐条回应审稿意见与回复信",
+  },
+  single: {
+    label: "单代理快跑",
+    hint: "单 Agent 快速执行轻量任务",
+  },
+};
+
 export interface TaskLaunchSectionProps {
   composerOpen: boolean;
   onToggleComposer: () => void;
@@ -45,6 +78,7 @@ export interface TaskLaunchSectionProps {
   onObserveTask: (taskId: string) => void;
   onRestartTask: (task: DurableTask) => void;
   onDeleteTask?: (task: DurableTask) => void;
+  onDeleteRun?: (run: RunSummary) => void;
 }
 
 export function TaskLaunchSection({
@@ -86,6 +120,7 @@ export function TaskLaunchSection({
   onObserveTask,
   onRestartTask,
   onDeleteTask,
+  onDeleteRun,
 }: TaskLaunchSectionProps) {
   const [filePathInput, setFilePathInput] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -94,6 +129,36 @@ export function TaskLaunchSection({
     (workflowId === "data_analysis" ||
       workflowId === "rebuttal" ||
       workflowId === "quick_zh_paper");
+
+  const activeMode = multiAgent ? workflowId : "single";
+  const baseWorkflows =
+    workflows.length > 0
+      ? workflows
+      : [
+          { id: "paper", title: TASK_MODE_META.paper.label, description: "", steps: [] },
+          {
+            id: "quick_zh_paper",
+            title: TASK_MODE_META.quick_zh_paper.label,
+            description: "",
+            steps: [],
+          },
+        ];
+  const modeOptions: TaskModeOption[] = [
+    ...baseWorkflows.map((wf) => {
+      const meta = TASK_MODE_META[wf.id];
+      return {
+        id: wf.id,
+        label: meta?.label ?? wf.title,
+        hint: meta?.hint ?? wf.description ?? "",
+      };
+    }),
+    {
+      id: "single",
+      label: TASK_MODE_META.single.label,
+      hint: TASK_MODE_META.single.hint,
+    },
+  ];
+  const activeModeOption = modeOptions.find((m) => m.id === activeMode) ?? modeOptions[0];
 
   const runNameSet = new Set(runs.map((r) => r.name));
   const bgIds = new Set(bgRunning.map((t) => t.id));
@@ -177,31 +242,48 @@ export function TaskLaunchSection({
             disabled={running}
             className="w-full resize-none rounded-lg border border-edge bg-canvas px-2.5 py-2 text-[13px] outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
           />
-          <label className="mt-2 flex cursor-pointer items-center gap-2 text-[12px] text-ink-2 select-none">
-            <input
-              type="checkbox"
-              checked={multiAgent}
-              onChange={(e) => onMultiAgentChange(e.target.checked)}
-              disabled={running}
-              className="accent-[var(--ra-accent)]"
-            />
-            多代理工作流
-          </label>
-          {multiAgent && workflows.length > 0 && (
-            <select
-              value={workflowId}
-              onChange={(e) => onWorkflowIdChange(e.target.value)}
-              disabled={running || workflowsLoading}
-              aria-label="选择工作流"
-              className="mt-2 w-full rounded-lg border border-edge bg-canvas px-2.5 py-1.5 text-[12px] outline-none focus:border-accent/60 disabled:opacity-60"
+          <div className="mt-2">
+            <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-ink-2">
+              <span>执行模式</span>
+              {workflowsLoading && <span className="text-ink-3">加载中…</span>}
+            </div>
+            <div
+              role="group"
+              aria-label="选择任务模式"
+              className="grid grid-cols-2 gap-1.5"
             >
-              {workflows.map((workflow) => (
-                <option key={workflow.id} value={workflow.id}>
-                  {workflow.title}
-                </option>
-              ))}
-            </select>
-          )}
+              {modeOptions.map((mode) => {
+                const pressed = activeMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    data-mode-id={mode.id}
+                    aria-pressed={pressed}
+                    disabled={running || (mode.id !== "single" && workflowsLoading)}
+                    onClick={() => {
+                      if (mode.id === "single") {
+                        onMultiAgentChange(false);
+                      } else {
+                        if (!multiAgent) onMultiAgentChange(true);
+                        onWorkflowIdChange(mode.id);
+                      }
+                    }}
+                    className={`rounded-lg border px-2 py-1.5 text-left text-[11px] font-medium transition-colors disabled:opacity-60 ${
+                      pressed
+                        ? "border-accent bg-accent-tint/60 text-accent-hover dark:text-accent"
+                        : "border-edge bg-canvas text-ink-2 hover:border-accent/40 hover:text-ink"
+                    }`}
+                  >
+                    <span className="block truncate">{mode.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {activeModeOption?.hint && (
+              <p className="mt-1 text-[11px] leading-snug text-ink-3">{activeModeOption.hint}</p>
+            )}
+          </div>
           <input
             value={maxCost}
             onChange={(e) => onMaxCostChange(e.target.value)}
@@ -540,7 +622,7 @@ export function TaskLaunchSection({
                     <span>{formatRelative(r.updated_at)}</span>
                     {r.paper?.figures_count ? <span>· {r.paper.figures_count} 图</span> : null}
                     {r.paper?.word_count ? <span>· {r.paper.word_count.toLocaleString()} 字</span> : null}
-                    {matchedTask && onDeleteTask && (
+                    {matchedTask && onDeleteTask ? (
                       <button
                         type="button"
                         disabled={isMatchedActive}
@@ -554,6 +636,21 @@ export function TaskLaunchSection({
                       >
                         删除
                       </button>
+                    ) : (
+                      onDeleteRun && (
+                        <button
+                          type="button"
+                          title="删除本地输出目录"
+                          aria-label={`删除旧记录 ${title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteRun(r);
+                          }}
+                          className="ml-auto shrink-0 rounded border border-edge px-1.5 py-0.5 text-[11px] text-danger transition-colors hover:border-danger/50 hover:bg-danger/5"
+                        >
+                          删除
+                        </button>
+                      )
                     )}
                   </div>
                 </div>

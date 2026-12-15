@@ -188,4 +188,56 @@ describe("Wave 4.2 quick_zh_paper 前端工作流同步测试", () => {
     expect(screen.getByText("一键生成 Word 稿")).toBeTruthy();
     expect(screen.getByText("轻量质量核查")).toBeTruthy();
   });
+
+  it("TaskLaunchSection 直接展示任务模式按钮组并一键切换至工程/职称论文一键快写", () => {
+    const onMultiAgentChange = vi.fn();
+    const onWorkflowIdChange = vi.fn();
+
+    render(
+      <TaskLaunchSection
+        composerOpen
+        onToggleComposer={vi.fn()}
+        listFilter=""
+        onListFilterChange={vi.fn()}
+        statusFilter="all"
+        onStatusFilterChange={vi.fn()}
+        query="基坑监测方案"
+        onQueryChange={vi.fn()}
+        multiAgent={false}
+        onMultiAgentChange={onMultiAgentChange}
+        workflowId="paper"
+        onWorkflowIdChange={onWorkflowIdChange}
+        workflows={[
+          { id: "paper", title: "论文流水线", description: "", steps: [] },
+          { id: "quick_zh_paper", title: "工程/职称论文一键快写", description: "", steps: [] },
+        ]}
+        workflowsLoading={false}
+        maxCost=""
+        onMaxCostChange={vi.fn()}
+        running={false}
+        notice=""
+        onLaunch={vi.fn()}
+        runs={[]}
+        runsLoading={false}
+        durableTasks={[]}
+        bgRunning={[]}
+        recoverable={[]}
+        filteredRuns={[]}
+        effectiveTaskId={null}
+        effectiveRunName={null}
+        gateCtx={{ boundTaskId: null, localRunning: false, channelBusy: false }}
+        onSelectDurableTask={vi.fn()}
+        onSelectRun={vi.fn()}
+        onObserveTask={vi.fn()}
+        onRestartTask={vi.fn()}
+      />,
+    );
+
+    const group = screen.getByRole("group", { name: "选择任务模式" });
+    const zhBtn = within(group).getByRole("button", { name: "工程/职称论文一键快写" });
+    fireEvent.click(zhBtn);
+
+    expect(onMultiAgentChange).toHaveBeenCalledWith(true);
+    expect(onWorkflowIdChange).toHaveBeenCalledWith("quick_zh_paper");
+  });
 });

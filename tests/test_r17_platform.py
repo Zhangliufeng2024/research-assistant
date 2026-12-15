@@ -43,6 +43,17 @@ class TestSessionDirName:
         name = generate_session_dir_name("test")
         assert name[:15].count("_") == 1 and name[:8].isdigit()
 
+    def test_strips_conversational_boilerplate_and_markdown(self):
+        name = generate_session_dir_name("## 请帮我写一篇关于 **绿色建筑碳排放** 的综述")
+        assert "绿色建筑碳排放" in name
+        assert "请帮我" not in name
+
+    def test_extracts_book_title_from_meta_handoff(self):
+        query = "我先按三步执行：①看一下工作区里有没有《住宅项目规范》的原始文件\n后续分析..."
+        name = generate_session_dir_name(query)
+        assert "住宅项目规范" in name
+        assert "我先按三步执行" not in name
+
 
 # ---------------------------------------------------------------------------
 # platform_store v11：标志位 / 互链 / 检索 / 触发器管理

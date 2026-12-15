@@ -325,6 +325,8 @@ interface TaskStore {
   stop(): Promise<void>;
   /** 删除历史任务（可选同时删除工作区输出目录）。 */
   deleteTask(taskId: string, options?: DeleteTaskOptions): Promise<DeleteTaskResponse>;
+  /** 删除纯磁盘旧任务输出目录（无对应 durableTask 记录）。 */
+  deleteRun(runName: string): Promise<void>;
   refreshRuns(): Promise<void>;
   refreshDurableTasks(): Promise<void>;
   refreshWorkflows(): Promise<void>;
@@ -564,6 +566,12 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
       );
     }
     return res;
+  },
+
+  deleteRun: async (runName) => {
+    await api.del<{ ok: boolean }>(`/api/papers/${encodeURIComponent(runName)}`);
+    set((s) => ({ runs: s.runs.filter((r) => r.name !== runName) }));
+    await get().refreshRuns();
   },
 
   refreshRuns: async () => {

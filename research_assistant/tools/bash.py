@@ -667,6 +667,26 @@ def _is_sensitive_credential_access(command: str) -> bool:
     return any(_is_sensitive_credential_access_segment(seg) for seg in _segments(command))
 
 
+def _has_windows_mkdir_p_flag(command: str) -> bool:
+    """Return True if any segment invokes ``mkdir``/``md`` with POSIX ``-p``/``--parents``.
+
+    In Windows ``cmd.exe``, ``mkdir -p foo`` literally creates a folder named ``-p``.
+    """
+    for seg in _segments(command):
+        tokens = _tokens(seg)
+        i = 0
+        while i < len(tokens) and _ENV_ASSIGN_RE.match(tokens[i]):
+            i += 1
+        if i >= len(tokens):
+            continue
+        exe = _exe_basename(tokens[i])
+        if exe in {"mkdir", "md"}:
+            for arg in tokens[i + 1:]:
+                if _strip_quotes(arg).lower() in {"-p", "--parents"}:
+                    return True
+    return False
+
+
 def _starts_with_windows_posix_cmd(command: str, *, _depth: int = 0) -> bool:
     """Return True when any segment starts with a POSIX command unsupported in cmd.exe."""
     for seg in _segments(command):
@@ -926,6 +946,14 @@ async def run_bash(
             "Error: Windows cmd.exe 不支持在 bash 工具中直接执行多行脚本"
             "（换行会导致后续命令静默丢失）。请改用单行命令（使用 && 连接），"
             "或改用 run_python 执行多行 Python 代码。"
+        )
+
+    if sys.platform == "win32" and _has_windows_mkdir_p_flag(command):
+        return (
+            "Error: Windows cmd.exe 的 `mkdir` / `md` 不支持 POSIX `-p` / `--parents` 参数"
+            "（传 `-p` 会直接创建一个名为 `-p` 的垃圾目录）。"
+            "Windows `mkdir` 默认递归创建父目录，去掉 `-p` 即可；"
+            "或在 `run_python` 中使用 `Path(...).mkdir(parents=True, exist_ok=True)`。"
         )
 
     shell = "/bin/bash"

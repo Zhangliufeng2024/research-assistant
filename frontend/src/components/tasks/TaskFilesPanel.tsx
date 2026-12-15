@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { FigureCard } from "@/components/tasks/TaskDrawers";
 import { TaskQualityAuditPanel } from "@/components/tasks/TaskQualityAuditPanel";
@@ -119,6 +120,7 @@ export function TaskFilesPanel({
   runEvents,
   onPreviewPath,
   onOpenRerun,
+  onRefineInChat,
 }: {
   effectiveRunName: string | null;
   effectiveTaskId: string | null;
@@ -134,7 +136,10 @@ export function TaskFilesPanel({
   runEvents: RunEventRecord[];
   onPreviewPath: (path: string) => void;
   onOpenRerun: (stage: PipelineStageKey, targets: string[] | null) => void;
+  onRefineInChat?: (docxRelPath: string) => void;
 }) {
+  const [redlineBusy, setRedlineBusy] = useState(false);
+
   if (!effectiveRunName && !effectiveTaskId) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-ink-3">
@@ -142,6 +147,11 @@ export function TaskFilesPanel({
       </div>
     );
   }
+
+  const drafts = paperDetail?.files?.docx_drafts ?? [];
+  const finalDocx = paperDetail?.files?.docx_final ?? null;
+  const primaryDocxRel = finalDocx || drafts[drafts.length - 1] || null;
+  const docxVersionCount = new Set([...drafts, ...(finalDocx ? [finalDocx] : [])]).size;
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -159,21 +169,56 @@ export function TaskFilesPanel({
               </p>
             )}
           </div>
-          {effectiveRunName && (
-            <button
-              type="button"
-              onClick={() =>
-                void api
-                  .download(
-                    `/api/papers/${encodeURIComponent(effectiveRunName)}/export`,
-                    `${effectiveRunName}.zip`,
-                  )
-                  .catch((e) => toast.error(e instanceof Error ? e.message : "导出失败"))
-              }
-              className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
-            >
-              导出 ZIP
-            </button>
+          {(effectiveRunName || (primaryDocxRel && onRefineInChat)) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {primaryDocxRel && onRefineInChat && (
+                <button
+                  type="button"
+                  onClick={() => onRefineInChat(primaryDocxRel)}
+                  className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
+                >
+                  送入对话精修
+                </button>
+              )}
+              {effectiveRunName && docxVersionCount >= 2 && (
+                <button
+                  type="button"
+                  disabled={redlineBusy}
+                  onClick={() => {
+                    setRedlineBusy(true);
+                    void api
+                      .download(
+                        `/api/papers/${encodeURIComponent(effectiveRunName)}/redline`,
+                        `${effectiveRunName}_修订版.docx`,
+                      )
+                      .then(() => toast.success("已导出 Word 修订版 (.docx)"))
+                      .catch((e) =>
+                        toast.error(e instanceof Error ? e.message : "导出修订版失败"),
+                      )
+                      .finally(() => setRedlineBusy(false));
+                  }}
+                  className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+                >
+                  {redlineBusy ? "生成修订版…" : "导出修订版"}
+                </button>
+              )}
+              {effectiveRunName && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api
+                      .download(
+                        `/api/papers/${encodeURIComponent(effectiveRunName)}/export`,
+                        `${effectiveRunName}.zip`,
+                      )
+                      .catch((e) => toast.error(e instanceof Error ? e.message : "导出失败"))
+                  }
+                  className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent"
+                >
+                  导出 ZIP
+                </button>
+              )}
+            </div>
           )}
         </div>
 

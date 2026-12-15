@@ -86,7 +86,8 @@ Gate report:
 Instructions:
 1. read_file the gate report details above; fix EVERY listed failure
 2. Regenerate the .docx via run_python (increment the version: v{n}_draft.docx is current, write v{n_next}_draft.docx)
-3. Do not remove content that passed — only fix what failed"""
+3. Do not remove content that passed — only fix what failed
+4. Directory hygiene: never leave `.bak*` backup copies inside `drafts/` or `.py` scripts inside `figures/`; put any temporary backups or scratch files in `.scratch/` and helper scripts in `scripts/`"""
 
 _REVIEW_PROMPT = """Review the finished paper in {output_dir}.
 

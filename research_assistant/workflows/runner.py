@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
+import shutil
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -27,6 +29,50 @@ from .registry import (
 from .supervisor import AgentSupervisor, AgentTaskSpec
 
 _SECTION_SPLIT_RE = re.compile(r"\n\n(?=\[[^\n]+\]\n)")
+_LOG = logging.getLogger(__name__)
+
+
+def _is_valid_docx_candidate(path: Path) -> bool:
+    """Return True if *path* is a non-empty non-backup Word document."""
+    name = path.name
+    low = name.lower()
+    if not path.is_file() or path.suffix.lower() != ".docx":
+        return False
+    if name.startswith(".") or name.startswith("~$") or ".bak" in low or "_bak_" in low:
+        return False
+    try:
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _normalize_workflow_outputs(workflow_id: str, output_dir: Path) -> None:
+    """Ensure quick_zh_paper deliverables land at ``final/manuscript.docx`` and ``references/references.bib``."""
+    if workflow_id != "quick_zh_paper":
+        return
+
+    final_docx = output_dir / "final" / "manuscript.docx"
+    need_docx = not final_docx.is_file()
+    if not need_docx:
+        try:
+            need_docx = final_docx.stat().st_size == 0
+        except OSError:
+            need_docx = True
+    if need_docx:
+        candidates: list[Path] = []
+        for folder in (output_dir / "drafts", output_dir):
+            if folder.is_dir():
+                candidates.extend(p for p in folder.iterdir() if _is_valid_docx_candidate(p))
+        if candidates:
+            candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            final_docx.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(candidates[0], final_docx)
+
+    ref_bib = output_dir / "references" / "references.bib"
+    src_bib = output_dir / "sources" / "references.bib"
+    if not ref_bib.is_file() and src_bib.is_file():
+        ref_bib.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_bib, ref_bib)
 
 
 def _truncate_context_balanced(context: str, max_chars: int = 12_000) -> str:
@@ -484,6 +530,11 @@ async def run_registered_workflow(
             if text:
                 yield {"type": "text", "content": f"[{step.title}]\n{text}\n"}
             yield {"type": "usage", "budget": result.budget_snapshot or budget.snapshot(), "agent_id": step.id, "role": step.role}
+
+    try:
+        _normalize_workflow_outputs(workflow.id, output_dir)
+    except OSError:
+        _LOG.warning("工作流产物归位失败: %s", output_dir, exc_info=True)
 
     yield {
         "type": "result", "status": "success", "workflow_id": workflow.id,

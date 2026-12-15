@@ -191,6 +191,36 @@ class TestScanPaperDirectoryDocx:
         result = scan_paper_directory(tmp_path)
         assert len(result["docx_drafts"]) == 1
 
+    def test_filters_non_image_figures_and_backup_or_temp_files(self, tmp_path):
+        from pathlib import Path
+
+        (tmp_path / "figures").mkdir()
+        (tmp_path / "figures" / "fig1.png").write_bytes(b"png")
+        (tmp_path / "figures" / "make_fig1.py").write_text("print('hi')")
+        (tmp_path / "figures" / ".hidden.png").write_bytes(b"png")
+
+        (tmp_path / "drafts").mkdir()
+        (tmp_path / "drafts" / "v1_draft.docx").write_bytes(b"pk")
+        (tmp_path / "drafts" / "v1_draft.bak_before_round2.docx").write_bytes(b"pk")
+        (tmp_path / "drafts" / "~$v1_draft.docx").write_bytes(b"pk")
+
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "metrics.csv").write_text("a,b")
+        (tmp_path / "data" / "_ra_exec_out_1234.txt").write_text("tmp")
+
+        result = scan_paper_directory(tmp_path)
+        assert [Path(p).name for p in result["figures"]] == ["fig1.png"]
+        assert [Path(p).name for p in result["docx_drafts"]] == ["v1_draft.docx"]
+        assert [Path(p).name for p in result["data"]] == ["metrics.csv"]
+
+    def test_windows_mkdir_p_guard(self):
+        from research_assistant.tools.bash import _has_windows_mkdir_p_flag
+
+        assert _has_windows_mkdir_p_flag("mkdir -p foo/bar") is True
+        assert _has_windows_mkdir_p_flag("echo ok && md --parents sub") is True
+        assert _has_windows_mkdir_p_flag("mkdir foo\\bar") is False
+        assert _has_windows_mkdir_p_flag("echo -p") is False
+
 
 class TestCountWordsInDocx:
     def test_none_file(self):

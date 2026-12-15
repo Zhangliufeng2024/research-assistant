@@ -131,7 +131,8 @@ def build_task_dispatcher(
             raise ValueError("后台任务缺少 query")
         output_dir = _safe_output_dir(cwd, payload.get("output_dir"))
         if output_dir is None:
-            output_dir = _allocate_output_dir(cwd, query)
+            dir_seed = str(payload.get("title") or "").strip() or query
+            output_dir = _allocate_output_dir(cwd, dir_seed)
             payload["output_dir"] = str(output_dir)
         if hasattr(hub, "has_active_output_dir") and hub.has_active_output_dir(output_dir):
             raise RuntimeError("该论文输出目录已有正在运行的任务，请先停止后再启动新任务")

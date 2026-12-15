@@ -23,6 +23,50 @@ from .prompts import (
     render_available_skills_block,
 )
 
+_SLUG_LEADIN_RE = re.compile(
+    r"^(?:"
+    r"我先按[^：:\n]{0,16}执行[：:\s]*|"
+    r"请帮我|帮我|请你|请|针对|关于|"
+    r"(?:撰写|写|生成)(?:一篇|一份|一个)?|"
+    r"please\s+|help\s+me\s+|"
+    r"(?:write|create|generate|draft)\s+(?:a\s+|an\s+)?(?:paper|review|report|article|manuscript)\s+(?:on|about|for)\s+"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _extract_topic_slug(query: str, max_len: int = 24) -> str:
+    """Extract a clean, readable topic slug from a raw user query or chat handoff."""
+    lines = [ln.strip() for ln in query.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    first_line = lines[0]
+    # Strip Markdown headings, quotes, list bullets, links, and emphasis
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", first_line)
+    cleaned = re.sub(r"^[#>*\-•①②③④⑤⑥⑦⑧⑨⑩\d.、\s]+", "", cleaned)
+    cleaned = re.sub(r"[*_`~]+", "", cleaned).strip()
+
+    # Strip conversational boilerplate lead-ins (up to 3 chained prefixes)
+    trimmed = cleaned
+    for _ in range(3):
+        nxt = _SLUG_LEADIN_RE.sub("", trimmed).strip(" ：:,，.。")
+        if nxt == trimmed:
+            break
+        trimmed = nxt
+
+    candidate = trimmed or cleaned or first_line
+    # If the first line looks like a multi-step meta-instruction, prefer a 《...》 title nearby
+    if len(candidate) > max_len:
+        head_window = "\n".join(lines[:3])
+        book_match = re.search(r"《([^《》\n]{2,40})》", head_window)
+        if book_match and any(k in first_line for k in ("三步", "看一下", "先按", "工作区")):
+            candidate = book_match.group(1)
+
+    slug = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff]+", "_", candidate.lower()).strip("_")
+    if len(slug) > max_len:
+        slug = slug[:max_len].rstrip("_")
+    return slug
+
 
 def generate_session_dir_name(query: str) -> str:
     """Generate a timestamped directory name from a query string.
@@ -31,9 +75,7 @@ def generate_session_dir_name(query: str) -> str:
     碰撞概率）；slug 保留 CJK 字符（中文查询不再退化为纯时间戳目录）。
     """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    slug = re.sub(
-        r"[^a-zA-Z0-9一-鿿]", "_", query.strip()[:16].lower(),
-    ).strip("_")
+    slug = _extract_topic_slug(query)
     rand6 = f"{secrets.randbelow(16**6):06x}"
     if slug:
         return f"{timestamp}_{slug}_{rand6}"
