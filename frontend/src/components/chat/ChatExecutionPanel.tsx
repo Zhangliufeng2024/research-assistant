@@ -137,8 +137,8 @@ export function ChatExecutionPanel({
             {activeJob && !activeTask && (
               <div className="flex items-center justify-between text-ink-2">
                 <span>已进入后台队列，调度器将在数秒内启动执行…</span>
-                <Link to="/scheduler" className="text-[11px] text-accent hover:underline">
-                  查看队列 →
+                <Link to="/runs" className="text-[11px] text-accent hover:underline">
+                  前往任务工作台 →
                 </Link>
               </div>
             )}

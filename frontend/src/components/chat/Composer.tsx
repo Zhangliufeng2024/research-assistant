@@ -537,6 +537,7 @@ export function Composer({
                     className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-accent/30 bg-accent-tint/75 px-2 py-1 text-[12px] font-medium text-accent transition-all hover:border-accent/55 hover:bg-accent-tint active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-accent/30 disabled:hover:bg-accent-tint/75 disabled:active:scale-100"
                   >
                     <IconBolt className="h-3.5 w-3.5 shrink-0" />
+                    <span className="sm:hidden">落地</span>
                     <span className="hidden sm:inline">一键落地</span>
                   </button>
                 </>

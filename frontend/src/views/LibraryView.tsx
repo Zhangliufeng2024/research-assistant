@@ -201,32 +201,32 @@ function LibraryOverviewPanel({
         </button>
       </section>
 
-      {/* 精简指标与近期活动 */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
-          <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
-            <span>运行中任务</span>
+      {/* 紧凑指标条 */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="flex items-center justify-between rounded-xl border border-edge bg-surface px-4 py-3 shadow-card">
+          <div className="flex items-center gap-2 text-[12px] font-medium text-ink-3">
             <IconBolt className="h-4 w-4 text-ink-3" />
+            <span>运行中任务</span>
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-ink">
+          <div className="font-mono text-lg font-semibold tabular-nums text-ink">
             {runningCount}
           </div>
         </div>
-        <div className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
-          <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
-            <span>累计花费</span>
+        <div className="flex items-center justify-between rounded-xl border border-edge bg-surface px-4 py-3 shadow-card">
+          <div className="flex items-center gap-2 text-[12px] font-medium text-ink-3">
             <IconCoins className="h-4 w-4 text-ink-3" />
+            <span>累计花费</span>
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-ink">
+          <div className="font-mono text-lg font-semibold tabular-nums text-ink">
             ${home.usage.summary.cost_usd.toFixed(3)}
           </div>
         </div>
-        <div className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
-          <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
-            <span>总 Tokens</span>
+        <div className="flex items-center justify-between rounded-xl border border-edge bg-surface px-4 py-3 shadow-card">
+          <div className="flex items-center gap-2 text-[12px] font-medium text-ink-3">
             <IconCpu className="h-4 w-4 text-ink-3" />
+            <span>总 Tokens</span>
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-ink">
+          <div className="font-mono text-lg font-semibold tabular-nums text-ink">
             {home.usage.summary.total_tokens.toLocaleString()}
           </div>
         </div>

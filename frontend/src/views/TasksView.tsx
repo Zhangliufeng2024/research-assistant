@@ -100,6 +100,7 @@ export function TasksView() {
   const [listFilter, setListFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [mobileListOpen, setMobileListOpen] = useState(false);
+  const [listCollapsed, setListCollapsed] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -397,15 +398,18 @@ export function TasksView() {
       }}
       onDeleteTask={openDeleteConfirm}
       onDeleteRun={(r) => setDeleteRunTarget(r)}
+      onCollapseList={() => setListCollapsed(true)}
     />
   );
 
   return (
     <div ref={tasksRootRef} className="flex h-full min-h-0">
-      {/* 桌面端左栏（>=1024px） */}
-      <aside className="hidden w-72 shrink-0 border-r border-edge bg-canvas lg:block">
-        {masterListContent}
-      </aside>
+      {/* 桌面端左栏（>=1024px，可收起） */}
+      {!listCollapsed && (
+        <aside className="hidden w-72 shrink-0 border-r border-edge bg-canvas lg:block">
+          {masterListContent}
+        </aside>
+      )}
 
       {/* 移动端/窄屏响应式抽屉（<1024px） */}
       {mobileListOpen && (
@@ -459,6 +463,18 @@ export function TasksView() {
             >
               运行列表
             </button>
+
+            {listCollapsed && (
+              <button
+                type="button"
+                onClick={() => setListCollapsed(false)}
+                aria-label="展开任务列表"
+                title="展开任务列表"
+                className="hidden items-center gap-1 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-ink lg:inline-flex"
+              >
+                展开列表
+              </button>
+            )}
 
             <h1
               className="min-w-0 flex-1 truncate text-[15px] font-semibold text-ink"
@@ -522,35 +538,38 @@ export function TasksView() {
               )}
 
               {(effectiveTaskId || (!selectedDurableTask && selectedRunSummary)) && (
-                <button
-                  type="button"
-                  disabled={isSelectedRunning || isStopping}
-                  title={
-                    isSelectedRunning || isStopping
-                      ? "任务正在运行中，请先停止后再删除"
-                      : "删除当前任务"
-                  }
-                  onClick={() => {
-                    if (effectiveTaskId) {
-                      openDeleteConfirm(
-                        selectedDurableTask ?? {
-                          id: effectiveTaskId,
-                          query: selectedTitle,
-                          mode: task.mode || "pipeline",
-                          status: selectedStatus,
-                          created_at: 0,
-                          updated_at: 0,
-                          output_dir: dockRoot,
-                        },
-                      );
-                    } else if (selectedRunSummary) {
-                      setDeleteRunTarget(selectedRunSummary);
+                <>
+                  <span className="h-4 w-px bg-edge" aria-hidden />
+                  <button
+                    type="button"
+                    disabled={isSelectedRunning || isStopping}
+                    title={
+                      isSelectedRunning || isStopping
+                        ? "任务正在运行中，请先停止后再删除"
+                        : "删除当前任务"
                     }
-                  }}
-                  className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-danger transition-colors hover:border-danger/50 hover:bg-danger/5 disabled:cursor-not-allowed disabled:text-ink-3 disabled:opacity-45"
-                >
-                  删除
-                </button>
+                    onClick={() => {
+                      if (effectiveTaskId) {
+                        openDeleteConfirm(
+                          selectedDurableTask ?? {
+                            id: effectiveTaskId,
+                            query: selectedTitle,
+                            mode: task.mode || "pipeline",
+                            status: selectedStatus,
+                            created_at: 0,
+                            updated_at: 0,
+                            output_dir: dockRoot,
+                          },
+                        );
+                      } else if (selectedRunSummary) {
+                        setDeleteRunTarget(selectedRunSummary);
+                      }
+                    }}
+                    className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-danger transition-colors hover:border-danger/50 hover:bg-danger/5 disabled:cursor-not-allowed disabled:text-ink-3 disabled:opacity-45"
+                  >
+                    删除
+                  </button>
+                </>
               )}
 
               <button
@@ -621,6 +640,7 @@ export function TasksView() {
             onPreviewPath={setPreviewPath}
             onOpenRerun={(stage, targets) => setRerunModal({ open: true, stage, targets })}
             onRefineInChat={handleRefineInChat}
+            onOpenNewTask={() => setComposerOpen(true)}
           />
         </div>
 

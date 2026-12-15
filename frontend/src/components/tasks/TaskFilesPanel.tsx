@@ -121,6 +121,7 @@ export function TaskFilesPanel({
   onPreviewPath,
   onOpenRerun,
   onRefineInChat,
+  onOpenNewTask,
 }: {
   effectiveRunName: string | null;
   effectiveTaskId: string | null;
@@ -137,13 +138,23 @@ export function TaskFilesPanel({
   onPreviewPath: (path: string) => void;
   onOpenRerun: (stage: PipelineStageKey, targets: string[] | null) => void;
   onRefineInChat?: (docxRelPath: string) => void;
+  onOpenNewTask?: () => void;
 }) {
   const [redlineBusy, setRedlineBusy] = useState(false);
 
   if (!effectiveRunName && !effectiveTaskId) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-ink-3">
-        <p>从左侧选择一次运行，或点击「+ 新建」启动研究任务。</p>
+      <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-ink-3">
+        <p>从左侧选择一次运行，或点击下方按钮启动新研究任务。</p>
+        {onOpenNewTask && (
+          <button
+            type="button"
+            onClick={onOpenNewTask}
+            className="rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-semibold text-on-accent shadow-xs transition-all hover:bg-accent-solid-hover active:scale-[0.98]"
+          >
+            + 新建任务
+          </button>
+        )}
       </div>
     );
   }

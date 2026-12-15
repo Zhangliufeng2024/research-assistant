@@ -152,7 +152,7 @@ export function StageStepper({
                   disabled={!canRerun}
                   title={rerunDisabledReason || `从「${stage.label}」阶段重跑`}
                   onClick={() => onRerunStage(stage.key)}
-                  className="whitespace-nowrap rounded-lg border border-edge bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
+                  className="whitespace-nowrap rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   从此阶段重跑
                 </button>
@@ -162,7 +162,7 @@ export function StageStepper({
                     type="button"
                     aria-expanded={expandedRf}
                     onClick={() => setExpandedRf((v) => !v)}
-                    className="ml-auto rounded-lg px-1.5 py-0.5 text-[11px] font-medium text-accent-hover transition-colors hover:bg-accent-tint/60 dark:text-accent"
+                    className="ml-auto rounded-lg px-2 py-1 text-[11.5px] font-medium text-accent-hover transition-colors hover:bg-accent-tint/60 dark:text-accent"
                   >
                     {expandedRf ? "收起子项" : `子项 (${subTargets.length})`}
                   </button>
@@ -208,7 +208,7 @@ export function StageStepper({
                     disabled={!canRerun}
                     title={rerunDisabledReason || `定向重跑「${sub.label}」`}
                     onClick={() => onRerunStage("research_figures", [sub.target])}
-                    className="ml-1 rounded border border-edge px-1.5 py-px text-[11px] text-ink-2 transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
+                    className="ml-1 rounded-md border border-edge px-2 py-1 text-[11.5px] text-ink-2 transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     重跑此项
                   </button>

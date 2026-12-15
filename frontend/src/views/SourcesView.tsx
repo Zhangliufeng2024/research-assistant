@@ -846,7 +846,7 @@ export function SourcesView() {
                         page: hit.anchor!.page ?? 1,
                       })
                     }
-                    className="rounded-lg border border-edge bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent"
+                    className="rounded-lg border border-edge bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent"
                   >
                     {hit.anchor?.page ? `跳转到第 ${hit.anchor.page} 页` : "阅读原文"}
                   </button>
@@ -867,7 +867,7 @@ export function SourcesView() {
               type="button"
               disabled={exporting !== ""}
               onClick={() => void exportLibrary("bib")}
-              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent disabled:opacity-50"
+              className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent disabled:opacity-50"
             >
               {exporting === "bib" ? "导出中…" : "导出 .bib"}
             </button>
@@ -875,7 +875,7 @@ export function SourcesView() {
               type="button"
               disabled={exporting !== ""}
               onClick={() => void exportLibrary("ris")}
-              className="rounded-lg border border-edge bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent disabled:opacity-50"
+              className="rounded-lg border border-edge bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:border-accent/50 hover:text-accent disabled:opacity-50"
             >
               {exporting === "ris" ? "导出中…" : "导出 .ris"}
             </button>

@@ -88,6 +88,7 @@ export function SettingsView() {
   const [cfg, setCfg] = useState<ExtendedSettings | null>(null);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [sys, setSys] = useState<StatusInfo | null>(null);
   const [preset, setPreset] = useState("custom");
   const [base, setBase] = useState("");
@@ -610,6 +611,7 @@ export function SettingsView() {
       setSemanticScholarKey("");
       setTavilyKey("");
       setClearedSecrets({});
+      setHasUnsavedChanges(false);
       setStatus({ kind: "ok", text: `✓ 已保存到 ${r.env_file}，即刻生效（${r.llm_api_key_masked}）` });
       toast.success(`配置已保存到 ${r.env_file}，即刻生效`);
       const saved = formValues();
@@ -629,6 +631,7 @@ export function SettingsView() {
     setBusy("instructions");
     try {
       await api.put("/api/project/instructions", { instructions });
+      setHasUnsavedChanges(false);
       setInstrStatus("项目指令已保存，下一次任务即刻生效。");
       toast.success("项目指令已保存");
     } catch (e) {
@@ -673,7 +676,12 @@ export function SettingsView() {
       </header>
 
       {/* 内容区 */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
+        onChangeCapture={() => {
+          if (!loadingSettings && cfg !== null) setHasUnsavedChanges(true);
+        }}
+      >
         <div className="mx-auto max-w-3xl space-y-5">
           {loadError && (
             <div
@@ -878,10 +886,21 @@ export function SettingsView() {
         data-testid="settings-save-bar"
         className="sticky bottom-0 z-10 flex shrink-0 items-center justify-between gap-4 border-t border-edge bg-canvas/95 px-6 py-3 backdrop-blur"
       >
-        <span className="min-w-0 truncate text-[12px] text-ink-3">
-          {tab === "instructions"
-            ? instrStatus || "项目指令随工作区保存，下一次任务即刻生效。"
-            : status.text || "全局配置保存后即刻生效。"}
+        <span className="flex min-w-0 items-center gap-2 truncate text-[12px] text-ink-3">
+          {hasUnsavedChanges && (
+            <span
+              data-testid="settings-unsaved-badge"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-warn/15 px-2 py-0.5 text-[11px] font-medium text-warn"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-warn" aria-hidden />
+              存在未保存修改
+            </span>
+          )}
+          <span className="truncate">
+            {tab === "instructions"
+              ? instrStatus || "项目指令随工作区保存，下一次任务即刻生效。"
+              : status.text || "全局配置保存后即刻生效。"}
+          </span>
         </span>
         <div className="flex shrink-0 items-center gap-2.5">
           {tab === "status" ? (

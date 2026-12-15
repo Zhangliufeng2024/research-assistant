@@ -280,7 +280,7 @@ export function ArtifactsPanel({
               type="button"
               onClick={() => setDeliverablesOnly((v) => !v)}
               title={deliverablesOnly ? "当前只看交付物，点击显示全部（含缓存与临时脚本）" : "当前显示全部文件，点击只看交付物"}
-              className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+              className={`rounded-md border px-2 py-1 text-[12px] font-medium transition-colors ${
                 deliverablesOnly
                   ? "border-accent/40 bg-accent-tint text-accent-hover dark:text-accent"
                   : "border-edge bg-surface text-ink-3 hover:text-ink"
@@ -291,7 +291,7 @@ export function ArtifactsPanel({
             <button
               type="button"
               onClick={() => setReloadTick((t) => t + 1)}
-              className="rounded-lg p-1.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
               title="刷新"
               aria-label="刷新产物树"
             >
@@ -303,7 +303,7 @@ export function ArtifactsPanel({
             <button
               type="button"
               onClick={() => void openFolder()}
-              className="rounded-lg p-1.5 text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
               title="打开所在文件夹"
               aria-label="在系统中打开产物文件夹"
             >

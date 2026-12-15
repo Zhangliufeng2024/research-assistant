@@ -371,6 +371,7 @@ export const RUN_STATUS_LABEL: Record<string, string> = {
   failed: "失败",
   cancelled: "已取消",
   interrupted: "进程中断",
+  legacy: "早期存档",
 };
 
 /** 完成态判定：后端结果层写 "complete"、阶段/步骤层写 "done"，

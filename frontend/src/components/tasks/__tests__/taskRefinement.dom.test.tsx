@@ -3,9 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TaskArtifactsDock } from "@/components/tasks/TaskDrawers";
 import { TaskFilesPanel } from "@/components/tasks/TaskFilesPanel";
+import { TaskLaunchSection } from "@/components/tasks/TaskLaunchSection";
 import { api } from "@/lib/api";
+import { RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import type { PaperDetail } from "@/lib/types";
 import { DEFAULT_INSPECTOR_WIDTH, useUiStore } from "@/stores/uiStore";
+import { renderWithRouter } from "@/test/domTestUtils";
+import { TasksView } from "@/views/TasksView";
 
 function makePaperDetail(drafts: string[], docxFinal: string | null): PaperDetail {
   return {
@@ -133,5 +137,70 @@ describe("TaskFilesPanel · 送入对话精修与导出修订版", () => {
     fireEvent.doubleClick(handle);
     expect(useUiStore.getState().inspectorWidth).toBe(DEFAULT_INSPECTOR_WIDTH);
     expect(pane.style.width).toBe("320px");
+  });
+
+  it("TaskLaunchSection 渲染通栏「+ 新建任务」主按钮并以居中弹窗呈现新建表单，legacy 状态中文化", () => {
+    expect(RUN_STATUS_LABEL.legacy).toBe("早期存档");
+    const onToggleComposer = vi.fn();
+
+    render(
+      <TaskLaunchSection
+        composerOpen
+        onToggleComposer={onToggleComposer}
+        listFilter=""
+        onListFilterChange={vi.fn()}
+        statusFilter="all"
+        onStatusFilterChange={vi.fn()}
+        query=""
+        onQueryChange={vi.fn()}
+        multiAgent
+        onMultiAgentChange={vi.fn()}
+        workflowId="paper"
+        onWorkflowIdChange={vi.fn()}
+        workflows={[
+          { id: "paper", title: "论文流水线", description: "", steps: [] },
+          { id: "quick_zh_paper", title: "工程/职称论文一键快写", description: "", steps: [] },
+        ]}
+        workflowsLoading={false}
+        maxCost=""
+        onMaxCostChange={vi.fn()}
+        running={false}
+        notice=""
+        onLaunch={vi.fn()}
+        runs={[]}
+        runsLoading={false}
+        durableTasks={[]}
+        bgRunning={[]}
+        recoverable={[]}
+        filteredRuns={[]}
+        effectiveTaskId={null}
+        effectiveRunName={null}
+        gateCtx={{ boundTaskId: null, localRunning: false, channelBusy: false }}
+        onSelectDurableTask={vi.fn()}
+        onSelectRun={vi.fn()}
+        onObserveTask={vi.fn()}
+        onRestartTask={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "+ 新建任务" })).toBeTruthy();
+    const dialog = screen.getByRole("dialog", { name: "新建任务" });
+    expect(dialog).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "关闭新建任务弹窗" }));
+    expect(onToggleComposer).toHaveBeenCalledTimes(1);
+  });
+
+  it("TasksView 支持收起与恢复左侧任务列表", async () => {
+    vi.spyOn(api, "get").mockResolvedValue([] as never);
+    renderWithRouter(<TasksView />);
+
+    const collapseBtn = await screen.findByRole("button", { name: "收起任务列表" });
+    fireEvent.click(collapseBtn);
+
+    const expandBtn = await screen.findByRole("button", { name: "展开任务列表" });
+    expect(screen.queryByRole("button", { name: "收起任务列表" })).toBeNull();
+
+    fireEvent.click(expandBtn);
+    expect(await screen.findByRole("button", { name: "收起任务列表" })).toBeTruthy();
   });
 });
