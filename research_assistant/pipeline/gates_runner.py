@@ -701,6 +701,39 @@ async def run_assemble_stage(
             if merged_bib != existing_bib:
                 bib_file.write_text(merged_bib, encoding="utf-8")
 
+    if (
+        not docx_file.exists()
+        and not assemble_resumed
+        and not cancelled_fn()
+        and assemble_result.stop_reason == "max_turns"
+        and not getattr(budget, "exceeded", False)
+    ):
+        yield _p(
+            "[Assembly] 组装达到单阶段步数上限但尚未落盘 .docx，启动紧急兜底编译…",
+            "writing",
+        )
+        rescue_box: list[Any] = []
+        rescue_prompt = (
+            f"EMERGENCY ASSEMBLY RESCUE: The previous assembly run reached max_turns before saving `{docx_file}`.\n"
+            f"1. First check `{output_dir}` (and `drafts/`) with `glob_files` to see if an assembly script or partial draft already exists.\n"
+            f"2. Do NOT re-read every source file or run exploratory checks. Immediately write and execute a concise `PaperBuilder` Python script via `run_python` to generate `{docx_file}` (incorporating existing summaries in `{sources_dir}`, figures in `{figures_dir}`, and citations in `{bib_file}`).\n"
+            f"3. Confirm `{docx_file}` exists on disk and stop."
+        )
+        try:
+            async for frame in agent_runner(
+                "assemble_rescue",
+                rescue_prompt,
+                "Emergency rescue: immediately build and save the Word manuscript (.docx) using PaperBuilder via run_python.",
+                rescue_box,
+                auto_continue=False,
+                max_continuations=3,
+            ):
+                yield frame
+            if rescue_box:
+                assemble_result = rescue_box[0]
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("Assembly rescue pass failed: %s", exc)
+
     if not docx_file.exists():
         assemble_err = assemble_result.error or (
             f"{assemble_result.stop_reason} (no docx produced)"

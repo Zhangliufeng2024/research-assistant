@@ -159,6 +159,9 @@ LOG = logging.getLogger(__name__)
 _CLIENT_POOL: contextvars.ContextVar[dict[tuple[str, str, str], LLMClient] | None] = (
     contextvars.ContextVar("_ra_pipeline_client_pool", default=None)
 )
+_RETRY_NOTIFY: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "_ra_pipeline_retry_notify", default=None
+)
 
 
 async def _run_stage_agent(
@@ -225,6 +228,12 @@ async def _run_stage_agent(
             skills_block = render_available_skills_block(work_dir)
             if skills_block:
                 system_prompt = system_prompt + "\n\n" + skills_block
+        retry_notify = _RETRY_NOTIFY.get()
+        stage_on_retry = (
+            (lambda attempt, exc, was_pub: retry_notify(stage_name, attempt, exc, was_pub))
+            if retry_notify is not None
+            else None
+        )
         return await run_agent(
             prompt=prompt,
             # R12 P1：全部阶段在此单点收口注入执行契约（含 resume 重放）
@@ -242,6 +251,7 @@ async def _run_stage_agent(
                 session_log=session_log,
                 write_reminder_turn=_stage_write_reminder_turn(stage_name),
                 pinned_context=pinned_context,
+                on_retry=stage_on_retry,
             ),
             steer_queue=steer_queue,  # B4: 中途转向注入当前子代理
         )
@@ -414,6 +424,7 @@ async def _run_pipeline_impl(
     hooks = hooks or HookBus()
     budget = BudgetGuard(limits=budget_limits or BudgetLimits.from_env(), model=model)
     phase2_tasks: list[asyncio.Task[Any]] = []
+    _retry_token: contextvars.Token[Any] | None = None
 
     try:
         def _cancelled() -> bool:
@@ -446,6 +457,33 @@ async def _run_pipeline_impl(
 
         def _instructions_for(stage_key: str) -> str:
             return _format_stage_instructions(stage_instructions, stage_key)
+
+        live_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+        def _short_retry_reason(exc: Exception) -> str:
+            code = getattr(exc, "status_code", None)
+            raw = str(exc).splitlines()[0].strip() if str(exc) else type(exc).__name__
+            if len(raw) > 100:
+                raw = raw[:100] + "…"
+            return f"HTTP {code} · {raw}" if code else f"{type(exc).__name__}: {raw}"
+
+        def _push_retry_notice(stage_key: str, message: str) -> None:
+            progress_stage: ProgressStage = (
+                "planning" if stage_key == "plan"
+                else "writing" if stage_key in ("assemble", "assemble_rescue")
+                else "research" if (stage_key.startswith("research_") or stage_key.startswith("figure_") or stage_key == "analysis")
+                else "revision" if stage_key.startswith("revision")
+                else "compilation"
+            )
+            live_events.put_nowait(_p(message, progress_stage))
+
+        def _on_llm_retry(stage_key: str, attempt: int, exc: Exception, _was_published: bool) -> None:
+            _push_retry_notice(
+                stage_key,
+                f"[{stage_key}] 上游模型暂不可用（{_short_retry_reason(exc)}），正在自动重试（第 {attempt} 次）…",
+            )
+
+        _retry_token = _RETRY_NOTIFY.set(_on_llm_retry)
 
         def _stage_kwargs(stage_key: str, **kw: Any) -> dict[str, Any]:
             kwargs = dict(
@@ -510,6 +548,10 @@ async def _run_pipeline_impl(
                         "error": f"{type(exc).__name__}: {exc}",
                         "delay_seconds": delay,
                     })
+                    _push_retry_notice(
+                        stage,
+                        f"[{stage}] 阶段暂不可用（{_short_retry_reason(exc)}），将在 {delay:.1f}s 后重试（第 {attempt + 1}/{max_retries + 1} 次）",
+                    )
                     if delay > 0:
                         await asyncio.sleep(delay)
             assert last_exc is not None
@@ -521,7 +563,11 @@ async def _run_pipeline_impl(
             snap_before = budget.snapshot()
             task = asyncio.ensure_future(_run_stage(stage, prompt, system_prompt, **kw))
             async for frame in usage_ticks(task, budget):
+                while not live_events.empty():
+                    yield live_events.get_nowait()
                 yield frame
+            while not live_events.empty():
+                yield live_events.get_nowait()
             out.append(task.result())
             snap_after = budget.snapshot()
             stage_agent_id = "gates" if stage == "revision" else stage
@@ -697,6 +743,7 @@ async def _run_pipeline_impl(
             cancelled_fn=_cancelled,
             phase2_tasks=phase2_tasks,
             out_state=phase2_state,
+            live_events=live_events,
         ):
             yield frame
         if phase2_state.get("cancelled"):
@@ -786,3 +833,6 @@ async def _run_pipeline_impl(
             session.mark_stage("research_figures", "cancelled")
         session.finish("cancelled", budget.snapshot())
         raise
+    finally:
+        if _retry_token is not None:
+            _RETRY_NOTIFY.reset(_retry_token)

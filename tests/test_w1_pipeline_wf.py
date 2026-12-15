@@ -333,3 +333,96 @@ async def test_pipeline_merges_project_bib_cleans_figure_preserves_gate_and_pass
     assert loaded.revision_round == 2
     assert len(loaded.results) == 1
     assert loaded.results[0].details == {"checked": 42}
+
+
+@pytest.mark.asyncio
+async def test_pipeline_emits_retry_progress_and_assemble_rescue_on_max_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retry notices stream live to UI, and assemble max_turns triggers rescue build."""
+    from docx import Document
+
+    from research_assistant.agent import AgentResult as LoopResult
+    from research_assistant.llm.errors import OverloadedError
+    from research_assistant.models import TokenUsage
+    from research_assistant.pipeline import runner as pipeline_runner
+
+    out_dir = tmp_path / "paper_rescue"
+    calls: list[str] = []
+    research_attempts = 0
+
+    async def fake_stage_agent(stage_name: str, prompt: str, system_prompt: str, **kw: Any) -> LoopResult:
+        nonlocal research_attempts
+        calls.append(stage_name)
+        usage = TokenUsage(input_tokens=10, output_tokens=5, model="test-model")
+        if stage_name == "plan":
+            return LoopResult(
+                text_output=json.dumps({
+                    "paper_title": "Rescue Test",
+                    "paper_type": "research",
+                    "venue": "TestConf",
+                    "total_estimated_words": 1000,
+                    "citation_target": 1,
+                    "sections": [{"name": "intro", "title": "Introduction", "description": "d", "estimated_words": 500}],
+                    "figures": [],
+                }),
+                stop_reason="completed",
+                token_usage=usage,
+            )
+        if stage_name == "research_intro":
+            research_attempts += 1
+            if research_attempts == 1:
+                raise OverloadedError("Provider overloaded (503)", status_code=503)
+            (out_dir / "sources").mkdir(parents=True, exist_ok=True)
+            (out_dir / "sources" / "summary_intro.md").write_text("Intro [k2025].\n", encoding="utf-8")
+            (out_dir / "sources" / "bib_intro.bib").write_text(
+                "@article{k2025,\n  title={Demo},\n  author={A},\n  year={2025}\n}\n",
+                encoding="utf-8",
+            )
+            return LoopResult(text_output="ok", stop_reason="completed", token_usage=usage)
+        if stage_name == "assemble":
+            return LoopResult(text_output="hit turn cap", stop_reason="max_turns", token_usage=usage)
+        if stage_name == "assemble_rescue":
+            (out_dir / "drafts").mkdir(parents=True, exist_ok=True)
+            doc = Document()
+            doc.add_heading("Introduction", level=1)
+            doc.add_paragraph("Rescued draft text [k2025].")
+            doc.save(str(out_dir / "drafts" / "v1_draft.docx"))
+            return LoopResult(text_output="rescued", stop_reason="completed", token_usage=usage)
+        return LoopResult(text_output="ok", stop_reason="completed", token_usage=usage)
+
+    monkeypatch.setattr(pipeline_runner, "_run_stage_agent", fake_stage_agent)
+
+    import research_assistant.gates as gates_pkg
+    from research_assistant.gates import GateResult
+
+    class _PassGate:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def run(self, _ctx: Any) -> GateResult:
+            return GateResult(name="pass", passed=True, severity="blocking", details={})
+
+    monkeypatch.setattr(gates_pkg, "CitationGate", _PassGate)
+    monkeypatch.setattr(gates_pkg, "DocGate", _PassGate)
+    monkeypatch.setattr(gates_pkg, "ClaimGroundingGate", _PassGate)
+    monkeypatch.setattr(gates_pkg, "FigureGate", _PassGate)
+
+    frames = [
+        f async for f in pipeline_runner.run_pipeline(
+            query="Rescue test",
+            model="test-model",
+            work_dir=tmp_path,
+            output_dir=out_dir,
+            api_key="test-key",
+            run_review=False,
+            stage_retry_delay=0.01,
+        )
+    ]
+
+    result_frames = [f for f in frames if f.get("type") == "result"]
+    assert result_frames and result_frames[-1].get("status") == "success", frames
+    assert "assemble_rescue" in calls
+    progress_msgs = [str(f.get("message") or "") for f in frames if f.get("type") == "progress"]
+    assert any("503" in m and "重试" in m for m in progress_msgs), progress_msgs
+    assert any("兜底编译" in m for m in progress_msgs), progress_msgs

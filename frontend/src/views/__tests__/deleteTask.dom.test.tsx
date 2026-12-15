@@ -269,4 +269,32 @@ describe("TasksView · 删除历史任务", () => {
       expect(screen.queryByText("会话派生任务")).toBeNull();
     });
   });
+
+  it("超长多行 query 删除弹窗截断首行且具备高度滚动约束", async () => {
+    const longQuery = `${"第一行超长标题".repeat(25)}\n${"后续报告正文内容\n".repeat(120)}`;
+    useTaskStore.setState({
+      runs: [],
+      durableTasks: [
+        {
+          id: "t-long",
+          query: longQuery,
+          mode: "pipeline",
+          workflow_id: "paper",
+          status: "failed",
+          created_at: 100,
+          updated_at: 100,
+          output_dir: null,
+        },
+      ],
+    });
+
+    renderWithRouter(<TasksView />);
+    const delBtn = await screen.findByRole("button", { name: "删除" });
+    fireEvent.click(delBtn);
+
+    const dialog = await screen.findByRole("alertdialog", { name: "删除历史任务？" });
+    expect(dialog.className).toContain("max-h-[85vh]");
+    expect(dialog.textContent || "").not.toContain("后续报告正文内容");
+    expect(dialog.textContent || "").toContain("…");
+  });
 });

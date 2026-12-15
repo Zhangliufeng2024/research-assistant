@@ -135,6 +135,8 @@ def _stage_max_turns(stage_name: str) -> int:
         return 15
     if stage_name == "assemble":
         return 45
+    if stage_name == "assemble_rescue":
+        return 12
     if stage_name.startswith("revision_"):
         return 35
     if stage_name == "review":
@@ -152,6 +154,8 @@ def _stage_write_reminder_turn(stage_name: str) -> int | None:
         return 7
     if stage_name == "assemble":
         return 6
+    if stage_name == "assemble_rescue":
+        return 2
     return None
 
 
@@ -627,6 +631,7 @@ async def run_research_figures_stage(
     cancelled_fn: Callable[[], bool],
     phase2_tasks: list[asyncio.Task[Any]],
     out_state: dict[str, Any],
+    live_events: asyncio.Queue[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute Phase 2 parallel research & figure generation agents."""
     resumed_sections = sum(
@@ -841,6 +846,9 @@ async def run_research_figures_stage(
         done, pending = await asyncio.wait(
             pending, timeout=1.0, return_when=asyncio.FIRST_COMPLETED,
         )
+        if live_events is not None:
+            while not live_events.empty():
+                yield live_events.get_nowait()
         if cancelled_fn():
             for t in pending:
                 t.cancel()
@@ -890,6 +898,9 @@ async def run_research_figures_stage(
                 "to preserve budget for assembly."
             )
             break
+    if live_events is not None:
+        while not live_events.empty():
+            yield live_events.get_nowait()
     phase2_after = budget.snapshot()
     phase2_delta = _budget_delta(phase2_before, phase2_after)
     n_res = len(research_tasks)

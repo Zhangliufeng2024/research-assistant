@@ -189,9 +189,11 @@ export function reduceTask(prev: TaskState, msg: ServerFrame): TaskState {
       if (message) {
         const kind: ActivityKind = /失败|错误|error/i.test(message)
           ? "err"
-          : /完成|成功|通过|✓/i.test(message)
-            ? "ok"
-            : "log";
+          : /重试|过载|限流|暂不可用|retry|503|429/i.test(message)
+            ? "warn"
+            : /完成|成功|通过|✓/i.test(message)
+              ? "ok"
+              : "log";
         t.activity = addActivity(t, kind, message);
       }
 

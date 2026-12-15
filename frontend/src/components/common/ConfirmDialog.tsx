@@ -53,19 +53,21 @@ export function ConfirmDialog({
             role="alertdialog"
             aria-modal="true"
             aria-label={title}
-            className="w-full max-w-sm rounded-2xl border border-edge bg-surface p-5 shadow-card"
+            className="flex max-h-[85vh] w-full max-w-sm flex-col overflow-hidden rounded-2xl border border-edge bg-surface p-5 shadow-card"
             initial={{ opacity: 0, y: 12, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.98, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease: "easeOut" }}
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <h2 className="text-[15px] font-semibold">{title}</h2>
-            {description && (
-              <p className="mt-1.5 text-[13px] leading-5 text-ink-2">{description}</p>
-            )}
-            {children}
-            <div className="mt-4 flex justify-end gap-2.5">
+            <h2 className="shrink-0 text-[15px] font-semibold">{title}</h2>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {description && (
+                <p className="mt-1.5 break-words text-[13px] leading-5 text-ink-2">{description}</p>
+              )}
+              {children}
+            </div>
+            <div className="mt-4 flex shrink-0 justify-end gap-2.5">
               <button
                 type="button"
                 onClick={onCancel}

@@ -731,6 +731,12 @@ async def _call_llm_turn(
             published=was_published,
             error=str(exc),
         )
+        cb = env.cfg.on_retry
+        if cb is not None:
+            try:
+                cb(attempt, exc, was_published)
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _do_call() -> LLMResponse:
         kwargs: dict[str, Any] = {}

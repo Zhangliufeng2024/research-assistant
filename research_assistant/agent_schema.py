@@ -146,6 +146,9 @@ class RunConfig:
     #: Incompressible research anchors (verified BibTeX keys, dataset schemas,
     #: locked outline, core metrics) preserved verbatim across compaction.
     pinned_context: str | list[str] = ""
+    #: Optional callback invoked when the LLM call retries on transient errors
+    #: (attempt: 1-based retry index, exc, was_published).
+    on_retry: Callable[[int, Exception, bool], None] | None = None
 
 
 _JSON_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {

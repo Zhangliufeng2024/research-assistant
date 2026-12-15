@@ -662,7 +662,14 @@ export function TasksView() {
         title="删除历史任务？"
         description={
           deleteTarget
-            ? `确定要删除任务「${deleteTarget.query}」的历史记录吗？删除后将无法恢复任务日志与步骤记录。`
+            ? (() => {
+                const firstLine = (deleteTarget.query || deleteTarget.id)
+                  .split(/\r?\n/)
+                  .map((s: string) => s.trim())
+                  .find(Boolean) || deleteTarget.id;
+                const label = firstLine.length > 80 ? `${firstLine.slice(0, 80)}…` : firstLine;
+                return `确定要删除任务「${label}」的历史记录吗？删除后将无法恢复任务日志与步骤记录。`;
+              })()
             : undefined
         }
         confirmLabel="确认删除"
