@@ -27,7 +27,7 @@ AI-powered research and writing assistant that combines deep research with publi
   集成工作目录与已配置模型切换、空白新会话居中首屏）+ 产出文件预览；
   `pip install 'research-assistant[desktop]'` 后用 `research-assistant-desktop`
   即可在原生窗口中开工（pywebview，零 node）
-- **10 specialized skills** — covering scientific writing, peer review & rebuttal, literature synthesis, citation management, statistical analysis, data figures & schematics, LCA/carbon accounting, web research (`parallel-web`), and Chinese research grants (NSFC / MOST / provincial / RFIS)
+- **13 specialized skills** — covering scientific writing, peer review & rebuttal, literature synthesis, citation management, statistical analysis, data figures & schematics, Chinese research grants (NSFC / MOST / provincial / RFIS), LCA/carbon accounting, web research (`parallel-web`), and deep engineering discipline packs (`computer-science-ai`, `civil-structural-engineering`, `environmental-engineering`) with deterministic helper scripts, domain red-lines, counter-examples, and manuscript templates
 - **Built-in tools** — 19 core registry tools covering file & Word/PDF ops (`read_file`, `read_document` with Word comment anchors, `write_file`, `edit_file`, `apply_patch`, `glob_files`, `grep_search`), execution (`bash`, `run_python`, `browser`), academic research (`academic_search`, `snowball_citations`, `verify_citations`, `fix_bibtex`), and research ledger tools, plus workspace-scoped source/standard (`search_project_sources`, `lookup_standard_clause`) and memory (`save_memory`, `recall_memory`, `forget_memory`) tools
 - **Browser automation** — stateful Playwright Chromium/Edge sessions for page navigation, search, form filling, screenshots, text extraction, and workspace-confined downloads
 - **Layered memory** — confirmed workspace memory plus cross-workspace user memory, end-of-turn candidates, and optional real embedding retrieval
@@ -331,14 +331,14 @@ writing_outputs/YYYYMMDD_HHMMSS_<description>/
 
 ## Skills
 
-15 curated research skills (discovered progressively via `<available_skills>`):
+13 curated research skills (discovered progressively via `<available_skills>`):
 
 | Category | Skills |
 |----------|--------|
-| **Writing & Review** | `scientific-writing`, `peer-review`, `rebuttal-response`, `hypothesis-generation` |
-| **Literature & Citations** | `literature-review`, `prisma-synthesis`, `citation-management` |
-| **Data & Visuals** | `statistical-analysis`, `figure-generation`, `scientific-schematics`, `generate-image` |
-| **Grants, Domain & Web** | `nsfc-grants`, `research-grants`, `lca-carbon`, `parallel-web` |
+| **Writing & Review** | `scientific-writing`, `peer-review` |
+| **Literature & Citations** | `literature-review`, `citation-management`, `parallel-web` |
+| **Data & Visuals** | `statistical-analysis`, `figure-generation`, `scientific-schematics` |
+| **Engineering & Grants** | `computer-science-ai`, `civil-structural-engineering`, `environmental-engineering`, `lca-carbon`, `research-grants` |
 
 ## Multi-Agent Mode
 

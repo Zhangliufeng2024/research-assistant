@@ -30,7 +30,7 @@
 | **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、`@` 引用资料上下文、Word 批注读取、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
 | **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与修订定稿（Python `docgen` 库提供 `export_tracked_changes_docx` 原生 Track Changes 导出，Web 变更页提供 Diff 预览与审阅动作） | `CitationGate` 零造假/撤稿拦截、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
 | **多 Agent 科研协作** | 6 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅）+ 声明式 DAG 工作流（含 `quick_zh_paper` 工程/职称论文一键快写；动态工作流已归档至 `archive/dynamic-workflow-v3.10.4` 分支） | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
-| **渐进式技能生态** | 内置 15 个核心科研技能（`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、审稿回复、系统综述/PRISMA、统计分析、基金申请（NSFC/通用）、LCA 碳核算与数据/示意图生成 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离 |
+| **渐进式技能生态** | 内置 13 个核心科研技能（含计算机/土木/环境工程专属技能，`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、统计分析、基金申请（NSFC/省市）、工程学科专项与 LCA 碳核算 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离、支持用户工作区自定义扩展 |
 | **科研 OS、Zotero/OA 与规范库** | 研究线程、假设、主张、证据矩阵、持久化 Rebuttal 返修矩阵；本地 PDF/DOCX/MD/BibTeX 导入、Zotero 只读同步、DOI/arXiv/PMID 一键抓取 OA PDF、工程规范条款查询（`lookup_standard_clause`）；版本 Diff 与 Track Changes 审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、自定义模型单价核算、研究包安全导出（自动剔除 `.env`） |
 
 ---
@@ -185,7 +185,7 @@ Research Assistant 支持标准 **MCP（Model Context Protocol, `2024-11-05` / `
 RA_MCP_SERVERS=[{"name":"sqlite","command":"uvx","args":["mcp-server-sqlite","--db-path","./data/lab.db"]},{"name":"github","command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"ghp_your_token_here"}}]
 ```
 
-> 说明：仅支持 stdio 传输与文本内容返回；单个 MCP 服务器启动失败会记录警告并跳过，不会阻断主程序启动。
+> 说明：仅支持 stdio 传输（暂不支持 SSE/HTTP）；子进程默认使用净化环境（不会继承主程序 `LLM_API_KEY`，MCP 所需密钥须写入自身 `"env"` 字段）；单个 MCP 服务器启动失败会记录警告并跳过，不会阻断主程序启动。设置页可视化 MCP 配置界面将在后续版本接入。
 
 #### B. 完整 `.env` 配置模板（适合 CLI / 批量部署 / 手动微调）
 
@@ -287,13 +287,17 @@ v3.10.6 采用简洁的三工作面侧栏导航与底部工具簇：
 | `rebuttal_writer` | 审稿回复写作 Agent | 构建「审稿人编号 / Major vs Minor / 原文引用 / 核心关切 / 修改方案 / 精确修改位置」逐条回应矩阵 |
 | `reviewer` | 质量审阅 Agent | 采用对抗式同行评审视角，从创新性、统计与方法有效性、论据匹配度、引用完整性与图表数值一致性五维给出 Major/Minor 修订意见 |
 
-### 5.4 15 项渐进式技能（`<available_skills>`）
+### 5.4 13 项内置技能与自定义 Skill 接入（`<available_skills>`）
 
-助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。主要覆盖四大类：
-- **科研写作与评审**：`scientific-writing`（以 Word `.docx` 与 `PaperBuilder` 为核心）、`peer-review`、`rebuttal-response`、`hypothesis-generation`
-- **文献调研与引文管理**：`literature-review`、`prisma-synthesis`、`citation-management`
-- **统计分析与图表绘制**：`statistical-analysis`、`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`、`generate-image`
-- **基金申请、领域工程与联网研究**：`nsfc-grants`、`research-grants`、`lca-carbon`（ISO 14040/14044 生命周期与碳核算）、`parallel-web`
+助手会在系统提示中自动携带精简的 `<available_skills>` 技能索引，当识别到匹配任务时按需读取对应 `SKILL.md` 执行，避免无关规则挤占上下文。内置 13 项技能包括：
+- **科研写作、文献与评审**：`scientific-writing`（以 Word `.docx` 与 `PaperBuilder` 为核心）、`peer-review`（含逐条返修）、`literature-review`、`citation-management`、`parallel-web`
+- **统计分析与图表绘制**：`statistical-analysis`、`figure-generation`（matplotlib 出版级数据图）、`scientific-schematics`
+- **基金申请与工程学科专项**：`research-grants`（中国科研基金申请）、`lca-carbon`（ISO 14040/14044 生命周期与碳核算），以及三大深度工程学科技能（均内置确定性 `run_script()` 分析脚本、硬性红线、顶刊/顶会拒稿反例与论文表格模板）：
+  - `computer-science-ai`：内置 `scripts/ml_benchmark_stats.py`（多种子 Bootstrap/Holm-Bonferroni、McNemar 精确检验、P50/P95/P99 尾延迟、无偏 `Pass@k`）与 `assets/cs_experiment_and_ablation_templates.md`；
+  - `civil-structural-engineering`：内置 `scripts/structural_curve_analyzer.py`（单调/滞回骨架曲线、R. Park 与等能量法屈服点、延性系数、$\zeta_{eq}$ 与 FEM 标定误差审计）与 `assets/civil_test_and_fem_templates.md`；
+  - `environmental-engineering`：内置 `scripts/env_kinetics_isotherm.py`（非线性 PFO/PSO/Elovich/Langmuir/Sips 回归与 AICc 优选、无量纲 $K^\circ$ 热力学换算、IUPAC $\text{EE/O}$ 能效核算）与 `assets/env_qaqc_and_kinetics_templates.md`。
+
+**接入自定义 Skill**：在 `<当前工作区>/.claude/skills/<你的技能名>/SKILL.md` 创建技能文件（含 YAML `name` 与 `description`，可附 `references/`、`assets/`、`scripts/`）。系统启动同步（`sync_tree`）不会覆盖或删除用户自定义技能；新会话会自动注入 `<available_skills>`，也可通过 `/skill <技能名>` 显式加载。若技能附带 Python 脚本，在 `SKILL.md` 中必须通过 `run_python` 内的 `run_script(f"{WS}/.claude/skills/<技能名>/scripts/<脚本>.py", [...])` 调用（打包版禁裸 `python *.py`）。
 
 ---
 
@@ -311,7 +315,10 @@ v3.10.6 采用简洁的三工作面侧栏导航与底部工具簇：
 ## 7. 资料库、研究台账（科研 OS）与可复现分析
 
 在 **「资料」**（`/library`）工作面中可完成全生命周期科研资产管理：
-- **资料导入、Zotero/OA 与工程规范库**：支持导入 PDF、DOCX（含 Word 批注锚点提取）、Markdown、TXT、BibTeX；支持**本地 Zotero 只读同步**、通过 DOI / arXiv / PMID 一键导入并抓取**开放获取（OA）PDF**，以及**工程标准规范条款库**（内置 `lookup_standard_clause` 精确按条款号检索）；支持关键词、语义与混合检索，并精确回溯到页码、条款与哈希锚点；对话页可通过 `@` 引用资料进入上下文。
+- **资料导入、Zotero/OA 与工程规范库（原生内置，无需配置 MCP）**：
+  - **本地 Zotero 同步**：在 **「资料」**（`/library`）页展开 **「Zotero 同步」**，数据目录留空可自动探测 `zotero.sqlite`（也可手动填路径），点 **「列出 Collections」** 选分组后点 **「同步导入 Zotero」**（支持 WAL 快照只读同步，Zotero 开着也能读取最新条目）。
+  - **OA 全文一键入库**：在 **「资料」** 页展开 **「OA 全文一键入库」**，输入 DOI / arXiv ID / 开放获取 PDF 或网页 URL，点 **「一键入库 OA 全文」** 即可流式抓取解析入库。
+  - **工程规范条款库**：在 **「资料」** 页顶部将「文献类型」下拉框选为 **「工程规范标准」**（`source_type="standard"`）后上传规范 PDF/DOCX/MD；写作或对话时 Agent 会自动调用内置工具 `lookup_standard_clause` 按条文号（如 `4.2.3`、`第5.1.2条`）检索原文与页码，用户也可用 `@` 直接引用；已入库规范与中文/非论文无 DOI 文献在引文核验中可认证为 `verified_local_source`。
 - **研究台账、证据矩阵与 Rebuttal 返修矩阵**：结构化沉淀研究线程（Threads）、假设（Hypotheses）、主张（Claims）、支撑证据（Evidence）、方法决策（Decisions）与**持久化审稿返修矩阵（Rebuttal）**，并在综合写作前校验每条主张均已关联证据。
 - **可复现分析运行与版本恢复**：分析脚本与持久化 Python 内核运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在 Web 变更页对比 Diff 并发起「要求修改」等审阅操作或一键回滚（Python `docgen` 库亦提供 `export_tracked_changes_docx` 导出 Word 原生 Track Changes `w:ins`/`w:del` 修订文档）。
 - **研究包导出/导入**：支持一键导出整套项目研究图谱、文献与产出为安全研究包（自动剔除 `.env`、`.ra`、缓存与密钥）。

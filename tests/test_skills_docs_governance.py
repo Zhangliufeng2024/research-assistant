@@ -68,6 +68,21 @@ def test_user_manual_matches_current_version_and_structure() -> None:
     full_text = "\n".join(p.text for p in doc.paragraphs)
     assert manual_version in full_text
     assert len(doc.tables) >= 29
+    table_text = "\n".join(
+        cell.text for tbl in doc.tables for row in tbl.rows for cell in row.cells
+    )
+    combined_manual_text = f"{full_text}\n{table_text}"
+    for required_topic in (
+        "Zotero 同步",
+        "OA 全文一键入库",
+        "lookup_standard_clause",
+        "RA_MCP_SERVERS",
+        "run_script(",
+        "computer-science-ai",
+        "civil-structural-engineering",
+        "environmental-engineering",
+    ):
+        assert required_topic in combined_manual_text, f"Manual missing topic: {required_topic}"
 
 
 def test_ci_enforces_coverage_floor_and_python_311() -> None:
@@ -129,9 +144,35 @@ def test_off_mission_and_consolidated_skills_removed() -> None:
     skill_dirs = sorted(
         p.name for p in skills.iterdir() if p.is_dir() and not p.name.startswith("_")
     )
-    assert len(skill_dirs) == 10, f"Expected 10 skills, got {len(skill_dirs)}: {skill_dirs}"
+    assert len(skill_dirs) == 13, f"Expected 13 skills, got {len(skill_dirs)}: {skill_dirs}"
     assert (skills / "lca-carbon" / "SKILL.md").is_file()
     assert (skills / "lca-carbon" / "assets" / "emission_factors.json").is_file()
+    assert (skills / "computer-science-ai" / "SKILL.md").is_file()
+    assert (skills / "computer-science-ai" / "references" / "ml_systems_checklist.md").is_file()
+    assert (
+        skills / "computer-science-ai" / "assets" / "cs_experiment_and_ablation_templates.md"
+    ).is_file()
+    assert (skills / "computer-science-ai" / "scripts" / "ml_benchmark_stats.py").is_file()
+    assert (skills / "civil-structural-engineering" / "SKILL.md").is_file()
+    assert (
+        skills / "civil-structural-engineering" / "references" / "fem_and_code_checklist.md"
+    ).is_file()
+    assert (
+        skills / "civil-structural-engineering" / "assets" / "civil_test_and_fem_templates.md"
+    ).is_file()
+    assert (
+        skills / "civil-structural-engineering" / "scripts" / "structural_curve_analyzer.py"
+    ).is_file()
+    assert (skills / "environmental-engineering" / "SKILL.md").is_file()
+    assert (
+        skills / "environmental-engineering" / "references" / "env_qaqc_and_modeling.md"
+    ).is_file()
+    assert (
+        skills / "environmental-engineering" / "assets" / "env_qaqc_and_kinetics_templates.md"
+    ).is_file()
+    assert (
+        skills / "environmental-engineering" / "scripts" / "env_kinetics_isotherm.py"
+    ).is_file()
     assert (skills / "parallel-web" / "SKILL.md").is_file()
     assert (skills / "research-grants" / "SKILL.md").is_file()
     assert (skills / "research-grants" / "references" / "foreign_scholars_in_china.md").is_file()

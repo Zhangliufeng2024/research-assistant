@@ -217,7 +217,7 @@ def _add_cover(doc: Document) -> None:
         f"本手册面向科研人员、研究生、工程技术人员与实验室管理员，以 Research Assistant {APP_VERSION} 当前实装能力为准，"
         "系统覆盖安装部署、模型与学术检索配置、Word (.docx) 主交付与审修、三工作面操作路径、声明式与可选动态工作流、Zotero/OA 与工程规范库、科研台账以及安全排障指南。",
     )
-    _p(doc, f"更新日期：2026 年 12 月 12 日    |    适用版本：{APP_VERSION}")
+    _p(doc, f"更新日期：2026 年 12 月 16 日    |    适用版本：{APP_VERSION}")
     doc.add_page_break()
 
 
@@ -250,7 +250,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         [
             ["对话工作台", "流式回复、附件与 Word 批注分析、@ 资料引用、工具卡片、运行中引导（Steer）、真·重发", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
             ["Word 论文流水线", "规划 → 并发文献检索 → 实证 ANALYSIS 与图表 → Word (.docx)+OMML+CSL 组装 → Track Changes 审修定稿", "CitationGate + ClaimGroundingGate + DocGate（含数据-文本数值一致性检查）"],
-            ["多 Agent 与技能", "6 个深度科研角色协议 + 10 项渐进式技能（<available_skills>）；动态工作流默认关闭可按需开启", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
+            ["多 Agent 与技能", "6 个深度科研角色协议 + 13 项渐进式技能（含计算机/土木/环境工程专属技能，<available_skills> 自动发现）；支持自定义 Skill 与 stdio MCP", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
             ["科研 OS 与资料库", "线程/假设/主张/证据/Rebuttal 矩阵、Zotero 只读同步、OA PDF 抓取、工程规范条款库（lookup_standard_clause）", "safe_resolve 路径围栏 + 自定义模型单价核算 + 研究包安全导出（剔除密钥）"],
         ],
     )
@@ -356,7 +356,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         ["配置变量", "适用场景", "默认值与规则"],
         [
             ["本地数据图表（无需配置）", "柱状图、折线图、散点图、热力图、ROC、森林图", "默认走内置 run_python + matplotlib/seaborn 本地绘制，不消耗图像 Key"],
-            ["IMAGE_API_KEY", "AI 科学示意图、图文摘要与科研配图（scientific-schematics / generate-image）", "nvapi- 开头自动走 NVIDIA NIM；其余走 OpenAI 兼容端点"],
+            ["IMAGE_API_KEY", "AI 科学示意图、图文摘要与科研配图（scientific-schematics）", "nvapi- 开头自动走 NVIDIA NIM；其余走 OpenAI 兼容端点"],
             ["IMAGE_BASE_URL", "OpenAI 兼容图像接口地址", "默认 https://api.openai.com/v1（NVIDIA NIM 模式下自动忽略）"],
             ["IMAGE_MODEL / IMAGE_REVIEW_MODEL", "图像生成与自动质检模型", "默认 gpt-image-1 与 gpt-4o-mini"],
         ],
@@ -378,11 +378,23 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         ],
     )
 
-    _h2(doc, "3.8 进阶配置：MCP 外部工具与 Web 白名单")
-    _p(doc, "支持通过环境变量 RA_MCP_SERVERS 接入标准 MCP（2024-11-05 / 2025-03-26）stdio 子进程工具，连接后自动以 mcp_<服务器名>_<工具名> 注册：")
+    _h2(doc, "3.8 进阶配置：MCP 外部工具接入与 Web 白名单")
+    _p(
+        doc,
+        "Research Assistant 支持通过环境变量 RA_MCP_SERVERS 接入标准 MCP（Model Context Protocol，2024-11-05 / 2025-03-26）"
+        "stdio 子进程工具（暂不支持 SSE/HTTP）。在 %APPDATA%\\ResearchAssistant\\.env（全局）或 <工作区>\\.env（单项目）中配置 JSON 数组后，"
+        "启动对话与论文流水线时会自动连接并将远端工具注册为 mcp_<服务器名>_<工具名>：",
+    )
     _code(
         doc,
-        'RA_MCP_SERVERS=[{"name":"sqlite","command":"uvx","args":["mcp-server-sqlite","--db-path","./data/lab.db"]}]',
+        'RA_MCP_SERVERS=[{"name":"sqlite","command":"uvx","args":["mcp-server-sqlite","--db-path","./data/lab.db"]},{"name":"github","command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_TOKEN":"ghp_your_token_here"}}]',
+    )
+    _callout(
+        doc,
+        "MCP 安全与配置提醒",
+        "1) MCP 子进程默认使用净化环境变量，不会继承主程序的 LLM_API_KEY 等敏感密钥；MCP 自身所需的凭据必须显式写入该条目的 \"env\" 字段。\n"
+        "2) 单个 MCP 启动失败只记录告警并跳过，不阻塞主程序。\n"
+        "3) 当前版本通过 .env 配置 RA_MCP_SERVERS；设置页可视化 MCP 管理界面将在后续版本接入。",
     )
     _p(doc, "若在局域网或容器映射下访问 Web UI，可通过 RA_EXTRA_ORIGINS=192.168.1.50,research.example.com 追加允许访问的来源主机。")
 
@@ -438,7 +450,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         ],
     )
 
-    _h2(doc, "5.3 内置 6 个深度科研角色与 10 项渐进式技能")
+    _h2(doc, "5.3 内置 6 个深度科研角色与 13 项渐进式技能")
     _table(
         doc,
         ["角色 ID", "角色名称", "专职协议核心约束"],
@@ -453,10 +465,42 @@ def _add_chapters_5_to_10(doc: Document) -> None:
     )
     _p(
         doc,
-        "10 项核心科研技能通过 <available_skills> 索引按需加载，覆盖科研写作与评审（scientific-writing、peer-review 含逐条返修参考）、"
-        "文献与引文（literature-review、citation-management、parallel-web）、"
-        "统计分析与图表（statistical-analysis、figure-generation、scientific-schematics）、"
-        "绿色建筑与碳核算（lca-carbon）以及中国科研基金申请（research-grants，覆盖 NSFC 面上/青年/重点/外国学者基金 RFIS、科技部重点研发计划与省市基金）。",
+        "13 项内置核心科研技能通过 <available_skills> 索引按需加载：\n"
+        "• 通用科研与写作：scientific-writing、peer-review（含逐条返修）、literature-review、citation-management、parallel-web、statistical-analysis、figure-generation、scientific-schematics、research-grants（中国基金申请）；\n"
+        "• 工程与学科专项：computer-science-ai、civil-structural-engineering、environmental-engineering、lca-carbon（ISO 14040/14044 生命周期与碳核算）。",
+    )
+    _table(
+        doc,
+        ["工程专项技能", "内置确定性脚本（run_script）", "核心约束、反例与论文模板"],
+        [
+            [
+                "computer-science-ai\n（计算机与 AI）",
+                "scripts/ml_benchmark_stats.py\n支持 multi-seed（Holm-Bonferroni）、paired-predictions（McNemar）、latency（P50/P95/P99）、pass-at-k",
+                "6 条红线 + 5 组 Bad/Good 反例（防数据泄漏/单种子/吞吐延迟混淆/LLM-as-a-Judge 偏置）+ assets/cs_experiment_and_ablation_templates.md",
+            ],
+            [
+                "civil-structural-engineering\n（土木与结构工程）",
+                "scripts/structural_curve_analyzer.py\n支持 monotonic、cyclic（Park/等能量屈服、滞回耗能、ζ_eq）与 --fem-input 误差标定",
+                "5 条红线 + 5 组反例（跨规范强度 f_cu,k/f_c' 与双轴压比区分、3 网格收敛、显式能量比 <5%、lookup_standard_clause）+ assets/civil_test_and_fem_templates.md",
+            ],
+            [
+                "environmental-engineering\n（环境工程）",
+                "scripts/env_kinetics_isotherm.py\n支持非线性 kinetics（AICc）、isotherm（无量纲 K°）、aop-eeo（IUPAC EE/O）",
+                "6 条红线 + 4 组反例（禁 Ho 线性化 t/q_t、禁单淬灭剂 ROS 断言、TOC/溶出核查、移交 lca-carbon）+ assets/env_qaqc_and_kinetics_templates.md",
+            ],
+        ],
+    )
+
+    _h2(doc, "5.4 自定义 Skill 接入与打包态规范")
+    _bullets(
+        doc,
+        [
+            ("放置路径：", "在当前工作区下新建目录 <工作区>\\.claude\\skills\\<你的技能名>\\，并在其中编写 SKILL.md（顶部须包含 YAML frontmatter：name 与 description）。"),
+            ("可选扩展目录：", "可按需在技能目录下附加 references/（参考文档）、assets/（模板/参数表）与 scripts/（辅助 Python 脚本）。"),
+            ("升级安全保障：", "内置技能同步机制（sync_tree）仅维护内置清单内的文件，绝不覆盖或删除用户自行添加的技能目录。"),
+            ("触发与调用：", "新会话启动后 discover_skills() 会自动发现并注入 <available_skills>；也可在对话中输入 /skill <技能名> 显式加载。"),
+            ("打包版脚本契约：", "桌面打包版无外部 python 命令，SKILL.md 中调用 scripts/ 下的脚本时必须通过 run_python 内的 run_script(f\"{WS}/.claude/skills/<技能名>/scripts/<脚本>.py\", [...]) 执行，严禁写裸 python xxx.py。"),
+        ],
     )
 
     _h1(doc, "6. 任务工作台与 Word 论文生成流水线")
@@ -485,6 +529,11 @@ def _add_chapters_5_to_10(doc: Document) -> None:
     )
 
     _h1(doc, "8. 研究工作台（科研 OS）与资料库")
+    _callout(
+        doc,
+        "原生内置能力说明（无需配置 MCP）",
+        "本地 Zotero 同步、OA 全文一键入库与工程规范条款库检索均为系统原生内置功能（前端「资料」页 + 后端内置工具），无需配置外部 MCP 服务器即可直接使用。",
+    )
     _table(
         doc,
         ["模块", "支持能力", "审计与可复现保障"],
@@ -493,6 +542,36 @@ def _add_chapters_5_to_10(doc: Document) -> None:
             ["本地资料库、Zotero 与规范库", "导入 PDF/DOCX（含 Word 批注锚点）/MD/BibTeX，支持本地 Zotero 只读同步、OA PDF 一键抓取与工程规范条款检索", "支持关键词 / 语义 / 混合检索，定位页码、规范条款（lookup_standard_clause）与哈希锚点"],
             ["可复现分析", "记录脚本、输入数据与输出产物的运行快照", "支持对比两次分析运行差异与复现重跑"],
             ["研究包导出/导入", "打包导出整套研究图谱、任务、审阅与质量记录", "自动剔除 .env、.ra、VCS 与缓存目录，防止密钥外泄"],
+        ],
+    )
+
+    _h2(doc, "8.1 本地 Zotero 同步操作指南")
+    _bullets(
+        doc,
+        [
+            ("打开入口：", "进入左侧导航「资料」页（/library）→ 文献库区域 → 点击展开「Zotero 同步」。"),
+            ("目录探测与分组筛选：", "「Zotero 数据目录」留空可自动探测本机 zotero.sqlite（或手动填入数据目录）；点击「列出 Collections」读取分组标签并点选目标分组（留空则同步全部）。"),
+            ("执行同步：", "点击「同步导入 Zotero」，系统通过只读及 WAL 快照方式安全读取（Zotero 桌面端开着也可同步最新未 checkpoint 条目），自动写入工作区 .ra/sources.sqlite3。"),
+        ],
+    )
+
+    _h2(doc, "8.2 OA 全文一键入库操作指南")
+    _bullets(
+        doc,
+        [
+            ("打开入口：", "进入「资料」页 → 点击展开「OA 全文一键入库」。"),
+            ("输入标识并抓取：", "填入 DOI、arXiv ID 或开放获取 PDF/网页 URL，点击「一键入库 OA 全文」。"),
+            ("入库与阅读：", "系统自动解析开放获取全文并流式下载解析入库（受 SSRF 安全守卫保护），支持点击查看内嵌 PDF 阅读抽屉、在对话中用 @ 引用，并在引文核验中匹配为 verified_local_source。"),
+        ],
+    )
+
+    _h2(doc, "8.3 工程规范条款库导入与条文检索指南")
+    _bullets(
+        doc,
+        [
+            ("第一步：按规范类型上传：", "在「资料」页顶部「导入资料」处，将文献类型下拉框从「常规文献」切换为「工程规范标准」（source_type=\"standard\"），然后点击「选择文件」上传 GB/T、JGJ、JTG、HJ、ISO 等规范 PDF/DOCX/MD。"),
+            ("第二步：自动建索引与条文检索：", "入库后系统自动识别规范条文号并建立索引。在对话、论文流水线或「工程/职称论文一键快写」中，助手会自动调用内置工具 lookup_standard_clause 按条文号（如 4.2.3、第5.1.2条）或关键词检索原文与页码。"),
+            ("第三步：@ 引用与无 DOI 核验：", "用户在对话输入框输入 @ 也可直接引用已入库规范；引用无 DOI 的中文文献、工程标准或英文非论文载体时，已入库本地资料库的条目将在 CitationGate 中直接认证为 verified_local_source。"),
         ],
     )
 
