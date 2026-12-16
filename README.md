@@ -265,7 +265,6 @@ research_assistant/
 │   ├── citation_import.py    # DOI / arXiv / PMID / RIS / BibTeX import & OA PDF ingest
 │   ├── source_tools.py       # search_project_sources & lookup_standard_clause
 │   ├── memory_tools.py       # save_memory, recall_memory, forget_memory
-│   ├── research_os.py        # Research ledger claim/evidence/decision tools
 │   └── permissions.py / ssrf.py # Command guards & unified SSRF protection
 ├── agent.py             # Custom agentic loop (tool use cycle, watchdogs, cancellation)
 ├── api.py               # Async generator API
@@ -280,21 +279,17 @@ research_assistant/
 
 工作区级平台状态位于 `.ra/platform.sqlite3` 和 `.ra/sources.sqlite3`；论文产物仍位于
 `writing_outputs/`，通用工作流节点检查点位于各任务目录的 `.ra/workflow/`。浏览器关闭或
-切换页面不会取消后台任务，任务页可重新观察或精确续跑。进入“研究工作台”可维护
-研究问题、假设、主张、证据、决策和 provenance；`/api/scheduler/jobs` 提供可恢复的
-后台队列，适合定时/批量实验。Web 宿主会自动执行内置和已校验的项目工作流，默认最多
+切换页面不会取消后台任务，任务页可重新观察或精确续跑。在「资料」工作面可管理项目总览、
+参考资料（含 Zotero 同步、OA 全文抓取、工程规范条款库）与持久化审稿返修（Rebuttal）矩阵；
+`/api/scheduler/jobs` 提供可恢复的后台队列，适合定时/批量实验。Web 宿主会自动执行内置和已校验的项目工作流，默认最多
 并行 2 个队列任务（可用 `RA_SCHEDULER_CONCURRENCY` 调整）；任务产物会自动进入审阅中心，
-并保留 SHA-256、版本、质量门禁和 provenance 关联。
+并保留 SHA-256、版本与质量门禁关联。
 
-### 科研操作系统工作台
+### 资料库、审稿返修与运行追踪
 
-项目首页现在围绕四个科研对象组织工作：Project、Agent Task、Evidence Graph 和 Artifact
-Review。任务会自动生成 Thread/Turn/Agent Item、ResearchRun 与 provenance；资料、主张、
-分析运行和论文产物可以互相追溯。`/artifacts` 提供文本/PDF/图片预览、版本 diff、门禁详情和
-“要求 Agent 修改”；`/analysis` 支持运行比较、后台复现和挂接主张；`/api/project/export`
-导出不含密钥和内部缓存的完整研究包，`/api/project/import?conflict=skip|overwrite|rename` 可安全合并回项目并返回文件冲突清单。
+「资料」工作面（`/library`）现已收敛为三个核心标签页：**项目总览**（`/library`）、**参考资料**（`/sources`）与**审稿返修**（`/rebuttal`）。`/runs` 与产出面板提供文本/PDF/图片预览、版本 diff、门禁详情和“要求 Agent 修改”；`/analysis` 支持运行比较与后台复现；`/api/project/export` 导出不含密钥和内部缓存的完整研究包，`/api/project/import?conflict=skip|overwrite|rename` 可安全合并回项目并返回文件冲突清单。
 项目首页提供 Ctrl/Cmd+K 全局搜索；任务详情提供 Agent 角色、状态、耗时和错误隔离面板；审批请求会进入持久化收件箱。
-来源删除会自动为关联主张写入 source_integrity 风险，Citation/Doc/复现门禁失败的产物不能被接受为 final。
+Citation/ClaimGrounding/Doc/Figure 门禁失败的产物不能被接受为 final。
 
 常用接口：
 
@@ -305,7 +300,7 @@ Review。任务会自动生成 Thread/Turn/Agent Item、ResearchRun 与 provenan
 - `GET /api/tasks/{task_id}/agents`：任务 Agent roster、角色、状态和耗时；
 - `GET /api/approvals` / `POST /api/approvals/{id}/resolve`：持久化审批收件箱；
 - `GET /api/search?q=...`：跨会话、任务和产物的统一检索；
-- `GET /api/notifications`：通知中心；`python scripts/perf_research_os.py`：合成性能验收。
+- `GET /api/notifications`：通知中心。
 
 当前科研操作系统 beta 主流程已通过真实浏览器 E2E；发布前持续验收项目包括合成性能基准、
 真实模型长任务和目标机打包运行。审批收件箱、Agent roster 和质量风险回写已纳入主流程。

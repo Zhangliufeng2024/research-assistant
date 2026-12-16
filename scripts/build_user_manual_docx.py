@@ -215,7 +215,7 @@ def _add_cover(doc: Document) -> None:
     _p(
         doc,
         f"本手册面向科研人员、研究生、工程技术人员与实验室管理员，以 Research Assistant {APP_VERSION} 当前实装能力为准，"
-        "系统覆盖安装部署、模型与学术检索配置、Word (.docx) 主交付与审修、三工作面操作路径、声明式与可选动态工作流、Zotero/OA 与工程规范库、科研台账以及安全排障指南。",
+        "系统覆盖安装部署、模型与学术检索配置、Word (.docx) 主交付与审修、三工作面操作路径、声明式工作流、Zotero/OA 与工程规范库、审稿返修（Rebuttal）以及安全排障指南。",
     )
     _p(doc, f"更新日期：2026 年 12 月 16 日    |    适用版本：{APP_VERSION}")
     doc.add_page_break()
@@ -231,7 +231,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
             ["第 1–2 章", f"产品定位、{APP_VERSION} 核心能力、安装包/绿色版启动与工作区切换", "所有新用户"],
             ["第 3 章（重点）", "GUI 四标签页配置、主流模型预设、自定义模型单价、动态工作流开关、学术检索与 MCP 扩展", "首次配置与调优必读"],
             ["第 4–6 章", "三工作面界面、10 分钟验收、对话工作台、Slash 命令、Word 论文流水线与多 Agent 工作流", "日常科研与论文写作"],
-            ["第 7–11 章", "浏览器自动化、科研 OS 台账、Zotero/OA 与工程规范库、记忆系统、执行隔离与 Track Changes 审阅", "深度科研与团队协作"],
+            ["第 7–11 章", "浏览器自动化、Zotero/OA 与工程规范库、审稿返修（Rebuttal）、记忆系统、执行隔离与 Track Changes 审阅", "深度科研与团队协作"],
             ["第 12–14 章 & 附录", "REST/Python API、日志目录、排障清单、安全合规基线与完整 .env 模板", "开发者与排障维护"],
         ],
     )
@@ -242,7 +242,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         "Research Assistant 是一个以工作区为边界的本地优先 AI 科研与写作平台，以 Word (.docx) 为核心学术交付形态："
         "既能作为交互式科研协作者分析数据、检索核验文献、读取 Word 批注并绘制出版级图表，"
         "也能调度多阶段 Word 论文流水线与声明式多 Agent 工作流（动态 Python 工作流默认关闭，可在设置开启），"
-        "并把假设、主张、证据、Rebuttal 返修矩阵、分析运行与版本变更沉淀为可审计资产。",
+        "并把参考资料、工程规范条款、Rebuttal 返修矩阵、分析运行与版本变更沉淀为可审计资产。",
     )
     _table(
         doc,
@@ -251,7 +251,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
             ["对话工作台", "流式回复、附件与 Word 批注分析、@ 资料引用、工具卡片、运行中引导（Steer）、真·重发", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
             ["Word 论文流水线", "规划 → 并发文献检索 → 实证 ANALYSIS 与图表 → Word (.docx)+OMML+CSL 组装 → Track Changes 审修定稿", "CitationGate + ClaimGroundingGate + DocGate（含数据-文本数值一致性检查）"],
             ["多 Agent 与技能", "6 个深度科研角色协议 + 13 项渐进式技能（含计算机/土木/环境工程专属技能，<available_skills> 自动发现）；支持自定义 Skill 与 stdio MCP", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
-            ["科研 OS 与资料库", "线程/假设/主张/证据/Rebuttal 矩阵、Zotero 只读同步、OA PDF 抓取、工程规范条款库（lookup_standard_clause）", "safe_resolve 路径围栏 + 自定义模型单价核算 + 研究包安全导出（剔除密钥）"],
+            ["资料库、Zotero/OA 与 Rebuttal", "Zotero 只读同步、OA PDF 抓取、工程规范条款库（lookup_standard_clause）、持久化 Rebuttal 审稿返修矩阵", "safe_resolve 路径围栏 + 自定义模型单价核算 + 研究包安全导出（剔除密钥）"],
         ],
     )
 
@@ -405,7 +405,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         [
             ["主入口 1", "对话（/）", "流式研究对话、附件上传、工具实时卡、Slash 命令、右侧产物 Dock"],
             ["主入口 2", "任务（/runs）", "论文与工作流 DAG 实时监控、后台任务历史、二级页「分析运行」"],
-            ["主入口 3", "资料（/library）", "项目概览、研究台账（线程/主张/证据/决策）、文献库、论文库、变更 Diff 与审阅"],
+            ["主入口 3", "资料（/library）", "项目总览（/library）、参考资料与 Zotero/OA/规范库（/sources）、审稿返修 Rebuttal 矩阵（/rebuttal）"],
             ["底部工具簇", "搜索 / 通知 / 主题 / 设置", "Ctrl+K 全局搜索面板、系统通知中心、浅/深色主题切换、四标签页设置"],
         ],
     )
@@ -528,7 +528,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         ],
     )
 
-    _h1(doc, "8. 研究工作台（科研 OS）与资料库")
+    _h1(doc, "8. 资料库、Zotero/OA、工程规范库与审稿返修")
     _callout(
         doc,
         "原生内置能力说明（无需配置 MCP）",
@@ -538,7 +538,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         doc,
         ["模块", "支持能力", "审计与可复现保障"],
         [
-            ["科研台账与 Rebuttal", "管理研究线程、假设、主张（Claim）、支撑证据（Evidence）、决策与持久化审稿返修矩阵", "合成写作前校验每条主张均已关联证据来源"],
+            ["审稿返修（Rebuttal 矩阵）", "持久化管理审稿人编号、严重度、原文意见、修改摘要与回复草稿，一键触发返修工作流", "路径与工作区隔离存储于 .ra/platform.sqlite3"],
             ["本地资料库、Zotero 与规范库", "导入 PDF/DOCX（含 Word 批注锚点）/MD/BibTeX，支持本地 Zotero 只读同步、OA PDF 一键抓取与工程规范条款检索", "支持关键词 / 语义 / 混合检索，定位页码、规范条款（lookup_standard_clause）与哈希锚点"],
             ["可复现分析", "记录脚本、输入数据与输出产物的运行快照", "支持对比两次分析运行差异与复现重跑"],
             ["研究包导出/导入", "打包导出整套研究图谱、任务、审阅与质量记录", "自动剔除 .env、.ra、VCS 与缓存目录，防止密钥外泄"],
