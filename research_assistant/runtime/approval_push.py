@@ -44,6 +44,10 @@ def push_platform_approval(
     两个宿主在 on_request 回调里各调一次。
     """
     handle.approval_request_id = request.request_id
+    if request.request_id and getattr(request, "tool_name", ""):
+        tools_map = getattr(handle, "approval_tools_by_id", None)
+        if isinstance(tools_map, dict):
+            tools_map[request.request_id] = request.tool_name
     metadata = task_metadata or {}
     frame = {
         "type": "approval_request", "id": request.request_id or handle.task_id,

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IconBolt } from "@/components/icons";
+import { PermissionModePicker } from "@/components/PermissionModePicker";
+import type { PermissionMode } from "@/lib/permissionMode";
 import {
   ComposerAttachmentChips,
   ComposerCommandMenu,
@@ -51,6 +53,8 @@ export function Composer({
   configured,
   onSelectModel,
   onOpenModelSettings,
+  permissionMode,
+  onPermissionModeChange,
   centered = false,
   onSend,
   onAttach,
@@ -80,6 +84,8 @@ export function Composer({
   configured?: boolean | null;
   onSelectModel?: (model: string) => void | Promise<void>;
   onOpenModelSettings?: () => void;
+  permissionMode?: PermissionMode;
+  onPermissionModeChange?: (mode: PermissionMode) => void;
   /** 空白新会话居中首屏模式：去掉底部固定外边距。 */
   centered?: boolean;
   onSend: (text: string) => SendResult | Promise<SendResult>;
@@ -465,6 +471,15 @@ export function Composer({
                     <path d="m6 9 6 6 6-6" />
                   </svg>
                 </button>
+              )}
+
+              {permissionMode && onPermissionModeChange && (
+                <PermissionModePicker
+                  value={permissionMode}
+                  onChange={onPermissionModeChange}
+                  variant="pill"
+                  disabled={disabled}
+                />
               )}
 
               <button

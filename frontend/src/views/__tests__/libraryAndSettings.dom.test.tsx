@@ -204,7 +204,8 @@ describe("SettingsView（4 标签设置页 + 唯一吸底保存栏）", () => {
     expect(screen.getAllByTestId("settings-save-bar")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("tab", { name: "预算与安全" }));
-    expect(screen.getByText("审批与权限策略")).toBeTruthy();
+    expect(screen.getByText("默认执行权限模式")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /全自动工作区/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "项目指令" }));
     expect(await screen.findByDisplayValue("保持严谨学术风")).toBeTruthy();

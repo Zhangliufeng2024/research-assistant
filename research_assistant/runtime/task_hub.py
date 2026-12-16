@@ -160,6 +160,8 @@ class TaskHandle:
     status: str = "queued"
     approval_request_id: str = ""
     pending_approvals: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
+    session_allowed_tools: set[str] = field(default_factory=set)
+    approval_tools_by_id: dict[str, str] = field(default_factory=dict)
     task: asyncio.Task | None = None
 
 
@@ -498,12 +500,23 @@ class BackgroundTaskHub:
         handle.steers.put_nowait(message)
         return True
 
-    def approve(self, task_id: str, approved: bool, request_id: str | None = None, note: str = "") -> bool:
+    def approve(
+        self,
+        task_id: str,
+        approved: bool,
+        request_id: str | None = None,
+        note: str = "",
+        *,
+        remember: bool = False,
+    ) -> bool:
         handle = self.handles.get(task_id)
         if handle is None or handle.status not in {"queued", "running"}:
             return False
         if request_id and request_id in handle.pending_approvals:
             fut = handle.pending_approvals.pop(request_id)
+            tool_name = handle.approval_tools_by_id.pop(request_id, "")
+            if approved and remember and tool_name:
+                handle.session_allowed_tools.add(tool_name)
             if not fut.done():
                 fut.set_result(bool(approved))
             self.store.resolve_agent_approval(request_id, handle.project_id, approved=approved, note=note)
@@ -512,6 +525,9 @@ class BackgroundTaskHub:
             return True
         if not request_id and len(handle.pending_approvals) == 1:
             only_id, fut = handle.pending_approvals.popitem()
+            tool_name = handle.approval_tools_by_id.pop(only_id, "")
+            if approved and remember and tool_name:
+                handle.session_allowed_tools.add(tool_name)
             if not fut.done():
                 fut.set_result(bool(approved))
             self.store.resolve_agent_approval(only_id, handle.project_id, approved=approved, note=note)
@@ -521,6 +537,9 @@ class BackgroundTaskHub:
         if request_id and request_id != handle.approval_request_id:
             return False
         if request_id:
+            tool_name = handle.approval_tools_by_id.pop(request_id, "")
+            if approved and remember and tool_name:
+                handle.session_allowed_tools.add(tool_name)
             self.store.resolve_agent_approval(request_id, handle.project_id, approved=approved, note=note)
         handle.approval_request_id = ""
         handle.approvals.put_nowait(bool(approved))

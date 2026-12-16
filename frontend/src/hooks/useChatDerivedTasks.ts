@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import type { PermissionMode } from "@/lib/permissionMode";
 import type {
   DerivedJob,
   DerivedTask,
@@ -24,6 +25,7 @@ export interface LaunchExecutionSpec {
 export function useChatDerivedTasks(params: {
   sessionId: string | null;
   liveTask: TaskState;
+  permissionMode?: PermissionMode;
   startTask: (opts: {
     query: string;
     title?: string;
@@ -32,6 +34,7 @@ export function useChatDerivedTasks(params: {
     sourceSessionId?: string | null;
     includeContext?: boolean;
     handoffMode?: IdeaHandoffMode;
+    permissionMode?: PermissionMode;
     dataFiles?: string[];
   }) => Promise<"ok" | "empty" | "offline">;
   promoteSession: (id: string, opts?: string | PromoteOptions) => Promise<string | null>;
@@ -41,6 +44,7 @@ export function useChatDerivedTasks(params: {
   const {
     sessionId,
     liveTask,
+    permissionMode,
     startTask,
     promoteSession,
     refreshSessions,
@@ -139,6 +143,7 @@ export function useChatDerivedTasks(params: {
         sourceSessionId: sid,
         includeContext: spec.includeContext,
         handoffMode: spec.handoffMode,
+        permissionMode,
         dataFiles,
       });
       if (res === "ok") {

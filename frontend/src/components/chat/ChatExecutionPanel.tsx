@@ -45,7 +45,7 @@ export function ChatExecutionPanel({
   onObserve: (taskId: string) => void;
   onStop: () => void;
   onSteer: (text: string) => void;
-  onRespondApproval: (ok: boolean) => void;
+  onRespondApproval: (ok: boolean, opts?: { remember?: boolean }) => void;
   onOpenFile: (path: string) => void;
   onBringToChat: (task: DerivedTask) => void;
 }) {

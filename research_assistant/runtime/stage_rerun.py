@@ -183,7 +183,14 @@ def start_paper_stage_rerun(
             )
         live_project = await asyncio.to_thread(store.ensure_project, cwd)
         project_instructions = str((live_project or project).get("instructions") or "")
-        generation = generate_fn(
+        from ..tools.permissions import policy_from_env
+        import inspect
+        task_policy = policy_from_env(
+            mode_override=old_meta.get("permission_mode"),
+            work_dir=cwd,
+            session_allowed_tools=handle.session_allowed_tools,
+        )
+        gen_kwargs: dict[str, Any] = dict(
             query=query,
             cwd=str(cwd),
             model=resolved_model,
@@ -202,6 +209,12 @@ def start_paper_stage_rerun(
             stage_instructions=stage_instructions,
             source_store=source_store,
         )
+        try:
+            if "permission_policy" in inspect.signature(generate_fn).parameters:
+                gen_kwargs["permission_policy"] = task_policy
+        except (TypeError, ValueError):
+            pass
+        generation = generate_fn(**gen_kwargs)
         try:
             async for update in generation:
                 yield update

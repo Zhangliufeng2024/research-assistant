@@ -303,6 +303,7 @@ class _TurnHandle:
     steers: asyncio.Queue = field(default_factory=asyncio.Queue)
     approver: Any = None              # QueueApprover（per-turn 装配）
     approval_waiters: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
+    approval_tools_by_id: dict[str, str] = field(default_factory=dict)
     ask_state: dict = field(default_factory=lambda: {"current": "", "plan": ""})
     frames: deque = field(default_factory=deque)  # 已发射帧（含 seq），回放源
     #: 帧序号游标——**会话内单调**，新建句柄时从上一回合句柄续接（见

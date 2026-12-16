@@ -57,6 +57,7 @@ export type ExtendedSettings = SettingsData & {
   ra_llm_first_byte_timeout?: number | string | null;
   ra_approval_mode?: string;
   ra_permission_mode?: string;
+  effective_permission_mode?: string;
   openalex_email?: string;
   elsevier_api_key_masked?: string;
   elsevier_insttoken_masked?: string;

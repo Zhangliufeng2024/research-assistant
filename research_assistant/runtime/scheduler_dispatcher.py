@@ -213,6 +213,12 @@ def build_task_dispatcher(
             live_project = await asyncio.to_thread(store.ensure_project, cwd)
             instructions = str((live_project or project).get("instructions") or "")
             data_files = _fence_data_files(cwd, payload.get("data_files"))
+            from ..tools.permissions import policy_from_env
+            task_policy = policy_from_env(
+                mode_override=payload.get("permission_mode"),
+                work_dir=cwd,
+                session_allowed_tools=handle.session_allowed_tools,
+            )
             idea_spec: IdeaSpec | None = None
             if handoff_mode == "plan" or source_session_id is not None:
                 idea_spec = IdeaSpec(
@@ -245,6 +251,7 @@ def build_task_dispatcher(
                     stage_instructions=payload.get("stage_instructions"),
                     source_store=source_store,
                     idea_spec=idea_spec,
+                    permission_policy=task_policy,
                 )
             elif wf_id == "single":
                 generation = generate_paper(
@@ -264,6 +271,7 @@ def build_task_dispatcher(
                     retrieval_block=retrieval_block,
                     source_store=source_store,
                     idea_spec=idea_spec,
+                    permission_policy=task_policy,
                 )
             else:
                 if workflow is None:
@@ -282,6 +290,7 @@ def build_task_dispatcher(
                     steer_queue=handle.steers,
                     project_instructions=instructions,
                     retrieval_block=retrieval_block,
+                    permission_policy=task_policy,
                 )
             try:
                 async for update in generation:

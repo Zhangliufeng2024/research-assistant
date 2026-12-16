@@ -233,6 +233,7 @@ async def _run_step(
     analysis_project_id: str | None = None,
     analysis_task_id: str | None = None,
     source_store: Any | None = None,
+    permission_policy: Any | None = None,
 ) -> AgentResult:
     client = create_llm_client(
         api_key=api_key, base_url=base_url, model=model, provider=provider,
@@ -267,8 +268,12 @@ async def _run_step(
         extra_sections=(workflow_note, mem_section),
     )
     step_hooks = hooks.fork()
-    approval_mode = os.getenv("RA_APPROVAL_MODE", "").strip().lower()
-    if approval_tools and approval_mode not in {"off", "none"}:
+    from ..tools.permissions import resolve_permission_mode
+    effective_mode = (
+        getattr(permission_policy, "mode", None)
+        or resolve_permission_mode()
+    )
+    if approval_tools and effective_mode == "supervised":
         async def _require_role_approval(event: Any) -> HookVerdict | None:
             if event.tool_name in approval_tools:
                 return HookVerdict(allowed=True, ask=True, reason="该 Agent 角色要求人工审批")
@@ -298,6 +303,7 @@ async def _run_step(
                 hooks=step_hooks,
                 cancel_event=cancel_event,
                 approver=approver,
+                permission_policy=permission_policy,
                 max_continuations=max_continuations,
                 session_log=None,
                 agent_id=step.id,
@@ -333,6 +339,7 @@ async def run_registered_workflow(
     artifact_store: Any | None = None,
     analysis_project_id: str | None = None,
     analysis_task_id: str | None = None,
+    permission_policy: Any | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute any declarative workflow with parallel ready nodes.
 
@@ -464,6 +471,7 @@ async def run_registered_workflow(
                 analysis_project_id=analysis_project_id,
                 analysis_task_id=analysis_task_id,
                 source_store=source_store,
+                permission_policy=permission_policy,
             )
             return step, result, time.monotonic() - started
 

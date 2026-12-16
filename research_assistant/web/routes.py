@@ -258,6 +258,8 @@ def _package_version() -> str:
 
 @router.get("/status")
 async def get_status(request: Request):
+    from ..tools.permissions import effective_ui_permission_mode
+
     live = getattr(request.app.state, "task_hub", None)
     live_count = sum(
         1 for handle in getattr(live, "handles", {}).values()
@@ -284,6 +286,7 @@ async def get_status(request: Request):
         "base_url_host": _base_url_host(),
         "approval_mode": os.getenv("RA_APPROVAL_MODE") or "off",
         "permission_mode": os.getenv("RA_PERMISSION_MODE") or "deny_dangerous",
+        "effective_permission_mode": effective_ui_permission_mode(),
         "repeat_limit": _int_env("RA_REPEAT_TOOL_LIMIT", 3),
         "pipeline": _bool_env("RA_PIPELINE", True),
         "auto_continue": _bool_env("RA_AUTO_CONTINUE", True),

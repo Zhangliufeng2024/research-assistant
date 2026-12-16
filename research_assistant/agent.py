@@ -586,7 +586,7 @@ def _prepare_run(
         hooks.on(EventKind.PRE_TOOL_USE, cfg.permission_policy.as_hook)
     else:
         from .tools.permissions import policy_from_env
-        default_policy = policy_from_env()
+        default_policy = policy_from_env(work_dir=getattr(tools, "work_dir", None))
         if default_policy is not None:
             hooks.on(EventKind.PRE_TOOL_USE, default_policy.as_hook)
     if cfg.budget is not None:

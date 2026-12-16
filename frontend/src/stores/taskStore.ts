@@ -7,6 +7,7 @@
  * - 后台任务：断连只断开观察，不取消任务；重连用 observe + 事件回放。
  */
 import { create } from "zustand";
+import type { PermissionMode } from "@/lib/permissionMode";
 import { api } from "@/lib/api";
 import { emptyTask, isCompleteStatus, reduceTask } from "@/lib/protocolTask";
 import type {
@@ -29,6 +30,7 @@ export interface StartOptions {
   dataFiles?: string[];
   includeContext?: boolean;
   handoffMode?: "plan" | "summary";
+  permissionMode?: PermissionMode;
   maxCostUsd?: number | null;
   maxWallSeconds?: number | null;
 }
@@ -319,7 +321,7 @@ interface TaskStore {
   observe(taskId: string, after?: number): Promise<"ok" | "offline">;
   /** 从持久化任务记录重新发起一次生成（用于进程重启后的恢复）。 */
   restart(task: DurableTask): Promise<"ok" | "offline">;
-  respondApproval(ok: boolean): void;
+  respondApproval(ok: boolean, opts?: { remember?: boolean }): void;
   steer(text: string): void;
   /** 停止当前运行（REST，服务端协作取消）。 */
   stop(): Promise<void>;
@@ -365,6 +367,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
       ...(opts.dataFiles?.length ? { data_files: opts.dataFiles } : {}),
       ...(opts.includeContext !== undefined ? { include_context: opts.includeContext } : {}),
       ...(opts.handoffMode ? { handoff_mode: opts.handoffMode } : {}),
+      ...(opts.permissionMode ? { permission_mode: opts.permissionMode } : {}),
       max_cost_usd: opts.maxCostUsd || null,
       max_wall_seconds: opts.maxWallSeconds || null,
     });
@@ -483,7 +486,7 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     return launch({ task_id: task.id }, "resume_task");
   },
 
-  respondApproval: (ok) => {
+  respondApproval: (ok, opts) => {
     // R13-E①：无待审时早退——旧实现会发出 id:undefined 的空帧并误清状态
     const currentTask = get().task;
     const approval = currentTask.approval ?? currentTask.approvals?.[0] ?? null;
@@ -491,7 +494,18 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
     // R13-C：后端 120s 超时已自动 deny 且不发清除帧，过期回执不再发送
     if (Date.now() >= approval.deadline) return;
     // 先发后清（对齐 chatStore）：发送失败保留卡片可重试
-    if (!wsSend({ action: "approval", id: approval.id, approved: ok }, "task")) return;
+    if (
+      !wsSend(
+        {
+          action: "approval",
+          id: approval.id,
+          approved: ok,
+          ...(opts?.remember ? { remember: true } : {}),
+        },
+        "task",
+      )
+    )
+      return;
     set((s) => {
       if (Array.isArray(s.task.approvals)) {
         const idx = s.task.approvals.findIndex((item) => item.id === approval.id);

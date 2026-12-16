@@ -36,7 +36,8 @@ import os
 import posixpath
 import re
 import shlex
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..kernel.events import AgentEvent, HookVerdict
@@ -115,39 +116,164 @@ _DANGEROUS_RES: tuple[re.Pattern, ...] = tuple(
     re.compile(p, re.IGNORECASE) for p in _DANGEROUS_PATTERNS
 )
 
-#: High-risk Python code patterns in ``run_python``: not hard-blocked, but
-#: routed to the run's approver via ``HookVerdict(allowed=True, ask=True)``.
-_PYTHON_HIGH_RISK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "recursive directory deletion (shutil.rmtree)",
-        re.compile(r"\bshutil\.rmtree\s*\("),
-    ),
-    (
-        "file deletion outside workspace (os.remove/unlink)",
-        re.compile(
-            r"(?:\bos\.(?:remove|unlink)\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))"
-            r"|Path\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))[^)]*\)\s*\.unlink\s*\()"
-        ),
-    ),
-    (
-        "outbound network access (urllib/requests/httpx/socket)",
-        re.compile(
-            r"(?:^\s*(?:import|from)\s+(?:urllib|requests|httpx|socket|http\.client)\b"
-            r"|\b(?:urllib\.request|requests\.(?:get|post|put|delete|patch|head|request|Session)"
-            r"|httpx\.(?:get|post|put|delete|patch|head|Client|AsyncClient)"
-            r"|socket\.(?:socket|create_connection)"
-            r"|http\.client\.(?:HTTPConnection|HTTPSConnection))\b)",
-            re.MULTILINE,
-        ),
-    ),
+CANONICAL_PERMISSION_MODES: tuple[str, ...] = ("supervised", "auto", "unattended")
+VALID_PERMISSION_MODES: tuple[str, ...] = (
+    "supervised",
+    "auto",
+    "unattended",
+    "deny_dangerous",
+    "off",
 )
 
+#: L0 只读工具：在审慎审批（supervised）模式下也直接放行，无需人工确认。
+_L0_READ_ONLY_TOOLS = frozenset({
+    "read_file",
+    "read_document",
+    "glob_files",
+    "grep_search",
+    "academic_search",
+    "verify_citations",
+    "recall_memory",
+    "search_project_sources",
+    "lookup_standard_clause",
+})
 
-def _check_python_high_risk(code: str) -> str | None:
-    """Return a human-readable risk label if *code* matches a high-risk pattern."""
-    for label, pattern in _PYTHON_HIGH_RISK_PATTERNS:
-        if pattern.search(code):
-            return label
+
+def normalize_permission_mode(
+    mode: str | None,
+    *,
+    approval_mode: str | None = None,
+) -> str:
+    """将权限模式字符串归一化为 ``supervised | auto | unattended | off``。"""
+    raw = (mode or "").strip().lower()
+    if raw in {"supervised", "auto", "unattended", "off"}:
+        return raw
+    if raw in {"", "deny_dangerous"}:
+        appr = (approval_mode or "").strip().lower()
+        return "supervised" if appr == "interactive" else "auto"
+    return "auto"
+
+
+def resolve_permission_mode(
+    override: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """解析当前有效权限模式（优先 *override*，否则读环境变量）。"""
+    if override is not None:
+        raw = override.strip().lower()
+        if raw in VALID_PERMISSION_MODES:
+            return normalize_permission_mode(raw)
+    source = os.environ if env is None else env
+    return normalize_permission_mode(
+        source.get("RA_PERMISSION_MODE"),
+        approval_mode=source.get("RA_APPROVAL_MODE"),
+    )
+
+
+def effective_ui_permission_mode(
+    override: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """返回供前端 UI 消费的 3 档标准模式（``off`` 映射为 ``unattended``）。"""
+    mode = resolve_permission_mode(override=override, env=env)
+    return "unattended" if mode == "off" else mode
+
+
+#: High-risk Python code patterns in ``run_python``: not hard-blocked, but
+#: routed to the run's approver via ``HookVerdict(allowed=True, ask=True)`` in ``auto`` mode.
+_PYTHON_RMTREE_FALLBACK_RE = re.compile(r"\bshutil\.rmtree\s*\(")
+_PYTHON_DELETE_OUTSIDE_FALLBACK_RE = re.compile(
+    r"(?:\bos\.(?:remove|unlink)\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))"
+    r"|Path\s*\([^)]*(?:\.\.|~|['\"](?:/|[a-zA-Z]:[\\/]))[^)]*\)\s*\.unlink\s*\()"
+)
+_OUTSIDE_LITERAL_RE = re.compile(r"(?:^\s*(?:/|[a-zA-Z]:[\\/]|~)|(?:^|[\\/])\.\.(?:[\\/]|$))")
+
+
+def _is_strictly_inside_work_dir(raw_path: str, work_dir: Path | str) -> bool:
+    """判断 *raw_path* 解析后是否严格位于 *work_dir* 内部（不能是工作区根目录本身）。"""
+    text = (raw_path or "").strip()
+    if not text:
+        return False
+    try:
+        work_root = Path(work_dir).resolve()
+        candidate = Path(text).expanduser()
+        if not candidate.is_absolute():
+            candidate = work_root / candidate
+        resolved = candidate.resolve()
+        return resolved != work_root and resolved.is_relative_to(work_root)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _is_outside_delete_target(raw_path: str, work_dir: Path | str | None) -> bool:
+    """判断删除目标是否属于工作区外高危路径。"""
+    text = (raw_path or "").strip()
+    if not text:
+        return False
+    if work_dir is not None:
+        return not _is_strictly_inside_work_dir(text, work_dir)
+    return bool(_OUTSIDE_LITERAL_RE.search(text))
+
+
+def _check_python_high_risk(
+    code: str,
+    *,
+    work_dir: Path | str | None = None,
+) -> str | None:
+    """Return a human-readable L2 risk label if *code* deletes outside workspace."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        if _PYTHON_RMTREE_FALLBACK_RE.search(code):
+            return "recursive directory deletion (shutil.rmtree)"
+        if _PYTHON_DELETE_OUTSIDE_FALLBACK_RE.search(code):
+            return "file deletion outside workspace (os.remove/unlink)"
+        return None
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        # 1. shutil.rmtree(path, ...)
+        is_rmtree = (
+            isinstance(func, ast.Attribute)
+            and func.attr == "rmtree"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "shutil"
+        ) or (isinstance(func, ast.Name) and func.id == "rmtree")
+        if is_rmtree:
+            target = _eval_static_str(node.args[0]) if node.args else None
+            if target is not None and work_dir is not None and _is_strictly_inside_work_dir(target, work_dir):
+                continue
+            return "recursive directory deletion (shutil.rmtree)"
+
+        # 2. os.remove(path) / os.unlink(path)
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr in {"remove", "unlink"}
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "os"
+            and node.args
+        ):
+            target = _eval_static_str(node.args[0])
+            if target is not None and _is_outside_delete_target(target, work_dir):
+                return "file deletion outside workspace (os.remove/unlink)"
+
+        # 3. Path(path).unlink(...)
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr == "unlink"
+            and isinstance(func.value, ast.Call)
+        ):
+            inner = func.value
+            inner_is_path = (
+                (isinstance(inner.func, ast.Name) and inner.func.id == "Path")
+                or (isinstance(inner.func, ast.Attribute) and inner.func.attr == "Path")
+            )
+            if inner_is_path and inner.args:
+                target = _eval_static_str(inner.args[0])
+                if target is not None and _is_outside_delete_target(target, work_dir):
+                    return "file deletion outside workspace (os.remove/unlink)"
     return None
 
 #: 明确只读的工具：既无副作用，也不需要跑命令黑名单。
@@ -796,23 +922,37 @@ def _find_sensitive_tool_target(tool_name: str, arguments: dict) -> str | None:
 
 
 class PermissionPolicy:
-    """Decides whether a tool call may proceed."""
+    """Decides whether a tool call may proceed across 3 canonical modes."""
 
-    def __init__(self, mode: str = "deny_dangerous",
-                 extra_patterns: list[str] | None = None) -> None:
-        self.mode = mode if mode in ("off", "deny_dangerous") else "deny_dangerous"
+    def __init__(
+        self,
+        mode: str = "auto",
+        extra_patterns: list[str] | None = None,
+        *,
+        work_dir: Path | str | None = None,
+        session_allowed_tools: set[str] | None = None,
+    ) -> None:
+        self.mode = normalize_permission_mode(mode)
+        self.work_dir: Path | None = Path(work_dir).resolve() if work_dir else None
+        self._session_allowed_tools: set[str] = (
+            session_allowed_tools if session_allowed_tools is not None else set()
+        )
         self._patterns = _DANGEROUS_RES
         if extra_patterns:
             self._patterns = self._patterns + tuple(
                 re.compile(p, re.IGNORECASE) for p in extra_patterns
             )
 
+    def allow_tool_for_session(self, tool_name: str) -> None:
+        """把指定工具加入当前会话/任务白名单（仍受 L3 红线约束）。"""
+        if tool_name:
+            self._session_allowed_tools.add(tool_name)
+
     def check(self, tool_name: str, arguments: dict) -> HookVerdict:
         if self.mode == "off":
             return HookVerdict()
 
-        # 敏感凭据路径拦截：即便在 _READ_ONLY_TOOLS / _KNOWN_NON_EXEC_TOOLS 中
-        # 也绝不放行对 .env / 私钥等敏感路径的读写或检索。
+        # L3 致命红线：敏感凭据路径拦截，在所有 3 档模式及会话白名单下均不可绕过。
         sensitive_target = _find_sensitive_tool_target(tool_name, arguments)
         if sensitive_target is not None:
             return HookVerdict(
@@ -824,28 +964,44 @@ class PermissionPolicy:
             )
 
         text = _scan_text(tool_name, arguments)
-        if not text:
-            return HookVerdict()
-        # 标志可拆散的 rm 变体（-r -f / --recursive --force）由 token 判定兜底。
-        if _dangerous_rm(text):
-            return HookVerdict(
-                allowed=False,
-                reason=(
-                    "matches dangerous-operation pattern "
-                    f"`rm with recursive+force on a system path` (policy={self.mode})"
-                ),
-            )
-        for pattern in self._patterns:
-            if pattern.search(text):
+        if text:
+            # 标志可拆散的 rm 变体（-r -f / --recursive --force）由 token 判定兜底。
+            if _dangerous_rm(text):
                 return HookVerdict(
                     allowed=False,
                     reason=(
-                        f"matches dangerous-operation pattern "
-                        f"`{pattern.pattern}` (policy={self.mode})"
+                        "matches dangerous-operation pattern "
+                        f"`rm with recursive+force on a system path` (policy={self.mode})"
                     ),
                 )
-        if tool_name == "run_python":
-            risk_label = _check_python_high_risk(text)
+            for pattern in self._patterns:
+                if pattern.search(text):
+                    return HookVerdict(
+                        allowed=False,
+                        reason=(
+                            f"matches dangerous-operation pattern "
+                            f"`{pattern.pattern}` (policy={self.mode})"
+                        ),
+                    )
+
+        # 会话/任务级「本任务始终允许」白名单（仅豁免 L1/L2 审批，不豁免上面的 L3 红线）
+        if tool_name in self._session_allowed_tools:
+            return HookVerdict(allowed=True, ask=False)
+
+        if self.mode == "unattended":
+            return HookVerdict(allowed=True, ask=False)
+
+        if self.mode == "supervised":
+            if tool_name in _L0_READ_ONLY_TOOLS:
+                return HookVerdict()
+            return HookVerdict(
+                allowed=True,
+                ask=True,
+                reason=f"审慎审批模式：调用 `{tool_name}` 需要人工确认 (policy=supervised)",
+            )
+
+        if tool_name == "run_python" and text:
+            risk_label = _check_python_high_risk(text, work_dir=self.work_dir)
             if risk_label is not None:
                 return HookVerdict(
                     allowed=True,
@@ -863,8 +1019,17 @@ class PermissionPolicy:
         return verdict if (not verdict.allowed or verdict.ask) else None
 
 
-def policy_from_env() -> PermissionPolicy | None:
-    mode = os.getenv("RA_PERMISSION_MODE", "deny_dangerous").strip().lower()
+def policy_from_env(
+    *,
+    mode_override: str | None = None,
+    work_dir: Path | str | None = None,
+    session_allowed_tools: set[str] | None = None,
+) -> PermissionPolicy | None:
+    mode = resolve_permission_mode(override=mode_override)
     if mode == "off":
         return None
-    return PermissionPolicy(mode=mode)
+    return PermissionPolicy(
+        mode=mode,
+        work_dir=work_dir,
+        session_allowed_tools=session_allowed_tools,
+    )

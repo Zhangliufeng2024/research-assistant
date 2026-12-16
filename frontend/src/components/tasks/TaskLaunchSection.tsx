@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
+import { PermissionModePicker } from "@/components/PermissionModePicker";
 import { SourceSessionLink } from "@/components/tasks/taskPieces";
 import { RUN_BADGE, runNameFromOutputDir, type StatusFilter } from "@/components/tasks/tasksViewModel";
 import { formatRelative, sessionTitle } from "@/lib/format";
+import type { PermissionMode } from "@/lib/permissionMode";
 import { isCompleteStatus, RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import { gateReason, type TaskGateCtx } from "@/lib/taskGate";
 import type { DurableTask, RunSummary, WorkflowSummary } from "@/stores/taskStore";
@@ -56,6 +58,8 @@ export interface TaskLaunchSectionProps {
   workflowsLoading: boolean;
   maxCost: string;
   onMaxCostChange: (value: string) => void;
+  permissionMode?: PermissionMode;
+  onPermissionModeChange?: (mode: PermissionMode) => void;
   dataFiles?: string[];
   onAddDataFile?: (path: string) => void;
   onRemoveDataFile?: (path: string) => void;
@@ -99,6 +103,8 @@ export function TaskLaunchSection({
   workflowsLoading,
   maxCost,
   onMaxCostChange,
+  permissionMode,
+  onPermissionModeChange,
   dataFiles = [],
   onAddDataFile,
   onRemoveDataFile,
@@ -437,6 +443,21 @@ export function TaskLaunchSection({
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+
+              {permissionMode && onPermissionModeChange && (
+                <div>
+                  <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
+                    执行权限模式
+                  </label>
+                  <PermissionModePicker
+                    value={permissionMode}
+                    onChange={onPermissionModeChange}
+                    variant="cards"
+                    compact
+                    disabled={running}
+                  />
                 </div>
               )}
 

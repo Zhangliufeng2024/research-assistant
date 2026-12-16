@@ -65,8 +65,8 @@ MANAGED_KEYS = (
 
 # A2 扩展键：类型与约束。number 键按 min / min_exclusive 校验（int=True 还要求
 # 整数）；choice 键枚举合法值——取值与代码里的实际判断逻辑对齐：
-#   RA_APPROVAL_MODE   cli.py 只认 "interactive"（其余一律视为关闭）
-#   RA_PERMISSION_MODE tools/permissions.py 只认 "off" / "deny_dangerous"
+#   RA_APPROVAL_MODE   向后兼容旧 .env（新逻辑统一由 RA_PERMISSION_MODE 控制）
+#   RA_PERMISSION_MODE 3 档：supervised | auto | unattended（兼容 deny_dangerous | off）
 EXTENDED_KEYS: dict[str, dict] = {
     "RA_FAST_MODEL": {"type": "str"},
     "RA_WRITING_MODEL": {"type": "str"},
@@ -109,7 +109,10 @@ EXTENDED_KEYS: dict[str, dict] = {
         "error": "首字节超时不能小于 5 秒",
     },
     "RA_APPROVAL_MODE": {"type": "choice", "choices": ("off", "interactive")},
-    "RA_PERMISSION_MODE": {"type": "choice", "choices": ("deny_dangerous", "off")},
+    "RA_PERMISSION_MODE": {
+        "type": "choice",
+        "choices": ("supervised", "auto", "unattended", "deny_dangerous", "off"),
+    },
     # 学术文献检索与防 429 增强配置（可选，均不硬编码进安装包）
     "OPENALEX_EMAIL": {
         "type": "email",
@@ -543,7 +546,12 @@ async def get_settings(request: Request):
             return int(num) if num.is_integer() else num
         return raw
 
-    body = {"configured": bool(values["LLM_API_KEY"])}
+    from ..tools.permissions import effective_ui_permission_mode
+
+    body = {
+        "configured": bool(values["LLM_API_KEY"]),
+        "effective_permission_mode": effective_ui_permission_mode(env=values),
+    }
     body.update({_snake(k): _field(k) for k in ALL_KEYS})
     return body
 

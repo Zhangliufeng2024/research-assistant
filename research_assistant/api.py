@@ -102,6 +102,7 @@ async def generate_paper(
     rerun_targets: list[str] | None = None,
     stage_instructions: dict[str, str] | str | None = None,
     source_store: Any | None = None,
+    permission_policy: Any | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Generate a scientific document asynchronously with progress updates.
 
@@ -245,6 +246,7 @@ async def generate_paper(
             rerun_targets=rerun_targets,
             stage_instructions=stage_instructions,
             source_store=source_store,
+            permission_policy=permission_policy,
         ):
             if update.get("type") == "usage" and isinstance(update.get("budget"), dict):
                 latest_budget = update["budget"]
@@ -343,6 +345,7 @@ async def generate_paper(
                 budget=budget,
                 cancel_event=cancel_event,
                 approver=approver,
+                permission_policy=permission_policy,
                 session_log=single_session,  # SessionStore has .log()
             ),
             on_text=_on_text,

@@ -19,6 +19,7 @@ from ..pipeline.context_staging import stage_prior_chat_sources
 from ..runtime.approval_push import push_platform_approval
 from ..runtime.output_alloc import allocate_output_dir as _allocate_output_dir
 from ..runtime.stage_rerun import parse_rerun_options, validate_task_output_dir
+from ..tools.permissions import CANONICAL_PERMISSION_MODES, policy_from_env
 from ..workflows import get_workflow_registry
 from ..workflows.runner import run_registered_workflow
 from .chat_state import _valid_session_id
@@ -318,6 +319,15 @@ async def ws_generate(websocket: WebSocket):
             include_context = msg.get("include_context", True) is not False
             raw_handoff = str(msg.get("handoff_mode") or "").strip().lower()
             handoff_mode = "plan" if raw_handoff == "plan" else "summary"
+            raw_pm = str(msg.get("permission_mode") or "").strip().lower()
+            if raw_pm in CANONICAL_PERMISSION_MODES:
+                permission_mode: str | None = raw_pm
+            elif action == "resume_task" and resumed_from and app_platform_store is not None:
+                prev_rec = app_platform_store.get_task(resumed_from) or {}
+                prev_pm = str((prev_rec.get("metadata") or {}).get("permission_mode") or "").strip().lower()
+                permission_mode = prev_pm if prev_pm in CANONICAL_PERMISSION_MODES else None
+            else:
+                permission_mode = None
             raw_data_files = msg.get("data_files")
             safe_data_files: list[str] | None = None
             if isinstance(raw_data_files, list) and raw_data_files:
@@ -361,6 +371,11 @@ async def ws_generate(websocket: WebSocket):
                     approver = QueueApprover(
                         handle.approvals, timeout=120.0, on_request=_push_approval,
                         waiters=handle.pending_approvals,
+                    )
+                    task_policy = policy_from_env(
+                        mode_override=permission_mode,
+                        work_dir=cwd,
+                        session_allowed_tools=handle.session_allowed_tools,
                     )
                     retrieval_block = (
                         await asyncio.to_thread(
@@ -418,6 +433,7 @@ async def ws_generate(websocket: WebSocket):
                             stage_instructions=stage_instructions,
                             source_store=app_source_store,
                             idea_spec=idea_spec,
+                            permission_policy=task_policy,
                         )
                     elif workflow_id == "single":
                         generation = generate_paper(
@@ -431,6 +447,7 @@ async def ws_generate(websocket: WebSocket):
                             retrieval_block=retrieval_block,
                             source_store=app_source_store,
                             idea_spec=idea_spec,
+                            permission_policy=task_policy,
                         )
                     else:
                         if workflow is None:
@@ -449,6 +466,7 @@ async def ws_generate(websocket: WebSocket):
                             steer_queue=handle.steers,
                             project_instructions=project_instructions,
                             retrieval_block=retrieval_block,
+                            permission_policy=task_policy,
                         )
                     async for update in generation:
                         yield update
@@ -473,6 +491,8 @@ async def ws_generate(websocket: WebSocket):
                 start_meta["stage_instructions"] = stage_instructions
             if task_title:
                 start_meta["title"] = task_title
+            if permission_mode:
+                start_meta["permission_mode"] = permission_mode
             start_meta["handoff_mode"] = handoff_mode
             handle = hub.start(
                 project_id=app_project_id, query=query,
@@ -513,7 +533,12 @@ async def ws_generate(websocket: WebSocket):
                     reply = await websocket.receive_json()
                     control = reply.get("action")
                     if control == "approval":
-                        hub.approve(task_id, bool(reply.get("approved")), str(reply.get("id") or ""))
+                        hub.approve(
+                            task_id,
+                            bool(reply.get("approved")),
+                            str(reply.get("id") or ""),
+                            remember=bool(reply.get("remember")),
+                        )
                     elif control == "steer":
                         message = str(reply.get("message") or "").strip()
                         if not message:

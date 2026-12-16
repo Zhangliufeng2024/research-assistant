@@ -10,6 +10,7 @@
  *   缓冲续播错过的帧。
  */
 import { create } from "zustand";
+import type { PermissionMode } from "@/lib/permissionMode";
 import { api } from "@/lib/api";
 import {
   applyUserMessage,
@@ -129,7 +130,7 @@ interface ChatStore {
 
   send(
     text: string,
-    opts?: { attachments?: AttachmentRef[] },
+    opts?: { attachments?: AttachmentRef[]; permissionMode?: PermissionMode },
   ): Promise<"ok" | "empty" | "offline">;
   attachFiles(files: File[]): Promise<"ok" | "empty" | "offline" | "limit">;
   removePendingAttachment(path: string): void;
@@ -139,7 +140,7 @@ interface ChatStore {
     messageId: number,
     newText: string,
   ): Promise<MessageOpResult>;
-  respondApproval(ok: boolean): void;
+  respondApproval(ok: boolean, opts?: { remember?: boolean }): void;
   respondPlan(ok: boolean): void;
   respondMemoryCandidate(id: string, approved: boolean, scope?: "workspace" | "user"): void;
   stop(): void;
@@ -453,7 +454,11 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
           return "offline";
         }
       }
-      const frame = buildSendFrame(v, commandSend, atts);
+      const baseFrame = buildSendFrame(v, commandSend, atts);
+      const frame =
+        !commandSend && opts?.permissionMode
+          ? { ...baseFrame, permission_mode: opts.permissionMode }
+          : baseFrame;
       if (!wsSend(frame, "chat")) {
         if (createdSid) discardJustCreated(createdSid);
         failOffline();
@@ -559,11 +564,22 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
     });
   },
 
-  respondApproval: (ok) => {
+  respondApproval: (ok, opts) => {
     const currentChat = get().chat;
     const appr = currentChat.approval ?? currentChat.approvals?.[0] ?? null;
     if (!appr || Date.now() >= appr.deadline) return;
-    if (!wsSend({ action: "approval", id: appr.id, approved: ok }, "chat")) return;
+    if (
+      !wsSend(
+        {
+          action: "approval",
+          id: appr.id,
+          approved: ok,
+          ...(opts?.remember ? { remember: true } : {}),
+        },
+        "chat",
+      )
+    )
+      return;
     set((s) => ({ chat: applyApprovalQueueResponse(s.chat, appr.id) }));
   },
 

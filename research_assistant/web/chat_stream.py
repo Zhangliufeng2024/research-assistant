@@ -28,7 +28,7 @@ from ..kernel.events import HookBus
 from ..kernel.memory import extract_memory_candidates
 from ..kernel.tracing import maybe_attach_tracing
 from ..tools.memory_tools import memory_prompt_section
-from ..tools.permissions import policy_from_env
+from ..tools.permissions import CANONICAL_PERMISSION_MODES, policy_from_env
 from ..tools.registry import ToolRegistry
 from .chat_mentions import (
     _chat_override,
@@ -493,7 +493,11 @@ class _ChatSessionConn:
                     budget=self.budget,
                     cancel_event=handle.cancel_event,
                     approver=handle.approver,
-                    permission_policy=policy_from_env(),
+                    permission_policy=policy_from_env(
+                        mode_override=self.rt.get("permission_mode"),
+                        work_dir=self.cwd,
+                        session_allowed_tools=self.rt.setdefault("allowed_tools", set()),
+                    ),
                     session_log=self.store,
                     initial_messages=history_prefix,
                     hooks=run_hooks,
@@ -722,6 +726,8 @@ class _ChatSessionConn:
         def _push_approval(req: ToolApprovalRequest) -> None:
             ask_id = req.request_id or uuid.uuid4().hex
             handle.ask_state["current"] = ask_id
+            if req.tool_name:
+                handle.approval_tools_by_id[ask_id] = req.tool_name
             asyncio.get_running_loop().create_task(
                 self.emit(handle, {
                     "type": "approval_request", "id": ask_id,
@@ -884,11 +890,19 @@ class _ChatSessionConn:
             if was_current:
                 handle.ask_state["current"] = ""
             approved = bool(msg.get("approved"))
+            remember = bool(msg.get("remember"))
+            tool_name = handle.approval_tools_by_id.pop(ask_id, "")
+            if approved and remember and tool_name:
+                self.rt.setdefault("allowed_tools", set()).add(tool_name)
             waiter = handle.approval_waiters.pop(ask_id, None)
             if waiter is not None and not waiter.done():
                 waiter.set_result(approved)
             elif waiter is None and was_current:
                 handle.approvals.put_nowait(str(approved).lower())
+        elif action == "set_permission_mode":
+            pm = str(msg.get("permission_mode") or "").strip().lower()
+            if pm in CANONICAL_PERMISSION_MODES:
+                self.rt["permission_mode"] = pm
         elif action == "steer":
             message = str(msg.get("message") or "").strip()
             if not message:
@@ -938,6 +952,9 @@ class _ChatSessionConn:
             await self.send({"type": "error", "message": f"未知 action: {action}"})
 
     async def handle_user_message(self, msg: dict) -> None:
+        raw_pm = msg.get("permission_mode")
+        if isinstance(raw_pm, str) and raw_pm.strip().lower() in CANONICAL_PERMISSION_MODES:
+            self.rt["permission_mode"] = raw_pm.strip().lower()
         text = str(msg.get("text") or "").strip()
         if not text:
             await self.send({"type": "error", "message": "消息不能为空", "reset_phase": True})

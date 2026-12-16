@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { normalizePermissionMode, type PermissionMode } from "@/lib/permissionMode";
 import { api } from "@/lib/api";
 import { parseEnabledModels, recordConfiguredModels } from "@/lib/modelHistory";
 import { toast } from "@/stores/toastStore";
@@ -135,8 +136,7 @@ export function SettingsView() {
   const [maxWallSeconds, setMaxWallSeconds] = useState("");
   const [reqInterval, setReqInterval] = useState("");
   const [firstByteTimeout, setFirstByteTimeout] = useState("");
-  const [approvalMode, setApprovalMode] = useState("off");
-  const [permissionMode, setPermissionMode] = useState("deny_dangerous");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto");
   const [customPriceRows, setCustomPriceRows] = useState<CustomPriceRow[]>([]);
   const [instructions, setInstructions] = useState("");
   const [status, setStatus] = useState<{ kind: "" | "ok" | "err"; text: string }>({
@@ -185,8 +185,12 @@ export function SettingsView() {
         setMaxWallSeconds(fmt(c.ra_max_wall_seconds));
         setReqInterval(fmt(c.llm_request_interval));
         setFirstByteTimeout(fmt(c.ra_llm_first_byte_timeout));
-        setApprovalMode(c.ra_approval_mode || "off");
-        setPermissionMode(c.ra_permission_mode || "deny_dangerous");
+        setPermissionMode(
+          normalizePermissionMode(
+            c.effective_permission_mode ?? c.ra_permission_mode,
+            c.ra_approval_mode,
+          ),
+        );
         setCustomPriceRows(parseCustomModelPrices(c.custom_model_prices));
         setLoadingSettings(false);
       })
@@ -432,7 +436,7 @@ export function SettingsView() {
       ra_max_wall_seconds: maxWallSeconds.trim(),
       llm_request_interval: reqInterval.trim(),
       ra_llm_first_byte_timeout: firstByteTimeout.trim(),
-      ra_approval_mode: approvalMode,
+      ra_approval_mode: permissionMode === "supervised" ? "interactive" : "off",
       ra_permission_mode: permissionMode,
       openalex_email: openalexEmail.trim(),
       elsevier_api_key: secretPayloadValue("elsevier_api_key", elsevierKey),
@@ -617,6 +621,9 @@ export function SettingsView() {
       const saved = formValues();
       recordConfiguredModels([saved.llm_model, saved.ra_fast_model, saved.ra_writing_model]);
       window.dispatchEvent(new CustomEvent("ra:settings-updated"));
+      window.dispatchEvent(
+        new CustomEvent("ra:permission-mode-default-changed", { detail: permissionMode }),
+      );
       api.get<ExtendedSettings>("/api/settings").then(setCfg).catch(() => {});
       api.get<StatusInfo>("/api/status").then(setSys).catch(() => {});
     } catch (e) {
@@ -786,8 +793,6 @@ export function SettingsView() {
                 onReqIntervalChange={setReqInterval}
                 firstByteTimeout={firstByteTimeout}
                 onFirstByteTimeoutChange={setFirstByteTimeout}
-                approvalMode={approvalMode}
-                onApprovalModeChange={setApprovalMode}
                 permissionMode={permissionMode}
                 onPermissionModeChange={setPermissionMode}
               />

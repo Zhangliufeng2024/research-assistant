@@ -15,7 +15,7 @@ export function ApprovalCard({
   onRespond,
 }: {
   approval: ApprovalInfo;
-  onRespond: (ok: boolean) => void;
+  onRespond: (ok: boolean, opts?: { remember?: boolean }) => void;
 }) {
   const [now, setNow] = useState(Date.now());
 
@@ -77,7 +77,7 @@ export function ApprovalCard({
         />
       </div>
 
-      <div className="flex gap-2 px-4 py-3">
+      <div className="flex flex-wrap gap-2 px-4 py-3">
         <button
           type="button"
           onClick={() => onRespond(true)}
@@ -87,12 +87,23 @@ export function ApprovalCard({
         >
           批准
         </button>
+        {approval.tool !== "plan_approval" && (
+          <button
+            type="button"
+            onClick={() => onRespond(true, { remember: true })}
+            disabled={expired}
+            title={expired ? "已超时，服务端已默认拒绝" : "本会话/任务后续同工具调用不再重复确认（仍保留高危红线）"}
+            className="rounded-xl border border-accent/40 bg-accent-tint/60 px-3 py-2 text-[12.5px] font-medium text-accent-hover transition-colors hover:bg-accent-tint disabled:cursor-not-allowed disabled:opacity-40 dark:text-accent"
+          >
+            本任务始终允许
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onRespond(false)}
           disabled={expired}
           title={expired ? "已超时，服务端已默认拒绝" : undefined}
-          className="flex-1 rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+          className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
         >
           拒绝
         </button>

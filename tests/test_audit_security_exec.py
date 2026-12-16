@@ -136,11 +136,24 @@ class TestPermissionPolicyCredentialIsolation:
         assert verdict.ask is False
 
     def test_run_python_non_credential_high_risk_still_asks(self) -> None:
-        verdict = PermissionPolicy().check(
+        # 联网请求在默认 auto 模式下归 L1 直接放行；越界删除仍归 L2 触发审批。
+        net_verdict = PermissionPolicy().check(
             "run_python", {"code": "import requests\nrequests.get('https://example.com')"},
         )
-        assert verdict.allowed is True
-        assert verdict.ask is True
+        assert net_verdict.allowed is True
+        assert net_verdict.ask is False
+
+        del_verdict = PermissionPolicy().check(
+            "run_python", {"code": "import shutil\nshutil.rmtree('/tmp/data')"},
+        )
+        assert del_verdict.allowed is True
+        assert del_verdict.ask is True
+
+        sup_verdict = PermissionPolicy(mode="supervised").check(
+            "run_python", {"code": "import requests\nrequests.get('https://example.com')"},
+        )
+        assert sup_verdict.allowed is True
+        assert sup_verdict.ask is True
 
     @pytest.mark.parametrize(
         ("tool_name", "args"),

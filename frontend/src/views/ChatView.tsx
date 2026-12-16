@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { candidatePreviewPaths } from "@/lib/artifacts";
 import { sessionTitle } from "@/lib/format";
 import { recordConfiguredModels } from "@/lib/modelHistory";
+import { normalizePermissionMode, type PermissionMode } from "@/lib/permissionMode";
 import { useChatStore } from "@/stores/chatStore";
 import { NEW_DRAFT_KEY } from "@/stores/sessionStore";
 import { usePrefsStore } from "@/stores/prefsStore";
@@ -130,7 +131,44 @@ export function ChatView({ active = true }: { active?: boolean }) {
   const [briefFocusText, setBriefFocusText] = useState("");
   const [draftSyncTick, setDraftSyncTick] = useState(0);
   const [modelSwitching, setModelSwitching] = useState(false);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto");
+  const permissionModeOverriddenRef = useRef(false);
   const chatRootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<{
+        effective_permission_mode?: string;
+        permission_mode?: string;
+        approval_mode?: string;
+      }>("/api/status")
+      .then((res) => {
+        if (cancelled || permissionModeOverriddenRef.current) return;
+        setPermissionMode(
+          normalizePermissionMode(
+            res.effective_permission_mode ?? res.permission_mode,
+            res.approval_mode,
+          ),
+        );
+      })
+      .catch(() => {});
+    const onDefaultChanged = (ev: Event) => {
+      if (permissionModeOverriddenRef.current) return;
+      const next = (ev as CustomEvent<PermissionMode>).detail;
+      if (next) setPermissionMode(next);
+    };
+    window.addEventListener("ra:permission-mode-default-changed", onDefaultChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("ra:permission-mode-default-changed", onDefaultChanged);
+    };
+  }, []);
+
+  const handlePermissionModeChange = useCallback((mode: PermissionMode) => {
+    permissionModeOverriddenRef.current = true;
+    setPermissionMode(mode);
+  }, []);
 
   const {
     configured,
@@ -229,6 +267,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
   } = useChatDerivedTasks({
     sessionId: chat.sessionId,
     liveTask,
+    permissionMode,
     startTask,
     promoteSession,
     refreshSessions,
@@ -248,7 +287,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
   const handleSend = useCallback(
     async (text: string) => {
       try {
-        const r = await send(text);
+        const r = await send(text, { permissionMode });
         if (r === "offline") toast.error("连接不可用，请稍候或新建会话");
         else if (r === "empty") toast.info("消息不能为空");
         if (r === "ok") {
@@ -356,6 +395,8 @@ export function ChatView({ active = true }: { active?: boolean }) {
     modelOptions,
     modelSwitching,
     configured,
+    permissionMode,
+    onPermissionModeChange: handlePermissionModeChange,
     onSelectModel: handleSelectModel,
     onOpenModelSettings: () => navigate("/settings"),
     onSend: handleSend,

@@ -31,9 +31,27 @@ describe("ApprovalCard", () => {
     expect(screen.getByText(/Agent worker-1 · data_analyst/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "批准" }));
+    fireEvent.click(screen.getByRole("button", { name: "本任务始终允许" }));
     fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
     expect(onRespond).toHaveBeenNthCalledWith(1, true);
-    expect(onRespond).toHaveBeenNthCalledWith(2, false);
+    expect(onRespond).toHaveBeenNthCalledWith(2, true, { remember: true });
+    expect(onRespond).toHaveBeenNthCalledWith(3, false);
+  });
+
+  it("plan_approval 时不渲染「本任务始终允许」按钮", () => {
+    render(
+      <ApprovalCard
+        approval={{
+          id: "app-plan",
+          tool: "plan_approval",
+          summary: "Approve paper plan",
+          deadline: Date.now() + 60_000,
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "本任务始终允许" })).toBeNull();
   });
 
   it("超时后禁用按钮并显示默认拒绝提示", () => {

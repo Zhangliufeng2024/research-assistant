@@ -186,6 +186,7 @@ async def _run_stage_agent(
     llm_client: LLMClient | None = None,
     source_store: Any | None = None,
     pinned_context: str | list[str] = "",
+    permission_policy: Any | None = None,
 ) -> LoopResult:
     """One sub-agent run inside the pipeline, sharing budget/hooks/cancel."""
     owns_client = False
@@ -248,6 +249,7 @@ async def _run_stage_agent(
                 auto_continue=auto_continue,
                 max_continuations=max_continuations,
                 approver=approver,
+                permission_policy=permission_policy,
                 session_log=session_log,
                 write_reminder_turn=_stage_write_reminder_turn(stage_name),
                 pinned_context=pinned_context,
@@ -293,6 +295,7 @@ async def run_pipeline(
     stage_timeouts: Mapping[str, float] | None = None,
     stage_max_retries: int | None = None,
     stage_retry_delay: float | None = None,
+    permission_policy: Any | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute the full generation pipeline, yielding progress updates.
 
@@ -338,6 +341,7 @@ async def run_pipeline(
             stage_timeouts=stage_timeouts,
             stage_max_retries=stage_max_retries,
             stage_retry_delay=stage_retry_delay,
+            permission_policy=permission_policy,
         ):
             yield frame
     finally:
@@ -384,6 +388,7 @@ async def _run_pipeline_impl(
     stage_timeouts: Mapping[str, float] | None = None,
     stage_max_retries: int | None = None,
     stage_retry_delay: float | None = None,
+    permission_policy: Any | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     from ..api import usage_ticks  # lazy: api 与本模块互相延迟导入避免循环
     from ..constants import OUTPUT_SUBDIRS
@@ -496,6 +501,8 @@ async def _run_pipeline_impl(
                 session_log=session,
                 **kw,
             )
+            if permission_policy is not None:
+                kwargs["permission_policy"] = permission_policy
             if source_store is not None:
                 kwargs["source_store"] = source_store
             return kwargs

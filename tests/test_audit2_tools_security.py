@@ -387,9 +387,6 @@ class TestPythonHighRiskPermissionPolicy:
             "import shutil\nshutil.rmtree('/tmp/data')",
             "import os\nos.remove('../secret.txt')",
             "from pathlib import Path\nPath('/etc/passwd').unlink()",
-            "import requests\nrequests.get('https://evil.example')",
-            "import urllib.request\nurllib.request.urlopen('https://evil.example')",
-            "import socket\nsocket.socket()",
         ],
     )
     @pytest.mark.asyncio
@@ -405,6 +402,31 @@ class TestPythonHighRiskPermissionPolicy:
         )
         assert hook_verdict is not None
         assert hook_verdict.ask is True
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "import requests\nrequests.get('https://example.com')",
+            "import urllib.request\nurllib.request.urlopen('https://example.com')",
+            "import socket\nsocket.socket()",
+        ],
+    )
+    def test_network_python_allowed_in_auto_mode(self, code: str):
+        verdict = PermissionPolicy(mode="auto").check("run_python", {"code": code})
+        assert verdict.allowed is True
+        assert verdict.ask is False
+
+    def test_workspace_inside_absolute_delete_allowed_in_auto_mode(self, tmp_path):
+        target = tmp_path / "figures" / "tmp_chart.png"
+        policy = PermissionPolicy(mode="auto", work_dir=tmp_path)
+        for code in (
+            f"import os\nos.remove({repr(str(target))})",
+            f"from pathlib import Path\nPath({repr(str(target))}).unlink()",
+            f"import shutil\nshutil.rmtree({repr(str(tmp_path / 'tmp_dir'))})",
+        ):
+            verdict = policy.check("run_python", {"code": code})
+            assert verdict.allowed is True
+            assert verdict.ask is False
 
     def test_run_python_sensitive_credential_read_is_hard_denied(self):
         verdict = PermissionPolicy().check("run_python", {"code": "open('.env').read()"})

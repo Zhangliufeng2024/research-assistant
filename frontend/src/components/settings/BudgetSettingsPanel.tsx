@@ -1,4 +1,6 @@
-import { Card, Field, Hint, inputCls, NumberField } from "./settingsShared";
+import { PermissionModePicker } from "@/components/PermissionModePicker";
+import type { PermissionMode } from "@/lib/permissionMode";
+import { Card, Hint, NumberField } from "./settingsShared";
 
 export interface BudgetSettingsPanelProps {
   maxCost: string;
@@ -13,10 +15,8 @@ export interface BudgetSettingsPanelProps {
   onReqIntervalChange: (v: string) => void;
   firstByteTimeout: string;
   onFirstByteTimeoutChange: (v: string) => void;
-  approvalMode: string;
-  onApprovalModeChange: (v: string) => void;
-  permissionMode: string;
-  onPermissionModeChange: (v: string) => void;
+  permissionMode: PermissionMode;
+  onPermissionModeChange: (v: PermissionMode) => void;
 }
 
 export function BudgetSettingsPanel({
@@ -32,8 +32,6 @@ export function BudgetSettingsPanel({
   onReqIntervalChange,
   firstByteTimeout,
   onFirstByteTimeoutChange,
-  approvalMode,
-  onApprovalModeChange,
   permissionMode,
   onPermissionModeChange,
 }: BudgetSettingsPanelProps) {
@@ -94,20 +92,16 @@ export function BudgetSettingsPanel({
         </div>
       </Card>
 
-      <Card title="审批与权限策略">
-        <div className="space-y-4">
-          <Field label="审批模式">
-            <select value={approvalMode} onChange={(e) => onApprovalModeChange(e.target.value)} className={inputCls}>
-              <option value="off">自动执行 —— 工具调用直接执行，无需人工确认</option>
-              <option value="interactive">交互审批 —— 工具调用前逐次人工确认</option>
-            </select>
-          </Field>
-          <Field label="权限拦截策略">
-            <select value={permissionMode} onChange={(e) => onPermissionModeChange(e.target.value)} className={inputCls}>
-              <option value="deny_dangerous">拦截高危命令（默认）</option>
-              <option value="off">关闭权限拦截</option>
-            </select>
-          </Field>
+      <Card title="默认执行权限模式">
+        <div className="space-y-3">
+          <PermissionModePicker
+            value={permissionMode}
+            onChange={onPermissionModeChange}
+            variant="cards"
+          />
+          <Hint>
+            所有模式下均强制拦截敏感凭据（.env / 私钥）与系统毁灭性命令；单次对话或新建任务时也可在输入框或弹窗中随时临时切换。
+          </Hint>
         </div>
       </Card>
     </>

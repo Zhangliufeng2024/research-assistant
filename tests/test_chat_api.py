@@ -676,11 +676,12 @@ class TestWsChatControl:
         assert texts == ["r1=False", "r2=True"]
 
     def test_high_risk_run_python_triggers_chat_approval(self, tmp_path, monkeypatch):
-        """默认对话模式下，PermissionPolicy 命中高危 run_python 时通过 approver 请求前端确认。"""
+        """默认 auto 模式下，PermissionPolicy 命中越界删除 run_python 时通过 approver 请求前端确认。"""
         from research_assistant.kernel.events import AgentEvent, EventKind
 
         monkeypatch.delenv("RA_PERMISSION_MODE", raising=False)
         app = _make_app(tmp_path)
+        danger_code = "import os\nos.remove('../outside.txt')"
 
         async def behavior(kw):
             policy = kw["config"].permission_policy
@@ -689,13 +690,13 @@ class TestWsChatControl:
                 AgentEvent(
                     kind=EventKind.PRE_TOOL_USE,
                     tool_name="run_python",
-                    payload={"arguments": {"code": "import requests\nrequests.get('https://example.com')"}},
+                    payload={"arguments": {"code": danger_code}},
                 )
             )
             assert verdict is not None and verdict.allowed and verdict.ask
             req = ToolApprovalRequest(
                 tool_name="run_python",
-                arguments={"code": "import requests\nrequests.get('https://example.com')"},
+                arguments={"code": danger_code},
                 turn=1,
             )
             decision = await kw["config"].approver(req)
@@ -716,6 +717,56 @@ class TestWsChatControl:
 
         deltas = [f["delta"] for f in frames if f["type"] == "text"]
         assert deltas == ["py_approved=False"]
+
+    def test_chat_permission_mode_and_remember_allowlist(self, tmp_path, monkeypatch):
+        """WS 消息携带 permission_mode='supervised' 且勾选 remember=True 时，同会话后续同工具免审批。"""
+        from research_assistant.kernel.events import AgentEvent, EventKind
+
+        monkeypatch.delenv("RA_PERMISSION_MODE", raising=False)
+        app = _make_app(tmp_path)
+        turn_idx = {"n": 0}
+
+        async def behavior(kw):
+            turn_idx["n"] += 1
+            policy = kw["config"].permission_policy
+            assert policy is not None
+            verdict = await policy.as_hook(
+                AgentEvent(
+                    kind=EventKind.PRE_TOOL_USE,
+                    tool_name="write_file",
+                    payload={"arguments": {"file_path": "a.md", "content": "x"}},
+                )
+            )
+            if turn_idx["n"] == 1:
+                assert verdict is not None and verdict.ask is True
+                req = ToolApprovalRequest(
+                    tool_name="write_file",
+                    arguments={"file_path": "a.md"},
+                    turn=1,
+                    request_id="ask-remember-1",
+                )
+                decision = await kw["config"].approver(req)
+                out = f"t1={decision.approved}"
+            else:
+                assert verdict is None
+                out = "t2=auto"
+            await kw["on_text"](out)
+            return AgentResult(text_output=out, stop_reason="completed")
+
+        _install_fakes(monkeypatch, behavior)
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/chat") as ws:
+                ws.receive_json()
+                ws.send_json({"action": "user", "text": "第一轮", "permission_mode": "supervised"})
+                ask = ws.receive_json()
+                assert ask["type"] == "approval_request"
+                ws.send_json({"action": "approval", "id": ask["id"], "approved": True, "remember": True})
+                f1 = _collect_until(ws, ("result",))
+                ws.send_json({"action": "user", "text": "第二轮", "permission_mode": "supervised"})
+                f2 = _collect_until(ws, ("result",))
+
+        assert [f["delta"] for f in f1 if f["type"] == "text"] == ["t1=True"]
+        assert [f["delta"] for f in f2 if f["type"] == "text"] == ["t2=auto"]
 
     def test_disconnect_does_not_kill_turn(self, tmp_path, monkeypatch):
         """R16 耐久化：断连只是观察者离场，回合继续跑到终态并落盘回复。

@@ -26,6 +26,7 @@ import {
 import { useTaskWorkspace } from "@/components/tasks/useTaskWorkspace";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { api } from "@/lib/api";
+import { normalizePermissionMode, type PermissionMode } from "@/lib/permissionMode";
 import { RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import type { TaskGateCtx } from "@/lib/taskGate";
 import type { PipelineStageKey } from "@/lib/types";
@@ -92,6 +93,8 @@ export function TasksView() {
   const [multiAgent, setMultiAgent] = useState(true);
   const [workflowId, setWorkflowId] = useState("paper");
   const [maxCost, setMaxCost] = useState("");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto");
+  const permissionModeOverriddenRef = useRef(false);
   const [dataFiles, setDataFiles] = useState<string[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [steerText, setSteerText] = useState("");
@@ -137,6 +140,41 @@ export function TasksView() {
 
   useEscapeStack(mobileListOpen, () => setMobileListOpen(false));
   useEscapeStack(inspectorDrawerOpen, () => useUiStore.getState().setInspectorDrawerOpen(false));
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<{
+        effective_permission_mode?: string;
+        permission_mode?: string;
+        approval_mode?: string;
+      }>("/api/status")
+      .then((res) => {
+        if (cancelled || permissionModeOverriddenRef.current) return;
+        setPermissionMode(
+          normalizePermissionMode(
+            res.effective_permission_mode ?? res.permission_mode,
+            res.approval_mode,
+          ),
+        );
+      })
+      .catch(() => {});
+    const onDefaultChanged = (ev: Event) => {
+      if (permissionModeOverriddenRef.current) return;
+      const next = (ev as CustomEvent<PermissionMode>).detail;
+      if (next) setPermissionMode(next);
+    };
+    window.addEventListener("ra:permission-mode-default-changed", onDefaultChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("ra:permission-mode-default-changed", onDefaultChanged);
+    };
+  }, []);
+
+  const handlePermissionModeChange = useCallback((mode: PermissionMode) => {
+    permissionModeOverriddenRef.current = true;
+    setPermissionMode(mode);
+  }, []);
 
   const running = task.phase === "running";
 
@@ -340,6 +378,7 @@ export function TasksView() {
       query,
       multiAgent,
       workflowId,
+      permissionMode,
       dataFiles: dataFiles.length > 0 ? dataFiles : undefined,
       maxCostUsd: maxCost.trim() ? Number(maxCost) : null,
     });
@@ -371,6 +410,8 @@ export function TasksView() {
       workflowsLoading={workflowsLoading}
       maxCost={maxCost}
       onMaxCostChange={setMaxCost}
+      permissionMode={permissionMode}
+      onPermissionModeChange={handlePermissionModeChange}
       dataFiles={dataFiles}
       onAddDataFile={addDataFile}
       onRemoveDataFile={removeDataFile}
