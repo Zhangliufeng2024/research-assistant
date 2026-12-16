@@ -52,21 +52,32 @@ export function useChatDerivedTasks(params: {
   } = params;
   const [derivedTasks, setDerivedTasks] = useState<DerivedTask[]>([]);
   const [derivedJobs, setDerivedJobs] = useState<DerivedJob[]>([]);
+  const derivedReqRef = useRef(0);
+  const derivedAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => derivedAbortRef.current?.abort(), []);
 
   const refreshDerived = useCallback(async (sid: string | null) => {
+    const reqId = ++derivedReqRef.current;
+    derivedAbortRef.current?.abort();
     if (!sid) {
+      derivedAbortRef.current = null;
       setDerivedTasks([]);
       setDerivedJobs([]);
       return;
     }
+    const ctrl = new AbortController();
+    derivedAbortRef.current = ctrl;
     try {
       const res = await api.get<{ tasks?: DerivedTask[]; jobs?: DerivedJob[] }>(
         `/api/chat/sessions/${encodeURIComponent(sid)}/tasks`,
+        { signal: ctrl.signal },
       );
+      if (reqId !== derivedReqRef.current || ctrl.signal.aborted) return;
       setDerivedTasks(res.tasks ?? []);
       setDerivedJobs(res.jobs ?? []);
     } catch {
-      /* 忽略旧版本后端或已删会话 */
+      /* 忽略旧版本后端、已删会话或已取消请求 */
     }
   }, []);
 

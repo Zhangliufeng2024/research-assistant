@@ -238,7 +238,26 @@ MID-EXECUTION STEERING:
                     steer_queue=steer_queue,
                     on_steer_injected=_on_steer_injected,
                 )
-                single_session.finish("complete")
+                if result.success and result.stop_reason == "completed":
+                    terminal_status = "complete"
+                elif result.stop_reason == "cancelled":
+                    terminal_status = "interrupted"
+                else:
+                    terminal_status = "error"
+                single_session.finish(
+                    terminal_status,
+                    budget_snapshot=result.budget_snapshot or None,
+                )
+                if result.success and result.stop_reason == "completed":
+                    assistant_text = (
+                        "".join(collected_text).strip()
+                        or (result.text_output or "").strip()
+                    )
+                    conversation_history.append({"role": "user", "content": prompt})
+                    conversation_history.append({
+                        "role": "assistant",
+                        "content": assistant_text or "[Completed]",
+                    })
 
                 if track_token_usage:
                     total_input_tokens += result.token_usage.input_tokens

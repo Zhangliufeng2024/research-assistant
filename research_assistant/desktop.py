@@ -640,6 +640,7 @@ def main() -> int:
             time.sleep(0.1)
         if not server.started:
             gui_error("研究助手 · 启动超时", f"本地服务 15 秒内未就绪，请查看日志：\n{log_file}")
+            _graceful_shutdown_server(server, thread, timeout=5.0)
             return 1
 
         LOG.info("服务就绪 http://127.0.0.1:%d，打开主窗口", port)
@@ -706,7 +707,10 @@ def main() -> int:
                 if allow_close:
                     return True
                 window.hide()
-                tray.notify("研究助手仍在后台运行，任务完成或需要审批时会通知你。", "研究助手")
+                try:
+                    tray.notify("研究助手仍在后台运行，任务完成或需要审批时会通知你。", "研究助手")
+                except Exception:
+                    LOG.debug("托盘通知失败", exc_info=True)
                 return False
 
             window.events.closing += on_closing

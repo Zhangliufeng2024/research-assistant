@@ -260,6 +260,7 @@ def _parse_and_validate_output(text: str, schema: dict[str, Any]) -> tuple[Any, 
         return None, ["Empty text output; expected JSON"]
 
     last_decode_error: Exception | None = None
+    last_validation_errors: list[str] | None = None
     for candidate in candidates:
         try:
             parsed = json.loads(candidate)
@@ -267,8 +268,12 @@ def _parse_and_validate_output(text: str, schema: dict[str, Any]) -> tuple[Any, 
             last_decode_error = exc
             continue
         errors = _validate_json_schema(parsed, schema)
-        return (parsed if not errors else None), errors
+        if not errors:
+            return parsed, []
+        last_validation_errors = errors
 
+    if last_validation_errors is not None:
+        return None, last_validation_errors
     return None, [f"Invalid JSON: {last_decode_error}"]
 
 

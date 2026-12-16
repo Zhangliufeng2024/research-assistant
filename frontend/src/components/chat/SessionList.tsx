@@ -200,7 +200,7 @@ export function SessionList({
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setHighlight(Math.max(hi - 1, 0));
-    } else if (e.key === "Enter" && hi >= 0) {
+    } else if (e.key === "Enter" && !e.nativeEvent.isComposing && hi >= 0) {
       const target = visible[hi];
       if (!target) return;
       setHighlight(-1);

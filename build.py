@@ -32,7 +32,7 @@ PACKAGE = ROOT / "research_assistant"
 # ---------------------------------------------------------------------------
 
 def _read_versions() -> dict[str, str | None]:
-    """提取四处版本号；解析不到的记为 None（简单正则即可，不引入新依赖）。"""
+    """提取核心、部署与用户手册版本号；解析不到的记为 None（简单正则即可，不引入新依赖）。"""
     out: dict[str, str | None] = {}
 
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -50,6 +50,25 @@ def _read_versions() -> dict[str, str | None]:
     pkg = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     v = pkg.get("version")
     out["frontend/package.json"] = str(v) if v else None
+
+    deploy_sh = (ROOT / ".deploy" / "deploy-tumu.sh").read_text(encoding="utf-8")
+    m = re.search(r'APP_VERSION="\$\{APP_VERSION:-([^}]+)\}"', deploy_sh)
+    out[".deploy/deploy-tumu.sh"] = m.group(1) if m else None
+
+    dockerfile = (ROOT / ".deploy" / "Dockerfile.offline").read_text(encoding="utf-8")
+    m = re.search(r'(?m)^ARG\s+APP_VERSION=([^\s]+)', dockerfile)
+    out[".deploy/Dockerfile.offline"] = m.group(1) if m else None
+
+    readme = (ROOT / ".deploy" / "README-部署说明.md").read_text(encoding="utf-8")
+    m = re.search(r'Research Assistant v(\d+\.\d+\.\d+)', readme)
+    out[".deploy/README-部署说明.md"] = m.group(1) if m else None
+
+    manuals = sorted((ROOT / "docs").glob("Research_Assistant_使用说明与功能手册_*.docx"))
+    if len(manuals) == 1:
+        m = re.search(r'_(\d+\.\d+\.\d+)\.docx$', manuals[0].name)
+        out["docs/manual"] = m.group(1) if m else None
+    else:
+        out["docs/manual"] = None
 
     return out
 

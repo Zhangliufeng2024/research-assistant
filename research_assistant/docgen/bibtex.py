@@ -462,6 +462,9 @@ class Reference:
     school: str = ""
     standard_number: str = ""
     urldate: str = ""
+    isbn: str = ""
+    eprint: str = ""
+    howpublished: str = ""
 
     def format_numbered(self, number: int) -> str:
         """Format as a numbered reference string (IEEE-like)."""
@@ -937,6 +940,9 @@ def parse_bibtex(bib_path: str) -> list[Reference]:
             school=fields.get("school", "") or fields.get("institution", ""),
             standard_number=raw_std_num,
             urldate=fields.get("urldate", "") or fields.get("accessdate", ""),
+            isbn=fields.get("isbn", ""),
+            eprint=fields.get("eprint", ""),
+            howpublished=fields.get("howpublished", ""),
         ))
 
     return refs

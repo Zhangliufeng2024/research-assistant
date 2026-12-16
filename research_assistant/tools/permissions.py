@@ -253,11 +253,17 @@ def _check_python_high_risk(
             and func.attr in {"remove", "unlink"}
             and isinstance(func.value, ast.Name)
             and func.value.id == "os"
-            and node.args
         ):
-            target = _eval_static_str(node.args[0])
-            if target is not None and _is_outside_delete_target(target, work_dir):
-                return "file deletion outside workspace (os.remove/unlink)"
+            path_node: ast.AST | None = node.args[0] if node.args else None
+            if path_node is None:
+                for kw in node.keywords:
+                    if kw.arg == "path":
+                        path_node = kw.value
+                        break
+            if path_node is not None:
+                target = _eval_static_str(path_node)
+                if target is None or _is_outside_delete_target(target, work_dir):
+                    return "file deletion outside workspace (os.remove/unlink)"
 
         # 3. Path(path).unlink(...)
         if (
@@ -567,7 +573,7 @@ def is_sensitive_credential_path(path: str | os.PathLike[str]) -> bool:
             return True
         if raw_low in _DOTENV_SAFE_TEMPLATES:
             continue
-        if trimmed_low == ".env" or raw_low == ".env" or raw_low.startswith(".env."):
+        if trimmed_low == ".env" or raw_low.startswith(".env") or trimmed_low.endswith(".env"):
             return True
         if trimmed_low in _SENSITIVE_EXACT_NAMES or raw_low in _SENSITIVE_EXACT_NAMES:
             return True
@@ -736,6 +742,36 @@ def _scan_bash_sensitive_target(command: str) -> str | None:
     return None
 
 
+def _eval_static_arg(node: ast.AST, *, _depth: int = 0) -> str | int | float | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, (int, float))
+        and not isinstance(node.operand.value, bool)
+    ):
+        return -node.operand.value
+    return _eval_static_str(node, _depth=_depth + 1)
+
+
+def _eval_slice_bound(node: ast.AST | None) -> tuple[bool, int | None]:
+    if node is None:
+        return True, None
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return True, node.value
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, int)
+        and not isinstance(node.operand.value, bool)
+    ):
+        return True, -node.operand.value
+    return False, None
+
+
 def _eval_static_str(node: ast.AST, *, _depth: int = 0) -> str | None:
     """Best-effort static string evaluator for dynamic Python path obfuscation."""
     if _depth > 12:
@@ -752,13 +788,53 @@ def _eval_static_str(node: ast.AST, *, _depth: int = 0) -> str | None:
         if left is not None and right is not None:
             return left + right
         return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        left = _eval_static_str(node.left, _depth=_depth + 1)
+        if left is None:
+            return None
+        if isinstance(node.right, ast.Tuple):
+            fmt_args: list[str | int | float] = []
+            for elt in node.right.elts:
+                val = _eval_static_arg(elt, _depth=_depth + 1)
+                if val is None:
+                    return None
+                fmt_args.append(val)
+            try:
+                return left % tuple(fmt_args)
+            except (TypeError, ValueError):
+                return None
+        single = _eval_static_arg(node.right, _depth=_depth + 1)
+        if single is not None:
+            try:
+                return left % single
+            except (TypeError, ValueError):
+                return None
+        return None
+    if isinstance(node, ast.Subscript):
+        base_val = _eval_static_str(node.value, _depth=_depth + 1)
+        if base_val is None:
+            return None
+        if isinstance(node.slice, ast.Slice):
+            ok_l, lower = _eval_slice_bound(node.slice.lower)
+            ok_u, upper = _eval_slice_bound(node.slice.upper)
+            ok_s, step = _eval_slice_bound(node.slice.step)
+            if not (ok_l and ok_u and ok_s) or step == 0:
+                return None
+            return base_val[lower:upper:step]
+        ok_i, idx = _eval_slice_bound(node.slice)
+        if ok_i and idx is not None:
+            try:
+                return base_val[idx]
+            except IndexError:
+                return None
+        return None
     if isinstance(node, ast.JoinedStr):
         parts: list[str] = []
-        for val in node.values:
-            if isinstance(val, ast.Constant) and isinstance(val.value, str):
-                parts.append(val.value)
-            elif isinstance(val, ast.FormattedValue):
-                folded = _eval_static_str(val.value, _depth=_depth + 1)
+        for part_val in node.values:
+            if isinstance(part_val, ast.Constant) and isinstance(part_val.value, str):
+                parts.append(part_val.value)
+            elif isinstance(part_val, ast.FormattedValue):
+                folded = _eval_static_str(part_val.value, _depth=_depth + 1)
                 if folded is None:
                     return None
                 parts.append(folded)
@@ -792,6 +868,27 @@ def _eval_static_str(node: ast.AST, *, _depth: int = 0) -> str | None:
                     return None
                 items.append(item)
             return sep.join(items)
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+            tmpl = _eval_static_str(node.func.value, _depth=_depth + 1)
+            if tmpl is not None:
+                pos_args: list[str | int | float] = []
+                for arg in node.args:
+                    val = _eval_static_arg(arg, _depth=_depth + 1)
+                    if val is None:
+                        return None
+                    pos_args.append(val)
+                kw_args: dict[str, str | int | float] = {}
+                for kw in node.keywords:
+                    if kw.arg is None:
+                        return None
+                    val = _eval_static_arg(kw.value, _depth=_depth + 1)
+                    if val is None:
+                        return None
+                    kw_args[kw.arg] = val
+                try:
+                    return tmpl.format(*pos_args, **kw_args)
+                except (IndexError, KeyError, ValueError, TypeError):
+                    return None
         if (
             isinstance(node.func, ast.Attribute)
             and node.func.attr == "fromhex"
@@ -805,6 +902,28 @@ def _eval_static_str(node: ast.AST, *, _depth: int = 0) -> str | None:
                 return bytes.fromhex(node.args[0].value).decode("utf-8", errors="ignore")
             except ValueError:
                 return None
+        is_b64decode = (
+            (isinstance(node.func, ast.Name) and node.func.id == "b64decode")
+            or (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "b64decode"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "base64"
+            )
+        )
+        if is_b64decode and len(node.args) == 1 and not node.keywords:
+            arg0 = node.args[0]
+            if isinstance(arg0, ast.Constant) and isinstance(arg0.value, (bytes, str)):
+                try:
+                    return base64.b64decode(arg0.value).decode("utf-8", errors="ignore")
+                except Exception:
+                    return None
+            arg_str = _eval_static_str(arg0, _depth=_depth + 1)
+            if arg_str is not None:
+                try:
+                    return base64.b64decode(arg_str).decode("utf-8", errors="ignore")
+                except Exception:
+                    return None
     return None
 
 
@@ -846,18 +965,32 @@ def _scan_python_sensitive_target(code: str) -> str | None:
             if isinstance(node.func, ast.Name):
                 if node.func.id in {"load_dotenv", "dotenv_values", "find_dotenv"}:
                     return node.func.id
-                if node.func.id == "__import__" and node.args:
-                    mod_arg = _eval_static_str(node.args[0])
-                    if mod_arg and (mod_arg == "dotenv" or mod_arg.startswith("dotenv.")):
-                        return mod_arg
+                if node.func.id == "__import__":
+                    mod_node: ast.AST | None = node.args[0] if node.args else None
+                    if mod_node is None:
+                        for kw in node.keywords:
+                            if kw.arg == "name":
+                                mod_node = kw.value
+                                break
+                    if mod_node is not None:
+                        mod_arg = _eval_static_str(mod_node)
+                        if mod_arg and (mod_arg == "dotenv" or mod_arg.startswith("dotenv.")):
+                            return mod_arg
             elif isinstance(node.func, ast.Attribute):
                 if node.func.attr in {"load_dotenv", "dotenv_values", "find_dotenv"}:
                     return node.func.attr
-                if node.func.attr == "import_module" and node.args:
-                    mod_arg = _eval_static_str(node.args[0])
-                    if mod_arg and (mod_arg == "dotenv" or mod_arg.startswith("dotenv.")):
-                        return mod_arg
-        if isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call)):
+                if node.func.attr == "import_module":
+                    mod_node = node.args[0] if node.args else None
+                    if mod_node is None:
+                        for kw in node.keywords:
+                            if kw.arg == "name":
+                                mod_node = kw.value
+                                break
+                    if mod_node is not None:
+                        mod_arg = _eval_static_str(mod_node)
+                        if mod_arg and (mod_arg == "dotenv" or mod_arg.startswith("dotenv.")):
+                            return mod_arg
+        if isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call, ast.Subscript)):
             folded = _eval_static_str(node)
             if folded:
                 hit = _check_sensitive_string(folded)
@@ -910,6 +1043,11 @@ def _find_sensitive_tool_target(tool_name: str, arguments: dict) -> str | None:
         code = arguments.get("code")
         if isinstance(code, str):
             return _scan_python_sensitive_target(code)
+        return None
+    if tool_name == "verify_citations":
+        output_file = arguments.get("output_file")
+        if isinstance(output_file, str) and is_sensitive_credential_path(output_file):
+            return output_file
         return None
     if tool_name in _KNOWN_NON_EXEC_TOOLS:
         return None

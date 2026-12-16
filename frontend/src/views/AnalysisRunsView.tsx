@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
@@ -138,6 +138,7 @@ type PendingExecConfirm =
 export function AnalysisRunsView() {
   const [searchParams] = useSearchParams();
   const deepId = searchParams.get("id");
+  const appliedDeepIdRef = useRef<string | null>(null);
   const [runs, setRuns] = useState<AnalysisRun[]>([]);
   const [selected, setSelected] = useState<AnalysisRun | null>(null);
   const [compareWith, setCompareWith] = useState("");
@@ -179,9 +180,12 @@ export function AnalysisRunsView() {
       setMatrix(null);
     }
     setSelected((current) => {
-      if (deepId) {
+      if (deepId && appliedDeepIdRef.current !== deepId) {
         const matched = items.find((item) => item.id === deepId);
-        if (matched) return matched;
+        if (matched) {
+          appliedDeepIdRef.current = deepId;
+          return matched;
+        }
       }
       return items.find((item) => item.id === current?.id) || items[0] || null;
     });

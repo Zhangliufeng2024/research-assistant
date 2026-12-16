@@ -176,7 +176,7 @@ def _extract_balanced_call(text: str, start: int) -> str | None:
 def find_mangled_run_scripts() -> list[dict[str, Any]]:
     """Detect mangled `run_script(...)` calls or dangling CLI flags in SKILL.md."""
     mangled: list[dict[str, Any]] = []
-    dangling_re = re.compile(r"^\s+--[A-Za-z0-9_-]+")
+    dangling_re = re.compile(r"^\s+-{1,2}[A-Za-z0-9_-]+")
     arg1_re = re.compile(r'run_script\(\s*f?["\']([^"\']+)["\']')
 
     for skill_md in sorted(SKILLS.rglob("SKILL.md")):

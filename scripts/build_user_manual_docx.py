@@ -250,7 +250,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         [
             ["对话工作台", "流式回复、附件与 Word 批注分析、@ 资料引用、工具卡片、运行中引导（Steer）、真·重发", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
             ["Word 论文流水线", "规划 → 并发文献检索 → 实证 ANALYSIS 与图表 → Word (.docx)+OMML+CSL 组装 → Track Changes 审修定稿", "CitationGate + ClaimGroundingGate + DocGate（含数据-文本数值一致性检查）"],
-            ["多 Agent 与技能", "7 个深度科研角色协议 + 17 项渐进式技能（<available_skills>）；动态工作流默认关闭可按需开启", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
+            ["多 Agent 与技能", "6 个深度科研角色协议 + 10 项渐进式技能（<available_skills>）；动态工作流默认关闭可按需开启", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
             ["科研 OS 与资料库", "线程/假设/主张/证据/Rebuttal 矩阵、Zotero 只读同步、OA PDF 抓取、工程规范条款库（lookup_standard_clause）", "safe_resolve 路径围栏 + 自定义模型单价核算 + 研究包安全导出（剔除密钥）"],
         ],
     )
@@ -438,7 +438,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         ],
     )
 
-    _h2(doc, "5.3 内置 6 个深度科研角色与 17 项渐进式技能")
+    _h2(doc, "5.3 内置 6 个深度科研角色与 10 项渐进式技能")
     _table(
         doc,
         ["角色 ID", "角色名称", "专职协议核心约束"],

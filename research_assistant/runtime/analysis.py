@@ -85,13 +85,15 @@ def schema_for_file(path: str | Path) -> dict[str, Any]:
     if suffix in {".xlsx", ".xls"}:
         import openpyxl
         workbook = openpyxl.load_workbook(target, read_only=True, data_only=True)
-        sheet = workbook[workbook.sheetnames[0]]
-        rows = list(sheet.iter_rows(values_only=True, max_row=1001))
-        header = [str(value) if value is not None else "" for value in (rows[0] if rows else [])]
-        samples = [list(row) for row in rows[1:]]
-        result.update({"kind": "table", "sheet": sheet.title, "columns": header, "types": [_merge_types([row[i] for row in samples if i < len(row)]) for i in range(len(header))], "sample_rows": len(samples)})
-        workbook.close()
-        return result
+        try:
+            sheet = workbook[workbook.sheetnames[0]]
+            rows = list(sheet.iter_rows(values_only=True, max_row=1001))
+            header = [str(value) if value is not None else "" for value in (rows[0] if rows else [])]
+            samples = [list(row) for row in rows[1:]]
+            result.update({"kind": "table", "sheet": sheet.title, "columns": header, "types": [_merge_types([row[i] for row in samples if i < len(row)]) for i in range(len(header))], "sample_rows": len(samples)})
+            return result
+        finally:
+            workbook.close()
     if suffix == ".parquet":
         import pandas as pd
         frame = pd.read_parquet(target)

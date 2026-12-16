@@ -9,6 +9,7 @@ import json
 import re
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import requests
 
@@ -58,37 +59,20 @@ class CitationValidator:
             print(f'Error reading file: {e}', file=sys.stderr)
             return []
 
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from format_bibtex import BibTeXFormatter
+
+        formatter = BibTeXFormatter()
+        parsed_entries = formatter.parse_bibtex(content)
         entries = []
-
-        # Match BibTeX entries
-        pattern = r'@(\w+)\s*\{\s*([^,\s]+)\s*,(.*?)\n\}'
-        matches = re.finditer(pattern, content, re.DOTALL | re.IGNORECASE)
-
-        for match in matches:
-            entry_type = match.group(1).lower()
-            citation_key = match.group(2).strip()
-            fields_text = match.group(3)
-
-            # Parse fields
-            fields = {}
-            field_pattern = r'(\w+)\s*=\s*\{([^}]*)\}|(\w+)\s*=\s*"([^"]*)"'
-            field_matches = re.finditer(field_pattern, fields_text)
-
-            for field_match in field_matches:
-                if field_match.group(1):
-                    field_name = field_match.group(1).lower()
-                    field_value = field_match.group(2)
-                else:
-                    field_name = field_match.group(3).lower()
-                    field_value = field_match.group(4)
-
-                fields[field_name] = field_value.strip()
-
+        for entry in parsed_entries:
             entries.append({
-                'type': entry_type,
-                'key': citation_key,
-                'fields': fields,
-                'raw': match.group(0)
+                'type': entry['type'],
+                'key': entry['key'],
+                'fields': {k: str(v).strip() for k, v in entry['fields'].items()},
+                'raw': entry.get('raw', ''),
             })
 
         return entries

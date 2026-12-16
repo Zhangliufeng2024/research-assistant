@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import uuid
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlsplit, urlunsplit
 
 # ---------------------------------------------------------------------------
@@ -34,6 +35,10 @@ _SENSITIVE_ENV_KEYS = frozenset({
     "LLM_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
     "IMAGE_API_KEY", "PARALLEL_API_KEY", "SEMANTIC_SCHOLAR_API_KEY",
     "TAVILY_API_KEY",
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS", "SSH_PRIVATE_KEY",
+    "DATABASE_URL", "REDIS_URL", "POSTGRES_PASSWORD",
+    "AZURE_CLIENT_SECRET", "GCP_SERVICE_ACCOUNT",
 })
 #: 名称中**包含**这些子串即视为疑似密钥（大小写不敏感）。
 #:
@@ -42,9 +47,171 @@ _SENSITIVE_ENV_KEYS = frozenset({
 #: ``AWS_SECRET_ACCESS_KEY`` 的 SECRET 也在中间。逐厂商维护清单永远追不全，
 #: 子串匹配以极低的误伤成本（被剔除的多半也用不上）换取高覆盖率。
 #: 代理设置一并剔除：模型代码经它外联既绕过审计也可能被恶意代理截获。
-_SENSITIVE_ENV_SUBSTRINGS = ("API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "_PROXY")
+_SENSITIVE_ENV_SUBSTRINGS = (
+    "API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD",
+    "PRIVATE_KEY", "CREDENTIALS", "AUTH_KEY", "_PROXY",
+)
 _PRESERVED_PROXY_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"})
-_PROXY_URL_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"})
+_PROXY_URL_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY"})
+
+
+def memory_limit_bytes() -> int:
+    raw_mem_bytes = os.getenv("RA_EXEC_MEMORY_BYTES")
+    if raw_mem_bytes is not None:
+        return int(raw_mem_bytes)
+    mem_mb = int(os.getenv("RA_EXEC_MEM_LIMIT_MB", "4096"))
+    return max(64, mem_mb) * 1024 * 1024
+
+
+def attach_windows_restricted_job(pid: int, timeout: int = 0) -> Any:
+    """Attach a Windows child process (by PID) to a kill-on-close, bounded Job Object."""
+    if sys.platform != "win32" or not pid:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class BASIC_LIMITS(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class EXTENDED_LIMITS(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BASIC_LIMITS),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        limits = EXTENDED_LIMITS()
+        flags = 0x2000 | 0x0008 | 0x0100 | 0x0200
+        if timeout > 0:
+            flags |= 0x0004
+            limits.BasicLimitInformation.PerJobUserTimeLimit = max(1, timeout) * 10_000_000
+        limits.BasicLimitInformation.LimitFlags = flags
+        limits.BasicLimitInformation.ActiveProcessLimit = int(os.getenv("RA_EXEC_PIDS", "128"))
+        memory = memory_limit_bytes()
+        limits.ProcessMemoryLimit = memory
+        limits.JobMemoryLimit = memory
+        ok = kernel32.SetInformationJobObject(
+            job, 9, ctypes.byref(limits), ctypes.sizeof(limits),
+        )
+        proc_handle = kernel32.OpenProcess(0x1F0FFF, False, pid)
+        if not ok or not proc_handle:
+            if proc_handle:
+                kernel32.CloseHandle(proc_handle)
+            kernel32.CloseHandle(job)
+            return None
+        try:
+            if not kernel32.AssignProcessToJobObject(job, proc_handle):
+                kernel32.CloseHandle(job)
+                return None
+        finally:
+            kernel32.CloseHandle(proc_handle)
+        return job
+    except Exception:
+        return None
+
+
+def close_windows_job(job: Any) -> None:
+    if job is None or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(job)
+    except Exception:
+        pass
+
+
+def apply_posix_rlimits(timeout: int = 0) -> None:
+    """Apply POSIX resource limits inside a restricted child process."""
+    if sys.platform == "win32":
+        return
+    try:
+        os.setsid()
+    except OSError:
+        pass
+    try:
+        import resource
+
+        mem_limit = memory_limit_bytes()
+        for res_name in ("RLIMIT_AS", "RLIMIT_DATA"):
+            res_id = getattr(resource, res_name, None)
+            if res_id is not None:
+                try:
+                    soft, hard = resource.getrlimit(res_id)
+                    target = mem_limit if hard == resource.RLIM_INFINITY else min(mem_limit, hard)
+                    resource.setrlimit(res_id, (target, hard))
+                except (ValueError, OSError):
+                    pass
+        if timeout > 0 and hasattr(resource, "RLIMIT_CPU"):
+            try:
+                soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+                cpu_target = max(1, timeout)
+                if hard != resource.RLIM_INFINITY:
+                    cpu_target = min(cpu_target, hard)
+                resource.setrlimit(resource.RLIMIT_CPU, (cpu_target, hard))
+            except (ValueError, OSError):
+                pass
+        if hasattr(resource, "RLIMIT_FSIZE"):
+            try:
+                fsize_limit = 256 * 1024 * 1024
+                soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+                target = fsize_limit if hard == resource.RLIM_INFINITY else min(fsize_limit, hard)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (target, hard))
+            except (ValueError, OSError):
+                pass
+        if hasattr(resource, "RLIMIT_CORE"):
+            try:
+                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            except (ValueError, OSError):
+                pass
+        nproc_raw = os.getenv("RA_EXEC_PIDS")
+        if nproc_raw is not None and hasattr(resource, "RLIMIT_NPROC"):
+            try:
+                nproc = max(1, int(nproc_raw))
+                soft, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+                target = nproc if hard == resource.RLIM_INFINITY else min(nproc, hard)
+                resource.setrlimit(resource.RLIMIT_NPROC, (target, hard))
+            except (ValueError, OSError):
+                pass
+    except ImportError:
+        pass
 
 
 def _strip_proxy_credentials(value: str) -> str:
@@ -110,6 +277,17 @@ class LocalExecProvider:
 
         return await run_bash(command=command, timeout=timeout, cwd=cwd)
 
+    async def run_python_with_status(
+        self, code: str, timeout: int, cwd: str,
+        workspace_root: str | None = None,
+    ) -> tuple[str, int | None]:
+        from .python_exec import run_python_with_status
+
+        return await run_python_with_status(
+            code=code, timeout=timeout, cwd=cwd,
+            workspace_root=workspace_root,
+        )
+
     async def run_python(
         self, code: str, timeout: int, cwd: str,
         workspace_root: str | None = None,
@@ -129,6 +307,17 @@ class RestrictedProcessExecProvider(LocalExecProvider):
         from .bash import run_bash
 
         return await run_bash(command=command, timeout=timeout, cwd=cwd, restricted=True)
+
+    async def run_python_with_status(
+        self, code: str, timeout: int, cwd: str,
+        workspace_root: str | None = None,
+    ) -> tuple[str, int | None]:
+        from .python_exec import run_python_with_status
+
+        return await run_python_with_status(
+            code=code, timeout=timeout, cwd=cwd,
+            workspace_root=workspace_root, restricted=True,
+        )
 
     async def run_python(
         self, code: str, timeout: int, cwd: str,
@@ -170,7 +359,7 @@ class DockerExecProvider:
         except BaseException:
             pass
 
-    async def _run(self, argv: list[str], *, timeout: int, cwd: str) -> str:
+    async def _run_with_status(self, argv: list[str], *, timeout: int, cwd: str) -> tuple[str, int | None]:
         from .bash import _run_process, decode_process_output
 
         container_name = f"ra-exec-{uuid.uuid4().hex[:12]}"
@@ -189,13 +378,13 @@ class DockerExecProvider:
                 args, cwd=str(self.workspace_root), timeout=timeout,
             )
         except FileNotFoundError:
-            return "Error: Docker executable not found; install Docker or set RA_EXEC_PROVIDER=restricted"
+            return "Error: Docker executable not found; install Docker or set RA_EXEC_PROVIDER=restricted", -1
         except asyncio.CancelledError:
             await self._cleanup_container(container_name)
             raise
         except asyncio.TimeoutError:
             await self._cleanup_container(container_name)
-            return f"Error: Docker execution timed out after {timeout} seconds"
+            return f"Error: Docker execution timed out after {timeout} seconds", -1
         output = "\n".join(
             part for part in (decode_process_output(stdout), decode_process_output(stderr)) if part
         ).strip()
@@ -206,7 +395,11 @@ class DockerExecProvider:
                 f"({self.image}). Configure a scientific image via RA_EXEC_DOCKER_IMAGE "
                 "(with numpy/pandas/matplotlib/scipy) or set RA_EXEC_PROVIDER=restricted."
             )
-        return (f"Exit code: {returncode}\n{output}" if returncode else output) or "(no output)"
+        return (f"Exit code: {returncode}\n{output}" if returncode else output) or "(no output)", returncode
+
+    async def _run(self, argv: list[str], *, timeout: int, cwd: str) -> str:
+        text, _ = await self._run_with_status(argv, timeout=timeout, cwd=cwd)
+        return text
 
     async def run_bash(self, command: str, timeout: int, cwd: str) -> str:
         return await self._run(["/bin/sh", "-lc", command], timeout=timeout, cwd=cwd)
@@ -235,6 +428,8 @@ class DockerExecProvider:
         "            _ra_runpy.run_path(str(resolved), init_globals={'WS': WS, 'run_script': run_script}, run_name='__main__')\n"
         "        except SystemExit as e:\n"
         "            print(f'(exit: {e.code})')\n"
+        "            if e.code not in (None, 0):\n"
+        "                raise\n"
         "    finally:\n"
         "        _ra_sys.argv[:] = old_argv\n"
         "        _ra_sys.path[:] = old_path\n"
@@ -250,16 +445,25 @@ class DockerExecProvider:
             + f"exec(compile({code!r}, __file__, 'exec'), _ra_globs)\n"
         )
 
+    async def run_python_with_status(
+        self, code: str, timeout: int, cwd: str,
+        workspace_root: str | None = None,
+    ) -> tuple[str, int | None]:
+        temp = Path(cwd) / f"_ra_exec_{uuid.uuid4().hex[:8]}.py"
+        await asyncio.to_thread(temp.write_text, self._wrap_python_code(code), encoding="utf-8")
+        try:
+            return await self._run_with_status(["python", temp.name], timeout=timeout, cwd=cwd)
+        finally:
+            await asyncio.to_thread(temp.unlink, missing_ok=True)
+
     async def run_python(
         self, code: str, timeout: int, cwd: str,
         workspace_root: str | None = None,
     ) -> str:
-        temp = Path(cwd) / f"_ra_exec_{uuid.uuid4().hex[:8]}.py"
-        await asyncio.to_thread(temp.write_text, self._wrap_python_code(code), encoding="utf-8")
-        try:
-            return await self._run(["python", temp.name], timeout=timeout, cwd=cwd)
-        finally:
-            await asyncio.to_thread(temp.unlink, missing_ok=True)
+        text, _ = await self.run_python_with_status(
+            code=code, timeout=timeout, cwd=cwd, workspace_root=workspace_root,
+        )
+        return text
 
 
 def build_exec_provider(workspace_root: str | Path) -> ExecProvider:

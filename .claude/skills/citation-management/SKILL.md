@@ -326,7 +326,7 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", 
 run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib', '--deduplicate', '--output', 'clean_references.bib'])
 
 # Validate and report issues
-run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib', '--validate', '--report', 'validation_report.txt'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--report', 'validation_report.json'])
 ```
 
 **Formatting Operations**:
@@ -349,7 +349,7 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", 
 run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
 
 # Validate and fix common issues
-run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--auto-fix', '--output', 'validated_references.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--verbose'])
 
 # Generate detailed validation report
 run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--report', 'validation_report.json', '--verbose'])
@@ -434,7 +434,7 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", 
 run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['crispr_refs.bib', '--deduplicate', '--sort', 'year', '--descending', '--output', 'references.bib'])
 
 # 5. Validate all citations
-run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--auto-fix', '--report', 'validation.json', '--output', 'final_references.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--report', 'validation.json', '--verbose'])
 
 # 6. Review validation report and fix any remaining issues
 cat validation.json
@@ -462,7 +462,7 @@ This skill complements the `literature-review` skill:
 run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['my_review_references.bib', '--report', 'review_validation.json'])
 
 # Format for specific citation style if needed
-run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['my_review_references.bib', '--style', 'nature', '--output', 'formatted_refs.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['my_review_references.bib', '--output', 'formatted_refs.bib'])
 ```
 
 ## Search Strategies
@@ -585,7 +585,7 @@ Engineering research requires specialized databases beyond Google Scholar and Pu
 **IEEE Xplore** (for IEEE/IET publications, standards, conference proceedings):
 ```bash
 # Search IEEE Xplore via Google Scholar with source filter
-run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['finite element analysis seismic', '--source', 'IEEE', '--limit', '50', '--output', 'ieee_structural.json'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['finite element analysis seismic IEEE', '--limit', '50', '--output', 'ieee_structural.json'])
 
 # Or use direct Google Scholar operator
 # site:ieeexplore.ieee.org "structural health monitoring" 2020..2024
@@ -593,7 +593,7 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_schol
 
 **ASCE Library** (for ASCE journals: J. Structural Engineering, J. Bridge Engineering, etc.):
 ```bash
-run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['buckling-restrained brace seismic performance', '--source', 'Journal of Structural Engineering', '--limit', '50', '--output', 'asce_structural.json'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/search_google_scholar.py", ['buckling-restrained brace seismic performance "Journal of Structural Engineering"', '--limit', '50', '--output', 'asce_structural.json'])
 ```
 
 **Engineering Village / Compendex** (broadest engineering coverage — access via institution):
@@ -701,8 +701,8 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py
 # Batch processing (file with one identifier per line)
 run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--input', 'paper_ids.txt', '--output', 'references.bib'])
 
-# Different output formats (json, bibtex, or yaml)
-run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '10.1038/nature12345', '--format', 'json'])  # or 'bibtex', 'yaml'
+# Different output formats (json or bibtex)
+run_script(f"{WS}/.claude/skills/citation-management/scripts/extract_metadata.py", ['--doi', '10.1038/nature12345', '--format', 'json'])  # or 'bibtex'
 ```
 
 ### validate_citations.py
@@ -723,13 +723,13 @@ Validate BibTeX entries for accuracy and completeness.
 run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib'])
 
 # With auto-fix
-run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--auto-fix', '--output', 'fixed_references.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--verbose'])
 
 # Detailed validation report
 run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--report', 'validation_report.json', '--verbose'])
 
 # Only check DOIs
-run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--check-dois-only'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['references.bib', '--check-dois'])
 ```
 
 ### format_bibtex.py
@@ -756,7 +756,7 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", 
 run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib', '--deduplicate', '--output', 'clean_refs.bib'])
 
 # Complete cleanup
-run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib', '--deduplicate', '--sort', 'year', '--validate', '--auto-fix', '--output', 'final_refs.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['references.bib', '--deduplicate', '--sort', 'year', '--output', 'final_refs.bib'])
 ```
 
 ### doi_to_bibtex.py
@@ -766,25 +766,24 @@ Quick DOI to BibTeX conversion.
 **Features**:
 - Fast single DOI conversion
 - Batch processing
-- Multiple output formats
-- Clipboard support
+- Multiple output formats (BibTeX and JSON)
 
 **Usage**:
-```bash
+```python
 # Single DOI
 run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/s41586-021-03819-2'])
 
 # Multiple DOIs
-run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", [])
-  10.1038/nature12345 \
-  10.1126/science.abc1234 \
-  10.1016/j.cell.2023.01.001
+run_script(
+    f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py",
+    ['10.1038/nature12345', '10.1126/science.abc1234', '10.1016/j.cell.2023.01.001'],
+)
 
 # From file (one DOI per line)
 run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['--input', 'dois.txt', '--output', 'references.bib'])
 
-# Copy to clipboard
-run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/nature12345', '--clipboard'])
+# JSON output format
+run_script(f"{WS}/.claude/skills/citation-management/scripts/doi_to_bibtex.py", ['10.1038/nature12345', '--format', 'json'])
 ```
 
 ## Best Practices
@@ -931,7 +930,7 @@ cat transformers.bib medical.bib specific.bib > combined.bib
 run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['combined.bib', '--deduplicate', '--sort', 'year', '--descending', '--output', 'formatted.bib'])
 
 # Step 6: Validate
-run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['formatted.bib', '--auto-fix', '--report', 'validation.json', '--output', 'final_references.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['formatted.bib', '--report', 'validation.json', '--verbose'])
 
 # Step 7: Review any issues
 cat validation.json | grep -A 3 '"errors"'
@@ -969,10 +968,10 @@ run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", 
 run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['step1_formatted.bib', '--deduplicate', '--output', 'step2_deduplicated.bib'])
 
 # Step 3: Validate and auto-fix
-run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['step2_deduplicated.bib', '--auto-fix', '--output', 'step3_validated.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['step2_deduplicated.bib', '--verbose'])
 
 # Step 4: Sort by year
-run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['step3_validated.bib', '--sort', 'year', '--descending', '--output', 'clean_references.bib'])
+run_script(f"{WS}/.claude/skills/citation-management/scripts/format_bibtex.py", ['step2_deduplicated.bib', '--sort', 'year', '--descending', '--output', 'clean_references.bib'])
 
 # Step 5: Final validation report
 run_script(f"{WS}/.claude/skills/citation-management/scripts/validate_citations.py", ['clean_references.bib', '--report', 'final_validation.json', '--verbose'])

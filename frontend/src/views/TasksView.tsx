@@ -16,7 +16,7 @@ import {
   TaskFilesPanel,
   WorkflowStepsStepper,
 } from "@/components/tasks/TaskFilesPanel";
-import { TaskLaunchSection } from "@/components/tasks/TaskLaunchSection";
+import { TaskComposerModal, TaskLaunchSection } from "@/components/tasks/TaskLaunchSection";
 import { SourceSessionLink } from "@/components/tasks/taskPieces";
 import {
   RUN_BADGE,
@@ -256,7 +256,7 @@ export function TasksView() {
       runName: runNameFromOutputDir(durableTasks.find((t) => t.id === taskId)?.output_dir),
     });
     void observe(taskId).then((res) => {
-      if (res === "offline") setNotice("无法建立与服务端的连接");
+      if (res === "offline") toast.error("无法建立与服务端的连接");
       else setNotice("");
     });
   }
@@ -439,12 +439,13 @@ export function TasksView() {
       onObserveTask={observeTask}
       onRestartTask={(t) => {
         void restart(t).then((res) => {
-          if (res === "offline") setNotice("无法建立与服务端的连接");
+          if (res === "offline") toast.error("无法建立与服务端的连接");
         });
       }}
       onDeleteTask={openDeleteConfirm}
       onDeleteRun={(r) => setDeleteRunTarget(r)}
       onCollapseList={() => setListCollapsed(true)}
+      renderComposer={false}
     />
   );
 
@@ -839,6 +840,31 @@ export function TasksView() {
         busy={deleteBusy}
         onCancel={() => setDeleteRunTarget(null)}
         onConfirm={() => void performDeleteRun()}
+      />
+
+      <TaskComposerModal
+        open={composerOpen}
+        onClose={() => setComposerOpen(false)}
+        query={query}
+        onQueryChange={setQuery}
+        multiAgent={multiAgent}
+        onMultiAgentChange={setMultiAgent}
+        workflowId={workflowId}
+        onWorkflowIdChange={setWorkflowId}
+        workflows={workflows}
+        workflowsLoading={workflowsLoading}
+        maxCost={maxCost}
+        onMaxCostChange={setMaxCost}
+        permissionMode={permissionMode}
+        onPermissionModeChange={handlePermissionModeChange}
+        dataFiles={dataFiles}
+        onAddDataFile={addDataFile}
+        onRemoveDataFile={removeDataFile}
+        onUploadDataFiles={(files) => void uploadDataFiles(files)}
+        uploadingFiles={uploadingFiles}
+        running={running}
+        notice={notice}
+        onLaunch={() => void launch()}
       />
     </div>
   );

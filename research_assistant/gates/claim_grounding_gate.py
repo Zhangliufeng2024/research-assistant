@@ -96,16 +96,34 @@ _DOI_IN_TEXT_RE = re.compile(r"10\.\d{4,9}/[^\s,;\]\"'>]+", re.IGNORECASE)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+|\n+")
 _WORD_RE = re.compile(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]{2,}")
-_NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?%?\b")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?%?(?![A-Za-z0-9_])")
 _P_VALUE_RE = re.compile(r"\bp\s*([<>≤≥=]=?)\s*(\d+(?:\.\d+)?)\b", re.IGNORECASE)
-_PERCENT_NUM_RE = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)\s*(?:\\?%|percent\b)", re.IGNORECASE)
-_UNIT_NUM_RE = re.compile(
-    r"\b(\d+(?:\.\d+)?)\s*(mm|cm|km|nm|um|μm|mpa|gpa|kpa|pa|kn|mn|kg|mg|"
-    r"khz|mhz|ghz|hz|ms|min|hrs?|db|dpi|px|epochs?|layers?|samples?|trials?|volts?|watts?|mw|kw)\b",
+_PERCENT_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*(?:\\?%|percent(?![A-Za-z0-9_]))",
     re.IGNORECASE,
 )
-_DECIMAL_NUM_RE = re.compile(r"\b\d+\.\d+\b")
-_INT_NUM_RE = re.compile(r"\b\d+\b")
+_UNIT_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*(mm|cm|km|nm|um|μm|mpa|gpa|kpa|pa|kn|mn|kg|mg|"
+    r"khz|mhz|ghz|hz|ms|min|hrs?|db|dpi|px|epochs?|layers?|samples?|trials?|volts?|watts?|mw|kw)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_DECIMAL_NUM_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+\.\d+(?![A-Za-z0-9_])")
+_INT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?![A-Za-z0-9_])")
+_BIB_META_NUM_RE = re.compile(
+    r"(?:^\s*\[\d+\]\s*"
+    r"|https?://\S+"
+    r"|10\.\d{4,9}/[^\s,;\]\"'>]+"
+    r"|第\s*\d+\s*卷(?:\s*第\s*\d+\s*期)?"
+    r"|第\s*\d+\s*期"
+    r"|第\s*\d+(?:\s*[-–—]\s*\d+)?\s*页"
+    r"|\bvol\.?\s*\d+(?:\s*,?\s*no\.?\s*\d+)?"
+    r"|\bno\.?\s*\d+"
+    r"|\bpp?\.?\s*\d+(?:\s*[-–—]\s*\d+)?"
+    r"|(?<![A-Za-z0-9_.])\d+\s*\(\s*\d+\s*\)\s*(?:[:,]\s*\d+(?:\s*[-–—]\s*\d+)?)?"
+    r"|[:,]\s*\d+\s*[-–—]\s*\d+"
+    r"|(?<![A-Za-z0-9_.])\d+\s*[-–—]\s*\d+(?![A-Za-z0-9_]))",
+    re.IGNORECASE,
+)
 _BIB_ENTRY_START_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,", re.IGNORECASE)
 _BIB_ABSTRACT_ASSIGN_RE = re.compile(r"\babstract\s*=\s*", re.IGNORECASE)
 
@@ -765,11 +783,17 @@ def _extract_numeric_categories(
     return categories, p_values
 
 
+def _strip_bib_metadata_for_numbers(text: str) -> str:
+    """Remove bibliographic volume/issue/page/URL metadata before numeric grounding checks."""
+    return _BIB_META_NUM_RE.sub(" ", text or "")
+
+
 def _assess_numeric_grounding(
     sentence: str,
     evidence_text: str,
     *,
     exclude_year: int = 0,
+    allow_int_mismatch: bool = True,
 ) -> tuple[bool, bool, list[str], list[str]]:
     """Return ``(num_match, num_mismatch, claim_display, ev_display)``."""
     c_cats, c_pvals = _extract_numeric_categories(sentence, exclude_year=exclude_year)
@@ -802,7 +826,8 @@ def _assess_numeric_grounding(
     e_ints = e_cats.get("integer", set())
     int_match = bool(c_ints & e_ints)
     int_mismatch = bool(
-        c_ints
+        allow_int_mismatch
+        and c_ints
         and e_ints
         and not int_match
         and not metric_match
@@ -856,6 +881,7 @@ def _heuristic_classify(
     evidence_text: str,
     *,
     ref_year: int = 0,
+    allow_int_mismatch: bool = True,
 ) -> tuple[str, float, str]:
     """Classify claim-evidence grounding using lexical, polarity, and numeric checks."""
     claim_tokens = _content_tokens(sentence)
@@ -867,7 +893,7 @@ def _heuristic_classify(
     lexical_recall = len(shared) / len(claim_tokens)
 
     num_match, num_mismatch, claim_nums_disp, ev_nums_disp = _assess_numeric_grounding(
-        sentence, evidence_text, exclude_year=ref_year,
+        sentence, evidence_text, exclude_year=ref_year, allow_int_mismatch=allow_int_mismatch,
     )
 
     score = lexical_recall
@@ -1185,13 +1211,20 @@ class ClaimGroundingGate(Gate):
                         pass
                 # Prioritize full-text SourceStore paragraphs (with page anchors)
                 # ahead of .bib abstract / title metadata.
+                extra_abs = extra_abstracts.get(key, "") or bib_abstracts.get(key, "")
+                title_for_ev = (
+                    ref.title or ""
+                    if key in bib_map
+                    else _strip_bib_metadata_for_numbers(ref.title or "")
+                )
                 ev_parts: list[str] = [
                     *source_snippets,
-                    extra_abstracts.get(key, "") or bib_abstracts.get(key, ""),
-                    ref.title or "",
+                    extra_abs,
+                    title_for_ev,
                     ref.journal or ref.booktitle or "",
                 ]
                 evidence_text = " ".join(p for p in ev_parts if p).strip()
+                has_full_or_abstract = key in bib_map or bool(source_snippets) or bool(extra_abs)
 
                 if self._judge_fn is not None:
                     outcome = self._judge_fn(sentence, key, evidence_text)
@@ -1212,6 +1245,7 @@ class ClaimGroundingGate(Gate):
                         sentence,
                         evidence_text,
                         ref_year=getattr(ref, "year", 0) or 0,
+                        allow_int_mismatch=has_full_or_abstract,
                     )
 
                 if status == "mismatched":

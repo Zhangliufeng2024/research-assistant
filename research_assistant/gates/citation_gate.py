@@ -60,12 +60,14 @@ class CitationGate(Gate):
         verify_fn=None,
         *,
         source_store: Any | None = None,
+        max_non_doi_carrier_ratio: float = 0.25,
     ) -> None:
         self.bib_path = Path(bib_path)
         self.min_pass_rate = min_pass_rate
         self.report_output = report_output
         self._verify_fn = verify_fn
         self.source_store = source_store
+        self.max_non_doi_carrier_ratio = max_non_doi_carrier_ratio
 
     async def run(self, context: dict[str, Any]) -> GateResult:
         if not self.bib_path.exists():
@@ -91,6 +93,8 @@ class CitationGate(Gate):
         std_count = 0
         local_count = 0
         pattern_std_count = 0
+        cjk_no_doi_count = 0
+        non_doi_carrier_count = 0
         verified_from_results = 0
         for r in report.results:
             if _is_truly_verified(r):
@@ -99,11 +103,14 @@ class CitationGate(Gate):
                     std_count += 1
                 elif r.status == "verified_local_source":
                     local_count += 1
-            elif (
-                getattr(r, "status", "") == "uncertain"
-                and getattr(r, "source", "") == "standard_pattern_unverified"
-            ):
-                pattern_std_count += 1
+            elif getattr(r, "status", "") == "uncertain":
+                src = getattr(r, "source", "")
+                if src == "standard_pattern_unverified":
+                    pattern_std_count += 1
+                elif src == "cjk_no_doi_unindexed":
+                    cjk_no_doi_count += 1
+                elif src == "non_doi_carrier_unindexed":
+                    non_doi_carrier_count += 1
 
             if getattr(r, "retracted", False):
                 retracted_count += 1
@@ -124,15 +131,30 @@ class CitationGate(Gate):
             network_error_count = int(getattr(report, "network_errors", 0) or 0)
         effective_verified = verified_from_results if report.results else report.verified
         effective_total = report.total
+        non_doi_carrier_within_cap = (
+            non_doi_carrier_count > 0
+            and report.total > 0
+            and (non_doi_carrier_count / report.total) <= self.max_non_doi_carrier_ratio
+        )
+        exemptable_count = (
+            pattern_std_count
+            + cjk_no_doi_count
+            + (non_doi_carrier_count if non_doi_carrier_within_cap else 0)
+        )
         standard_pattern_exempted = 0
+        cjk_no_doi_exempted = 0
+        non_doi_carrier_exempted = 0
         if (
             report.results
-            and pattern_std_count > 0
+            and exemptable_count > 0
             and verified_from_results > 0
-            and (report.total - pattern_std_count) > 0
+            and (report.total - exemptable_count) > 0
         ):
-            effective_total = report.total - pattern_std_count
+            effective_total = report.total - exemptable_count
             standard_pattern_exempted = pattern_std_count
+            cjk_no_doi_exempted = cjk_no_doi_count
+            if non_doi_carrier_within_cap:
+                non_doi_carrier_exempted = non_doi_carrier_count
         effective_rate = (effective_verified / effective_total) if effective_total else report.verification_rate
 
         passed = (
@@ -151,6 +173,18 @@ class CitationGate(Gate):
                 f"verification rate {effective_rate:.0%} below required "
                 f"{self.min_pass_rate:.0%}"
             )
+            if verified_from_results == 0 and (exemptable_count > 0 or non_doi_carrier_count > 0):
+                failures.append(
+                    "All references are unverified Chinese/standard/non-DOI carrier entries; "
+                    "import PDFs or standard texts into Project Sources (SourceStore) "
+                    "for verified_local_source verification, or add verifiable academic references."
+                )
+            elif non_doi_carrier_count > 0 and not non_doi_carrier_within_cap:
+                failures.append(
+                    f"Non-DOI carrier entries ({non_doi_carrier_count}/{report.total}) exceed "
+                    f"the {self.max_non_doi_carrier_ratio:.0%} exemption cap; verify via "
+                    "Open Library ISBN / arXiv eprint / SourceStore or add verifiable DOI references."
+                )
 
         entries: list[dict[str, Any]] = []
         preprint_upgrade_count = 0
@@ -185,6 +219,8 @@ class CitationGate(Gate):
             "verified_standard": std_count,
             "verified_local_source": local_count,
             "standard_pattern_exempted": standard_pattern_exempted,
+            "cjk_no_doi_exempted": cjk_no_doi_exempted,
+            "non_doi_carrier_exempted": non_doi_carrier_exempted,
             "uncertain": report.uncertain,
             "unverified": report.unverified,
             "network_errors": network_error_count,

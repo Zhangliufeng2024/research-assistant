@@ -638,12 +638,15 @@ async def promote_session_to_task(session_id: str, request: Request):
     except Exception:
         body = None
     body = body if isinstance(body, dict) else {}
+    cwd = _cwd_of(request)
     try:
-        run_dir = _resolve_session_dir(_cwd_of(request), session_id)
+        run_dir = _resolve_session_dir(cwd, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
+    if _is_tombstoned(cwd, session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
     store, project_id = _platform_of(request)
     if store is None or not project_id:
         raise HTTPException(status_code=503, detail="平台存储不可用")

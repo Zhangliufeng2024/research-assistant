@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { PermissionModePicker } from "@/components/PermissionModePicker";
 import { SourceSessionLink } from "@/components/tasks/taskPieces";
 import { RUN_BADGE, runNameFromOutputDir, type StatusFilter } from "@/components/tasks/tasksViewModel";
+import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { formatRelative, sessionTitle } from "@/lib/format";
 import type { PermissionMode } from "@/lib/permissionMode";
 import { isCompleteStatus, RUN_STATUS_LABEL } from "@/lib/protocolTask";
@@ -84,6 +85,343 @@ export interface TaskLaunchSectionProps {
   onDeleteTask?: (task: DurableTask) => void;
   onDeleteRun?: (run: RunSummary) => void;
   onCollapseList?: () => void;
+  renderComposer?: boolean;
+}
+
+export interface TaskComposerModalProps {
+  open: boolean;
+  onClose: () => void;
+  query: string;
+  onQueryChange: (value: string) => void;
+  multiAgent: boolean;
+  onMultiAgentChange: (value: boolean) => void;
+  workflowId: string;
+  onWorkflowIdChange: (value: string) => void;
+  workflows: WorkflowSummary[];
+  workflowsLoading: boolean;
+  maxCost: string;
+  onMaxCostChange: (value: string) => void;
+  permissionMode?: PermissionMode;
+  onPermissionModeChange?: (mode: PermissionMode) => void;
+  dataFiles?: string[];
+  onAddDataFile?: (path: string) => void;
+  onRemoveDataFile?: (path: string) => void;
+  onUploadDataFiles?: (files: File[]) => void;
+  uploadingFiles?: boolean;
+  running: boolean;
+  notice: string;
+  onLaunch: () => void;
+}
+
+export function TaskComposerModal({
+  open,
+  onClose,
+  query,
+  onQueryChange,
+  multiAgent,
+  onMultiAgentChange,
+  workflowId,
+  onWorkflowIdChange,
+  workflows,
+  workflowsLoading,
+  maxCost,
+  onMaxCostChange,
+  permissionMode,
+  onPermissionModeChange,
+  dataFiles = [],
+  onAddDataFile,
+  onRemoveDataFile,
+  onUploadDataFiles,
+  uploadingFiles = false,
+  running,
+  notice,
+  onLaunch,
+}: TaskComposerModalProps) {
+  const [filePathInput, setFilePathInput] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEscapeStack(open, onClose);
+
+  if (!open) return null;
+
+  const showAttachments =
+    multiAgent &&
+    (workflowId === "data_analysis" ||
+      workflowId === "rebuttal" ||
+      workflowId === "quick_zh_paper");
+
+  const activeMode = multiAgent ? workflowId : "single";
+  const baseWorkflows =
+    workflows.length > 0
+      ? workflows
+      : [
+          { id: "paper", title: TASK_MODE_META.paper.label, description: "", steps: [] },
+          {
+            id: "quick_zh_paper",
+            title: TASK_MODE_META.quick_zh_paper.label,
+            description: "",
+            steps: [],
+          },
+        ];
+  const modeOptions: TaskModeOption[] = [
+    ...baseWorkflows.map((wf) => {
+      const meta = TASK_MODE_META[wf.id];
+      return {
+        id: wf.id,
+        label: meta?.label ?? wf.title,
+        hint: meta?.hint ?? wf.description ?? "",
+      };
+    }),
+    {
+      id: "single",
+      label: TASK_MODE_META.single.label,
+      hint: TASK_MODE_META.single.hint,
+    },
+  ];
+  const activeModeOption = modeOptions.find((m) => m.id === activeMode) ?? modeOptions[0];
+
+  function submitFilePath() {
+    const trimmed = filePathInput.trim();
+    if (!trimmed || !onAddDataFile) return;
+    onAddDataFile(trimmed);
+    setFilePathInput("");
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+      onMouseDown={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="新建任务"
+        onMouseDown={(e) => e.stopPropagation()}
+        className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl"
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-edge px-5 py-3.5">
+          <div>
+            <h3 className="text-[15px] font-semibold text-ink">新建研究任务</h3>
+            <p className="mt-0.5 text-[12px] text-ink-3">
+              选择执行模式、输入研究主题与可选附件后立即启动。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭新建任务弹窗"
+            className="rounded-lg p-1.5 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" className="h-4 w-4" aria-hidden>
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+          <div>
+            <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
+              研究主题 / 执行目标
+            </label>
+            <textarea
+              value={query}
+              onChange={(e) => onQueryChange(e.target.value)}
+              placeholder="研究主题 / 执行目标…"
+              rows={4}
+              disabled={running}
+              className="w-full resize-y rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] leading-6 outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[12px] font-medium text-ink-2">
+              <span>执行模式</span>
+              {workflowsLoading && <span className="text-ink-3">加载中…</span>}
+            </div>
+            <div
+              role="group"
+              aria-label="选择任务模式"
+              className="grid grid-cols-2 gap-2 sm:grid-cols-3"
+            >
+              {modeOptions.map((mode) => {
+                const pressed = activeMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    data-mode-id={mode.id}
+                    aria-pressed={pressed}
+                    disabled={running || (mode.id !== "single" && workflowsLoading)}
+                    onClick={() => {
+                      if (mode.id === "single") {
+                        onMultiAgentChange(false);
+                      } else {
+                        if (!multiAgent) onMultiAgentChange(true);
+                        onWorkflowIdChange(mode.id);
+                      }
+                    }}
+                    className={`rounded-xl border px-3 py-2 text-left text-[12px] font-medium transition-colors disabled:opacity-60 ${
+                      pressed
+                        ? "border-accent bg-accent-tint/60 text-accent-hover dark:text-accent"
+                        : "border-edge bg-canvas text-ink-2 hover:border-accent/40 hover:text-ink"
+                    }`}
+                  >
+                    <span className="block truncate">{mode.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {activeModeOption?.hint && (
+              <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">{activeModeOption.hint}</p>
+            )}
+          </div>
+
+          {showAttachments && (onAddDataFile || onUploadDataFiles) && (
+            <div className="space-y-2 rounded-xl border border-edge/80 bg-canvas/60 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-ink-2">
+                  {workflowId === "rebuttal"
+                    ? "原稿与审稿意见文件（可选）"
+                    : workflowId === "quick_zh_paper"
+                      ? "工程资料与检测数据（可选）"
+                      : "数据文件（可选）"}
+                </span>
+                {onUploadDataFiles && (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      aria-label="上传任务附件"
+                      className="hidden"
+                      onChange={(e) => {
+                        const list = e.target.files ? Array.from(e.target.files) : [];
+                        if (list.length > 0) onUploadDataFiles(list);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={running || uploadingFiles}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                    >
+                      {uploadingFiles ? "上传中…" : "上传文件"}
+                    </button>
+                  </>
+                )}
+              </div>
+              {onAddDataFile && (
+                <div className="flex items-center gap-2">
+                  <input
+                    value={filePathInput}
+                    onChange={(e) => setFilePathInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        submitFilePath();
+                      }
+                    }}
+                    placeholder={
+                      workflowId === "rebuttal"
+                        ? "工作区路径，如 manuscript.pdf、reviews.md"
+                        : workflowId === "quick_zh_paper"
+                          ? "工作区路径，如 施工方案.pdf、检测数据.xlsx"
+                          : "工作区路径，如 data/results.csv"
+                    }
+                    aria-label="附件文件路径"
+                    disabled={running}
+                    className="min-w-0 flex-1 rounded-lg border border-edge bg-surface px-2.5 py-1.5 font-mono text-[12px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    disabled={running || !filePathInput.trim()}
+                    onClick={submitFilePath}
+                    className="shrink-0 rounded-lg border border-edge bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-45"
+                  >
+                    添加
+                  </button>
+                </div>
+              )}
+              {dataFiles.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {dataFiles.map((filePath) => (
+                    <span
+                      key={filePath}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/25 bg-accent-tint/60 px-2 py-0.5 font-mono text-[11.5px] text-accent-hover dark:text-accent"
+                    >
+                      <span className="max-w-[16rem] truncate" title={filePath}>
+                        {filePath}
+                      </span>
+                      {onRemoveDataFile && (
+                        <button
+                          type="button"
+                          aria-label={`移除附件 ${filePath}`}
+                          onClick={() => onRemoveDataFile(filePath)}
+                          className="text-accent/70 hover:text-danger"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {permissionMode && onPermissionModeChange && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
+                执行权限模式
+              </label>
+              <PermissionModePicker
+                value={permissionMode}
+                onChange={onPermissionModeChange}
+                variant="cards"
+                compact
+                disabled={running}
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
+              费用上限 USD（可选）
+            </label>
+            <input
+              value={maxCost}
+              onChange={(e) => onMaxCostChange(e.target.value)}
+              placeholder="费用上限 USD（可选）"
+              inputMode="decimal"
+              disabled={running}
+              className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 font-mono text-[12.5px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60"
+            />
+          </div>
+
+          {notice && <p className="text-[12px] text-danger">{notice}</p>}
+        </div>
+
+        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-edge px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onLaunch}
+            disabled={running || !query.trim()}
+            className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
+          >
+            开始执行
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function TaskLaunchSection({
@@ -129,44 +467,8 @@ export function TaskLaunchSection({
   onDeleteTask,
   onDeleteRun,
   onCollapseList,
+  renderComposer = true,
 }: TaskLaunchSectionProps) {
-  const [filePathInput, setFilePathInput] = useState("");
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const showAttachments =
-    multiAgent &&
-    (workflowId === "data_analysis" ||
-      workflowId === "rebuttal" ||
-      workflowId === "quick_zh_paper");
-
-  const activeMode = multiAgent ? workflowId : "single";
-  const baseWorkflows =
-    workflows.length > 0
-      ? workflows
-      : [
-          { id: "paper", title: TASK_MODE_META.paper.label, description: "", steps: [] },
-          {
-            id: "quick_zh_paper",
-            title: TASK_MODE_META.quick_zh_paper.label,
-            description: "",
-            steps: [],
-          },
-        ];
-  const modeOptions: TaskModeOption[] = [
-    ...baseWorkflows.map((wf) => {
-      const meta = TASK_MODE_META[wf.id];
-      return {
-        id: wf.id,
-        label: meta?.label ?? wf.title,
-        hint: meta?.hint ?? wf.description ?? "",
-      };
-    }),
-    {
-      id: "single",
-      label: TASK_MODE_META.single.label,
-      hint: TASK_MODE_META.single.hint,
-    },
-  ];
-  const activeModeOption = modeOptions.find((m) => m.id === activeMode) ?? modeOptions[0];
 
   const runNameSet = new Set(runs.map((r) => r.name));
   const bgIds = new Set(bgRunning.map((t) => t.id));
@@ -183,13 +485,6 @@ export function TaskLaunchSection({
     if (statusFilter === "failed") return ["failed", "interrupted", "cancelled"].includes(t.status);
     return true;
   });
-
-  function submitFilePath() {
-    const trimmed = filePathInput.trim();
-    if (!trimmed || !onAddDataFile) return;
-    onAddDataFile(trimmed);
-    setFilePathInput("");
-  }
 
   return (
     <div className="flex h-full flex-col gap-3 p-3">
@@ -263,240 +558,31 @@ export function TaskLaunchSection({
         </div>
       </div>
 
-      {composerOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-          onMouseDown={onToggleComposer}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="新建任务"
-            onMouseDown={(e) => e.stopPropagation()}
-            className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl"
-          >
-            <div className="flex shrink-0 items-center justify-between border-b border-edge px-5 py-3.5">
-              <div>
-                <h3 className="text-[15px] font-semibold text-ink">新建研究任务</h3>
-                <p className="mt-0.5 text-[12px] text-ink-3">
-                  选择执行模式、输入研究主题与可选附件后立即启动。
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onToggleComposer}
-                aria-label="关闭新建任务弹窗"
-                className="rounded-lg p-1.5 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" className="h-4 w-4" aria-hidden>
-                  <path d="M18 6 6 18M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-
-            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-              <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
-                  研究主题 / 执行目标
-                </label>
-                <textarea
-                  value={query}
-                  onChange={(e) => onQueryChange(e.target.value)}
-                  placeholder="研究主题 / 执行目标…"
-                  rows={4}
-                  disabled={running}
-                  className="w-full resize-y rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] leading-6 outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[12px] font-medium text-ink-2">
-                  <span>执行模式</span>
-                  {workflowsLoading && <span className="text-ink-3">加载中…</span>}
-                </div>
-                <div
-                  role="group"
-                  aria-label="选择任务模式"
-                  className="grid grid-cols-2 gap-2 sm:grid-cols-3"
-                >
-                  {modeOptions.map((mode) => {
-                    const pressed = activeMode === mode.id;
-                    return (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        data-mode-id={mode.id}
-                        aria-pressed={pressed}
-                        disabled={running || (mode.id !== "single" && workflowsLoading)}
-                        onClick={() => {
-                          if (mode.id === "single") {
-                            onMultiAgentChange(false);
-                          } else {
-                            if (!multiAgent) onMultiAgentChange(true);
-                            onWorkflowIdChange(mode.id);
-                          }
-                        }}
-                        className={`rounded-xl border px-3 py-2 text-left text-[12px] font-medium transition-colors disabled:opacity-60 ${
-                          pressed
-                            ? "border-accent bg-accent-tint/60 text-accent-hover dark:text-accent"
-                            : "border-edge bg-canvas text-ink-2 hover:border-accent/40 hover:text-ink"
-                        }`}
-                      >
-                        <span className="block truncate">{mode.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {activeModeOption?.hint && (
-                  <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">{activeModeOption.hint}</p>
-                )}
-              </div>
-
-              {showAttachments && (onAddDataFile || onUploadDataFiles) && (
-                <div className="space-y-2 rounded-xl border border-edge/80 bg-canvas/60 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12px] font-medium text-ink-2">
-                      {workflowId === "rebuttal"
-                        ? "原稿与审稿意见文件（可选）"
-                        : workflowId === "quick_zh_paper"
-                          ? "工程资料与检测数据（可选）"
-                          : "数据文件（可选）"}
-                    </span>
-                    {onUploadDataFiles && (
-                      <>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          multiple
-                          aria-label="上传任务附件"
-                          className="hidden"
-                          onChange={(e) => {
-                            const list = e.target.files ? Array.from(e.target.files) : [];
-                            if (list.length > 0) onUploadDataFiles(list);
-                            e.target.value = "";
-                          }}
-                        />
-                        <button
-                          type="button"
-                          disabled={running || uploadingFiles}
-                          onClick={() => fileInputRef.current?.click()}
-                          className="rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50"
-                        >
-                          {uploadingFiles ? "上传中…" : "上传文件"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  {onAddDataFile && (
-                    <div className="flex items-center gap-2">
-                      <input
-                        value={filePathInput}
-                        onChange={(e) => setFilePathInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            submitFilePath();
-                          }
-                        }}
-                        placeholder={
-                          workflowId === "rebuttal"
-                            ? "工作区路径，如 manuscript.pdf、reviews.md"
-                            : workflowId === "quick_zh_paper"
-                              ? "工作区路径，如 施工方案.pdf、检测数据.xlsx"
-                              : "工作区路径，如 data/results.csv"
-                        }
-                        aria-label="附件文件路径"
-                        disabled={running}
-                        className="min-w-0 flex-1 rounded-lg border border-edge bg-surface px-2.5 py-1.5 font-mono text-[12px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
-                      />
-                      <button
-                        type="button"
-                        disabled={running || !filePathInput.trim()}
-                        onClick={submitFilePath}
-                        className="shrink-0 rounded-lg border border-edge bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-45"
-                      >
-                        添加
-                      </button>
-                    </div>
-                  )}
-                  {dataFiles.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {dataFiles.map((filePath) => (
-                        <span
-                          key={filePath}
-                          className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/25 bg-accent-tint/60 px-2 py-0.5 font-mono text-[11.5px] text-accent-hover dark:text-accent"
-                        >
-                          <span className="max-w-[16rem] truncate" title={filePath}>
-                            {filePath}
-                          </span>
-                          {onRemoveDataFile && (
-                            <button
-                              type="button"
-                              aria-label={`移除附件 ${filePath}`}
-                              onClick={() => onRemoveDataFile(filePath)}
-                              className="text-accent/70 hover:text-danger"
-                            >
-                              ✕
-                            </button>
-                          )}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {permissionMode && onPermissionModeChange && (
-                <div>
-                  <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
-                    执行权限模式
-                  </label>
-                  <PermissionModePicker
-                    value={permissionMode}
-                    onChange={onPermissionModeChange}
-                    variant="cards"
-                    compact
-                    disabled={running}
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
-                  费用上限 USD（可选）
-                </label>
-                <input
-                  value={maxCost}
-                  onChange={(e) => onMaxCostChange(e.target.value)}
-                  placeholder="费用上限 USD（可选）"
-                  inputMode="decimal"
-                  disabled={running}
-                  className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 font-mono text-[12.5px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60"
-                />
-              </div>
-
-              {notice && <p className="text-[12px] text-danger">{notice}</p>}
-            </div>
-
-            <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-edge px-5 py-3.5">
-              <button
-                type="button"
-                onClick={onToggleComposer}
-                className="rounded-xl border border-edge bg-surface px-4 py-2 text-[13px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={onLaunch}
-                disabled={running || !query.trim()}
-                className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
-              >
-                开始执行
-              </button>
-            </div>
-          </div>
-        </div>
+      {renderComposer && (
+        <TaskComposerModal
+          open={composerOpen}
+          onClose={onToggleComposer}
+          query={query}
+          onQueryChange={onQueryChange}
+          multiAgent={multiAgent}
+          onMultiAgentChange={onMultiAgentChange}
+          workflowId={workflowId}
+          onWorkflowIdChange={onWorkflowIdChange}
+          workflows={workflows}
+          workflowsLoading={workflowsLoading}
+          maxCost={maxCost}
+          onMaxCostChange={onMaxCostChange}
+          permissionMode={permissionMode}
+          onPermissionModeChange={onPermissionModeChange}
+          dataFiles={dataFiles}
+          onAddDataFile={onAddDataFile}
+          onRemoveDataFile={onRemoveDataFile}
+          onUploadDataFiles={onUploadDataFiles}
+          uploadingFiles={uploadingFiles}
+          running={running}
+          notice={notice}
+          onLaunch={onLaunch}
+        />
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">

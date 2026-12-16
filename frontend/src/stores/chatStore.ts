@@ -158,7 +158,7 @@ function giveUpReconnect(): void {
   useChatStore.setState((s) => ({
     conn: "closed",
     reconnectGaveUp: true,
-    chat: { ...s.chat, phase: "idle" },
+    chat: s.chat.phase === "running" ? { ...s.chat, phase: "idle" } : s.chat,
   }));
 }
 
@@ -677,7 +677,14 @@ export const useChatStore = create<ChatStore>()((set, get) => ({
         );
         if (token !== openToken) return;
       } catch {
-        /* conn 已由 onStatus 置 error；横幅呈现 */
+        /* conn 已由 onStatus 置 error；横幅呈现，并退出 running 旋转态 */
+        if (token === openToken) {
+          set((s) =>
+            s.chat.phase === "running"
+              ? { chat: { ...s.chat, phase: "idle" } }
+              : s,
+          );
+        }
       }
     })();
     openingSessionPromise = task;

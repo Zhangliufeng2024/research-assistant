@@ -259,6 +259,16 @@ def calculate_lcoe(
     Returns:
     - LCOE in currency/kWh
     """
+    for name, series in (
+        ("opex_annual", opex_annual),
+        ("fuel_cost_annual", fuel_cost_annual),
+        ("annual_production", annual_production),
+    ):
+        if isinstance(series, list) and len(series) < lifetime:
+            raise ValueError(
+                f"{name} length ({len(series)}) must be >= lifetime ({lifetime})"
+            )
+
     total_cost = 0.0
     total_energy = 0.0
 
@@ -371,6 +381,7 @@ Examples:
     parser.add_argument("--mass", type=float, help="Mass in tonnes (for transport)")
     parser.add_argument("--distance", type=float, help="Distance in km (for transport)")
     parser.add_argument("--unit", type=str, default="kg", help="Unit for material quantity (kg, m3, t)")
+    parser.add_argument("--density", type=float, default=None, help="Material density in kg/m3 (required with --unit m3 if unknown)")
     parser.add_argument("--region", type=str, default="china", help="Region for electricity emission factor")
     parser.add_argument("--input", type=str, help="JSON input file with project data")
     parser.add_argument("--output", type=str, help="JSON output file for results")
@@ -429,10 +440,16 @@ Examples:
         quantity = args.quantity
         if args.unit == "m3":
             mat_key = args.material.lower().replace(" ", "_").replace("-", "_")
-            if mat_key in factors["materials"]:
-                density = factors["materials"][mat_key].get("density", 2400)
-                quantity = args.quantity * density
-                print(f"Converted {args.quantity} m3 x {density} kg/m3 = {quantity} kg")
+            mat_info = factors.get("materials", {}).get(mat_key, {})
+            density = args.density if args.density is not None else mat_info.get("density")
+            if density is None:
+                print(
+                    f"Error: --density (kg/m3) is required when --unit m3 is used for '{args.material}'",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            quantity = args.quantity * density
+            print(f"Converted {args.quantity} m3 x {density} kg/m3 = {quantity} kg")
         elif args.unit == "t":
             quantity = args.quantity * 1000
 

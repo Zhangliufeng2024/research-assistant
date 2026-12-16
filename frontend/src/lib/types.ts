@@ -160,7 +160,7 @@ export type KnownServerFrame =
       last_seq?: number;
       seq?: number;
     }
-  | { type: "history_gap"; first_seq?: number; after?: number; seq?: number }
+  | { type: "resync_gap"; first_seq?: number; after?: number; seq?: number }
   | { type: "replay_end"; last_seq?: number; seq?: number }
   | { type: "steer"; message?: string; seq?: number }
   | { type: "steer_ok"; seq?: number }

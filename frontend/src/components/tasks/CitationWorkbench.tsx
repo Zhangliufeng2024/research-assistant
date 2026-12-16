@@ -43,6 +43,10 @@ function normalizeStatus(raw: string): CitationStatus {
   }
   if (
     s.includes("unverified") ||
+    s.includes("not verified") ||
+    s.includes("not_verified") ||
+    s.includes("non-verified") ||
+    s.includes("non_verified") ||
     s.includes("未核验") ||
     s.includes("fail") ||
     s.includes("missing")
@@ -124,9 +128,9 @@ export function parseCitationVerificationReport(markdown: string | null): Citati
     }
 
     // Level-3 citation heading from backend _format_report():
-    // ### [VERIFIED] `key`  or  ### [VERIFIED] [RETRACTED] `key`
+    // ### [VERIFIED] `key`  or  ### [VERIFIED] [RETRACTED] `key` (with optional trailing notes)
     const h3Match = line.match(
-      /^###\s+\[([^\]]+)\](?:\s+\[([^\]]+)\])?\s+`?([^`\s]+)`?\s*$/,
+      /^###\s+\[([^\]]+)\](?:\s+\[([^\]]+)\])?\s+`?([^`\s]+)`?/,
     );
     if (h3Match) {
       flushHeading();

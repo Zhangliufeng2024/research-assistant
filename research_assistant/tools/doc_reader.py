@@ -628,7 +628,13 @@ async def read_document(
     Raises:
         ValueError: 解析后的路径逃出 ``sandbox``。
     """
+    from .permissions import reject_sensitive_credential_path
+
+    if denied := reject_sensitive_credential_path(file_path):
+        return denied
     path = _resolve_target(file_path, sandbox, write_anchor=write_anchor)
+    if denied := reject_sensitive_credential_path(path):
+        return denied
 
     if not path.exists():
         return f"Error: 文件不存在: {file_path}"

@@ -245,7 +245,7 @@ class TaskMixin(StoreMixinBase):
         approval_id = approval_id or uuid.uuid4().hex
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO agent_approvals(id, project_id, task_id, thread_id, turn_id, agent_id, role, tool_name, arguments_json, summary, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                "INSERT OR IGNORE INTO agent_approvals(id, project_id, task_id, thread_id, turn_id, agent_id, role, tool_name, arguments_json, summary, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
                 (approval_id, project_id, task_id, thread_id, turn_id, str(agent_id), str(role), str(tool_name), json.dumps(arguments or {}, ensure_ascii=False), str(summary)[:4000], time.time()),
             )
             row = conn.execute("SELECT * FROM agent_approvals WHERE id = ? AND project_id = ?", (approval_id, project_id)).fetchone()
@@ -351,7 +351,8 @@ class TaskMixin(StoreMixinBase):
     def append_event(self, task_id: str, payload: dict[str, Any]) -> int:
         with self._lock, self._connect() as conn:
             # BEGIN IMMEDIATE：先拿写锁再读 MAX(seq)，避免并发追加拿到相同序号。
-            conn.execute("BEGIN IMMEDIATE")
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             return self._append_event_conn(conn, task_id, payload)
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
@@ -458,6 +459,16 @@ class TaskMixin(StoreMixinBase):
                 "WHERE status IN ('queued', 'running', 'stopping')",
                 (now, now),
             )
+            ts_cursor = conn.execute(
+                "UPDATE task_steps SET status='interrupted', finished_at=? "
+                "WHERE status = 'running'",
+                (now,),
+            )
+            ag_cursor = conn.execute(
+                "UPDATE agent_runs SET status='interrupted', finished_at=? "
+                "WHERE status = 'running'",
+                (now,),
+            )
             ar_cursor = conn.execute(
                 "UPDATE analysis_runs SET status='interrupted', finished_at=? "
                 "WHERE status = 'running'",
@@ -478,6 +489,8 @@ class TaskMixin(StoreMixinBase):
                 )
             return {
                 "tasks": int(t_cursor.rowcount),
+                "task_steps": int(ts_cursor.rowcount),
+                "agent_runs": int(ag_cursor.rowcount),
                 "analysis_runs": int(ar_cursor.rowcount),
                 "agent_approvals": int(ap_cursor.rowcount),
             }

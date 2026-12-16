@@ -780,7 +780,10 @@ class ToolRegistry:
         else:
             arguments.setdefault("cwd", self.exec_cwd)
 
+        exec_exit_code: int | None = None
+
         async def run(cwd: str) -> str:
+            nonlocal exec_exit_code
             timeout = _clamp_timeout(arguments.get("timeout", 120))
             if name == "bash":
                 return await self.exec_provider.run_bash(
@@ -800,7 +803,16 @@ class ToolRegistry:
                 kres = await self._py_kernel.execute(
                     code=arguments.get("code", ""), timeout=timeout, cwd=cwd,
                 )
+                exec_exit_code = int(kres.get("exit_code", 0))
                 return format_kernel_result(kres)
+            has_instance_override = "run_python" in getattr(self.exec_provider, "__dict__", {})
+            with_status = None if has_instance_override else getattr(self.exec_provider, "run_python_with_status", None)
+            if callable(with_status):
+                out_text, exec_exit_code = await with_status(
+                    code=arguments.get("code", ""), timeout=timeout, cwd=cwd,
+                    workspace_root=self.work_dir,
+                )
+                return out_text
             return await self.exec_provider.run_python(
                 code=arguments.get("code", ""), timeout=timeout, cwd=cwd,
                 workspace_root=self.work_dir,
@@ -834,7 +846,7 @@ class ToolRegistry:
                     )
             result = await run(str(cwd))
             result = await self._record_exec_changes(before, snapshot_roots, name, result)
-            if captured_script is not None and execution_succeeded(result):
+            if captured_script is not None and execution_succeeded(result, exit_code=exec_exit_code):
                 # 成功才有复现价值：失败执行记成 analysis_run 只会让用户在
                 # 「分析运行」页点开一条必然失败的记录。
                 await asyncio.to_thread(

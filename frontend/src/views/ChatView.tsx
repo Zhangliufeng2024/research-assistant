@@ -301,7 +301,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
         return "offline" as const;
       }
     },
-    [send, refreshSessions],
+    [send, refreshSessions, permissionMode],
   );
 
   const handleEnhance = useCallback(async (text: string): Promise<EnhanceOutcome> => {

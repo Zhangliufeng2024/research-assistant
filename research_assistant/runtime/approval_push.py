@@ -43,11 +43,6 @@ def push_platform_approval(
     帧。三份曾漂移（任务元数据字段名、project_id 来源）。本函数是唯一实现，
     两个宿主在 on_request 回调里各调一次。
     """
-    handle.approval_request_id = request.request_id
-    if request.request_id and getattr(request, "tool_name", ""):
-        tools_map = getattr(handle, "approval_tools_by_id", None)
-        if isinstance(tools_map, dict):
-            tools_map[request.request_id] = request.tool_name
     metadata = task_metadata or {}
     frame = {
         "type": "approval_request", "id": request.request_id or handle.task_id,
@@ -56,27 +51,7 @@ def push_platform_approval(
         "role": getattr(request, "agent_role", ""),
     }
 
-    async def _persist_and_publish() -> None:
-        try:
-            await asyncio.to_thread(
-                store.create_agent_approval,
-                project_id=project_id, task_id=handle.task_id,
-                thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
-                agent_id=request.agent_id, role=request.agent_role,
-                tool_name=request.tool_name, arguments=request.arguments,
-                summary=request.summary(), approval_id=request.request_id,
-            )
-            await hub.publish(handle.task_id, frame)
-        except Exception:
-            logger.exception(
-                "审批请求持久化或广播失败 (task_id=%s, request_id=%s)",
-                handle.task_id,
-                request.request_id,
-            )
-
     try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
         store.create_agent_approval(
             project_id=project_id, task_id=handle.task_id,
             thread_id=metadata.get("thread_id"), turn_id=metadata.get("turn_id"),
@@ -84,7 +59,45 @@ def push_platform_approval(
             tool_name=request.tool_name, arguments=request.arguments,
             summary=request.summary(), approval_id=request.request_id,
         )
+    except Exception:
+        logger.exception(
+            "审批请求持久化或广播失败 (task_id=%s, request_id=%s)",
+            handle.task_id,
+            request.request_id,
+        )
+
+    handle.approval_request_id = request.request_id
+    if request.request_id and getattr(request, "tool_name", ""):
+        tools_map = getattr(handle, "approval_tools_by_id", None)
+        if isinstance(tools_map, dict):
+            tools_map[request.request_id] = request.tool_name
+
+    async def _publish() -> None:
+        try:
+            await hub.publish(handle.task_id, frame)
+        except Exception:
+            logger.exception(
+                "审批请求广播失败 (task_id=%s, request_id=%s)",
+                handle.task_id,
+                request.request_id,
+            )
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            if hasattr(hub, "_persist_frame") and hasattr(hub, "_broadcast"):
+                seq = hub._persist_frame(handle.task_id, frame)
+                hub._broadcast(handle, {**frame, "seq": seq})
+            else:
+                asyncio.run(hub.publish(handle.task_id, frame))
+        except Exception:
+            logger.exception(
+                "同步审批请求广播失败 (task_id=%s, request_id=%s)",
+                handle.task_id,
+                request.request_id,
+            )
     else:
-        task = loop.create_task(_persist_and_publish())
+        task = loop.create_task(_publish())
         _BACKGROUND_TASKS.add(task)
         task.add_done_callback(_on_task_done)

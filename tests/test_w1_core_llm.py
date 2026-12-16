@@ -269,11 +269,12 @@ async def test_no_fallback_on_context_limit_error(tmp_path: Path) -> None:
 
     # run_agent / _llm_call_with_retry still guards against ContextLimitError (compaction boundary)
     backup.calls = 0
+    fresh_chain = FallbackLLMClient([_ErrPrimary(), backup])
     with pytest.raises(ContextLimitError):
         await run_agent(
             prompt="hi",
             system_prompt="sys",
-            llm_client=chain,
+            llm_client=fresh_chain,
             tools=ToolRegistry(work_dir=str(tmp_path)),
             config=RunConfig(auto_continue=False, compaction=False),
         )

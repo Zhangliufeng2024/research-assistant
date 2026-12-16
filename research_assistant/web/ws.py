@@ -590,8 +590,22 @@ async def ws_generate(websocket: WebSocket):
         if legacy_mode and task_id:
             hub.stop(task_id)
     except Exception as exc:
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            heartbeat_task = None
+        if pump is not None:
+            pump.cancel()
+            try:
+                await pump
+            except (asyncio.CancelledError, Exception):
+                pass
+            pump = None
         try:
-            await websocket.send_json({"type": "error", "message": str(exc)})
+            await _send_frame({"type": "error", "message": str(exc)})
         except Exception:
             pass  # 尽力而为：socket 已坏时错误帧发不出去，不掩盖原始异常
     finally:

@@ -373,7 +373,7 @@ def plot_heatmap(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> No
                 color = "white" if abs(val) > 0.6 else "black"
                 ax.text(j, i, f"{val:.2f}", ha="center", va="center", fontsize=6, color=color)
 
-    plt.colorbar(im, ax=ax, shrink=0.8, label="Correlation" if x_col is None else val_col)
+    plt.colorbar(im, ax=ax, shrink=0.8, label="Correlation" if not (x_col and y_col) else val_col)
 
 
 def plot_box(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> None:
@@ -618,6 +618,10 @@ def plot_forest(
         print(f"  Available columns: {', '.join(df.columns.tolist())}", file=sys.stderr)
         sys.exit(1)
 
+    for col in ("effect", "ci_low", "ci_high"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=["effect", "ci_low", "ci_high"]).reset_index(drop=True)
+
     n = len(df)
     if n == 0:
         return
@@ -630,7 +634,7 @@ def plot_forest(
 
     # Point sizes (proportional to weight if available)
     if "weight" in df.columns:
-        weights = df["weight"].to_numpy(dtype=float)
+        weights = pd.to_numeric(df["weight"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
         max_w = float(weights.max()) if len(weights) > 0 else 0.0
         sizes = 20 + 80 * (weights / max_w) if max_w > 0 else np.full(n, 40)
     else:
@@ -727,13 +731,18 @@ def plot_survival(ax: plt.Axes, df: pd.DataFrame, args: argparse.Namespace) -> N
         """Simple KM estimator returning (step_times, survival_probs, ci_low, ci_high)."""
         times = np.asarray(times, dtype=float)
         events = np.asarray(events, dtype=float)
+        valid = ~(np.isnan(times) | np.isnan(events))
+        times = times[valid]
+        events = events[valid]
+        if len(times) == 0:
+            return np.array([0.0]), np.array([1.0]), np.array([1.0]), np.array([1.0])
         order = np.argsort(times)
         times = times[order]
         events = events[order]
 
         unique_times = np.unique(times[events == 1])
         if len(unique_times) == 0:
-            return np.array([0, times.max()]), np.array([1.0, 1.0]), np.array([1.0, 1.0]), np.array([1.0, 1.0])
+            return np.array([0.0, float(times.max())]), np.array([1.0, 1.0]), np.array([1.0, 1.0]), np.array([1.0, 1.0])
 
         surv = 1.0
         var_sum = 0.0

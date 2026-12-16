@@ -45,7 +45,8 @@ Search queries: {search_queries}
 
 Write BibTeX entries to: {output_file}
 Write a summary to: {summary_file}
-Use `academic_search` (Crossref + OpenAlex) first to discover real papers with DOIs, then verify with `verify_citations`.
+Use `academic_search` (Crossref + OpenAlex) first to discover real papers with DOIs, and prioritize `search_project_sources` / `lookup_standard_clause` to retrieve and verify local PDFs or engineering standards (`verified_local_source`), then verify with `verify_citations`.
+Chinese academic references (CNKI/Wanfang/domestic journals/theses), national/industry/engineering standards (`@standard` / `GB/T` / `JGJ` / `ISO` / etc.), and legitimate English non-paper carriers (books with `isbn` + `publisher`, theses with `school`, tech reports/manuals with `institution` + report `number`/`url`, patents with patent `number`, software/online with `url`, arXiv preprints with `eprint`/`url`) legitimately lack DOIs — NEVER fabricate a DOI. Leave `doi` empty and include complete bibliographic metadata (`author`, `title`, `journal`/`publisher`/`school`, `year`, `volume`/`issue`/`pages`, `isbn`, `eprint`, `url`, or `standard_number`).
 Search strategy & convergence:
 - Plan 5-12 distinct, targeted queries spanning core concepts, methodological variants, and counter-evidence; avoid near-duplicate query loops and stop searching once key claims converge or 12 queries are reached.
 - Preserve conflicts and disagreements across studies (contradicting findings, null results, boundary conditions, and study-design differences) in the summary rather than cherry-picking supportive papers.

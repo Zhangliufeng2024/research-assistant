@@ -231,10 +231,26 @@ def _parse_openalex_work(data: dict[str, Any], doi: str = "") -> dict[str, Any]:
     }
 
 
-def _http_client(client: httpx.Client | None) -> tuple[httpx.Client, bool]:
+def _allow_private_hosts() -> bool:
+    return os.getenv("RA_ALLOW_PRIVATE_HOSTS", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _http_client(
+    client: httpx.Client | None,
+    *,
+    trust_env: bool | None = None,
+) -> tuple[httpx.Client, bool]:
     if client is not None:
         return client, False
-    return httpx.Client(timeout=_DEFAULT_TIMEOUT, headers={"User-Agent": _USER_AGENT}), True
+    effective_trust_env = _allow_private_hosts() if trust_env is None else trust_env
+    return (
+        httpx.Client(
+            timeout=_DEFAULT_TIMEOUT,
+            headers={"User-Agent": _USER_AGENT},
+            trust_env=effective_trust_env,
+        ),
+        True,
+    )
 
 
 def resolve_doi(doi: str, *, client: httpx.Client | None = None) -> dict[str, Any]:

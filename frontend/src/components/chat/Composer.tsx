@@ -235,6 +235,7 @@ export function Composer({
   function submit() {
     const v = value.trim();
     if (!v || disabled || attaching) return;
+    const startDraftKey = prevDraftKeyRef.current;
     if (draftTimerRef.current !== null) {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
@@ -242,8 +243,10 @@ export function Composer({
     pendingDraftRef.current = null;
     Promise.resolve(onSend(v)).then((r) => {
       if (r !== undefined && r !== "ok") {
-        setValue(v);
-        if (draftEnabled) writeDraftBounded(draftKey ?? null, v);
+        if (prevDraftKeyRef.current === startDraftKey && valueRef.current === "") {
+          setValue(v);
+          if (draftEnabled) writeDraftBounded(draftKey ?? null, v);
+        }
       } else if (draftEnabled) {
         useSessionStore.getState().clearDraft(draftKey ?? null);
       }

@@ -653,7 +653,6 @@ def test_stage_max_turns_and_browser_filtering(tmp_path, monkeypatch):
 async def test_phase2_preserves_valid_deliverables_on_max_turns_and_rejects_cancelled(tmp_path):
     from types import SimpleNamespace
 
-    from research_assistant.agent import AgentResult
     from research_assistant.kernel.budget import BudgetGuard
     from research_assistant.pipeline.artifacts import ArtifactStore
     from research_assistant.pipeline.stages import run_research_figures_stage

@@ -1,12 +1,18 @@
 # PROJECT_STATUS — 研究助手 (research-assistant-v3)
 
-> **当前版本 v3.10.4（质量审计全面加固与科研可信度升级）** — 统一版本号至 `3.10.4`，聚焦 **Word (`.docx`)** 主交付形态，完成能力收口、门禁加固与科研工作流闭环升级：
+> **当前版本 v3.10.6（全仓质量审计修复与无 DOI 文献核验升级）** — 统一版本号至 `3.10.6`，完成全仓 294 个非测试文件的系统性审计修复，并补齐中文及国际非论文无 DOI 文献载体的真实核验与防伪造闭环：
+> - **全仓缺陷修复与安全加固**：修复 29 项 P1 与 42 项 P2 缺陷（含 `events.jsonl` UTF-8 断行容错、MCP 并发写锁、任务取消/启动恢复/审批竞态、Zotero WAL 快照读取、`.env`/`prod.env`/`.envrc` 跨工具隔离、AST 关键字与字符串折叠加固、冻结态 `restricted=True` 沙箱、SSRF `trust_env=False`、前端 `permissionMode`/WS 握手横幅/`PdfReaderDrawer`/`SettingsView`/`useTaskWorkspace` 状态机修复，以及技能脚本与手册对齐）。
+> - **中文与国际非论文无 DOI 文献载体支持**：支持 arXiv ID 自动推导 DataCite 核验、Open Library ISBN 真实在线核验（含 `ISBN_MISMATCH` 与空标题防绕过拦截）、本地 `SourceStore` 标准号/ISBN/arXiv ID 匹配，以及对字段完整的中文文献/工程标准/`@book`/`@phdthesis`/`@techreport`/`@patent`/`@software` 的受控 `uncertain` 兜底与 `CitationGate` 防滥用上限（`max_non_doi_carrier_ratio=0.25`）。
+> - **Word 主交付与审修增强**：聚焦单栏 Word (`.docx`) 学术写作（`PaperBuilder` + 原生 OMML 数学公式 + 纯 Python CSL 参考文献格式化），支持 Word 批注锚点读取（`read_document`）、原生 OOXML Track Changes（`w:ins` / `w:del`）修订导出（`docx_diff`）与 `fix_bibtex`。
+> - **仓库卫生与离线部署对齐**：统一全仓文档、离线 Docker 部署脚本与使用手册至 `3.10.6`。
+
+> **历史：v3.10.5（质量审计全面加固与科研可信度升级）** — 统一版本号至 `3.10.5`，聚焦 **Word (`.docx`)** 主交付形态，完成能力收口、门禁加固与科研工作流闭环升级：
 > - **Word 主交付与审修增强**：聚焦单栏 Word (`.docx`) 学术写作（`PaperBuilder` + 原生 OMML 数学公式 + 纯 Python CSL 参考文献格式化），新增 Word 批注锚点读取（`read_document`）、原生 OOXML Track Changes（`w:ins` / `w:del`）修订导出（`docx_diff`）与 `fix_bibtex`；下线旧版 LaTeX 论文产出、期刊模板选择器与科研 PPT/海报技能（Phase 0 精简至 17 项核心技能，保留 `lca-carbon` 与 `generate-image`）。
 > - **声明式工作流收口与自定义定价**：主线移除实验性动态 Python 工作流（已完整归档至 `archive/dynamic-workflow-v3.10.2` 分支），统一使用论文流水线与声明式 `WorkflowRegistry`（含 `quick_zh_paper` 工程/职称论文一键快写）；新增自定义模型单价配置（`RA_CUSTOM_MODEL_PRICES`），精确核算自建网关与新模型费用。
 > - **引文核验与数据-文本数值一致性**：接线 `ClaimGroundingGate`（核验引用主张与引文摘要/来源的语义及极性方向一致性，拦截撤稿文献）与 `DocGate` 数据-文本数值一致性检查；强化 `academic_search` / `verify_citations`、统一 SSRF 守卫与高风险 Python 审批门。
 > - **Zotero / OA 文献与工程规范库**：新增本地 Zotero 数据库只读同步（`context/zotero.py`）、DOI/arXiv/PMID 一键导入与开放获取（OA）PDF 自动抓取、以及工程标准规范条款索引与查询工具（`lookup_standard_clause`）；聊天支持 `@` 资料引用注入与置顶科研上下文。
 > - **实证分析流水线与持久化 Rebuttal 矩阵**：论文流水线新增实证 `ANALYSIS` 阶段，桌面打包版内置持久化 Python 内核（`py_kernel.py`）与多模态图表视觉自检；Rebuttal 审稿返修矩阵持久化入 SQLite 并提供交互工作台。
-> - **仓库卫生与离线部署对齐**：统一全仓文档、离线 Docker 部署脚本与使用手册至 `3.10.4`，移除失效 `.gitignore` 规则并解除 `.stitch/` 设计稿入库跟踪。
+> - **仓库卫生与离线部署对齐**：统一全仓文档、离线 Docker 部署脚本与使用手册至 `3.10.5`，移除失效 `.gitignore` 规则并解除 `.stitch/` 设计稿入库跟踪。
 
 > **历史：v3.10.0（Wave 3 科研核心能力升级）** — 在 `v3.9.0` 底座之上完成科研能力扩展：
 > - **文献阅读与一键导入**：支持 DOI / arXiv / PMID / RIS / Zotero `.bib` 一键抓取元数据与开放获取 PDF，PyMuPDF 页码级文本提取、内嵌 PDF 阅读抽屉与聊天 `@` 引用上下文。

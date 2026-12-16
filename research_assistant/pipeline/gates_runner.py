@@ -62,6 +62,22 @@ def _merge_bib_texts_dedup(chunks: list[str]) -> str:
     return ("\n\n".join(kept_blocks) + "\n") if kept_blocks else ""
 
 
+def _read_bib_text(path: Path) -> str:
+    """Decode a .bib file with UTF-8 BOM/UTF-8, GB18030 (CNKI/NoteExpress), or Latin-1 fallback."""
+    raw = path.read_bytes()
+    encodings: tuple[str, ...] = (
+        ("utf-16", "utf-8-sig", "utf-8", "gb18030", "latin-1")
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff"))
+        else ("utf-8-sig", "utf-8", "gb18030", "latin-1")
+    )
+    for enc in encodings:
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _append_missing_bib_entries(existing_bib: str, extra_bib: str) -> str:
     """Append only entries from *extra_bib* whose lowercase keys are absent in *existing_bib*."""
     existing_keys = {
@@ -259,6 +275,7 @@ async def run_gates_and_revision_loop(
                 CitationGate(
                     bib_file,
                     report_output=output_dir / "sources" / "CITATION_VERIFICATION.md",
+                    source_store=source_store,
                 ).run({}),
             ),
             (
@@ -441,6 +458,22 @@ async def run_gates_and_revision_loop(
                     inputs_hash=assemble_inputs_hash,
                     depends_on=assemble_deps,
                 )
+            if bib_file.exists():
+                store.register(
+                    "references_bib",
+                    bib_file,
+                    stage="assemble",
+                    inputs_hash=assemble_inputs_hash,
+                    depends_on=assemble_deps,
+                )
+            for fig_name in expected_fig_names:
+                fig_path = figures_dir / fig_name
+                if fig_path.is_file():
+                    store.register(
+                        f"figure_{fig_name}",
+                        fig_path,
+                        stage="figures",
+                    )
             gate_report = await _run_gates(revision_round)
 
         if not gate_report.passed:
@@ -589,6 +622,11 @@ async def run_assemble_stage(
     )
     if not assemble_resumed and draft_entry is not None:
         store.invalidate("draft_docx", "references_bib", "gates_report.json")
+        for stale_path in {docx_file, candidate_docx, bib_file}:
+            try:
+                stale_path.unlink(missing_ok=True)
+            except OSError as exc:
+                LOG.warning("清理陈旧组装产物失败 (%s): %s", stale_path, exc)
 
     if assemble_resumed:
         docx_file = candidate_docx
@@ -689,14 +727,14 @@ async def run_assemble_stage(
             safe = _sanitize_filename(s.name, default="section")
             p = sources_dir / f"bib_{safe}.bib"
             if p.exists():
-                sources_to_merge.append(p.read_text(encoding="utf-8"))
+                sources_to_merge.append(_read_bib_text(p))
         if project_bib.is_file():
-            sources_to_merge.append(project_bib.read_text(encoding="utf-8"))
+            sources_to_merge.append(_read_bib_text(project_bib))
         bib_file.write_text(_merge_bib_texts_dedup(sources_to_merge), encoding="utf-8")
     elif project_bib.is_file():
-        project_bib_text = project_bib.read_text(encoding="utf-8").strip()
+        project_bib_text = _read_bib_text(project_bib).strip()
         if project_bib_text:
-            existing_bib = bib_file.read_text(encoding="utf-8")
+            existing_bib = _read_bib_text(bib_file)
             merged_bib = _append_missing_bib_entries(existing_bib, project_bib_text)
             if merged_bib != existing_bib:
                 bib_file.write_text(merged_bib, encoding="utf-8")

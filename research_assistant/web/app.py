@@ -67,7 +67,9 @@ def _parse_extra_origins() -> tuple[frozenset[str], frozenset[tuple[str, str, in
             if scheme in ("http", "https") and host and port is not None:
                 origins.add((scheme, host.lower(), port))
         else:
-            hosts.add(item.lower().strip("[]"))
+            host, _ = _split_host_port(item)
+            if host:
+                hosts.add(host)
     return frozenset(hosts), frozenset(origins)
 
 

@@ -330,6 +330,22 @@ def _chunk_units(
     ]
 
 
+def _escape_like(value: str) -> str:
+    """Escape SQLite LIKE wildcards (\\, %, _) for ESCAPE '\\'."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _read_text_with_fallback(path: Path) -> str:
+    """Read text files trying UTF-8 first, then GB18030, then lossy UTF-8."""
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 class SourceStore:
     """Per-project source library stored next to the platform database."""
 
@@ -476,7 +492,7 @@ class SourceStore:
             units = self._extract_docx(path)
             kind = "docx"
         else:
-            units = [(None, path.read_text(encoding="utf-8", errors="replace"))]
+            units = [(None, _read_text_with_fallback(path))]
             kind = "text"
         normalized_source_type = str(source_type or "general").strip().lower() or "general"
         chunks = _chunk_units_structured(units, source_type=normalized_source_type)
@@ -485,7 +501,7 @@ class SourceStore:
         now = time.time()
         embeddings = _embed_texts([text for _ps, _pe, text, _sec, _cid in chunks])
         with self._lock, self._connect() as conn:
-            conn.execute("BEGIN")
+            conn.execute("BEGIN IMMEDIATE")
             if replace:
                 existing_ids = [
                     str(row[0])
@@ -654,9 +670,9 @@ class SourceStore:
                 # fall through to the bounded LIKE path instead of returning 500.
                 lexical_rows = []
             if not lexical_rows:
-                like = f"%{query}%"
+                like = f"%{_escape_like(query)}%"
                 lexical_rows = conn.execute(
-                    """
+                    r"""
                     SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
                         c.page_end AS page_end,
                         c.section_title AS section_title,
@@ -664,14 +680,14 @@ class SourceStore:
                         substr(c.text, max(1, instr(lower(c.text), lower(?)) - 60), 400) AS snip,
                         s.name AS name, s.kind AS kind, s.source_type AS source_type, c.hash AS hash
                     FROM source_chunks c JOIN sources s ON s.id = c.source_id
-                    WHERE c.text LIKE ? LIMIT ?""",
+                    WHERE c.text LIKE ? ESCAPE '\' LIMIT ?""",
                     (query, like, limit),
                 ).fetchall()
             if not lexical_rows and terms:
                 # 中文整句 LIKE 通常零命中：退化为「任一 bigram 命中」，
                 # 保证中文检索仍有可用召回。
-                clauses = " OR ".join("c.text LIKE ?" for _ in terms[:12])
-                params = [f"%{term}%" for term in terms[:12]]
+                clauses = " OR ".join(r"c.text LIKE ? ESCAPE '\'" for _ in terms[:12])
+                params = [f"%{_escape_like(term)}%" for term in terms[:12]]
                 lexical_rows = conn.execute(
                     "SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page, "
                     "c.page_end AS page_end, "
@@ -837,8 +853,9 @@ class SourceStore:
 
         with self._lock, self._connect() as conn:
             if clause_num:
+                escaped_clause = _escape_like(clause_num)
                 rows = conn.execute(
-                    f"""
+                    rf"""
                     SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,
                         c.page_end AS page_end, c.text AS text, c.hash AS hash,
                         c.section_title AS section_title, c.clause_id AS clause_id,
@@ -846,11 +863,11 @@ class SourceStore:
                     FROM source_chunks c
                     JOIN sources s ON s.id = c.source_id
                     WHERE {where_filter}
-                      AND (c.clause_id = ? OR c.clause_id LIKE ? OR c.text LIKE ?)
+                      AND (c.clause_id = ? OR c.clause_id LIKE ? ESCAPE '\' OR c.text LIKE ? ESCAPE '\')
                     ORDER BY
                         CASE
                             WHEN c.clause_id = ? THEN 0
-                            WHEN c.clause_id LIKE ? THEN 1
+                            WHEN c.clause_id LIKE ? ESCAPE '\' THEN 1
                             ELSE 2
                         END,
                         c.idx ASC
@@ -859,10 +876,10 @@ class SourceStore:
                     (
                         *base_params,
                         clause_num,
-                        f"{clause_num}.%",
-                        f"%{clause_num}%",
+                        f"{escaped_clause}.%",
+                        f"%{escaped_clause}%",
                         clause_num,
-                        f"{clause_num}.%",
+                        f"{escaped_clause}.%",
                         limit,
                     ),
                 ).fetchall()
@@ -878,11 +895,12 @@ class SourceStore:
 
             if len(hits) < limit:
                 terms = query_terms(raw)
-                like_clauses = ["c.text LIKE ?", "c.section_title LIKE ?"]
-                like_params: list[Any] = [f"%{raw}%", f"%{raw}%"]
+                escaped_raw = _escape_like(raw)
+                like_clauses = [r"c.text LIKE ? ESCAPE '\'", r"c.section_title LIKE ? ESCAPE '\'"]
+                like_params: list[Any] = [f"%{escaped_raw}%", f"%{escaped_raw}%"]
                 for term in terms[:8]:
-                    like_clauses.append("c.text LIKE ?")
-                    like_params.append(f"%{term}%")
+                    like_clauses.append(r"c.text LIKE ? ESCAPE '\'")
+                    like_params.append(f"%{_escape_like(term)}%")
                 rows = conn.execute(
                     f"""
                     SELECT c.source_id AS sid, c.idx AS cidx, c.page AS page,

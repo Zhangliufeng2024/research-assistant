@@ -447,6 +447,7 @@ class TestChinesePaperGateFalsePositiveFixes:
     @pytest.mark.asyncio
     async def test_citation_gate_exempts_standard_pattern_when_academic_refs_verified(self, tmp_path):
         from types import SimpleNamespace
+
         from research_assistant.gates.citation_gate import CitationGate
 
         bib = tmp_path / "refs.bib"

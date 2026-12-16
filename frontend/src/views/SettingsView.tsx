@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { normalizePermissionMode, type PermissionMode } from "@/lib/permissionMode";
 import { api } from "@/lib/api";
 import { parseEnabledModels, recordConfiguredModels } from "@/lib/modelHistory";
@@ -89,7 +89,8 @@ export function SettingsView() {
   const [cfg, setCfg] = useState<ExtendedSettings | null>(null);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [savedSettingsSnap, setSavedSettingsSnap] = useState<string | null>(null);
+  const [savedInstructions, setSavedInstructions] = useState<string | null>(null);
   const [sys, setSys] = useState<StatusInfo | null>(null);
   const [preset, setPreset] = useState("custom");
   const [base, setBase] = useState("");
@@ -185,13 +186,64 @@ export function SettingsView() {
         setMaxWallSeconds(fmt(c.ra_max_wall_seconds));
         setReqInterval(fmt(c.llm_request_interval));
         setFirstByteTimeout(fmt(c.ra_llm_first_byte_timeout));
-        setPermissionMode(
-          normalizePermissionMode(
-            c.effective_permission_mode ?? c.ra_permission_mode,
-            c.ra_approval_mode,
-          ),
+        const nextMode = normalizePermissionMode(
+          c.effective_permission_mode ?? c.ra_permission_mode,
+          c.ra_approval_mode,
         );
-        setCustomPriceRows(parseCustomModelPrices(c.custom_model_prices));
+        const nextPriceRows = parseCustomModelPrices(c.custom_model_prices);
+        const nextBase = c.llm_base_url || "";
+        const nextModel = c.llm_model || "";
+        const nextProvider = c.llm_provider || "";
+        const nextFastModel = c.ra_fast_model || "";
+        const nextWritingModel = c.ra_writing_model || "";
+        const nextEnabledModels = parseEnabledModels(c.ra_enabled_models);
+        const nextContextWindow = fmt(c.ra_context_window);
+        const nextImageBase = c.image_base_url || "";
+        const nextImageModel = c.image_model || "";
+        const nextOpenalexEmail = c.openalex_email || "";
+        const nextMaxCost = fmt(c.ra_max_cost_usd);
+        const nextMaxTokens = fmt(c.ra_max_tokens);
+        const nextMaxTurns = fmt(c.ra_max_turns);
+        const nextMaxWallSeconds = fmt(c.ra_max_wall_seconds);
+        const nextReqInterval = fmt(c.llm_request_interval);
+        const nextFirstByteTimeout = fmt(c.ra_llm_first_byte_timeout);
+        setPermissionMode(nextMode);
+        setCustomPriceRows(nextPriceRows);
+        setSavedSettingsSnap(
+          JSON.stringify({
+            key: "",
+            base: nextBase.trim(),
+            model: nextModel.trim(),
+            provider: nextProvider.trim(),
+            fastModel: nextFastModel.trim(),
+            writingModel: nextWritingModel.trim(),
+            enabledModels: nextEnabledModels,
+            contextWindow: nextContextWindow.trim(),
+            parallelKey: "",
+            imageKey: "",
+            imageBase: nextImageBase.trim(),
+            imageModel: nextImageModel.trim(),
+            maxCost: nextMaxCost.trim(),
+            maxTokens: nextMaxTokens.trim(),
+            maxTurns: nextMaxTurns.trim(),
+            maxWallSeconds: nextMaxWallSeconds.trim(),
+            reqInterval: nextReqInterval.trim(),
+            firstByteTimeout: nextFirstByteTimeout.trim(),
+            permissionMode: nextMode,
+            openalexEmail: nextOpenalexEmail.trim(),
+            elsevierKey: "",
+            elsevierInsttoken: "",
+            springerKey: "",
+            semanticScholarKey: "",
+            tavilyKey: "",
+            clearedSecrets: {},
+            customPriceRows: nextPriceRows.map((r) => ({
+              model: r.model,
+              input: r.input,
+              output: r.output,
+            })),
+          }),
+        );
         setLoadingSettings(false);
       })
       .catch((err: unknown) => {
@@ -204,7 +256,11 @@ export function SettingsView() {
     api.get<StatusInfo>("/api/status").then(setSys).catch(() => {});
     api
       .get<{ instructions: string }>("/api/project/instructions")
-      .then((res) => setInstructions(res.instructions || ""))
+      .then((res) => {
+        const text = res.instructions || "";
+        setInstructions(text);
+        setSavedInstructions(text);
+      })
       .catch(() => {});
   }, []);
 
@@ -615,7 +671,41 @@ export function SettingsView() {
       setSemanticScholarKey("");
       setTavilyKey("");
       setClearedSecrets({});
-      setHasUnsavedChanges(false);
+      setSavedSettingsSnap(
+        JSON.stringify({
+          key: "",
+          base: base.trim(),
+          model: model.trim(),
+          provider: provider.trim(),
+          fastModel: fastModel.trim(),
+          writingModel: writingModel.trim(),
+          enabledModels,
+          contextWindow: contextWindow.trim(),
+          parallelKey: "",
+          imageKey: "",
+          imageBase: imageBase.trim(),
+          imageModel: imageModel.trim(),
+          maxCost: maxCost.trim(),
+          maxTokens: maxTokens.trim(),
+          maxTurns: maxTurns.trim(),
+          maxWallSeconds: maxWallSeconds.trim(),
+          reqInterval: reqInterval.trim(),
+          firstByteTimeout: firstByteTimeout.trim(),
+          permissionMode,
+          openalexEmail: openalexEmail.trim(),
+          elsevierKey: "",
+          elsevierInsttoken: "",
+          springerKey: "",
+          semanticScholarKey: "",
+          tavilyKey: "",
+          clearedSecrets: {},
+          customPriceRows: customPriceRows.map((row) => ({
+            model: row.model,
+            input: row.input,
+            output: row.output,
+          })),
+        }),
+      );
       setStatus({ kind: "ok", text: `✓ 已保存到 ${r.env_file}，即刻生效（${r.llm_api_key_masked}）` });
       toast.success(`配置已保存到 ${r.env_file}，即刻生效`);
       const saved = formValues();
@@ -638,7 +728,7 @@ export function SettingsView() {
     setBusy("instructions");
     try {
       await api.put("/api/project/instructions", { instructions });
-      setHasUnsavedChanges(false);
+      setSavedInstructions(instructions);
       setInstrStatus("项目指令已保存，下一次任务即刻生效。");
       toast.success("项目指令已保存");
     } catch (e) {
@@ -647,6 +737,75 @@ export function SettingsView() {
       setBusy("");
     }
   }
+
+  const currentSettingsSnap = useMemo(
+    () =>
+      JSON.stringify({
+        key: key.trim(),
+        base: base.trim(),
+        model: model.trim(),
+        provider: provider.trim(),
+        fastModel: fastModel.trim(),
+        writingModel: writingModel.trim(),
+        enabledModels,
+        contextWindow: contextWindow.trim(),
+        parallelKey: parallelKey.trim(),
+        imageKey: imageKey.trim(),
+        imageBase: imageBase.trim(),
+        imageModel: imageModel.trim(),
+        maxCost: maxCost.trim(),
+        maxTokens: maxTokens.trim(),
+        maxTurns: maxTurns.trim(),
+        maxWallSeconds: maxWallSeconds.trim(),
+        reqInterval: reqInterval.trim(),
+        firstByteTimeout: firstByteTimeout.trim(),
+        permissionMode,
+        openalexEmail: openalexEmail.trim(),
+        elsevierKey: elsevierKey.trim(),
+        elsevierInsttoken: elsevierInsttoken.trim(),
+        springerKey: springerKey.trim(),
+        semanticScholarKey: semanticScholarKey.trim(),
+        tavilyKey: tavilyKey.trim(),
+        clearedSecrets,
+        customPriceRows: customPriceRows.map((row) => ({
+          model: row.model,
+          input: row.input,
+          output: row.output,
+        })),
+      }),
+    [
+      key,
+      base,
+      model,
+      provider,
+      fastModel,
+      writingModel,
+      enabledModels,
+      contextWindow,
+      parallelKey,
+      imageKey,
+      imageBase,
+      imageModel,
+      maxCost,
+      maxTokens,
+      maxTurns,
+      maxWallSeconds,
+      reqInterval,
+      firstByteTimeout,
+      permissionMode,
+      openalexEmail,
+      elsevierKey,
+      elsevierInsttoken,
+      springerKey,
+      semanticScholarKey,
+      tavilyKey,
+      clearedSecrets,
+      customPriceRows,
+    ],
+  );
+  const settingsDirty = savedSettingsSnap !== null && currentSettingsSnap !== savedSettingsSnap;
+  const instructionsDirty = savedInstructions !== null && instructions !== savedInstructions;
+  const hasUnsavedChanges = settingsDirty || instructionsDirty;
 
   const isLocalGateway = LOOPBACK_URL_RE.test(base.trim());
 
@@ -683,12 +842,7 @@ export function SettingsView() {
       </header>
 
       {/* 内容区 */}
-      <div
-        className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
-        onChangeCapture={() => {
-          if (!loadingSettings && cfg !== null) setHasUnsavedChanges(true);
-        }}
-      >
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto max-w-3xl space-y-5">
           {loadError && (
             <div

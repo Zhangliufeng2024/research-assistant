@@ -278,6 +278,7 @@ export function LibraryView({
 
   const handleWorkspaceSwitched = useCallback(async () => {
     window.dispatchEvent(new CustomEvent("ra:workspace-switched"));
+    useTaskStore.getState().reset();
     await Promise.all([
       loadHome(),
       useTaskStore.getState().refreshRuns().catch(() => {}),

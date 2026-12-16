@@ -23,6 +23,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -41,7 +42,7 @@ DEFAULT_MAX_ENTRIES = 200
 PROMPT_CHARS_LIMIT = 4_000
 
 _PATH_LOCKS_GUARD = threading.Lock()
-_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS: weakref.WeakValueDictionary[str, threading.RLock] = weakref.WeakValueDictionary()
 
 
 def _canonical_lock_key(path: Path) -> str:
@@ -72,6 +73,8 @@ class MemoryStore:
         self.user_path = Path(user_path or configured_user_path or (app_data_dir() / MEMORY_FILENAME))
         self.include_user = include_user
         self.embedder = embedder
+        self._ws_lock = _lock_for_key(_canonical_lock_key(self.path))
+        self._user_lock = _lock_for_key(_canonical_lock_key(self.user_path))
         with self._locked():
             self._entries: list[dict[str, Any]] = self._load()
             self._user_entries: list[dict[str, Any]] = self._load_path(self.user_path) if include_user else []
@@ -127,11 +130,32 @@ class MemoryStore:
 
     def add(self, text: str, *, tag: str = "fact", scope: str = "workspace") -> dict[str, Any]:
         """新增一条记忆。与现有条目**完全相同**（去空格比对）时不重复写。"""
+        cleaned = " ".join(str(text).split())
+        if not cleaned:
+            raise ValueError("记忆内容不能为空")
+
         with self._locked():
             self._reload()
-            cleaned = " ".join(str(text).split())
-            if not cleaned:
-                raise ValueError("记忆内容不能为空")
+            target = self._user_entries if scope == "user" and self.include_user else self._entries
+            actual_scope = "user" if target is self._user_entries else "workspace"
+            for e in target:
+                if e["text"] == cleaned:
+                    e["hits"] = int(e.get("hits", 0)) + 1
+                    e["updated_at"] = time.time()
+                    self._save_user() if actual_scope == "user" else self._save()
+                    return e
+
+        embedding: list[float] | None = None
+        embedding_model: str | None = None
+        if self.embedder is not None:
+            try:
+                embedding = self.embedder.embed(cleaned)
+                embedding_model = getattr(self.embedder, "model", "configured")
+            except Exception as exc:
+                logger.warning("记忆向量生成失败，已保留关键词检索: %s", exc)
+
+        with self._locked():
+            self._reload()
             target = self._user_entries if scope == "user" and self.include_user else self._entries
             actual_scope = "user" if target is self._user_entries else "workspace"
             for e in target:
@@ -149,12 +173,9 @@ class MemoryStore:
                 "hits": 0,
                 "scope": actual_scope,
             }
-            if self.embedder is not None:
-                try:
-                    entry["embedding"] = self.embedder.embed(cleaned)
-                    entry["embedding_model"] = getattr(self.embedder, "model", "configured")
-                except Exception as exc:
-                    logger.warning("记忆向量生成失败，已保留关键词检索: %s", exc)
+            if embedding is not None:
+                entry["embedding"] = embedding
+                entry["embedding_model"] = embedding_model or "configured"
             target.append(entry)
             while len(target) > self.max_entries:
                 self._evict_one(target)
@@ -169,32 +190,58 @@ class MemoryStore:
 
     def recall(self, query: str, *, limit: int = 8) -> list[dict[str, Any]]:
         """按关键词检索：命中词数多的在前，同分按更新时间倒序。空查询返回最新。"""
+        terms = [t for t in str(query).lower().split() if t]
+        missing_pairs: list[tuple[str, str]] = []
+        if terms and self.embedder is not None:
+            with self._locked():
+                self._reload()
+                missing_pairs = [
+                    (str(entry.get("id", "")), str(entry["text"]))
+                    for entry in self._entries + self._user_entries
+                    if not isinstance(entry.get("embedding"), list) and entry.get("id")
+                ]
+
+        query_vector: list[float] | None = None
+        backfilled: dict[str, list[float]] = {}
+        embed_model = getattr(self.embedder, "model", "configured") if self.embedder is not None else "configured"
+        if terms and self.embedder is not None:
+            try:
+                if missing_pairs:
+                    embed_many = getattr(self.embedder, "embed_many", None)
+                    texts = [text for _, text in missing_pairs]
+                    vectors = (
+                        embed_many(texts)
+                        if callable(embed_many)
+                        else [self.embedder.embed(text) for text in texts]
+                    )
+                    for (entry_id, _), vector in zip(missing_pairs, vectors, strict=False):
+                        backfilled[entry_id] = vector
+                query_vector = self.embedder.embed(str(query))
+            except Exception as exc:
+                logger.warning("记忆语义检索失败，回退关键词检索: %s", exc)
+
         with self._locked():
             self._reload()
-            terms = [t for t in str(query).lower().split() if t]
-            query_vector: list[float] | None = None
-            if terms and self.embedder is not None:
-                try:
-                    missing = [
-                        entry for entry in self._entries + self._user_entries
-                        if not isinstance(entry.get("embedding"), list)
-                    ]
-                    if missing:
-                        embed_many = getattr(self.embedder, "embed_many", None)
-                        vectors = (
-                            embed_many([entry["text"] for entry in missing])
-                            if callable(embed_many)
-                            else [self.embedder.embed(entry["text"]) for entry in missing]
-                        )
-                        for entry, vector in zip(missing, vectors, strict=False):
-                            entry["embedding"] = vector
-                            entry["embedding_model"] = getattr(self.embedder, "model", "configured")
-                        self._save()
-                        if self._user_entries:
-                            self._save_user()
-                    query_vector = self.embedder.embed(str(query))
-                except Exception as exc:
-                    logger.warning("记忆语义检索失败，回退关键词检索: %s", exc)
+            if backfilled:
+                changed_ws = False
+                changed_user = False
+                for entry in self._entries:
+                    eid = str(entry.get("id", ""))
+                    if eid in backfilled and not isinstance(entry.get("embedding"), list):
+                        entry["embedding"] = backfilled[eid]
+                        entry["embedding_model"] = embed_model
+                        changed_ws = True
+                for entry in self._user_entries:
+                    eid = str(entry.get("id", ""))
+                    if eid in backfilled and not isinstance(entry.get("embedding"), list):
+                        entry["embedding"] = backfilled[eid]
+                        entry["embedding_model"] = embed_model
+                        changed_user = True
+                if changed_ws:
+                    self._save()
+                if changed_user:
+                    self._save_user()
+
             scored: list[tuple[float, float, dict[str, Any]]] = []
             entries = self._entries + self._user_entries
             for e in entries:

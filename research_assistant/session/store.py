@@ -145,8 +145,8 @@ class SessionStore:
             return []
         out = []
         try:
-            lines = p.read_text(encoding="utf-8").splitlines()
-        except OSError:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, UnicodeError):
             return []
         for line in lines:
             try:

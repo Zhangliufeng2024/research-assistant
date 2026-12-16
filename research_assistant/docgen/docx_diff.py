@@ -821,9 +821,11 @@ def _diff_table_replace(old_tbl: Any, new_tbl: Any, ctx: _RevCtx) -> None:
 
     def _diff_row_pair(old_row: Any, new_row: Any) -> None:
         seen_tcs: set[int] = set()
+        seen_new_tcs: set[int] = set()
         old_cells, new_cells = list(old_row.cells), list(new_row.cells)
         for col_idx in range(min(len(old_cells), len(new_cells))):
             old_c, new_c = old_cells[col_idx], new_cells[col_idx]
+            seen_new_tcs.add(id(new_c._tc))
             if id(old_c._tc) in seen_tcs:
                 continue
             seen_tcs.add(id(old_c._tc))
@@ -843,6 +845,16 @@ def _diff_table_replace(old_tbl: Any, new_tbl: Any, ctx: _RevCtx) -> None:
             seen_tcs.add(id(extra_c._tc))
             for p in extra_c.paragraphs:
                 _mark_paragraph_deleted(p._p, p.text, ctx)
+        for col_idx in range(len(old_cells), len(new_cells)):
+            extra_new_c = new_cells[col_idx]
+            if id(extra_new_c._tc) in seen_new_tcs:
+                continue
+            seen_new_tcs.add(id(extra_new_c._tc))
+            cloned_tc = copy.deepcopy(extra_new_c._tc)
+            _remap_relationships(cloned_tc, ctx.src_part, ctx.dst_part, rid_map=ctx.rid_map)
+            for p_el in cloned_tc.iter(qn("w:p")):
+                _wrap_paragraph_el_inserted(p_el, ctx)
+            old_row._tr.append(cloned_tc)
 
     for r_tag, ri1, ri2, rj1, rj2 in row_sm.get_opcodes():
         if r_tag == "equal":
@@ -862,6 +874,14 @@ def _diff_table_replace(old_tbl: Any, new_tbl: Any, ctx: _RevCtx) -> None:
                 _insert_rows(
                     rj1 + r_pairs, rj2, old_rows_list[ri2]._tr if ri2 < len(old_rows_list) else None,
                 )
+
+    old_grid = old_tbl._tbl.find(qn("w:tblGrid"))
+    new_grid = new_tbl._tbl.find(qn("w:tblGrid"))
+    if old_grid is not None and new_grid is not None:
+        old_cols = old_grid.findall(qn("w:gridCol"))
+        new_cols = new_grid.findall(qn("w:gridCol"))
+        for extra_gc in new_cols[len(old_cols):]:
+            old_grid.append(copy.deepcopy(extra_gc))
 
 
 def _insert_cloned_table(

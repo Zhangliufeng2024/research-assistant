@@ -199,23 +199,50 @@ class BackgroundTaskHub:
         )
         self.handles[task_id] = handle
         task_metadata = dict(metadata or {})
-        self.store.create_task(
-            task_id=task_id, project_id=project_id, query=query, mode=mode,
-            output_dir=output_dir, metadata=task_metadata,
-            source_session_id=source_session_id,
-        )
-        self.store.create_steps(task_id, steps or [])
-        handle.task = asyncio.create_task(self._run_with_limit(handle, runner_factory))
+        try:
+            self.store.create_task(
+                task_id=task_id, project_id=project_id, query=query, mode=mode,
+                output_dir=output_dir, metadata=task_metadata,
+                source_session_id=source_session_id,
+            )
+            self.store.create_steps(task_id, steps or [])
+            handle.task = asyncio.create_task(self._run_with_limit(handle, runner_factory))
+        except Exception:
+            self.handles.pop(task_id, None)
+            raise
         return handle
 
     async def _run_with_limit(self, handle: TaskHandle, runner_factory: RunnerFactory) -> None:
-        async with self._semaphore:
-            if handle.cancel_event.is_set():
+        entered_drive = False
+        try:
+            async with self._semaphore:
+                if handle.cancel_event.is_set():
+                    handle.status = "cancelled"
+                    await asyncio.to_thread(self._finalize_task_records, handle)
+                    await self.publish(
+                        handle.task_id,
+                        {"type": "done", "status": handle.status, "task_id": handle.task_id},
+                    )
+                    return
+                entered_drive = True
+                await self._drive(handle, runner_factory)
+        except asyncio.CancelledError:
+            if not entered_drive:
                 handle.status = "cancelled"
-                await asyncio.to_thread(self._finalize_task_records, handle)
-                await self.publish(handle.task_id, {"type": "done", "status": handle.status})
-                return
-            await self._drive(handle, runner_factory)
+                try:
+                    await asyncio.to_thread(self._finalize_task_records, handle)
+                except Exception:
+                    logger.warning("记录取消状态到 SQLite 失败: %s", handle.task_id, exc_info=True)
+                try:
+                    await self.publish(
+                        handle.task_id,
+                        {"type": "done", "status": handle.status, "task_id": handle.task_id},
+                    )
+                except Exception:
+                    logger.warning("推送任务取消结束帧失败: %s", handle.task_id, exc_info=True)
+            raise
+        finally:
+            self.handles.pop(handle.task_id, None)
 
     def _finalize_task_records(self, handle: TaskHandle) -> str | None:
         """Persist final task status, notification, and terminal step states in one transaction."""

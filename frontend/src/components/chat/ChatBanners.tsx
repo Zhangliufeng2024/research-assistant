@@ -30,12 +30,17 @@ export function ChatBanners({
           tone: "warn" as const,
           text: "连接中断，正在自动重连……回合仍在后台运行，完成后自动保存。",
         }
-      : conn === "closed" && (chat.phase === "running" || reconnectGaveUp)
+      : conn === "error"
         ? {
             tone: "danger" as const,
-            text: "连接已中断且未能自动恢复——回合仍在服务端继续并会保存到历史；重新打开本会话或点击重连查看进展。",
+            text: "连接失败或已断开——请检查后端服务状态后点击重连。",
           }
-        : null;
+        : conn === "closed" && (chat.phase === "running" || reconnectGaveUp)
+          ? {
+              tone: "danger" as const,
+              text: "连接已中断且未能自动恢复——回合仍在服务端继续并会保存到历史；重新打开本会话或点击重连查看进展。",
+            }
+          : null;
 
   const showWaitHint = shouldShowWaitHint(chat.phase, silentSeconds);
   if (

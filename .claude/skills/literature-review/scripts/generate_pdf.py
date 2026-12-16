@@ -137,47 +137,37 @@ def check_dependencies():
 
 def main():
     """Command-line interface."""
-    if len(sys.argv) < 2:
-        print("Usage: python generate_pdf.py <markdown_file> [output_pdf] [--citation-style STYLE]")
-        print("\nOptions:")
-        print("  --citation-style STYLE    Citation style (default: apa)")
-        print("  --no-toc                  Disable table of contents")
-        print("  --no-numbers              Disable section numbering")
-        print("  --check-deps              Check if dependencies are installed")
-        sys.exit(1)
+    import argparse
 
-    # Check dependencies mode
-    if '--check-deps' in sys.argv:
+    parser = argparse.ArgumentParser(
+        description="Convert a Markdown literature review into a formatted PDF."
+    )
+    parser.add_argument("markdown_file", nargs="?", help="Input Markdown file")
+    parser.add_argument("output_pdf", nargs="?", default=None, help="Optional output PDF path")
+    parser.add_argument("-o", "--output", dest="output_opt", default=None, help="Output PDF path")
+    parser.add_argument("--citation-style", default="apa", help="Citation style (default: apa)")
+    parser.add_argument("--no-toc", action="store_true", help="Disable table of contents")
+    parser.add_argument("--no-numbers", action="store_true", help="Disable section numbering")
+    parser.add_argument("--check-deps", action="store_true", help="Check if dependencies are installed")
+
+    args = parser.parse_args()
+
+    if args.check_deps:
         check_dependencies()
         sys.exit(0)
 
-    # Parse arguments
-    markdown_file = sys.argv[1]
-    output_pdf = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith('--') else None
+    if not args.markdown_file:
+        parser.error("markdown_file is required unless --check-deps is specified")
 
-    citation_style = 'apa'
-    toc = True
-    number_sections = True
-
-    # Parse optional flags
-    if '--citation-style' in sys.argv:
-        idx = sys.argv.index('--citation-style')
-        if idx + 1 < len(sys.argv):
-            citation_style = sys.argv[idx + 1]
-
-    if '--no-toc' in sys.argv:
-        toc = False
-
-    if '--no-numbers' in sys.argv:
-        number_sections = False
+    output_pdf = args.output_opt or args.output_pdf
 
     # Generate PDF
     success = generate_pdf(
-        markdown_file,
+        args.markdown_file,
         output_pdf,
-        citation_style=citation_style,
-        toc=toc,
-        number_sections=number_sections
+        citation_style=args.citation_style,
+        toc=not args.no_toc,
+        number_sections=not args.no_numbers,
     )
 
     sys.exit(0 if success else 1)

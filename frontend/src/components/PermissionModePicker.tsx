@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useEscapeStack } from "@/hooks/useEscapeStack";
 import {
   getPermissionModeMeta,
   PERMISSION_MODE_OPTIONS,
@@ -49,6 +50,8 @@ export function PermissionModePicker({
   const rootRef = useRef<HTMLDivElement>(null);
   const current = getPermissionModeMeta(value);
 
+  useEscapeStack(open, () => setOpen(false));
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -56,14 +59,9 @@ export function PermissionModePicker({
         setOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
 

@@ -102,8 +102,8 @@ def _session_age_days(run_dir: Path) -> float:
     state_file = run_dir / "run.json"
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
-        updated = float(state.get("updated_at") or 0)
-    except (OSError, json.JSONDecodeError, ValueError):
+        updated = float(state.get("updated_at") or 0) if isinstance(state, dict) else 0.0
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError):
         updated = 0.0
     if not updated:
         try:
@@ -306,8 +306,8 @@ def _rotate_audit(cwd: Path, cfg: JanitorConfig, stats: dict) -> None:
             if gen >= cfg.audit_keep:
                 src.unlink()
                 continue
-            src.rename(audit_path.with_name(f"{AUDIT_FILE}.{gen + 1}"))
-        audit_path.rename(audit_path.with_name(f"{AUDIT_FILE}.1"))
+            os.replace(src, audit_path.with_name(f"{AUDIT_FILE}.{gen + 1}"))
+        os.replace(audit_path, audit_path.with_name(f"{AUDIT_FILE}.1"))
         stats["audit_rotated"] += 1
     except OSError:
         LOG.warning("审计日志轮转失败（不影响清理）", exc_info=True)
@@ -330,11 +330,29 @@ def _rotate_events(cwd: Path, cfg: JanitorConfig, stats: dict) -> None:
             for i in range(cfg.events_keep - 1, 0, -1):
                 src = child / f"events.jsonl.{i}"
                 if src.exists():
-                    src.rename(child / f"events.jsonl.{i + 1}")
-            events.rename(child / "events.jsonl.1")
+                    os.replace(src, child / f"events.jsonl.{i + 1}")
+            os.replace(events, child / "events.jsonl.1")
             stats["rotated"] += 1
         except OSError:
             continue
+
+
+def _latest_mtime(entry: Path) -> float:
+    """Return *entry* mtime, or the newest nested mtime when *entry* is a directory."""
+    latest = entry.stat().st_mtime
+    if entry.is_dir():
+        for root, _dirs, files in os.walk(entry):
+            root_path = Path(root)
+            try:
+                latest = max(latest, root_path.stat().st_mtime)
+            except OSError:
+                pass
+            for fname in files:
+                try:
+                    latest = max(latest, (root_path / fname).stat().st_mtime)
+                except OSError:
+                    pass
+    return latest
 
 
 def _sweep_tmp(cwd: Path, cfg: JanitorConfig, stats: dict) -> None:
@@ -345,7 +363,7 @@ def _sweep_tmp(cwd: Path, cfg: JanitorConfig, stats: dict) -> None:
     cutoff = time.time() - cfg.tmp_days * 86400.0
     for entry in tmp.iterdir():
         try:
-            if entry.stat().st_mtime > cutoff:
+            if _latest_mtime(entry) > cutoff:
                 continue
             _audit(cwd, "delete_tmp", entry, f"tmp older than {cfg.tmp_days:.0f}d")
             if entry.is_dir():

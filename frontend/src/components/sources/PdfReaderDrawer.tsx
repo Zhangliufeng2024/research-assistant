@@ -63,6 +63,10 @@ export function PdfReaderDrawer({
       const target = Math.max(1, initialPage || 1);
       setPage(target);
       setJumpInput(String(target));
+      setFileUrl("");
+      setText("");
+      setError("");
+      setTotalPages(1);
     }
   }, [open, sourceId, initialPage]);
 

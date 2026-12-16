@@ -224,6 +224,7 @@ def get_workflow_registry() -> WorkflowRegistry:
 </methodology>
 <verification>
 - 强制调用 `verify_citations` 对拟引用的全部文献（DOI/标题/作者/年份）逐一核验，未通过核验的条目不得作为已确认参考文献输出。
+- 中文期刊/学位论文（CNKI/万方等）、国家/行业/工程标准（`@standard`、`GB/T`、`JGJ`、`ISO` 等）及英文非论文载体（带 `isbn`+`publisher` 的图书、带 `school` 的学位论文、带 `institution`+报告 `number`/`url` 的技术报告/手册、带专利号的专利、带 `url` 的软件/网页、带 `eprint`/`url` 的 arXiv 预印本）天然无 DOI，**严禁编造 DOI**：留空 `doi` 字段并补全完整元数据（`author`、`title`、`journal`/`publisher`/`school`、`year`、`volume`/`issue`/`pages`、`isbn`、`eprint`、`url` 或 `standard_number`），优先通过 `search_project_sources` 与 `lookup_standard_clause` 检索本地资料库实现 `verified_local_source` 核验。
 - 将原始检索记录、核验后的 BibTeX 条目及结构化证据摘要保存至 `sources/` 目录（并按需写入研究账本），每条关键发现须附带明确出处锚点。
 </verification>
 <output_contract>
@@ -403,7 +404,8 @@ def get_workflow_registry() -> WorkflowRegistry:
                     "优先调用 `search_project_sources` 与 `lookup_standard_clause` 检索已入库工程资料与现行工程规范条文 `[S]`，"
                     "并结合 `academic_search` 快速检索 8–15 篇近 5 年工程技术文献（控制查询收敛，不空转）。"
                     "调用 `verify_citations` 核验学术文献后，将核验文献与现行工程规范（`@standard` 条目使用机构作者 `{...}` 及 `number`/`standard_number` 字段）"
-                    "同时写入 `sources/references.bib` 与 `references/references.bib`（临时缓存或脚本放 `.scratch/`），"
+                    "同时写入 `sources/references.bib` 与 `references/references.bib`（临时缓存或脚本放 `.scratch/`）。"
+                    "中文期刊/学位论文及国家/行业/工程标准天然无 DOI，严禁编造 DOI：留空 `doi` 并补全 `author`/`title`/`journal` 或 `publisher`/`year`/`volume`/`issue`/`pages` 或 `standard_number`，优先依托 `search_project_sources` 与 `lookup_standard_clause` 完成本地资料核验（`verified_local_source`）。"
                     "输出精炼的中文工程/职称论文结构化大纲与证据包（含工程概况、关键技术/工艺、检测数据与规范条文锚点）。"
                 ),
             ),

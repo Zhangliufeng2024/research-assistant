@@ -99,15 +99,21 @@ export function useTaskWorkspace(params: {
     if (!deepId) return;
     const matchedTask = durableTasks.find((t) => t.id === deepId);
     if (matchedTask) {
-      setSelection({
-        taskId: matchedTask.id,
-        runName: runNameFromOutputDir(matchedTask.output_dir),
-      });
+      const nextRun = runNameFromOutputDir(matchedTask.output_dir);
+      setSelection((cur) =>
+        cur.taskId === matchedTask.id && cur.runName === nextRun
+          ? cur
+          : { taskId: matchedTask.id, runName: nextRun },
+      );
       return;
     }
     const matchedRun = runs.find((r) => r.name === deepId);
     if (matchedRun) {
-      setSelection({ runName: matchedRun.name, taskId: null });
+      setSelection((cur) =>
+        cur.runName === matchedRun.name && cur.taskId === null
+          ? cur
+          : { runName: matchedRun.name, taskId: null },
+      );
     }
   }, [deepId, durableTasks, runs]);
 
@@ -117,6 +123,15 @@ export function useTaskWorkspace(params: {
   const [taskEvents, setTaskEvents] = useState<RunEventRecord[]>([]);
   const [planData, setPlanData] = useState<ParsedPlan | null>(null);
   const mountedRef = useRef(true);
+
+  const refreshRunsRef = useRef(refreshRuns);
+  const refreshDurableTasksRef = useRef(refreshDurableTasks);
+  const refreshWorkflowsRef = useRef(refreshWorkflows);
+  const onSelectCompleteRef = useRef(onSelectComplete);
+  refreshRunsRef.current = refreshRuns;
+  refreshDurableTasksRef.current = refreshDurableTasks;
+  refreshWorkflowsRef.current = refreshWorkflows;
+  onSelectCompleteRef.current = onSelectComplete;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -128,21 +143,21 @@ export function useTaskWorkspace(params: {
   // 初始加载
   useEffect(() => {
     document.title = "研究助手 · 任务";
-    refreshRuns().catch(() => {});
-    refreshDurableTasks().catch(() => {});
-    refreshWorkflows().catch(() => {});
-  }, [refreshRuns, refreshDurableTasks, refreshWorkflows]);
+    refreshRunsRef.current().catch(() => {});
+    refreshDurableTasksRef.current().catch(() => {});
+    refreshWorkflowsRef.current().catch(() => {});
+  }, []);
 
   const [dockRefreshKey, setDockRefreshKey] = useState(0);
   const prevPhaseRef = useRef(task.phase);
   useEffect(() => {
     if (prevPhaseRef.current === "running" && task.phase !== "running") {
       setDockRefreshKey((k) => k + 1);
-      refreshRuns().catch(() => {});
-      refreshDurableTasks().catch(() => {});
+      refreshRunsRef.current().catch(() => {});
+      refreshDurableTasksRef.current().catch(() => {});
     }
     prevPhaseRef.current = task.phase;
-  }, [task.phase, refreshRuns, refreshDurableTasks]);
+  }, [task.phase]);
 
   const liveDurableTask = useMemo(
     () =>
@@ -162,11 +177,11 @@ export function useTaskWorkspace(params: {
       const matched = durableTasks.find((t) => t.id === task.taskId);
       const rn = runNameFromOutputDir(matched?.output_dir) ?? task.resumeRun ?? null;
       setSelection({ taskId: task.taskId, runName: rn });
-      refreshDurableTasks().catch(() => {});
+      refreshDurableTasksRef.current().catch(() => {});
     } else if (!task.taskId) {
       prevLiveTaskIdRef.current = null;
     }
-  }, [task.taskId, task.resumeRun, durableTasks, refreshDurableTasks]);
+  }, [task.taskId, task.resumeRun, durableTasks]);
 
   useEffect(() => {
     setSelection((cur) => {
@@ -206,7 +221,9 @@ export function useTaskWorkspace(params: {
           runName: runNameFromOutputDir(durableTasks[0].output_dir),
         };
       }
-      return { runName: null, taskId: null };
+      return cur.runName === null && cur.taskId === null
+        ? cur
+        : { runName: null, taskId: null };
     });
   }, [runs, durableTasks, liveDurableTask, task.taskId]);
 
@@ -235,7 +252,7 @@ export function useTaskWorkspace(params: {
     task.phase !== "idle" &&
       ((task.taskId && effectiveTaskId && task.taskId === effectiveTaskId) ||
         (task.resumeRun && effectiveRunName && task.resumeRun === effectiveRunName) ||
-        (!effectiveTaskId && !effectiveRunName)),
+        (!effectiveTaskId && !effectiveRunName && !task.taskId && !task.resumeRun)),
   );
 
   const dockRoot = resolveTaskDockRoot(selectedDurableTask?.output_dir, effectiveRunName);
@@ -407,7 +424,9 @@ export function useTaskWorkspace(params: {
     (isLiveSelected && task.mode?.startsWith("workflow:")
       ? task.mode.slice("workflow:".length)
       : "");
-  const isPaperWorkflow = selectedWorkflowId === "paper" || selectedWorkflowId === "";
+  const isPaperWorkflow =
+    selectedDurableTask?.mode !== "single" &&
+    (selectedWorkflowId === "paper" || selectedWorkflowId === "");
 
   const stages = useMemo(
     () =>

@@ -237,13 +237,13 @@ class ArtifactVersionStore:
 
     def _append_event(self, event: dict[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
-        with self.events_path.open("a+", encoding="utf-8") as fh:
+        line = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        with self.events_path.open("ab+") as fh:
             fh.seek(0, os.SEEK_END)
             if fh.tell() > 0:
-                fh.seek(max(0, fh.tell() - 1), os.SEEK_SET)
-                if fh.read(1) != "\n":
-                    fh.write("\n")
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())

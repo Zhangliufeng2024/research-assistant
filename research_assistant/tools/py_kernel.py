@@ -10,6 +10,7 @@ import logging
 import os
 import random
 import runpy
+import signal
 import subprocess
 import sys
 import traceback
@@ -82,6 +83,8 @@ def _make_run_script(ws: str):
                 )
             except SystemExit as e:
                 print(f"(exit: {e.code})")
+                if e.code not in (None, 0):
+                    raise
         finally:
             sys.argv[:] = old_argv
             sys.path[:] = old_path
@@ -99,19 +102,28 @@ def _fresh_namespace() -> dict:
     }
 
 
+_SKIP_IMG_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "dist", "build", ".ra"})
+_MAX_IMG_SCAN_FILES = 5000
+
+
 def _snapshot_images(base: Path) -> dict[str, tuple[int, int]]:
     snaps: dict[str, tuple[int, int]] = {}
+    scanned = 0
     try:
-        for p in base.rglob("*"):
-            if not p.is_file():
-                continue
-            if p.suffix.lower() not in _IMG_EXTS:
-                continue
-            try:
-                st = p.stat()
-                snaps[str(p.resolve())] = (st.st_mtime_ns, st.st_size)
-            except OSError:
-                continue
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if d not in _SKIP_IMG_DIRS]
+            for name in files:
+                scanned += 1
+                if scanned > _MAX_IMG_SCAN_FILES:
+                    return snaps
+                if not name.lower().endswith(_IMG_EXTS):
+                    continue
+                p = Path(root) / name
+                try:
+                    st = p.stat()
+                    snaps[str(p.resolve())] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue
     except OSError:
         pass
     return snaps
@@ -522,7 +534,13 @@ class PersistentPythonKernel:
             return
         if proc.returncode is None:
             try:
-                proc.kill()
+                if sys.platform != "win32" and self.restricted and proc.pid:
+                    try:
+                        os.killpg(proc.pid, getattr(signal, "SIGKILL", 9))
+                    except OSError:
+                        proc.kill()
+                else:
+                    proc.kill()
             except ProcessLookupError:
                 pass
             try:
@@ -638,6 +656,7 @@ class PersistentPythonKernel:
             try:
                 data = json.loads(raw_resp.decode("utf-8", errors="replace"))
             except json.JSONDecodeError as exc:
+                await self._kill_proc()
                 return {
                     "stdout": "",
                     "stderr": f"Error: Invalid JSON from Python kernel: {exc}",
@@ -649,7 +668,20 @@ class PersistentPythonKernel:
                     "restarted": restarted,
                 }
 
-            if isinstance(data, dict) and data.get("id") != req_id:
+            if not isinstance(data, dict):
+                await self._kill_proc()
+                return {
+                    "stdout": "",
+                    "stderr": f"Error: Non-dict JSON from Python kernel: {type(data).__name__}",
+                    "exit_code": -1,
+                    "variables": {},
+                    "generated_images": [],
+                    "seed": self.seed,
+                    "packages": {},
+                    "restarted": restarted,
+                }
+
+            if data.get("id") != req_id:
                 LOG.warning(
                     "Discarding stale kernel response id=%r (expected %r)",
                     data.get("id"),
@@ -755,6 +787,8 @@ def _worker_make_run_script(ws: str) -> Any:
                 )
             except SystemExit as e:
                 print(f"(exit: {e.code})")
+                if e.code not in (None, 0):
+                    raise
         finally:
             sys.argv[:] = old_argv
             sys.path[:] = old_path
@@ -763,17 +797,28 @@ def _worker_make_run_script(ws: str) -> Any:
     return run_script
 
 
+_WORKER_SKIP_IMG_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "dist", "build", ".ra"})
+_WORKER_MAX_IMG_SCAN_FILES = 5000
+
+
 def _worker_snapshot_images(base: Path) -> dict[str, tuple[int, int]]:
     snaps: dict[str, tuple[int, int]] = {}
+    scanned = 0
     try:
-        for p in base.rglob("*"):
-            if not p.is_file() or p.suffix.lower() not in _IMAGE_SUFFIXES:
-                continue
-            try:
-                st = p.stat()
-                snaps[str(p.resolve())] = (st.st_mtime_ns, st.st_size)
-            except OSError:
-                continue
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if d not in _WORKER_SKIP_IMG_DIRS]
+            for name in files:
+                scanned += 1
+                if scanned > _WORKER_MAX_IMG_SCAN_FILES:
+                    return snaps
+                if not name.lower().endswith(_IMAGE_SUFFIXES):
+                    continue
+                p = Path(root) / name
+                try:
+                    st = p.stat()
+                    snaps[str(p.resolve())] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    continue
     except OSError:
         pass
     return snaps

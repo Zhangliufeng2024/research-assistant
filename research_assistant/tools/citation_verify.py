@@ -321,6 +321,25 @@ def normalize_doi(raw: str) -> str:
     return doi
 
 
+_ISBN_PREFIX_RE = re.compile(r"^(?:isbn(?:-?(?:10|13))?\s*[:：]?\s*)+", re.IGNORECASE)
+
+
+def normalize_isbn(raw: str) -> str:
+    """Validate and return canonical ISBN-10 or ISBN-13 (digits/X), or ``""``."""
+    s = (raw or "").strip().strip("{}").strip()
+    if not s:
+        return ""
+    s = _ISBN_PREFIX_RE.sub("", s)
+    s = re.sub(r"[\s\-–—]+", "", s).upper()
+    if re.fullmatch(r"\d{9}[\dX]", s, re.ASCII):
+        total = sum((10 - i) * (10 if ch == "X" else int(ch)) for i, ch in enumerate(s))
+        return s if total % 11 == 0 else ""
+    if re.fullmatch(r"(?:978|979)\d{10}", s, re.ASCII):
+        total = sum((1 if i % 2 == 0 else 3) * int(ch) for i, ch in enumerate(s))
+        return s if total % 10 == 0 else ""
+    return ""
+
+
 def _tokenize_for_jaccard(text: str) -> set[str]:
     norm = _normalize(text)
     if not norm:
@@ -573,7 +592,12 @@ def _author_token_matches(a: tuple[str, str], b: tuple[str, str]) -> bool:
     return False
 
 
-def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
+def _authors_conflict(
+    expected_authors: str,
+    candidate_authors: list,
+    *,
+    allow_cross_script: bool = False,
+) -> bool:
     """Return True when authors are missing/et-al-only or first author/overlap fails."""
     exp_list = _parse_expected_author_tokens(expected_authors or "")
     if not exp_list:
@@ -584,6 +608,16 @@ def _authors_conflict(expected_authors: str, candidate_authors: list) -> bool:
     cand_list = _parse_candidate_author_tokens(candidate_authors)
     if not cand_list:
         return True
+
+    if allow_cross_script:
+        exp_has_cjk = any(cjk for _, cjk in exp_list)
+        exp_has_lat = any(sur for sur, _ in exp_list)
+        cand_has_cjk = any(cjk for _, cjk in cand_list)
+        cand_has_lat = any(sur for sur, _ in cand_list)
+        if (exp_has_cjk and not exp_has_lat and cand_has_lat and not cand_has_cjk) or (
+            cand_has_cjk and not cand_has_lat and exp_has_lat and not exp_has_cjk
+        ):
+            return False
 
     # First author must match when both sides provide authors.
     if not _author_token_matches(exp_list[0], cand_list[0]):
@@ -614,6 +648,10 @@ def _venue_conflict(expected_venue: str, found_venue: str) -> bool:
     exp_norm = _normalize(_clean_bibtex_text(expected_venue or ""))
     fnd_norm = _normalize(_clean_bibtex_text(found_venue or ""))
     if not exp_norm or not fnd_norm:
+        return False
+    exp_cjk = len("".join(_CJK_RUN_RE.findall(exp_norm)))
+    fnd_cjk = len("".join(_CJK_RUN_RE.findall(fnd_norm)))
+    if (exp_cjk >= 2 and fnd_cjk == 0) or (fnd_cjk >= 2 and exp_cjk == 0):
         return False
     if exp_norm == fnd_norm or exp_norm in fnd_norm or fnd_norm in exp_norm:
         return False
@@ -700,6 +738,7 @@ def _metadata_discrepancies(
     found_issue: str = "",
     expected_pages: str = "",
     found_pages: str = "",
+    allow_cross_script_authors: bool = False,
 ) -> tuple[bool, bool, bool, str]:
     """Return ``(year_conflict, author_conflict, venue_or_biblio_conflict, discrepancy_suffix)``."""
     year_conflict = _year_conflict(expected_year, found_year)
@@ -707,7 +746,9 @@ def _metadata_discrepancies(
         author_conflict = False
         author_missing_only = False
     else:
-        author_conflict = _authors_conflict(expected_authors, candidate_authors)
+        author_conflict = _authors_conflict(
+            expected_authors, candidate_authors, allow_cross_script=allow_cross_script_authors,
+        )
         author_missing_only = author_conflict and not _parse_expected_author_tokens(expected_authors)
     venue_conflict = _venue_conflict(expected_venue, found_venue)
     biblio_conflicts = _biblio_conflict(
@@ -763,6 +804,7 @@ def _apply_title_match_conflicts(
         found_issue=found_issue,
         expected_pages=expected_pages,
         found_pages=found_pages,
+        allow_cross_script_authors=(base_confidence >= 0.90),
     )
     if title_conflict:
         suffix = f"; {title_conflict}{suffix}"
@@ -1290,6 +1332,211 @@ async def _datacite_doi(
     return None
 
 
+_ARXIV_URL_RE = re.compile(
+    r"arxiv\.org/(?:abs|pdf)/([a-z-]+(?:\.[a-z-]+)?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?",
+    re.IGNORECASE,
+)
+_ARXIV_PREFIX_RE = re.compile(
+    r"\barxiv\s*:\s*([a-z-]+(?:\.[a-z-]+)?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?",
+    re.IGNORECASE,
+)
+_ARXIV_BARE_EPRINT_RE = re.compile(r"^(\d{4}\.\d{4,5})(?:v\d+)?$")
+
+
+def _extract_arxiv_id(ref) -> str:
+    """Extract canonical arXiv identifier (without ``vN`` or ``.pdf``) from *ref*."""
+    eprint = str(getattr(ref, "eprint", "") or "").strip()
+    url = str(getattr(ref, "url", "") or "").strip()
+    howpublished = str(getattr(ref, "howpublished", "") or "").strip()
+    journal = str(getattr(ref, "journal", "") or "").strip()
+    for field_val in (eprint, url, howpublished, journal):
+        if not field_val:
+            continue
+        m = _ARXIV_URL_RE.search(field_val)
+        if m:
+            return m.group(1)
+        m = _ARXIV_PREFIX_RE.search(field_val)
+        if m:
+            return m.group(1)
+    if eprint:
+        m = _ARXIV_BARE_EPRINT_RE.match(eprint)
+        if m:
+            return m.group(1)
+    return ""
+
+
+_YEAR_4_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+
+
+async def _openlibrary_isbn(
+    isbn: str,
+    expected_title: str,
+    client: httpx.AsyncClient,
+    expected_authors: str | None = None,
+    expected_year: int = 0,
+    expected_venue: str = "",
+    *,
+    attempt_log: list[tuple[str, str]] | None = None,
+) -> CitationResult | None:
+    """Verify book metadata via Open Library Books API by ISBN."""
+    norm_isbn = normalize_isbn(isbn)
+    if not norm_isbn:
+        return None
+    bibkey = f"ISBN:{norm_isbn}"
+    url = f"https://openlibrary.org/api/books?bibkeys={bibkey}&format=json&jscmd=data"
+    headers = {
+        "User-Agent": _polite_user_agent(),
+        "Accept": "application/json",
+    }
+    try:
+        resp = await _get_with_429_retry(
+            client, url, provider="openlibrary", headers=headers, timeout=_HTTP_TIMEOUT,
+        )
+        if resp is None:
+            _log_attempt(attempt_log, "openlibrary_isbn", "error")
+            return None
+        if resp.status_code != 200:
+            _log_attempt(
+                attempt_log,
+                "openlibrary_isbn",
+                "error" if resp.status_code >= 500 else "ok",
+            )
+            return None
+        try:
+            payload = resp.json()
+        except ValueError:
+            _log_attempt(attempt_log, "openlibrary_isbn", "error")
+            return None
+        entry = payload.get(bibkey) if isinstance(payload, dict) else None
+        if not isinstance(entry, dict) or not entry:
+            _log_attempt(attempt_log, "openlibrary_isbn", "ok")
+            return None
+        _log_attempt(attempt_log, "openlibrary_isbn", "ok")
+
+        found_title = str(entry.get("title") or "").strip()
+        raw_authors = entry.get("authors")
+        candidate_authors = [
+            {"name": str(a.get("name") or "").strip()}
+            for a in (raw_authors if isinstance(raw_authors, list) else [])
+            if isinstance(a, dict) and str(a.get("name") or "").strip()
+        ]
+        found_year = 0
+        pub_date = str(entry.get("publish_date") or "")
+        ym = _YEAR_4_RE.search(pub_date)
+        if ym:
+            found_year = _safe_int_year(ym.group(1))
+        found_venue = ""
+        raw_publishers = entry.get("publishers")
+        for pub in (raw_publishers if isinstance(raw_publishers, list) else []):
+            if isinstance(pub, dict) and str(pub.get("name") or "").strip():
+                found_venue = str(pub.get("name") or "").strip()
+                break
+
+        year_conflict, author_conflict, _bib_conflict, discrepancy_suffix = _metadata_discrepancies(
+            expected_authors,
+            candidate_authors,
+            expected_year,
+            found_year,
+            expected_venue=expected_venue,
+            found_venue=found_venue,
+        )
+        expected_title_clean = (expected_title or "").strip()
+        if expected_title_clean:
+            if not found_title:
+                if author_conflict and year_conflict:
+                    status = "unverified"
+                    confidence = 0.40
+                else:
+                    status = "uncertain"
+                    confidence = 0.60
+                return CitationResult(
+                    key="",
+                    title=expected_title,
+                    doi="",
+                    year=expected_year,
+                    authors=expected_authors or "",
+                    status=status,
+                    confidence=confidence,
+                    matched_title=found_title,
+                    source="openlibrary_isbn",
+                    note=f"{bibkey} resolved on Open Library (no title returned){discrepancy_suffix}",
+                    matched_journal=found_venue,
+                    matched_year=found_year,
+                )
+            sim, raw_j, title_conflict = _title_similarity(expected_title_clean, found_title)
+            if raw_j < _DOI_TITLE_MISMATCH_THRESHOLD:
+                return CitationResult(
+                    key="",
+                    title=expected_title,
+                    doi="",
+                    year=expected_year,
+                    authors=expected_authors or "",
+                    status="unverified",
+                    confidence=round(raw_j, 3),
+                    matched_title=found_title,
+                    source="openlibrary_isbn",
+                    note=f"ISBN_MISMATCH: {bibkey} resolves on Open Library to '{found_title}' (sim={raw_j:.2f})",
+                )
+            if sim >= _DOI_TITLE_VERIFIED_THRESHOLD:
+                base_conf = round(min(1.0, 0.80 + (sim - 0.65) * (0.20 / 0.35)), 3)
+            else:
+                base_conf = round(0.55 + (sim - 0.45), 3)
+            status, confidence, note = _apply_title_match_conflicts(
+                base_conf,
+                f"Verified via Open Library {bibkey} (sim={sim:.2f})",
+                expected_authors,
+                candidate_authors,
+                expected_year,
+                found_year,
+                expected_venue=expected_venue,
+                found_venue=found_venue,
+                title_conflict=title_conflict,
+            )
+            return CitationResult(
+                key="",
+                title=expected_title,
+                doi="",
+                year=expected_year,
+                authors=expected_authors or "",
+                status=status,
+                confidence=confidence,
+                matched_title=found_title,
+                source="openlibrary_isbn",
+                note=note,
+                matched_journal=found_venue,
+                matched_year=found_year,
+            )
+
+        # Empty expected_title: ISBN resolved, but without a title to compare
+        # we cannot rule out a mismatched citation — never return "verified".
+        if author_conflict and year_conflict:
+            confidence = 0.40
+            status = "unverified"
+        elif author_conflict or year_conflict:
+            confidence = 0.60
+            status = "uncertain"
+        else:
+            confidence = 0.65
+            status = "uncertain"
+        return CitationResult(
+            key="",
+            title=found_title,
+            doi="",
+            year=expected_year or found_year,
+            authors=expected_authors or "",
+            status=status,
+            confidence=confidence,
+            matched_title=found_title,
+            source="openlibrary_isbn",
+            note=f"{bibkey} resolved on Open Library (no expected title){discrepancy_suffix}",
+            matched_journal=found_venue,
+            matched_year=found_year,
+        )
+    except (httpx.TimeoutException, httpx.RequestError):
+        _log_attempt(attempt_log, "openlibrary_isbn", "error")
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Tier 2: Crossref title+author search
 # ---------------------------------------------------------------------------
@@ -1311,7 +1558,7 @@ async def _crossref_title(
         return None
     first_surname = ""
     if authors:
-        part = re.split(r"[,;]| and ", authors)[0].strip()
+        part = re.split(r"[,;、，；]|\s+and\s+", authors)[0].strip()
         words = part.split()
         first_surname = words[-1] if words else ""
     query = f"{title} {first_surname}".strip()
@@ -1502,6 +1749,11 @@ async def _semantic_scholar_title(
                 key="", title=title, doi="", year=expected_year, authors=expected_authors or "",
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
+                matched_journal=found_venue,
+                matched_volume=found_volume,
+                matched_issue=str(journal_obj.get("issue") or "").strip(),
+                matched_pages=found_pages,
+                matched_year=found_year,
                 source="semantic_scholar", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
@@ -1748,6 +2000,11 @@ async def _elsevier_title(
                 key="", title=title, doi="", year=expected_year, authors=expected_authors or "",
                 status=status, confidence=confidence,
                 matched_title=found_title, matched_doi=found_doi,
+                matched_journal=found_venue,
+                matched_volume=found_volume,
+                matched_issue=found_issue,
+                matched_pages=found_pages,
+                matched_year=found_year,
                 source="elsevier", note=note, retracted=retracted,
             )
     except (httpx.TimeoutException, httpx.RequestError):
@@ -1771,9 +2028,10 @@ def _is_doi_404(result: CitationResult | None) -> bool:
 
 _STANDARD_CODE_RE = re.compile(
     r"(?:"
-    r"(?:GB/[TZJ]|GBJ|GB)\s*[-]?\s*\d{2,6}"
-    r"|(?:JGJ(?:/T)?|CJJ(?:/T)?|JG(?:/T)?|DL(?:/T)?|JTG(?:/T)?|JTJ|JT(?:/T)?|SL(?:/T)?|TB(?:/T)?|CECS|YB/T|SY/T|HG/T|SH/T|HJ|DBJ(?:/T)?)\s*[A-Z]?\s*\d{1,6}"
+    r"(?:GB/[TZJ]|GBJ|GB|GJB)\s*[-]?\s*\d{2,6}"
+    r"|(?:DB\d{2}(?:/T)?|JGJ(?:/T)?|CJJ(?:/T)?|JG(?:/T)?|DL(?:/T)?|JTG(?:/T)?|JTJ|JT(?:/T)?|SL(?:/T)?|TB(?:/T)?|CECS|YB/T|SY/T|HG/T|SH/T|HJ|DBJ(?:/T)?|JJF|JJG|NB(?:/T)?|YD(?:/T)?|GA(?:/T)?|AQ(?:/T)?|MT(?:/T)?|WS(?:/T)?|YY(?:/T)?|NY(?:/T)?|LY(?:/T)?|JC(?:/T)?|QC(?:/T)?|SJ(?:/T)?|QB(?:/T)?|FZ(?:/T)?|HB(?:/Z)?|QJ)\s*[A-Z]?\s*\d{1,6}"
     r"|T/[A-Z]{2,10}\s*\d{1,5}"
+    r"|Q/[A-Za-z0-9]+\s*\d{1,6}"
     r"|AASHTO\s+(?:LRFD(?:\s+Bridge)?|[A-Z]{1,4}\s*[-]?\s*\d+|\d+)"
     r"|ACI\s+\d{3,4}(?:\.\d+)?(?:R|M)?"
     r"|ASCE(?:/SEI)?\s+\d{1,4}"
@@ -1782,13 +2040,18 @@ _STANDARD_CODE_RE = re.compile(
     r"|(?:BS\s+|DIN\s+|NF\s+)?EN\s+\d{3,5}(?:-\d+)*"
     r"|Eurocode\s*\d+(?:\s*[-–]\s*\d+)*"
     r"|fib\s+(?:Model\s+Code(?:\s+\d{4})?|Bulletin(?:\s+\d+)?)"
+    r"|IEEE\s+Std\s*[A-Za-z0-9.-]+"
+    r"|(?:IEC|JIS|CSA|AS/NZS|ANSI)\s+[A-Za-z0-9.-]+"
+    r"|NIST\s+SP\s*\d+(?:-\d+)*"
+    r"|RFC\s+\d{3,5}"
     r")",
     re.IGNORECASE,
 )
 _STANDARD_INDICATOR_RE = re.compile(
-    r"(?:规范|规程|标准|指南|导则|code|standard|specifications?|guidelines?|manual|"
-    r"eurocode|bulletin|出版社|aashto|aci|asce|astm|iso|cen|fib|"
-    r"住房和城乡建设部|交通运输部|水利部|铁道部|国家市场监督管理总局)",
+    r"(?:规范|规程|标准|指南|导则|地方标准|行业标准|国家军用标准|企业标准|检定规程|校准规范|技术规范|技术规程|"
+    r"code|standard|specifications?|guidelines?|manual|eurocode|bulletin|出版社|标准出版社|中国标准出版社|"
+    r"aashto|aci|asce|astm|iso|cen|fib|ieee|iec|jis|csa|ansi|nist|rfc|"
+    r"住房和城乡建设部|交通运输部|水利部|铁道部|国家市场监督管理总局|国家标准化管理委员会|国家能源局|工业和信息化部|公安部|应急管理部|国家卫生健康委员会|农业农村部)",
     re.IGNORECASE,
 )
 
@@ -1866,6 +2129,27 @@ def _source_store_search_compat(source_store: Any, query: str, limit: int = 5) -
         return []
 
 
+def _standard_code_variants(ref) -> list[str]:
+    """Return normalized spaced and compact standard code variants for *ref*."""
+    raw_candidates: list[str] = []
+    std_num = str(getattr(ref, "standard_number", "") or "").strip()
+    if std_num:
+        raw_candidates.append(std_num)
+    _, std_label = _is_standard_reference(ref)
+    if std_label and std_label != "@standard":
+        raw_candidates.append(std_label)
+    variants: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_candidates:
+        spaced = re.sub(r"\s+", " ", raw).strip().lower()
+        compact = re.sub(r"[\s/_-]+", "", raw).lower()
+        for v in (spaced, compact):
+            if len(v) >= 4 and v not in seen:
+                seen.add(v)
+                variants.append(v)
+    return variants
+
+
 def _match_local_source_store(ref, source_store: Any) -> CitationResult | None:
     """Check whether *ref* matches an ingested paper/standard in *source_store*."""
     if source_store is None:
@@ -1875,6 +2159,11 @@ def _match_local_source_store(ref, source_store: Any) -> CitationResult | None:
     authors = str(getattr(ref, "authors", "") or "").strip()
     year = _safe_int_year(getattr(ref, "year", 0))
     norm_title = _normalize(title)
+    cjk_len = len("".join(_CJK_RUN_RE.findall(title)))
+    min_substr_len = 4 if cjk_len >= 4 else 6
+    std_variants = _standard_code_variants(ref)
+    isbn_norm = normalize_isbn(getattr(ref, "isbn", "") or "")
+    arxiv_id = _extract_arxiv_id(ref)
 
     matched_name = ""
     if hasattr(source_store, "list_sources"):
@@ -1891,10 +2180,22 @@ def _match_local_source_store(ref, source_store: Any) -> CitationResult | None:
             if doi and doi.lower() in name.lower():
                 matched_name = name
                 break
+            if isbn_norm and isbn_norm.lower() in re.sub(r"[\s_-]+", "", name).lower():
+                matched_name = name
+                break
+            if arxiv_id and arxiv_id.lower() in name.lower():
+                matched_name = name
+                break
+            if std_variants:
+                name_spaced = re.sub(r"\s+", " ", name).lower()
+                name_compact = re.sub(r"[\s/_-]+", "", name).lower()
+                if any(v in name_spaced or v in name_compact for v in std_variants):
+                    matched_name = name
+                    break
             stem = Path(name).stem if Path(name).suffix.lower() in {".pdf", ".docx", ".doc", ".md", ".txt", ".bib"} else name
             norm_stem = _normalize(stem)
             if norm_title and norm_stem:
-                if (len(norm_title) >= 6 and (norm_title in norm_stem or (len(norm_stem) >= 6 and norm_stem in norm_title))):
+                if (len(norm_title) >= min_substr_len and (norm_title in norm_stem or (len(norm_stem) >= min_substr_len and norm_stem in norm_title))):
                     matched_name = name
                     break
                 sim, _, conflict = _title_similarity(title, stem)
@@ -1914,7 +2215,46 @@ def _match_local_source_store(ref, source_store: Any) -> CitationResult | None:
                 matched_name = fname or "workspace_source"
                 break
 
-    if not matched_name and title and len(norm_title) >= 4:
+    if not matched_name and isbn_norm:
+        for hit in _source_store_search_compat(source_store, isbn_norm, limit=5):
+            if not isinstance(hit, dict):
+                continue
+            snip = str(hit.get("snippet") or "")
+            raw_anchor = hit.get("anchor")
+            anchor = raw_anchor if isinstance(raw_anchor, dict) else {}
+            fname = str(anchor.get("file") or "")
+            hay_compact = re.sub(r"[\s_-]+", "", f"{snip} {fname}").lower()
+            if isbn_norm.lower() in hay_compact:
+                matched_name = fname or "workspace_source"
+                break
+
+    if not matched_name and arxiv_id:
+        for hit in _source_store_search_compat(source_store, arxiv_id, limit=5):
+            if not isinstance(hit, dict):
+                continue
+            snip = str(hit.get("snippet") or "")
+            raw_anchor = hit.get("anchor")
+            anchor = raw_anchor if isinstance(raw_anchor, dict) else {}
+            fname = str(anchor.get("file") or "")
+            if arxiv_id.lower() in snip.lower() or arxiv_id.lower() in fname.lower():
+                matched_name = fname or "workspace_source"
+                break
+
+    if not matched_name and std_variants:
+        for hit in _source_store_search_compat(source_store, std_variants[0], limit=5):
+            if not isinstance(hit, dict):
+                continue
+            snip = str(hit.get("snippet") or "")
+            raw_anchor = hit.get("anchor")
+            anchor = raw_anchor if isinstance(raw_anchor, dict) else {}
+            fname = str(anchor.get("file") or "")
+            hay_spaced = re.sub(r"\s+", " ", f"{snip} {fname}").lower()
+            hay_compact = re.sub(r"[\s/_-]+", "", f"{snip} {fname}").lower()
+            if any(v in hay_spaced or v in hay_compact for v in std_variants):
+                matched_name = fname or "workspace_source"
+                break
+
+    if not matched_name and title and len(norm_title) >= min_substr_len:
         title_tokens = _tokenize_for_jaccard(title)
         for hit in _source_store_search_compat(source_store, title, limit=8):
             if not isinstance(hit, dict):
@@ -1927,7 +2267,7 @@ def _match_local_source_store(ref, source_store: Any) -> CitationResult | None:
             stem = Path(fname).stem if fname else ""
             norm_stem = _normalize(stem)
             if norm_title in norm_snip or (
-                norm_stem and len(norm_stem) >= 6 and (norm_title in norm_stem or norm_stem in norm_title)
+                norm_stem and len(norm_stem) >= min_substr_len and (norm_title in norm_stem or norm_stem in norm_title)
             ):
                 matched_name = fname or "workspace_source"
                 break
@@ -1973,6 +2313,159 @@ def _merge_doi_404(
         result.status = "uncertain"
         result.confidence = min(result.confidence, 0.79)
     return result
+
+
+def _is_cjk_no_doi_reference(ref) -> tuple[bool, str]:
+    """Return ``(is_cjk_no_doi, reason)`` for valid-looking Chinese references without a DOI."""
+    doi = normalize_doi(getattr(ref, "doi", "") or "")
+    if doi:
+        return False, ""
+    title = str(getattr(ref, "title", "") or "").strip()
+    cjk_chars = "".join(_CJK_RUN_RE.findall(title))
+    if len(cjk_chars) < 4:
+        return False, ""
+    year = _safe_int_year(getattr(ref, "year", 0))
+    if not (1900 <= year <= 2100):
+        return False, ""
+    venue = str(
+        getattr(ref, "journal", "")
+        or getattr(ref, "booktitle", "")
+        or getattr(ref, "publisher", "")
+        or getattr(ref, "school", "")
+        or getattr(ref, "institution", "")
+        or getattr(ref, "url", "")
+        or ""
+    ).strip()
+    if not venue:
+        return False, ""
+    ref_type = str(getattr(ref, "ref_type", "") or "").strip().lower()
+    authors = str(getattr(ref, "authors", "") or "").strip()
+    author_tokens = _parse_expected_author_tokens(authors) if authors else []
+    if not author_tokens and ref_type not in {"book", "techreport", "report", "standard"}:
+        return False, ""
+    return True, "cjk_no_doi"
+
+
+_NON_DOI_EXCLUDED_TYPES: frozenset[str] = frozenset({
+    "article", "inproceedings", "conference", "proceedings",
+})
+_PLACEHOLDER_TITLES: frozenset[str] = frozenset({
+    "untitled", "tbd", "todo", "n/a", "none", "placeholder",
+    "test", "sample", "unknown", "draft", "title", "paper",
+})
+_TECHREPORT_NUM_RE = re.compile(r"[A-Za-z]{2,}[- /.]?\d+|\d{2,}[-/]\d+")
+_PATENT_CODE_RE = re.compile(
+    r"\b(?:US|EP|WO|CN|JP|KR|DE|GB|FR|CA|AU)\s*[-]?\s*\d{4,12}\s*[A-Z]\d?\b"
+)
+_HTTP_URL_EXTRACT_RE = re.compile(r"""https?://[^\s\}\]"'<>]+""", re.IGNORECASE)
+_PLACEHOLDER_HOSTS: frozenset[str] = frozenset({
+    "localhost", "127.0.0.1", "0.0.0.0",
+    "example.com", "example.org", "example.net",
+    "doi.org", "dx.doi.org",
+})
+_TRUSTED_CARRIER_HOSTS: frozenset[str] = frozenset({
+    "github.com", "gitlab.com", "bitbucket.org",
+    "zenodo.org", "figshare.com", "osf.io",
+    "huggingface.co", "pypi.org", "npmjs.com",
+    "cran.r-project.org", "arxiv.org",
+})
+
+
+def _extract_valid_carrier_host(url_raw: str, howpublished_raw: str) -> str:
+    """Return normalized host when *url_raw* or *howpublished_raw* holds a real ``https?://`` URL."""
+    for candidate in (url_raw, howpublished_raw):
+        if not candidate:
+            continue
+        m = _HTTP_URL_EXTRACT_RE.search(candidate)
+        if not m:
+            continue
+        try:
+            parsed = urllib.parse.urlparse(m.group(0))
+            if parsed.scheme.lower() not in {"http", "https"}:
+                continue
+            host = (parsed.hostname or "").lower()
+        except ValueError:
+            continue
+        if (
+            not host
+            or "." not in host
+            or host in _PLACEHOLDER_HOSTS
+            or host.endswith((".local", ".internal", ".example", ".localhost"))
+        ):
+            continue
+        return host
+    return ""
+
+
+def _is_known_carrier_host(host: str) -> bool:
+    return (
+        host in _TRUSTED_CARRIER_HOSTS
+        or host.endswith((".gov", ".edu", ".org", ".ac.uk", ".edu.cn", ".gov.cn", ".org.cn"))
+        or ".gov." in host
+        or ".edu." in host
+        or ".ac." in host
+    )
+
+
+def _is_non_doi_carrier_reference(ref) -> tuple[bool, str]:
+    """Return ``(True, carrier_kind)`` for strict non-DOI English/international carriers."""
+    if normalize_doi(getattr(ref, "doi", "") or ""):
+        return False, ""
+    title = str(getattr(ref, "title", "") or "").strip()
+    if len(re.sub(r"\s+", "", title)) < 6 or title.lower() in _PLACEHOLDER_TITLES:
+        return False, ""
+    year = _safe_int_year(getattr(ref, "year", 0))
+    if not (1900 <= year <= 2100):
+        return False, ""
+    ref_type = str(getattr(ref, "ref_type", "") or "").strip().lower()
+    if ref_type in _NON_DOI_EXCLUDED_TYPES:
+        return False, ""
+
+    publisher = str(getattr(ref, "publisher", "") or "").strip()
+    school = str(getattr(ref, "school", "") or getattr(ref, "institution", "") or "").strip()
+    authors = str(getattr(ref, "authors", "") or "").strip()
+    issue = str(getattr(ref, "issue", "") or "").strip()
+    std_num = str(getattr(ref, "standard_number", "") or "").strip()
+    url = str(getattr(ref, "url", "") or "").strip()
+    howpublished = str(getattr(ref, "howpublished", "") or "").strip()
+    isbn = str(getattr(ref, "isbn", "") or "").strip()
+
+    # 1. Book with valid ISBN checksum and publisher
+    if ref_type in {"book", "inbook", "incollection"}:
+        if normalize_isbn(isbn) and publisher:
+            return True, "book"
+        return False, ""
+
+    # 2. Thesis with school and parsed authors
+    if ref_type in {"phdthesis", "mastersthesis", "thesis"}:
+        if school and _parse_expected_author_tokens(authors):
+            return True, "thesis"
+        return False, ""
+
+    # 3. Tech report / manual with institution/publisher and report number or valid URL
+    if ref_type in {"techreport", "report", "manual"}:
+        if (school or publisher) and (
+            _TECHREPORT_NUM_RE.search(issue)
+            or _TECHREPORT_NUM_RE.search(std_num)
+            or bool(_extract_valid_carrier_host(url, howpublished))
+        ):
+            return True, "techreport"
+        return False, ""
+
+    # 4. Patent (or misc with strict patent code)
+    if ref_type == "patent" or ref_type == "misc":
+        if any(_PATENT_CODE_RE.search(field_val) for field_val in (issue, std_num, title) if field_val):
+            return True, "patent"
+        if ref_type == "patent":
+            return False, ""
+
+    # 5. Software / online / webpage / misc with valid non-placeholder URL + attribution
+    if ref_type in {"software", "online", "webpage", "misc"}:
+        host = _extract_valid_carrier_host(url, howpublished)
+        if host and (authors or publisher or _is_known_carrier_host(host)):
+            return True, "software_or_online"
+
+    return False, ""
 
 
 async def _verify_one(
@@ -2119,6 +2612,45 @@ async def _verify_one(
         if local_res is not None:
             return local_res
 
+    if not base.doi:
+        arxiv_id = _extract_arxiv_id(ref)
+        if arxiv_id:
+            dc_arxiv = await _datacite_doi(
+                f"10.48550/arXiv.{arxiv_id}",
+                base.title,
+                client,
+                expected_authors=expected_authors_arg,
+                expected_year=base.year,
+                expected_venue=venue_str,
+                expected_volume=vol_str,
+                expected_issue=issue_str,
+                expected_pages=pages_str,
+                attempt_log=attempt_log,
+            )
+            if dc_arxiv and not _is_doi_404(dc_arxiv):
+                dc_arxiv.key, dc_arxiv.year, dc_arxiv.authors = (
+                    base.key, base.year, base.authors,
+                )
+                dc_arxiv.doi = base.doi
+                return await _attach_preprint_upgrade(dc_arxiv)
+
+        isbn_norm = normalize_isbn(getattr(ref, "isbn", "") or "")
+        if isbn_norm:
+            ol_res = await _openlibrary_isbn(
+                isbn_norm,
+                base.title,
+                client,
+                expected_authors=expected_authors_arg,
+                expected_year=base.year,
+                expected_venue=str(getattr(ref, "publisher", "") or venue_str),
+                attempt_log=attempt_log,
+            )
+            if ol_res is not None:
+                ol_res.key, ol_res.year, ol_res.authors = (
+                    base.key, base.year, base.authors,
+                )
+                return ol_res
+
     best_conflict_result: CitationResult | None = None
     if base.title:
         tiers = [
@@ -2244,6 +2776,41 @@ async def _verify_one(
             f"or timed out ({failed_sources})"
         )
         return base
+
+    is_cjk_no_doi, _ = _is_cjk_no_doi_reference(ref)
+    if is_cjk_no_doi:
+        return CitationResult(
+            key=base.key,
+            title=base.title,
+            doi=base.doi,
+            year=base.year,
+            authors=base.authors,
+            status="uncertain",
+            confidence=0.58,
+            source="cjk_no_doi_unindexed",
+            note=(
+                "Chinese reference without DOI not indexed in Crossref/OpenAlex/S2 "
+                "(common for CNKI/Wanfang/domestic journals & theses); "
+                "verify via workspace SourceStore or manual check"
+            ),
+        )
+
+    is_non_doi_carrier, carrier_kind = _is_non_doi_carrier_reference(ref)
+    if is_non_doi_carrier:
+        return CitationResult(
+            key=base.key,
+            title=base.title,
+            doi=base.doi,
+            year=base.year,
+            authors=base.authors,
+            status="uncertain",
+            confidence=0.58,
+            source="non_doi_carrier_unindexed",
+            note=(
+                f"Non-DOI publication carrier ({carrier_kind}) not indexed in "
+                "Crossref/OpenAlex/S2; verify via workspace SourceStore or manual check"
+            ),
+        )
 
     base.status = "unverified"
     base.note = (
@@ -2439,8 +3006,10 @@ def _cache_key(ref) -> str:
     title = _normalize(ref.title or "")
     year = _safe_int_year(getattr(ref, "year", 0))
     authors = _normalize(str(getattr(ref, "authors", "") or ""))
+    isbn = normalize_isbn(getattr(ref, "isbn", "") or "")
+    eprint = _extract_arxiv_id(ref) or _normalize(str(getattr(ref, "eprint", "") or ""))
     base = f"doi:{doi}|title:{title}" if doi else f"title:{title}"
-    return f"{base}|year:{year}|authors:{authors}"
+    return f"{base}|year:{year}|authors:{authors}|isbn:{isbn}|eprint:{eprint}"
 
 
 def _default_cache_path(bib_path: Path) -> Path:
@@ -2497,6 +3066,13 @@ def _update_cache_entries(path: Path, updates: dict[str, dict]) -> None:
         _save_cache(path, cache)
 
 
+_UNCACHED_SOURCES: frozenset[str] = frozenset({
+    "standard_pattern_unverified",
+    "cjk_no_doi_unindexed",
+    "non_doi_carrier_unindexed",
+})
+
+
 async def verify_bibtex_file(
     bib_file,
     *,
@@ -2547,9 +3123,13 @@ async def verify_bibtex_file(
         if isinstance(cached, dict) and _cache_entry_fresh(cached, now):
             try:
                 result_data = dict(cached.get("result") or {})
-                if result_data.get("status") in ("unverified", "network_error") or (
-                    result_data.get("status") == "verified_standard"
-                    and result_data.get("source") == "standard_whitelist"
+                if (
+                    result_data.get("status") in ("unverified", "network_error")
+                    or result_data.get("source") in _UNCACHED_SOURCES
+                    or (
+                        result_data.get("status") == "verified_standard"
+                        and result_data.get("source") == "standard_whitelist"
+                    )
                 ):
                     missing.append((idx, ref))
                     continue
@@ -2582,7 +3162,7 @@ async def verify_bibtex_file(
         # are never stale-cached.
         if (
             result.status not in ("unverified", "network_error")
-            and result.source != "standard_pattern_unverified"
+            and result.source not in _UNCACHED_SOURCES
         ):
             cache_updates[_cache_key(ref)] = {
                 "schema_version": _CACHE_SCHEMA_VERSION,
@@ -2636,6 +3216,12 @@ async def verify_citations(
         A concise summary string, with the full Markdown report appended
         when *output_file* is not specified.
     """
+    from .permissions import reject_sensitive_credential_path
+
+    if output_file:
+        if denied := reject_sensitive_credential_path(output_file):
+            return denied
+
     bib_path = Path(bib_file)
     out_path = Path(output_file) if output_file else None
     if sandbox:
@@ -2655,6 +3241,9 @@ async def verify_citations(
                 )
             except ValueError as e:
                 return f"Error: output_file path escapes sandbox: {e}"
+    if out_path is not None:
+        if denied := reject_sensitive_credential_path(out_path):
+            return denied
 
     try:
         report = await verify_bibtex_file(bib_path)
@@ -2780,7 +3369,8 @@ def _replace_or_add_bib_field(entry_text: str, field_name: str, value: str) -> s
     closing = entry_text[close_pos:]
 
     field_re = re.compile(
-        rf"(?im)^([ \t]*{re.escape(field_name)}\s*=\s*)",
+        rf"(?i)(?:^|(?<=,))([ \t]*{re.escape(field_name)}\s*=\s*)",
+        re.MULTILINE,
     )
     m = field_re.search(body)
     if m:
@@ -2899,6 +3489,16 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def _read_bib_text_fallback(path: Path) -> str:
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 async def fix_bibtex(
     bib_path: str,
     *,
@@ -2935,12 +3535,12 @@ async def fix_bibtex(
         return f"Error: Expected a .bib file, got: {bib_path}"
 
     try:
-        report = await verify_bibtex_file(resolved_path)
+        report = await verify_bibtex_file(resolved_path, sandbox=sandbox)
         refs = parse_bibtex(str(resolved_path))
     except (FileNotFoundError, ValueError) as e:
         return f"Error: {e}"
 
-    original_text = resolved_path.read_text(encoding="utf-8")
+    original_text = _read_bib_text_fallback(resolved_path)
     spans = _find_bib_entry_spans(original_text)
     span_indices: list[int | None] = []
     if len(spans) == len(refs) and all(sp[3] == rf.key for sp, rf in zip(spans, refs, strict=True)):

@@ -80,6 +80,7 @@ class McpServerConnection:
         #: 读循环读到 EOF（子进程退出）后置 True，之后的请求直接报错
         self._eof = False
         self._notification_handlers: dict[str, list[Callable[[dict], None]]] = {}
+        self._send_lock = asyncio.Lock()
         self.server_info: dict[str, Any] = {}
         self.protocol_version: str | None = None
 
@@ -254,15 +255,17 @@ class McpServerConnection:
         await self._send(message)
 
     async def _send(self, message: dict[str, Any]) -> None:
-        proc = self._proc
-        if proc is None or proc.stdin is None:
-            raise McpServerError(f"MCP 服务器 {self.name!r} stdin 不可用")
         line = json.dumps(message, ensure_ascii=False) + "\n"
-        try:
-            proc.stdin.write(line.encode("utf-8"))
-            await proc.stdin.drain()
-        except (OSError, ValueError) as e:
-            raise McpServerError(f"MCP 服务器 {self.name!r} 写入失败: {e}") from e
+        payload = line.encode("utf-8")
+        async with self._send_lock:
+            proc = self._proc
+            if proc is None or proc.stdin is None:
+                raise McpServerError(f"MCP 服务器 {self.name!r} stdin 不可用")
+            try:
+                proc.stdin.write(payload)
+                await proc.stdin.drain()
+            except (OSError, ValueError) as e:
+                raise McpServerError(f"MCP 服务器 {self.name!r} 写入失败: {e}") from e
 
     async def _read_loop(self) -> None:
         """逐行读取 stdout 并分发：按 id 唤醒 Future，通知走回调。"""

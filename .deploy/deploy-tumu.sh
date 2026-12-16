@@ -4,13 +4,13 @@
 # 用法：把本脚本与 research-assistant-${APP_VERSION}-image.tar 放在同一目录后执行
 #       bash deploy-tumu.sh
 #       宿主端口默认 8000，被占用时换端口：PORT=8001 bash deploy-tumu.sh
-#       可选环境变量：APP_VERSION（默认 3.10.4）、BIND_ADDR（默认 127.0.0.1）、
+#       可选环境变量：APP_VERSION（默认 3.10.6）、BIND_ADDR（默认 127.0.0.1）、
 #                    HOST_IP（默认自动检测或 127.0.0.1）
 
 set -euo pipefail
 
 APP_NAME="research-assistant"
-APP_VERSION="${APP_VERSION:-3.10.4}"
+APP_VERSION="${APP_VERSION:-3.10.6}"
 APP_TAG="${APP_TAG:-$APP_VERSION}"
 IMAGE_TAR="${IMAGE_TAR:-research-assistant-${APP_VERSION}-image.tar}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/research-assistant}"
@@ -118,8 +118,16 @@ docker run -d \
 echo ""
 echo "[5/5] 等待启动并验证..."
 sleep 8
+HEALTH_HOST="127.0.0.1"
+if [ "$BIND_ADDR" != "0.0.0.0" ] && [ "$BIND_ADDR" != "::" ]; then
+    if [[ "$BIND_ADDR" == *:* && "$BIND_ADDR" != \[*\] ]]; then
+        HEALTH_HOST="[${BIND_ADDR}]"
+    else
+        HEALTH_HOST="$BIND_ADDR"
+    fi
+fi
 for i in 1 2 3 4 5; do
-    if curl -sf -o /dev/null --max-time 5 "http://127.0.0.1:${PORT}/healthz"; then
+    if curl -sf -o /dev/null --max-time 5 "http://${HEALTH_HOST}:${PORT}/healthz"; then
         echo ""
         echo "=============================================="
         echo " 部署成功！"

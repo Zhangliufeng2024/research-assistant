@@ -157,13 +157,15 @@ def _can_accept_deliverable(res: Any) -> bool:
     return getattr(res, "stop_reason", "") in _DELIVERABLE_ACCEPTABLE_STOPS
 
 
-def _valid_research_files(out_sum: Path, out_bib: Path) -> bool:
-    """Check that both research summary and BibTeX file exist and are non-empty."""
+def _valid_research_files(
+    out_sum: Path, out_bib: Path, *, require_bib: bool = True
+) -> bool:
+    """Check that research summary is non-empty and BibTeX file exists (non-empty when required)."""
     return (
         out_sum.is_file()
         and out_sum.stat().st_size > 0
         and out_bib.is_file()
-        and out_bib.stat().st_size > 0
+        and (not require_bib or out_bib.stat().st_size > 0)
     )
 
 
@@ -801,7 +803,11 @@ async def run_research_figures_stage(
                 f"{type(exc).__name__}: {exc}",
                 time.time() - started,
             )
-        files_ok = _valid_research_files(out_sum, out_bib)
+        files_ok = _valid_research_files(
+            out_sum,
+            out_bib,
+            require_bib=bool((getattr(plan, "citation_target", 0) or 0) > 0),
+        )
         ok = files_ok and _can_accept_deliverable(r)
         if ok:
             store.register(summary_key, out_sum, stage="research")

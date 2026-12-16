@@ -522,7 +522,7 @@ def _grep_scan(
             continue
         if not fp.is_file():
             continue
-        if fp.suffix in BINARY_EXTENSIONS:
+        if fp.suffix.lower() in BINARY_EXTENSIONS:
             continue
         try:
             text = fp.read_text(encoding="utf-8", errors="replace")

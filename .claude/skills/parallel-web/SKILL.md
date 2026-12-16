@@ -201,18 +201,15 @@ This ensures all research is preserved for reproducibility, auditability, and co
 
 **CRITICAL: Every call to `parallel_web.py` MUST include the `-o` flag pointing to the `sources/` folder.**
 
-```bash
+```python
 # Web search — ALWAYS save to sources/
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'latest advances in quantum computing 2025'])
-  -o sources/search_20250217_143000_quantum_computing.md
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'latest advances in quantum computing 2025', '-o', 'sources/search_20250217_143000_quantum_computing.md'])
 
 # Deep research — ALWAYS save to sources/
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'comprehensive analysis of the global EV battery market'])
-  -o sources/research_20250217_144000_ev_battery_market.md
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'comprehensive analysis of the global EV battery market', '-o', 'sources/research_20250217_144000_ev_battery_market.md'])
 
 # URL extraction (verification only) — save to sources/
-run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'https://example.com/article', '--objective', 'key findings'])
-  -o sources/extract_20250217_143500_example_article.md
+run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['extract', 'https://example.com/article', '--objective', 'key findings', '-o', 'sources/extract_20250217_143500_example_article.md'])
 ```
 
 ### Why Save Everything
@@ -252,13 +249,13 @@ ls sources/  # Check existing saved results
 | Web search (any) | `parallel_web.py search` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['search', 'query', '-o', 'sources/search_<topic>.md'])` |
 | Deep research | `parallel_web.py research` | `run_script(f"{WS}/.claude/skills/parallel-web/scripts/parallel_web.py", ['research', 'query', '-o', 'sources/research_<topic>.md'])` |
 | Citation verification | `verify_citations` (built-in) / `parallel_web.py extract` | Built-in `verify_citations` for DOIs/BibTeX; `extract` for web URLs |
-| Academic paper search | `academic_search` (built-in) | Primary scholarly database search (fallback: `research_lookup.py`) |
+| Academic paper search | `academic_search` (built-in) | Primary scholarly database search (fallback: `parallel_web.py search`) |
 | DOI/metadata lookup | `verify_citations` / `parallel_web.py extract` | Verify DOIs or extract from publisher URLs |
 
 ### When Writing Scientific Documents
 
 1. **Before writing any section**, use `search` or `research` to gather background information — **save results to `sources/`**
-2. **For academic citations**, use built-in `academic_search` & `verify_citations` first (or `research_lookup.py` for web synthesis) — **save results to `sources/`**
+2. **For academic citations**, use built-in `academic_search` & `verify_citations` first (or `parallel_web.py research` for web synthesis) — **save results to `sources/`**
 3. **For citation verification** (confirming a specific URL), use `parallel_web.py extract` — **save results to `sources/`**
 4. **For current market/industry data**, use `parallel_web.py research --model core` — **save results to `sources/`**
 5. **Before any new query**, check `sources/` for existing results to avoid duplicate API calls

@@ -17,6 +17,7 @@ import {
 } from "./workspaceSearchModel";
 import { filterItems } from "./paletteModel";
 import { visibleCommands, go } from "@/hooks/useHotkeys";
+import { useEscapeStack } from "@/hooks/useEscapeStack";
 import { useChatStore } from "@/stores/chatStore";
 import { useUiStore } from "@/stores/uiStore";
 
@@ -185,6 +186,8 @@ export function CommandPalette() {
     }
   }, [highlight]);
 
+  useEscapeStack(open, () => setOpen(false));
+
   if (!open) return null;
 
   const choose = (entry: PaletteEntry) => {
@@ -193,14 +196,6 @@ export function CommandPalette() {
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      // 只关面板，不落进全局 Esc 分发（useHotkeys 的 overlay.close 会再关一次
-      // 下层抽屉——这里是面板最上层，关一次即止）。
-      event.stopPropagation();
-      setOpen(false);
-      return;
-    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;

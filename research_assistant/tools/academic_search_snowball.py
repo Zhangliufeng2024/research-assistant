@@ -205,6 +205,7 @@ async def _snowball_semantic_scholar(
     need_references: bool,
     limit: int,
     client: httpx.AsyncClient,
+    need_seed: bool = True,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
     core = _core()
     if id_kind == "doi":
@@ -225,8 +226,27 @@ async def _snowball_semantic_scholar(
         headers["x-api-key"] = key
 
     fields = "title,authors,year,venue,citationCount,externalIds,openAccessPdf"
+    seed: dict[str, Any] | None = None
     cited_by: list[dict[str, Any]] = []
     references: list[dict[str, Any]] = []
+
+    if need_seed:
+        seed_url = f"{core._SEMANTIC_SCHOLAR_PAPER_URL}/{s2_id}"
+        seed_resp, _ = await core._guarded_get(
+            provider,
+            client,
+            seed_url,
+            params={"fields": fields},
+            headers=headers,
+            timeout=core._HTTP_TIMEOUT,
+        )
+        if seed_resp is not None and seed_resp.status_code == 200:
+            try:
+                seed_payload = seed_resp.json()
+                if isinstance(seed_payload, dict):
+                    seed = _s2_item_to_record(seed_payload)
+            except ValueError:
+                pass
 
     if need_cited_by:
         url = f"{core._SEMANTIC_SCHOLAR_PAPER_URL}/{s2_id}/citations"
@@ -270,7 +290,7 @@ async def _snowball_semantic_scholar(
             except ValueError:
                 pass
 
-    return None, cited_by[:limit], references[:limit]
+    return seed, cited_by[:limit], references[:limit]
 
 
 async def snowball_citations(
@@ -345,6 +365,7 @@ async def snowball_citations(
             need_references=missing_ref,
             limit=clamped_limit,
             client=client,
+            need_seed=(seed is None),
         )
         if seed is None and s2_seed is not None:
             seed = s2_seed

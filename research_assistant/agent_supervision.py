@@ -577,11 +577,17 @@ async def _llm_call_with_retry(
 
     if isinstance(client, FallbackLLMClient):
         candidates: list[LLMClient] = list(client.clients)
+        n_candidates = len(candidates)
+        start_idx = client.active_index % n_candidates if n_candidates else 0
+        ordered_indices = [(start_idx + offset) % n_candidates for offset in range(n_candidates)]
     else:
         candidates = [client]
+        ordered_indices = [0]
 
-    for index, candidate in enumerate(candidates):
-        has_next = index < len(candidates) - 1
+    for pos, index in enumerate(ordered_indices):
+        candidate = candidates[index]
+        has_next = pos < len(ordered_indices) - 1
+        next_index = ordered_indices[pos + 1] if has_next else index
         for attempt in range(max_retries + 1):
             # 记录本次尝试是否已经向调用方发布过流式 chunk（外部可见、不可回滚）。
             published = [False]
@@ -642,9 +648,9 @@ async def _llm_call_with_retry(
                             else type(candidate).__name__
                         )
                         next_label = (
-                            client.labels[index + 1]
-                            if isinstance(client, FallbackLLMClient) and index + 1 < len(client.labels)
-                            else type(candidates[index + 1]).__name__
+                            client.labels[next_index]
+                            if isinstance(client, FallbackLLMClient) and next_index < len(client.labels)
+                            else type(candidates[next_index]).__name__
                         )
                         logger.warning(
                             "主模型 %s 配置/鉴权失败（%s: %s），切换备选 %s",
@@ -689,9 +695,9 @@ async def _llm_call_with_retry(
                         else type(candidate).__name__
                     )
                     next_label = (
-                        client.labels[index + 1]
-                        if isinstance(client, FallbackLLMClient) and index + 1 < len(client.labels)
-                        else type(candidates[index + 1]).__name__
+                        client.labels[next_index]
+                        if isinstance(client, FallbackLLMClient) and next_index < len(client.labels)
+                        else type(candidates[next_index]).__name__
                     )
                     logger.warning(
                         "主模型 %s 重试耗尽（%s: %s），切换备选 %s",

@@ -207,7 +207,11 @@ export const api = {
       anchor.click();
     } finally {
       anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      setTimeout(() => {
+        if (typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(objectUrl);
+        }
+      }, 1000);
     }
   },
 };

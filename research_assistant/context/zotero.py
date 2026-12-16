@@ -65,18 +65,21 @@ def _open_zotero_readonly_copy(data_dir: Path):
                     exc,
                 )
                 dst_conn.close()
+                wal_sidecar = db_path.with_name(db_path.name + "-wal")
+                has_nonempty_wal = wal_sidecar.is_file() and wal_sidecar.stat().st_size > 0
                 backed_up = False
-                try:
-                    dst_conn = sqlite3.connect(str(tmp_db), timeout=15.0)
-                    imm_uri = f"{db_path.resolve().as_uri()}?immutable=1"
-                    src_conn = sqlite3.connect(imm_uri, uri=True, timeout=5.0)
+                if not has_nonempty_wal:
                     try:
-                        src_conn.backup(dst_conn)
-                        backed_up = True
-                    finally:
-                        src_conn.close()
-                except sqlite3.Error:
-                    dst_conn.close()
+                        dst_conn = sqlite3.connect(str(tmp_db), timeout=15.0)
+                        imm_uri = f"{db_path.resolve().as_uri()}?immutable=1"
+                        src_conn = sqlite3.connect(imm_uri, uri=True, timeout=5.0)
+                        try:
+                            src_conn.backup(dst_conn)
+                            backed_up = True
+                        finally:
+                            src_conn.close()
+                    except sqlite3.Error:
+                        dst_conn.close()
                 if not backed_up:
                     for fname in ("zotero.sqlite", "zotero.sqlite-wal", "zotero.sqlite-shm"):
                         (tmp_root / fname).unlink(missing_ok=True)

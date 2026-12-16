@@ -365,12 +365,15 @@ async def set_session_flags(session_id: str, request: Request):
         body.get("pinned") is None and body.get("archived") is None
     ):
         raise HTTPException(status_code=422, detail="需要 pinned 或 archived 字段")
+    cwd = _cwd_of(request)
     try:
-        await asyncio.to_thread(_resolve_session_dir, _cwd_of(request), session_id)
+        await asyncio.to_thread(_resolve_session_dir, cwd, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
+    if _is_tombstoned(cwd, session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
     store, project_id = _platform_of(request)
     if store is None:
         raise HTTPException(status_code=503, detail="平台存储不可用")
@@ -411,14 +414,16 @@ def _scan_outputs_for_manifest(outputs_dir: Path) -> list[dict[str, Any]]:
 @rest_router.get("/chat/sessions/{session_id}/manifest")
 async def get_session_manifest(session_id: str, request: Request):
     """迭代2：会话产物清单（懒生成 + 落盘 manifest.json + 回填 artifacts 索引）。"""
+    cwd = _cwd_of(request)
     try:
-        run_dir = _resolve_session_dir(_cwd_of(request), session_id)
+        run_dir = _resolve_session_dir(cwd, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
+    if _is_tombstoned(cwd, session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
 
-    cwd = _cwd_of(request)
     state = _load_run_state(run_dir) or {}
     outputs_rel = state.get("outputs_dir")
     if outputs_rel:
@@ -461,12 +466,15 @@ async def get_session_manifest(session_id: str, request: Request):
 @rest_router.get("/chat/sessions/{session_id}")
 async def get_session(session_id: str, request: Request):
     """取单个会话的全量归约历史（前端恢复聊天流用）。"""
+    cwd = _cwd_of(request)
     try:
-        run_dir = _resolve_session_dir(_cwd_of(request), session_id)
+        run_dir = _resolve_session_dir(cwd, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=403, detail="会话 ID 不合法") from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="会话不存在") from exc
+    if _is_tombstoned(cwd, session_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
     return {"id": session_id, "messages": _read_history(run_dir)}
 
 
@@ -729,6 +737,26 @@ def _prepare_ws_session_sync(
     return run_dir, store, outputs_abs
 
 
+async def _cleanup_and_send_ws_error(
+    websocket: WebSocket, conn: _ChatSessionConn, exc: Exception,
+) -> None:
+    """Cancel background tasks and send final error frame on WebSocket failure."""
+    LOG.warning("会话连接异常 sid=%s：%s", conn.sid, str(exc)[:300])
+    for task_attr in ("heartbeat_task", "pump_task"):
+        task = getattr(conn, task_attr, None)
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+            setattr(conn, task_attr, None)
+    try:
+        await websocket.send_json({"type": "error", "message": str(exc)})
+    except Exception:
+        pass
+
+
 @ws_router.websocket("/ws/chat")
 async def ws_chat(websocket: WebSocket, session: str | None = None):
     """通用 agentic 会话端点（R16 耐久化：回合生命周期与连接解耦）。"""
@@ -845,11 +873,7 @@ async def ws_chat(websocket: WebSocket, session: str | None = None):
     except WebSocketDisconnect:
         LOG.info("会话连接断开 sid=%s", conn.sid)
     except Exception as exc:
-        LOG.warning("会话连接异常 sid=%s：%s", conn.sid, str(exc)[:300])
-        try:
-            await websocket.send_json({"type": "error", "message": str(exc)})
-        except Exception:
-            pass
+        await _cleanup_and_send_ws_error(websocket, conn, exc)
     finally:
         conn.ws_closed = True
         for h in list(conn.watching):

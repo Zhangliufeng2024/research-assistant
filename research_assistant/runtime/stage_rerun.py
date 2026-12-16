@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -119,14 +119,10 @@ def start_paper_stage_rerun(
         raise ValueError("任务缺少有效的 output_dir，无法进行阶段重跑")
 
     # BUG-WEB-7：同一论文输出目录严禁并发双跑（会互写 drafts/figures）。
-    norm_target = os.path.normcase(str(output_path.resolve()))
-    for other in list(getattr(hub, "handles", {}).values()):
-        if other.status in {"queued", "running", "stopping"}:
-            other_dir = getattr(other, "output_dir", None)
-            if other_dir and os.path.normcase(str(Path(other_dir).resolve())) == norm_target:
-                raise RuntimeError(
-                    "该论文输出目录已有正在运行的任务，请先停止后再重跑阶段"
-                )
+    if hub.has_active_output_dir(output_path):
+        raise RuntimeError(
+            "该论文输出目录已有正在运行的任务，请先停止后再重跑阶段"
+        )
 
     query = str(task_record.get("query") or "").strip()
     if not query:
@@ -184,7 +180,6 @@ def start_paper_stage_rerun(
         live_project = await asyncio.to_thread(store.ensure_project, cwd)
         project_instructions = str((live_project or project).get("instructions") or "")
         from ..tools.permissions import policy_from_env
-        import inspect
         task_policy = policy_from_env(
             mode_override=old_meta.get("permission_mode"),
             work_dir=cwd,
@@ -232,6 +227,12 @@ def start_paper_stage_rerun(
         meta["stage_instructions"] = stage_instructions
     if old_meta.get("title"):
         meta["title"] = old_meta["title"]
+    if resolved_model:
+        meta["model"] = resolved_model
+    if resolved_provider:
+        meta["provider"] = resolved_provider
+    if old_meta.get("permission_mode"):
+        meta["permission_mode"] = old_meta["permission_mode"]
 
     return hub.start(
         project_id=str(project["id"]),

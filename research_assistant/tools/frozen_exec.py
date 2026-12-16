@@ -96,7 +96,14 @@ def _make_script_runner(
     return run_script
 
 
-def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") -> None:
+def _child_main(
+    code: str,
+    cwd: str,
+    out_path: str,
+    workspace_root: str = "",
+    restricted: bool = False,
+    timeout: int = 120,
+) -> None:
     """子进程入口：执行用户代码，stdout/stderr 全量写入 out_path。
 
     A+ 阶段 5 / G-4（frozen_exec 收口）：spawn 子进程**继承父进程完整环境**，
@@ -115,6 +122,10 @@ def _child_main(code: str, cwd: str, out_path: str, workspace_root: str = "") ->
     os.environ.clear()
     os.environ.update(cleaned)
     os.environ.setdefault("MPLBACKEND", "Agg")  # 无头：savefig 可用，show 不阻塞
+    if restricted and sys.platform != "win32":
+        from .exec_provider import apply_posix_rlimits
+
+        apply_posix_rlimits(timeout)
     os.chdir(cwd)
     exit_code = 0
 
@@ -166,20 +177,17 @@ def _terminate_child(proc: multiprocessing.process.BaseProcess) -> None:
         logger.warning("终止执行子进程失败", exc_info=True)
 
 
-async def run_python_inprocess(
+async def run_python_inprocess_with_status(
     code: str,
     timeout: int = 120,
     cwd: str = ".",
     workspace_root: str | None = None,
-) -> str:
-    """在 spawn 子进程中执行 Python 代码，返回 stdout + stderr（超时强杀）。
-
-    ``workspace_root``：工作区根绝对路径，作为子进程内全局常量 ``WS``
-    暴露（不能从 cwd 推导——会话模式下 cwd 是产物目录而非根）。
-    """
+    restricted: bool = False,
+) -> tuple[str, int | None]:
+    """在 spawn 子进程中执行 Python 代码，返回 ``(output, exit_code)``。"""
     work_dir = Path(cwd).resolve()
     if not work_dir.is_dir():
-        return f"Error: working directory does not exist: {work_dir}"
+        return f"Error: working directory does not exist: {work_dir}", -1
 
     # 将子进程输出暂存到系统临时目录而非 work_dir，避免强杀/崩溃后在论文目录遗留 _ra_exec_out_*.txt
     fd, out_path = tempfile.mkstemp(prefix="_ra_exec_out_", suffix=".txt")
@@ -197,9 +205,17 @@ async def run_python_inprocess(
     ctx = multiprocessing.get_context("spawn")
     proc = ctx.Process(
         target=_child_main,
-        args=(code, str(work_dir), out_path, workspace_root or ""),
+        args=(code, str(work_dir), out_path, workspace_root or "", restricted, timeout),
         daemon=True)
     proc.start()
+
+    win_job = None
+    if restricted and sys.platform == "win32" and proc.pid:
+        from .exec_provider import attach_windows_restricted_job, close_windows_job
+
+        win_job = attach_windows_restricted_job(proc.pid, timeout=timeout)
+    else:
+        close_windows_job = None  # type: ignore[assignment]
 
     try:
         try:
@@ -220,6 +236,8 @@ async def run_python_inprocess(
         except OSError:
             result = ""
     finally:
+        if win_job is not None and close_windows_job is not None:
+            close_windows_job(win_job)
         try:
             os.unlink(out_path)
         except OSError:
@@ -227,14 +245,35 @@ async def run_python_inprocess(
             logger.warning(
                 "清理子进程输出临时文件失败: %s", out_path, exc_info=True)
 
+    exit_code: int | None = proc.exitcode
     if timed_out:
         result = (
             f"{result}\n\nError: Python code timed out after {timeout} "
             "seconds (process terminated)"
         ).strip()
+        exit_code = -1
     elif proc.exitcode not in (0, None):
         # 修复 E：非 0 退出码必须显式回报，并以 `Exit code:` 开头对齐 display/analysis_capture 约定
         body = f"{result}\n\n[执行器] 子进程异常退出，exitcode={proc.exitcode}".strip()
         result = f"Exit code: {proc.exitcode}\n{body}"
     result = truncate_tool_output(result)
-    return result or "(no output)"
+    return (result or "(no output)"), exit_code
+
+
+async def run_python_inprocess(
+    code: str,
+    timeout: int = 120,
+    cwd: str = ".",
+    workspace_root: str | None = None,
+    restricted: bool = False,
+) -> str:
+    """在 spawn 子进程中执行 Python 代码，返回 stdout + stderr（超时强杀）。
+
+    ``workspace_root``：工作区根绝对路径，作为子进程内全局常量 ``WS``
+    暴露（不能从 cwd 推导——会话模式下 cwd 是产物目录而非根）。
+    """
+    text, _ = await run_python_inprocess_with_status(
+        code=code, timeout=timeout, cwd=cwd,
+        workspace_root=workspace_root, restricted=restricted,
+    )
+    return text

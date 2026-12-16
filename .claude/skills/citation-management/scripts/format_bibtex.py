@@ -5,9 +5,12 @@ Format, clean, sort, and deduplicate BibTeX files.
 """
 
 import argparse
+import os
 import re
 import sys
+import tempfile
 from collections import OrderedDict
+from pathlib import Path
 
 
 class BibTeXFormatter:
@@ -177,7 +180,17 @@ class BibTeXFormatter:
         Returns:
             List of entry dictionaries
         """
+        entries, _ = self.parse_bibtex_with_directives(content)
+        return entries
+
+    def parse_bibtex_with_directives(self, content: str) -> tuple[list[dict], list[str]]:
+        """
+        Parse BibTeX content string, returning (entries, preserved_directives).
+
+        Preserves @string, @preamble, and @comment blocks in order.
+        """
         entries: list[dict] = []
+        directives: list[str] = []
         pos = 0
         n = len(content)
 
@@ -216,9 +229,11 @@ class BibTeXFormatter:
                 continue
 
             body = content[i + 1:end_pos]
+            raw_block = content[at_pos:end_pos + 1]
             pos = end_pos + 1
 
             if entry_type in ('comment', 'preamble', 'string'):
+                directives.append(raw_block)
                 continue
 
             comma_idx = body.find(',')
@@ -232,10 +247,11 @@ class BibTeXFormatter:
             entries.append({
                 'type': entry_type,
                 'key': citation_key,
-                'fields': fields
+                'fields': fields,
+                'raw': raw_block,
             })
 
-        return entries
+        return entries, directives
 
     def parse_bibtex_file(self, filepath: str) -> list[dict]:
         """
@@ -429,9 +445,16 @@ class BibTeXFormatter:
             fix_issues: Fix common formatting issues
         """
         print(f'Parsing {filepath}...', file=sys.stderr)
-        entries = self.parse_bibtex_file(filepath)
+        try:
+            with open(filepath, encoding='utf-8') as f:
+                content = f.read()
+        except Exception as e:
+            print(f'Error reading file: {e}', file=sys.stderr)
+            return
 
-        if not entries:
+        entries, directives = self.parse_bibtex_with_directives(content)
+
+        if not entries and not directives:
             print('No entries found', file=sys.stderr)
             return
 
@@ -458,17 +481,33 @@ class BibTeXFormatter:
 
         # Format entries
         print('Formatting entries...', file=sys.stderr)
-        formatted_entries = [self.format_entry(e) for e in entries]
+        formatted_blocks = list(directives) + [self.format_entry(e) for e in entries]
 
-        # Write output
-        output_content = '\n\n'.join(formatted_entries) + '\n'
+        # Write output atomically
+        output_content = '\n\n'.join(formatted_blocks) + '\n'
 
-        output_file = output or filepath
+        output_file = Path(output or filepath)
+        tmp_path: str | None = None
         try:
-            with open(output_file, 'w', encoding='utf-8') as f:
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode='w',
+                encoding='utf-8',
+                dir=str(output_file.parent),
+                prefix=f'.{output_file.name}.',
+                suffix='.tmp',
+                delete=False,
+            ) as f:
+                tmp_path = f.name
                 f.write(output_content)
+            os.replace(tmp_path, output_file)
             print(f'Successfully wrote {len(entries)} entries to {output_file}', file=sys.stderr)
         except Exception as e:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
             print(f'Error writing file: {e}', file=sys.stderr)
             sys.exit(1)
 

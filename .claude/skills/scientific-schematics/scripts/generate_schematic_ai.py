@@ -30,12 +30,12 @@ from typing import Any
 _SHARED_DIR = Path(__file__).resolve().parents[2] / "_shared"
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
-from image_gen import (  # noqa: E402
-    configure_utf8_stdio,
-)
+from image_gen import configure_utf8_stdio  # noqa: E402
 from image_gen import (  # noqa: E402
     extract_image_from_chat_response as _shared_extract_image,
 )
+from image_gen import format_api_error as _shared_format_api_error  # noqa: E402
+from image_gen import http_request as _shared_http_request  # noqa: E402
 from image_gen import (  # noqa: E402
     is_images_api_model as _shared_is_images_api_model,
 )
@@ -60,6 +60,8 @@ from image_gen import (  # noqa: E402
 from image_gen import (  # noqa: E402
     resolve_endpoint_style as _shared_resolve_endpoint_style,
 )
+from image_gen import throttle_image as _shared_throttle_image  # noqa: E402
+from image_gen import validate_and_inspect_image as _shared_validate_image  # noqa: E402
 from skill_runtime import load_skill_env  # noqa: E402
 
 configure_utf8_stdio()
@@ -235,10 +237,46 @@ IMPORTANT - NO FIGURE NUMBERS:
         """Detect models that use /images/generations (OpenAI / Magpie drawer API)."""
         return _shared_is_images_api_model(model)
 
+    def _make_nvidia_request(self, model: str, prompt: str) -> bytes:
+        """Generate image via NVIDIA NIM endpoint (never routing nvapi-* to api.openai.com)."""
+        import base64
+
+        if "api.openai.com" in self.base_url.lower():
+            raise RuntimeError(
+                "NVIDIA NIM (nvapi-*) requires IMAGE_BASE_URL to be set to an NVIDIA NIM "
+                "endpoint; refusing to send nvapi-* key to api.openai.com."
+            )
+        _shared_throttle_image()
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        payload = {"prompt": prompt, "model": model}
+        resp = _shared_http_request("POST", self.base_url, headers=headers, json_body=payload, timeout=120)
+        if resp.status_code != 200:
+            raise RuntimeError(f"API Error ({_shared_format_api_error(resp.status_code, resp.text)})")
+        data = resp.json()
+        raw_b64: str | None = None
+        if isinstance(data.get("artifacts"), list) and data["artifacts"]:
+            raw_b64 = data["artifacts"][0].get("base64")
+        elif isinstance(data.get("data"), list) and data["data"]:
+            raw_b64 = data["data"][0].get("b64_json")
+        elif isinstance(data.get("image"), str):
+            raw_b64 = data["image"]
+        if raw_b64:
+            img_bytes = base64.b64decode(raw_b64)
+            _shared_validate_image(img_bytes)
+            return img_bytes
+        extracted = self._extract_image_from_response(data)
+        if extracted:
+            return extracted
+        raise RuntimeError("No image data found in NVIDIA NIM response")
+
     def generate_image(self, prompt: str) -> bytes | None:
         """
         Generate an image. Routes to /images/generations for images-API models
-        (or IMAGE_API_STYLE=images), or to /chat/completions otherwise.
+        (or IMAGE_API_STYLE=images), NVIDIA NIM for nvapi-* keys, or /chat/completions.
 
         Args:
             prompt: Description of the diagram to generate
@@ -250,6 +288,9 @@ IMPORTANT - NO FIGURE NUMBERS:
 
         try:
             style_name, reason = _shared_resolve_endpoint_style(self.image_model, self.api_key)
+            if style_name == "nvidia":
+                self._log(f"Using NVIDIA NIM API with {self.image_model} ({reason})")
+                return self._make_nvidia_request(model=self.image_model, prompt=prompt)
             if style_name == "images":
                 self._log(f"Using images/generations API with {self.image_model} ({reason})")
                 return self._make_images_api_request(
@@ -711,9 +752,14 @@ Environment:
 
     args = parser.parse_args()
 
-    # Check for API key
+    # Load .env before checking IMAGE_API_KEY / IMAGE_BASE_URL
+    _load_env_file()
+    raw_base = (os.environ.get("IMAGE_BASE_URL") or "").strip()
+    is_loopback = _shared_is_loopback_url(raw_base)
+
+    # Check for API key (loopback endpoints may omit key)
     api_key = args.api_key or os.getenv("IMAGE_API_KEY")
-    if not api_key:
+    if not api_key and not is_loopback:
         print("Error: IMAGE_API_KEY environment variable not set")
         print("\nSet it with:")
         print("  export IMAGE_API_KEY='your_api_key'")
