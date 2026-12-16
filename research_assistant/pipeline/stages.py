@@ -131,9 +131,9 @@ def _stage_max_turns(stage_name: str) -> int:
     if stage_name == "analysis":
         return 15
     if stage_name.startswith("research_"):
-        return 18
+        return 24
     if stage_name.startswith("figure_"):
-        return 15
+        return 20
     if stage_name == "assemble":
         return 45
     if stage_name == "assemble_rescue":
@@ -143,6 +143,38 @@ def _stage_max_turns(stage_name: str) -> int:
     if stage_name == "review":
         return 10
     return 40
+
+
+_DELIVERABLE_ACCEPTABLE_STOPS = frozenset({"completed", "max_turns", "max_continuations"})
+
+
+def _can_accept_deliverable(res: Any) -> bool:
+    """True when sub-agent finished normally or hit turn/continuation cap without hard errors."""
+    if bool(getattr(res, "success", False)):
+        return True
+    if getattr(res, "error", None):
+        return False
+    return getattr(res, "stop_reason", "") in _DELIVERABLE_ACCEPTABLE_STOPS
+
+
+def _valid_research_files(out_sum: Path, out_bib: Path) -> bool:
+    """Check that both research summary and BibTeX file exist and are non-empty."""
+    return (
+        out_sum.is_file()
+        and out_sum.stat().st_size > 0
+        and out_bib.is_file()
+        and out_bib.stat().st_size > 0
+    )
+
+
+def _format_stage_error(res: Any, missing_label: str) -> str:
+    err = getattr(res, "error", None)
+    if err:
+        return str(err)
+    stop = str(getattr(res, "stop_reason", "") or "").strip()
+    if stop and stop != "completed":
+        return f"{stop} ({missing_label})"
+    return missing_label
 
 
 def _stage_write_reminder_turn(stage_name: str) -> int | None:
@@ -592,7 +624,7 @@ async def run_analysis_stage(
                     out_state["cancelled"] = True
                     return
                 analysis_res = analysis_box[0]
-                if analysis_res.success and metrics_file.exists():
+                if _can_accept_deliverable(analysis_res) and metrics_file.is_file() and metrics_file.stat().st_size > 0:
                     store.register("analysis_metrics", metrics_file, stage="research_figures")
                     if analysis_summary_file.exists():
                         store.register("analysis_summary", analysis_summary_file, stage="research_figures")
@@ -600,7 +632,7 @@ async def run_analysis_stage(
                     yield _t(f"  [analysis] OK: {metrics_file.name} ({analysis_res.duration_seconds:.1f}s)")
                 else:
                     store.invalidate("analysis_metrics", "analysis_summary")
-                    yield _t(f"  [analysis] FAILED: {analysis_res.error or 'metrics.json missing'}")
+                    yield _t(f"  [analysis] FAILED: {_format_stage_error(analysis_res, 'metrics.json missing')}")
 
         if store.is_valid("analysis_metrics"):
             analysis_dep_keys.append("analysis_metrics")
@@ -769,17 +801,19 @@ async def run_research_figures_stage(
                 f"{type(exc).__name__}: {exc}",
                 time.time() - started,
             )
-        ok = out_sum.exists() and out_bib.exists() and r.success
+        files_ok = _valid_research_files(out_sum, out_bib)
+        ok = files_ok and _can_accept_deliverable(r)
         if ok:
             store.register(summary_key, out_sum, stage="research")
             store.register(bib_key, out_bib, stage="research")
+            status_msg = "ok" if r.success else f"ok (saved before {r.stop_reason})"
         else:
             # 失败产物不得固化：清掉 manifest 条目，并删掉半成品文件。
             store.invalidate(summary_key, bib_key)
             out_sum.unlink(missing_ok=True)
             out_bib.unlink(missing_ok=True)
-        return (s.name, bool(ok), "ok" if ok else (r.error or "files missing"),
-                time.time() - started)
+            status_msg = _format_stage_error(r, "files missing" if not files_ok else "incomplete run")
+        return (s.name, bool(ok), status_msg, time.time() - started)
 
     async def _figure_one(fg: Any) -> tuple[str, bool, str, float]:
         safe = _sanitize_filename(fg.filename or f"{fg.name}.png", default="figure.png")
@@ -818,14 +852,16 @@ async def run_research_figures_stage(
                 f"{type(exc).__name__}: {exc}",
                 time.time() - started,
             )
-        ok = out.exists() and out.stat().st_size > 0 and r.success
+        file_ok = out.is_file() and out.stat().st_size > 0
+        ok = file_ok and _can_accept_deliverable(r)
         if ok:
             store.register(key, out, stage="figures")
+            status_msg = "ok" if r.success else f"ok (saved before {r.stop_reason})"
         else:
             store.invalidate(key)
             out.unlink(missing_ok=True)
-        return (fg.name, bool(ok), "ok" if ok else (r.error or "file missing"),
-                time.time() - started)
+            status_msg = _format_stage_error(r, "file missing" if not file_ok else "incomplete run")
+        return (fg.name, bool(ok), status_msg, time.time() - started)
 
     phase2_before = budget.snapshot()
     research_tasks = [asyncio.create_task(_limited(_research_one(s))) for s in plan.sections]

@@ -631,8 +631,8 @@ def test_stage_max_turns_and_browser_filtering(tmp_path, monkeypatch):
     from research_assistant.pipeline import runner
 
     assert runner._stage_max_turns("plan") == 15
-    assert runner._stage_max_turns("research_intro") == 18
-    assert runner._stage_max_turns("figure_fig1") == 15
+    assert runner._stage_max_turns("research_intro") == 24
+    assert runner._stage_max_turns("figure_fig1") == 20
     assert runner._stage_max_turns("assemble") == 45
     assert runner._stage_max_turns("review") == 10
     assert runner._stage_write_reminder_turn("research_intro") == 8
@@ -647,6 +647,110 @@ def test_stage_max_turns_and_browser_filtering(tmp_path, monkeypatch):
     names = {s["name"] for s in tools.get_schemas()}
     assert "browser" not in names
     assert "read_file" in names
+
+
+@pytest.mark.asyncio
+async def test_phase2_preserves_valid_deliverables_on_max_turns_and_rejects_cancelled(tmp_path):
+    from types import SimpleNamespace
+
+    from research_assistant.agent import AgentResult
+    from research_assistant.kernel.budget import BudgetGuard
+    from research_assistant.pipeline.artifacts import ArtifactStore
+    from research_assistant.pipeline.stages import run_research_figures_stage
+    from research_assistant.session.store import SessionStore
+
+    def _make_ctx(name: str, stop_reason: str, write_files: bool):
+        out_dir = tmp_path / name
+        sources_dir = out_dir / "sources"
+        figures_dir = out_dir / "figures"
+        sources_dir.mkdir(parents=True, exist_ok=True)
+        figures_dir.mkdir(parents=True, exist_ok=True)
+        store = ArtifactStore(out_dir)
+        session = SessionStore.create(out_dir, query="q", model="m", mode="pipeline")
+        plan = SimpleNamespace(
+            paper_title="Test Paper",
+            venue="Journal",
+            sections=[SimpleNamespace(name="intro", title="Intro", description="desc", search_queries=["q1"])],
+            figures=[SimpleNamespace(name="fig1", filename="fig1.png", type="matplotlib", description="fig")],
+        )
+
+        async def _fake_stage(stage_name, prompt, system_prompt, **kw):
+            if write_files:
+                if stage_name.startswith("research_"):
+                    (sources_dir / "summary_intro.md").write_text("# Intro\n" + "x" * 80, encoding="utf-8")
+                    (sources_dir / "bib_intro.bib").write_text("@article{k1,\n  title={T}\n}\n", encoding="utf-8")
+                elif stage_name.startswith("figure_"):
+                    (figures_dir / "fig1.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+            return SimpleNamespace(
+                text_output="done",
+                stop_reason=stop_reason,
+                success=(stop_reason == "completed"),
+                error=None,
+                duration_seconds=0.1,
+            )
+
+        return out_dir, sources_dir, figures_dir, store, session, plan, _fake_stage
+
+    # 1. max_turns / max_continuations with valid files -> preserved & registered
+    out_dir, sources_dir, figures_dir, store, session, plan, fake_stage = _make_ctx(
+        "ok_on_cap", "max_turns", True,
+    )
+    out_state = {}
+    frames = [
+        f async for f in run_research_figures_stage(
+            plan=plan, work_dir=tmp_path, sources_dir=sources_dir, figures_dir=figures_dir,
+            store=store, session=session, budget=BudgetGuard(model="m"),
+            max_parallel_sections=2, max_parallel_figures=2,
+            run_stage_fn=fake_stage, cancelled_fn=lambda: False,
+            idea_block="", retrieval_text="", data_text="", analysis_block="",
+            instructions_for=lambda _: "",
+            phase2_tasks=[], out_state=out_state,
+        )
+    ]
+    assert out_state["cancelled"] is False
+    assert (sources_dir / "summary_intro.md").is_file()
+    assert (sources_dir / "bib_intro.bib").is_file()
+    assert (figures_dir / "fig1.png").is_file()
+    assert store.is_valid("summary_intro")
+    assert store.is_valid("bib_intro")
+    assert store.is_valid("figure_fig1.png")
+    assert any("saved before max_turns" in str(f.get("content", "")) for f in frames)
+
+    # 2. budget_exceeded / cancelled -> rejected & cleaned up
+    _, sources_dir2, figures_dir2, store2, session2, plan2, fake_stage2 = _make_ctx(
+        "reject_budget", "budget_exceeded", True,
+    )
+    out_state2 = {}
+    _ = [
+        f async for f in run_research_figures_stage(
+            plan=plan2, work_dir=tmp_path, sources_dir=sources_dir2, figures_dir=figures_dir2,
+            store=store2, session=session2, budget=BudgetGuard(model="m"),
+            max_parallel_sections=2, max_parallel_figures=2,
+            run_stage_fn=fake_stage2, cancelled_fn=lambda: False,
+            idea_block="", retrieval_text="", data_text="", analysis_block="",
+            instructions_for=lambda _: "",
+            phase2_tasks=[], out_state=out_state2,
+        )
+    ]
+    assert not (sources_dir2 / "summary_intro.md").exists()
+    assert not (figures_dir2 / "fig1.png").exists()
+
+    # 3. max_turns without files -> reports max_turns clearly
+    _, sources_dir3, figures_dir3, store3, session3, plan3, fake_stage3 = _make_ctx(
+        "missing_on_cap", "max_turns", False,
+    )
+    frames3 = [
+        f async for f in run_research_figures_stage(
+            plan=plan3, work_dir=tmp_path, sources_dir=sources_dir3, figures_dir=figures_dir3,
+            store=store3, session=session3, budget=BudgetGuard(model="m"),
+            max_parallel_sections=2, max_parallel_figures=2,
+            run_stage_fn=fake_stage3, cancelled_fn=lambda: False,
+            idea_block="", retrieval_text="", data_text="", analysis_block="",
+            instructions_for=lambda _: "",
+            phase2_tasks=[], out_state={},
+        )
+    ]
+    assert any("max_turns (files missing)" in str(f.get("content", "")) for f in frames3)
 
 
 @pytest.mark.asyncio
