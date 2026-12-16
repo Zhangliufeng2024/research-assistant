@@ -49,6 +49,32 @@ _EN_NARRATIVE_CITE_RE = re.compile(
 _ZH_NARRATIVE_CITE_RE = re.compile(
     r"([\u4e00-\u9fff]{2,5}(?:\s*等)?)\s*[\(（]\s*((?:19|20)\d{2})[a-z]?\s*[\)）]"
 )
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+_STANDARD_CODE_RE = re.compile(
+    r"\b(?:GB(?:/T)?|JGJ(?:/T)?|JG(?:/T)?|CJJ(?:/T)?|CECS|T/[A-Z]{2,10}"
+    r"|DB\d{2}(?:/T)?|ISO|IEC|EN|ASTM|ACI|ASCE|AASHTO|BS|DIN|JIS)"
+    r"\s*[A-Z]?\d+(?:[.\-–—]\d+)*(?::\d{2,4})?\b",
+    re.IGNORECASE,
+)
+
+
+def _is_cross_lingual_cjk_latin(a: str, b: str) -> bool:
+    """Return True when one text is predominantly Chinese and the other predominantly English."""
+    def _lang_profile(txt: str) -> tuple[int, int]:
+        cleaned = _LATEX_CITE_RE.sub(" ", txt or "")
+        cleaned = _BRACKET_CITE_RE.sub(" ", cleaned)
+        return len(_CJK_CHAR_RE.findall(cleaned)), len(_LATIN_WORD_RE.findall(cleaned))
+
+    a_cjk, a_lat = _lang_profile(a)
+    b_cjk, b_lat = _lang_profile(b)
+    a_zh = a_cjk >= 6 and a_cjk > a_lat * 2
+    b_en = b_lat >= 4 and b_cjk <= 2
+    b_zh = b_cjk >= 6 and b_cjk > b_lat * 2
+    a_en = a_lat >= 4 and a_cjk <= 2
+    return (a_zh and b_en) or (b_zh and a_en)
+
+
 _NON_AUTHOR_WORDS: frozenset[str] = frozenset({
     "figure", "fig", "table", "tab", "section", "sec", "eq", "equation",
     "chapter", "appendix", "case", "phase", "stage", "model", "step", "run",
@@ -694,6 +720,7 @@ def _extract_numeric_categories(
 ) -> tuple[dict[str, set[str]], list[tuple[str, float, str]]]:
     """Group numeric values into unit/metric categories so benign integers don't mask metric conflicts."""
     cleaned = _strip_citations_for_numbers(text)
+    cleaned = _STANDARD_CODE_RE.sub(" ", cleaned)
     categories: dict[str, set[str]] = {}
     p_values: list[tuple[str, float, str]] = []
 
@@ -730,6 +757,8 @@ def _extract_numeric_categories(
     for m in _INT_NUM_RE.finditer(cleaned):
         raw_int = m.group(0)
         if exclude_year and raw_int == str(exclude_year):
+            continue
+        if len(raw_int) == 4 and 1900 <= int(raw_int) <= 2099:
             continue
         _add("integer", str(int(raw_int)))
 
@@ -873,6 +902,12 @@ def _heuristic_classify(
             "weak",
             round(score, 3),
             f"Weak overlap ({len(shared)} shared term(s))",
+        )
+    if _is_cross_lingual_cjk_latin(sentence, evidence_text):
+        return (
+            "weak",
+            round(score, 3),
+            "Cross-lingual claim/evidence (lexical overlap skipped; no numeric conflict)",
         )
     return (
         "mismatched",

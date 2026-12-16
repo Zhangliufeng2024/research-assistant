@@ -631,8 +631,8 @@ def test_stage_max_turns_and_browser_filtering(tmp_path, monkeypatch):
     from research_assistant.pipeline import runner
 
     assert runner._stage_max_turns("plan") == 15
-    assert runner._stage_max_turns("research_intro") == 24
-    assert runner._stage_max_turns("figure_fig1") == 20
+    assert runner._stage_max_turns("research_intro") == 30
+    assert runner._stage_max_turns("figure_fig1") == 26
     assert runner._stage_max_turns("assemble") == 45
     assert runner._stage_max_turns("review") == 10
     assert runner._stage_write_reminder_turn("research_intro") == 8

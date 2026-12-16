@@ -131,9 +131,9 @@ def _stage_max_turns(stage_name: str) -> int:
     if stage_name == "analysis":
         return 15
     if stage_name.startswith("research_"):
-        return 24
+        return 30
     if stage_name.startswith("figure_"):
-        return 20
+        return 26
     if stage_name == "assemble":
         return 45
     if stage_name == "assemble_rescue":

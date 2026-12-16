@@ -400,3 +400,82 @@ class TestDocGateHardeningAndMetrics:
         bad = await DocGate(bad_docx, expected_sections=["Results"], bib_path=bib).run({})
         assert not bad.passed
         assert len(bad.details["metric_mismatches"]) == 3
+
+
+class TestChinesePaperGateFalsePositiveFixes:
+    def test_cross_lingual_cjk_latin_and_standard_codes_not_mismatched(self):
+        # 1. 中文句子引用英文文献：无数值冲突时不应被纯词法判成 mismatched
+        st, _, reason = _heuristic_classify(
+            "多肋混凝土叠合板在施工阶段具有较好的自承能力与抗弯刚度。",
+            "Experimental investigation on flexural behavior of precast ribbed concrete composite slabs.",
+        )
+        assert st == "weak"
+        assert "Cross-lingual" in reason
+
+        # 2. 国标/行标号（GB/T 51129-2017, JGJ 1-2014）及 4 位年份不应被误判为 Numeric contradiction
+        st_std, _, reason_std = _heuristic_classify(
+            "依据 GB/T 51129-2017 与 JGJ 1-2014，自 1969 年至 2011 年的研究均表明叠合板具有整体性。",
+            "Evaluation standard for prefabricated buildings in China (1980-2020) and ribbed slab design.",
+        )
+        assert st_std != "mismatched"
+        assert "Numeric contradiction" not in reason_std
+
+        # 3. 真实数值矛盾仍必须判为 mismatched
+        st_bad, _, reason_bad = _heuristic_classify(
+            "The ribbed slab increased flexural capacity by 95%.",
+            "The ribbed slab increased flexural capacity by 32%.",
+        )
+        assert st_bad == "mismatched"
+        assert "Numeric contradiction" in reason_bad
+
+    @pytest.mark.asyncio
+    async def test_doc_gate_matches_chinese_chapter_and_colon_prefix_headings(self, tmp_path):
+        from research_assistant.gates.doc_gate import DocGate
+
+        docx = tmp_path / "cn_paper.docx"
+        doc = Document()
+        doc.add_heading("第四章 多肋叠合板全生命周期数字化建造与质量追溯", level=1)
+        doc.add_paragraph("正文内容正常。")
+        doc.save(str(docx))
+
+        res = await DocGate(
+            docx,
+            expected_sections=["差异化主题章：多肋叠合板全生命周期数字化建造与质量追溯"],
+        ).run({})
+        assert res.passed, res.failures
+
+    @pytest.mark.asyncio
+    async def test_citation_gate_exempts_standard_pattern_when_academic_refs_verified(self, tmp_path):
+        from types import SimpleNamespace
+        from research_assistant.gates.citation_gate import CitationGate
+
+        bib = tmp_path / "refs.bib"
+        bib.write_text("@article{a1, title={Demo}}", encoding="utf-8")
+
+        results = [
+            SimpleNamespace(
+                key=f"a{i}", title=f"Paper {i}", year=2024, doi=f"10.1000/{i}",
+                authors="Author", status="verified", confidence=1.0,
+                retracted=False, network_error=False, source="crossref", note="",
+            )
+            for i in range(9)
+        ] + [
+            SimpleNamespace(
+                key="gb51129", title="装配式建筑评价标准 GB/T 51129-2017", year=2017, doi="",
+                authors="住建部", status="uncertain", confidence=0.6,
+                retracted=False, network_error=False, source="standard_pattern_unverified", note="",
+            ),
+            SimpleNamespace(
+                key="jgj1", title="装配式混凝土结构技术规程 JGJ 1-2014", year=2014, doi="",
+                authors="住建部", status="uncertain", confidence=0.6,
+                retracted=False, network_error=False, source="standard_pattern_unverified", note="",
+            ),
+        ]
+        report = SimpleNamespace(
+            results=results, total=11, verified=9, uncertain=2, unverified=0,
+            network_errors=0, verification_rate=9 / 11, pass_rate=1.0,
+        )
+        res = await CitationGate(bib, min_pass_rate=0.90, verify_fn=lambda _p: report).run({})
+        assert res.passed, res.failures
+        assert res.details["standard_pattern_exempted"] == 2
+        assert res.details["verification_rate"] == 1.0

@@ -105,6 +105,7 @@ export function TasksView() {
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [listCollapsed, setListCollapsed] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [errorExpanded, setErrorExpanded] = useState(false);
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
@@ -226,6 +227,10 @@ export function TasksView() {
     refreshWorkflows,
     onSelectComplete: closeMobileList,
   });
+
+  useEffect(() => {
+    setErrorExpanded(false);
+  }, [effectiveTaskId, task.error]);
 
   const isStopping = (isLiveSelected && liveDurableTask?.status === "stopping") || stopBusy;
   const canRerun = Boolean(
@@ -658,8 +663,31 @@ export function TasksView() {
         </AnimatePresence>
 
         {isLiveSelected && task.error && (
-          <div className="shrink-0 bg-danger/10 px-5 py-2 text-[13px] text-danger">
-            {task.error}
+          <div className="shrink-0 border-b border-danger/20 bg-danger/10 px-5 py-2 text-[13px] text-danger">
+            {task.error.length > 240 ? (
+              <div className="space-y-1.5">
+                <div className="flex items-start justify-between gap-3">
+                  <p className={errorExpanded ? "font-medium" : "line-clamp-2 min-w-0 flex-1 break-words"}>
+                    {errorExpanded ? "任务执行失败（详细门控/错误报告）" : task.error}
+                  </p>
+                  <button
+                    type="button"
+                    aria-expanded={errorExpanded}
+                    onClick={() => setErrorExpanded((v) => !v)}
+                    className="shrink-0 rounded-md border border-danger/30 bg-surface/80 px-2 py-0.5 text-[11.5px] font-medium text-danger transition-colors hover:bg-surface"
+                  >
+                    {errorExpanded ? "收起" : "展开详情"}
+                  </button>
+                </div>
+                {errorExpanded && (
+                  <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-danger/20 bg-surface/85 p-2.5 font-mono text-[12px] leading-relaxed text-danger">
+                    {task.error}
+                  </pre>
+                )}
+              </div>
+            ) : (
+              <p className="break-words">{task.error}</p>
+            )}
           </div>
         )}
 

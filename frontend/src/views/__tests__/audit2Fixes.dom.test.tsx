@@ -291,6 +291,42 @@ describe("Audit2 前端缺陷修复回归锁", () => {
       expect(reconnectNow).toHaveBeenCalledOnce();
     });
 
+    it("超长任务错误默认折叠为两行，点击「展开详情」可展开与收起", async () => {
+      const longErr = "门控失败详情：".repeat(60) + "TAIL_MARKER";
+      useTaskStore.setState({
+        task: {
+          ...useTaskStore.getState().task,
+          taskId: "t-long-err",
+          phase: "error",
+          error: longErr,
+        },
+        durableTasks: [
+          {
+            id: "t-long-err",
+            query: "长错误测试",
+            mode: "pipeline",
+            status: "failed",
+            created_at: 100,
+            updated_at: 200,
+            output_dir: null,
+          },
+        ],
+      });
+      globalThis.fetch = vi.fn(async () => jsonResp({})) as typeof globalThis.fetch;
+
+      renderWithRouter(<TasksView />);
+
+      const expandBtn = await screen.findByRole("button", { name: "展开详情" });
+      expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+
+      fireEvent.click(expandBtn);
+      expect(screen.getByRole("button", { name: "收起" }).getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByText(/TAIL_MARKER/)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "收起" }));
+      expect(screen.getByRole("button", { name: "展开详情" }).getAttribute("aria-expanded")).toBe("false");
+    });
+
     it("切换运行改变 dockRoot 时立即清空旧的 gatesReport 与 citationReport", async () => {
       let resolveRunB!: (v: Response) => void;
       useTaskStore.setState({

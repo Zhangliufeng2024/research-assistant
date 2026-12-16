@@ -90,6 +90,7 @@ class CitationGate(Gate):
         network_error_count = 0
         std_count = 0
         local_count = 0
+        pattern_std_count = 0
         verified_from_results = 0
         for r in report.results:
             if _is_truly_verified(r):
@@ -98,6 +99,11 @@ class CitationGate(Gate):
                     std_count += 1
                 elif r.status == "verified_local_source":
                     local_count += 1
+            elif (
+                getattr(r, "status", "") == "uncertain"
+                and getattr(r, "source", "") == "standard_pattern_unverified"
+            ):
+                pattern_std_count += 1
 
             if getattr(r, "retracted", False):
                 retracted_count += 1
@@ -117,7 +123,17 @@ class CitationGate(Gate):
         if not report.results:
             network_error_count = int(getattr(report, "network_errors", 0) or 0)
         effective_verified = verified_from_results if report.results else report.verified
-        effective_rate = (effective_verified / report.total) if report.total else report.verification_rate
+        effective_total = report.total
+        standard_pattern_exempted = 0
+        if (
+            report.results
+            and pattern_std_count > 0
+            and verified_from_results > 0
+            and (report.total - pattern_std_count) > 0
+        ):
+            effective_total = report.total - pattern_std_count
+            standard_pattern_exempted = pattern_std_count
+        effective_rate = (effective_verified / effective_total) if effective_total else report.verification_rate
 
         passed = (
             report.unverified == 0
@@ -168,6 +184,7 @@ class CitationGate(Gate):
             "verified": effective_verified,
             "verified_standard": std_count,
             "verified_local_source": local_count,
+            "standard_pattern_exempted": standard_pattern_exempted,
             "uncertain": report.uncertain,
             "unverified": report.unverified,
             "network_errors": network_error_count,

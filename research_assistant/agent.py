@@ -341,7 +341,17 @@ async def run_agent(
                 if state.consecutive_denied_turns >= 4:
                     state.stop_reason = "loop_detected"
                     break
-                if cfg.max_turns >= 6 and turn == cfg.max_turns - 3:
+                if cfg.max_turns >= 12 and cfg.write_reminder_turn is not None and turn == cfg.max_turns - 6:
+                    state.messages.append({
+                        "role": "user",
+                        "content": (
+                            "[System Notice] You have 5 turns left before the turn limit. "
+                            "Stop starting broad new searches; wrap up verification and write "
+                            "your required deliverable file(s) NOW so they are saved cleanly before the limit."
+                        ),
+                    })
+                    mirror.log_append(state.messages[-1])
+                elif cfg.max_turns >= 6 and turn == cfg.max_turns - 3:
                     if cfg.write_reminder_turn is not None:
                         notice = (
                             "[System Notice] You have only 2 turns left before the turn limit. "

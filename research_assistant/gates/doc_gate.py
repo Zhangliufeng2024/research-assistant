@@ -60,6 +60,11 @@ _REFERENCES_HEADINGS = frozenset({
 def _normalize_heading_text(text: str) -> str:
     cleaned = re.sub(r"^#+\s*", "", (text or "").strip())
     cleaned = re.sub(r"^(?:\d+(?:\.\d+)*\.?|[IVXLCDM]+\.)\s+", "", cleaned)
+    cleaned = re.sub(
+        r"^(?:第[一二三四五六七八九十百\d]+[章节部分]\s*|[一二三四五六七八九十]+、\s*|（[一二三四五六七八九十\d]+）\s*)",
+        "",
+        cleaned,
+    )
     return re.sub(r"\s+", " ", cleaned).strip().lower()
 
 
@@ -328,8 +333,23 @@ class DocGate(Gate):
             norm_s = _normalize_heading_text(s)
             if not norm_s:
                 continue
-            in_headings = any(norm_s == h or norm_s in h for h in heading_texts)
-            in_standalone = norm_s in standalone_lines
+            candidates = [norm_s]
+            for sep in ("：", ":"):
+                if sep in norm_s:
+                    tail = norm_s.split(sep, 1)[1].strip()
+                    if len(tail) >= 6:
+                        candidates.append(tail)
+                    break
+            in_headings = any(
+                cand == h or cand in h
+                for cand in candidates
+                for h in heading_texts
+            )
+            in_standalone = any(
+                cand == line or cand in line
+                for cand in candidates
+                for line in standalone_lines
+            )
             if not (in_headings or in_standalone):
                 missing.append(s)
         if missing:
