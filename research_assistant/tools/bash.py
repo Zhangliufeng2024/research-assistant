@@ -776,6 +776,41 @@ def decode_process_output(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")  # pragma: no cover — 永不可达
 
 
+#: POSIX restricted 子进程的默认资源上限（与 py_kernel worker 的限制对齐）。
+_POSIX_RLIMIT_FSIZE_BYTES = 256 * 1024 * 1024
+_POSIX_RLIMIT_CORE = 0
+
+#: 在 ``/bin/sh -c`` 前导中把环境变量上限落到 ulimit，再 ``exec`` 到真实命令。
+#: 用前导而非 fork 钩子：多线程服务里 fork 钩子不安全（可能死锁）；
+#: ``exec`` 保持同一 PID 与进程组，``start_new_session`` / ``killpg`` 清理语义不变。
+_POSIX_RLIMIT_PREAMBLE = (
+    'if [ -n "${RA_EXEC_RLIMIT_CPU:-}" ]; then '
+    'ulimit -t "$RA_EXEC_RLIMIT_CPU" 2>/dev/null || true; fi; '
+    'if [ -n "${RA_EXEC_RLIMIT_FSIZE:-}" ]; then '
+    '_ra_blocks=$(( ${RA_EXEC_RLIMIT_FSIZE:-0} / 1024 )); '
+    'if [ -z "${BASH_VERSION:-}" ]; then '
+    '_ra_blocks=$(( ${RA_EXEC_RLIMIT_FSIZE:-0} / 512 )); fi; '
+    'ulimit -f "$_ra_blocks" 2>/dev/null || true; fi; '
+    'if [ -n "${RA_EXEC_RLIMIT_CORE:-}" ]; then '
+    'ulimit -c "$RA_EXEC_RLIMIT_CORE" 2>/dev/null || true; fi; '
+    'exec "$@"'
+)
+
+
+def _posix_restricted_env(env: dict[str, str], timeout: int) -> dict[str, str]:
+    """Return a copy of *env* carrying the rlimit caps read by the shell preamble."""
+    child_env = dict(env)
+    child_env["RA_EXEC_RLIMIT_CPU"] = str(max(1, int(timeout)))
+    child_env["RA_EXEC_RLIMIT_FSIZE"] = str(_POSIX_RLIMIT_FSIZE_BYTES)
+    child_env["RA_EXEC_RLIMIT_CORE"] = str(_POSIX_RLIMIT_CORE)
+    return child_env
+
+
+def _posix_restricted_argv(args: list[str]) -> list[str]:
+    """Wrap *args* with a /bin/sh preamble that applies rlimits and execs the command."""
+    return ["/bin/sh", "-c", _POSIX_RLIMIT_PREAMBLE, "ra-restricted", *args]
+
+
 async def _kill_process(proc: asyncio.subprocess.Process, *, kill_group: bool = False) -> None:
     """Terminate a subprocess (or its POSIX process group), escalating to kill if necessary."""
     if proc.returncode is not None:
@@ -868,29 +903,18 @@ async def _run_process(
             _close_windows_job(job)
         return proc.returncode, stdout, stderr
 
-    preexec_fn = None
+    spawn_args = args
+    child_env = effective_env
     if restricted:
-        def _restrict_child() -> None:
-            import resource
-
-            def _set_clamped(limit: int, value: int) -> None:
-                _cur_soft, cur_hard = resource.getrlimit(limit)
-                hard = value if cur_hard == resource.RLIM_INFINITY else min(value, cur_hard)
-                soft = hard
-                resource.setrlimit(limit, (soft, hard))
-
-            _set_clamped(resource.RLIMIT_CPU, max(1, timeout))
-            _set_clamped(resource.RLIMIT_FSIZE, 256 * 1024 * 1024)
-            _set_clamped(resource.RLIMIT_CORE, 0)
-        preexec_fn = _restrict_child
+        child_env = _posix_restricted_env(effective_env, timeout)
+        spawn_args = _posix_restricted_argv(args)
     proc = await asyncio.create_subprocess_exec(
-        *args,
+        *spawn_args,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
-        env=effective_env,
+        env=child_env,
         start_new_session=restricted,
-        preexec_fn=preexec_fn,
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)

@@ -13,6 +13,7 @@ Usage:
     2. 源码树密钥泄漏扫描（文本 + 二进制，含 dist/ 旧产物）
 """
 
+import argparse
 import json
 import re
 import shutil
@@ -326,7 +327,7 @@ EXCLUDES = [
 ]
 
 
-def build(debug_console: bool = False):
+def build(debug_console: bool = False, profile: str | None = None):
     check_version_consistency()
     check_env_safety()
 
@@ -406,10 +407,35 @@ def _check_for_leaked_keys(dist_dir: Path) -> list[tuple[Path, str]]:
     return problems
 
 
-if __name__ == "__main__":
-    if "--check-only" in sys.argv:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Build ResearchAssistant desktop executable.")
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Only run version consistency and leaked-secret safety checks.",
+    )
+    parser.add_argument(
+        "--debug-console",
+        action="store_true",
+        help="Keep console window visible for debugging.",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=["sci_en", "cn_eng"],
+        default=None,
+        help="Optional default workspace profile edition to bundle/display (reserved for dual-edition packaging)",
+    )
+    args = parser.parse_args(argv)
+
+    if args.profile:
+        print(f"[BUILD] Target profile edition: {args.profile}")
+
+    if args.check_only:
         check_version_consistency()
         check_env_safety()
     else:
-        debug_console = "--debug-console" in sys.argv
-        build(debug_console=debug_console)
+        build(debug_console=args.debug_console, profile=args.profile)
+
+
+if __name__ == "__main__":
+    main()

@@ -20,6 +20,7 @@ export function StatusSettingsPanel({ sys }: { sys: StatusInfo | null }) {
         <InfoRow label="自动续跑" value={onoff(sys.auto_continue)} />
       </Card>
       <Card title="运行环境">
+        <InfoRow label="工作区系统" value={sys.workspace_profile_label || "兼容模式（未绑定）"} />
         <InfoRow label="版本" value={sys.version} mono />
         <InfoRow label="Python" value={sys.python} mono />
         <InfoRow label="活动任务" value={String(sys.active_tasks ?? "")} />

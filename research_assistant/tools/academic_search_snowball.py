@@ -9,25 +9,16 @@ from __future__ import annotations
 
 import os
 import re
-import sys
-from types import ModuleType
 from typing import Any
 
 import httpx
 
 from .academic_search_providers import (
     _cap_author_items,
+    _core,
     _extract_openalex_oa_pdf_url,
     _strip_tags,
 )
-
-
-def _core() -> ModuleType:
-    mod = sys.modules.get("research_assistant.tools.academic_search")
-    if mod is None:
-        from . import academic_search as imported
-        return imported
-    return mod
 
 
 def _parse_snowball_identifier(identifier: str) -> tuple[str, str]:

@@ -12,6 +12,10 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .profiles import WorkspaceProfile
 
 
 @dataclass(frozen=True)
@@ -249,11 +253,21 @@ def _resolve_skills_root(work_dir: Path | None = None) -> Path | None:
     return None
 
 
-def discover_skills(work_dir: Path | None = None) -> list[SkillEntry]:
+def discover_skills(
+    work_dir: Path | None = None,
+    *,
+    profile: WorkspaceProfile | None = None,
+) -> list[SkillEntry]:
     """Discover ``SKILL.md`` entries in the workspace or bundled skills directory."""
     skills_root = _resolve_skills_root(work_dir)
     if skills_root is None:
         return []
+
+    if profile is None and work_dir is not None:
+        from .profiles import load_workspace_profile
+
+        profile = load_workspace_profile(work_dir)
+    excluded = profile.excluded_skills if profile is not None else frozenset()
 
     entries: list[SkillEntry] = []
     for skill_file in sorted(skills_root.rglob("SKILL.md")):
@@ -265,6 +279,8 @@ def discover_skills(work_dir: Path | None = None) -> list[SkillEntry]:
             continue
         rel_path = f".claude/skills/{skill_file.relative_to(skills_root).as_posix()}"
         name, desc = parse_skill_frontmatter(text, fallback_name=skill_file.parent.name)
+        if excluded and (name in excluded or Path(rel_path).parent.name in excluded):
+            continue
         entries.append(SkillEntry(name=name, description=desc, rel_path=rel_path))
 
     entries.sort(key=lambda e: (e.name.lower(), e.rel_path))
@@ -296,9 +312,10 @@ def render_available_skills_block(
     work_dir: Path | None = None,
     *,
     max_desc_chars: int = 110,
+    profile: WorkspaceProfile | None = None,
 ) -> str:
     """Render an ``<available_skills>`` XML catalog block for discovered skills."""
-    entries = discover_skills(work_dir)
+    entries = discover_skills(work_dir, profile=profile)
     if not entries:
         return ""
 
@@ -345,6 +362,9 @@ def compose_role_system_prompt(
     extra_sections: Sequence[str] = (),
 ) -> str:
     """Compose a role system prompt while preserving *role_prompt* as exact prefix."""
+    from .profiles import load_workspace_profile, render_workspace_profile_block
+
+    profile = load_workspace_profile(work_dir)
     prompt = role_prompt
 
     if include_rigor and "<research_rigor>" not in role_prompt:
@@ -354,7 +374,7 @@ def compose_role_system_prompt(
         prompt = _append_section(prompt, render_tool_decision_tree_block())
 
     if include_skills and "<available_skills>" not in role_prompt:
-        skills_block = render_available_skills_block(work_dir)
+        skills_block = render_available_skills_block(work_dir, profile=profile)
         if skills_block:
             prompt = _append_section(prompt, skills_block)
 
@@ -370,6 +390,11 @@ def compose_role_system_prompt(
             ws_lines.append(f"- Output directory: {output_dir}")
         ws_lines.append("</workspace_context>")
         prompt = _append_section(prompt, "\n".join(ws_lines))
+
+    if "<workspace_profile" not in role_prompt:
+        profile_block = render_workspace_profile_block(work_dir, profile=profile)
+        if profile_block:
+            prompt = _append_section(prompt, profile_block)
 
     for section in extra_sections:
         if section and section.strip():

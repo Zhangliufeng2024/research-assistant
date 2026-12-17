@@ -13,6 +13,7 @@ import { usePrefsStore } from "@/stores/prefsStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { toast } from "@/stores/toastStore";
 import { useUiStore } from "@/stores/uiStore";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { usePinnedScroll } from "@/hooks/usePinnedScroll";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useChatBootstrap } from "@/hooks/useChatBootstrap";
@@ -32,12 +33,12 @@ import { ChatInspectorPane } from "@/components/chat/ChatInspectorPane";
 import { Composer, type EnhanceOutcome } from "@/components/chat/Composer";
 import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
 import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
-import { MessageList, SUGGESTIONS } from "@/components/chat/MessageList";
+import { MessageList, SUGGESTIONS, WorkspaceProfileEmptyHint } from "@/components/chat/MessageList";
 import { PlanCard } from "@/components/chat/PlanCard";
 import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
 
 /** 极简主对话工作台（默认首页）：
- * 聚焦「聊 Idea → 一键落地执行 → 对话内跟进与迭代」主干道；
+ * 聚焦「聊 Idea → 转为任务 → 对话内跟进与迭代」主干道；
  * 费用指标、过程详细度等诊断项收进顶栏「···」菜单，空会话默认不占右侧栏。 */
 export function ChatView({ active = true }: { active?: boolean }) {
   const navigate = useNavigate();
@@ -178,6 +179,8 @@ export function ChatView({ active = true }: { active?: boolean }) {
     modelOptions,
     refreshSettings,
   } = useChatBootstrap(refreshSessions, active);
+  const storeWsInfo = useWorkspaceStore((s) => s.info);
+  const activeWsInfo = storeWsInfo ?? wsInfo;
 
   useEffect(() => {
     const onWorkspaceSwitched = () => {
@@ -192,18 +195,37 @@ export function ChatView({ active = true }: { active?: boolean }) {
       void api
         .get<NonNullable<typeof wsInfo>>("/api/workspace")
         .then((info) => {
-          if (info?.root) setWsInfo(info);
+          if (info?.root) {
+            setWsInfo(info);
+            useWorkspaceStore.getState().setInfo(info);
+          }
         })
         .catch(() => {});
       refreshSettings();
       void useTaskStore.getState().refreshRuns().catch(() => {});
       void useTaskStore.getState().refreshDurableTasks().catch(() => {});
+      void useTaskStore.getState().refreshWorkflows().catch(() => {});
       if (pathnameRef.current.startsWith("/chat/")) {
         navigate("/chat", { replace: true });
       }
     };
+    const onProfileChanged = () => {
+      void useTaskStore.getState().refreshWorkflows().catch(() => {});
+    };
+    const onOpenWorkspaceModal = () => {
+      if (!useWorkspaceStore.getState().info) {
+        void useWorkspaceStore.getState().refresh();
+      }
+      setWsOpen(true);
+    };
     window.addEventListener("ra:workspace-switched", onWorkspaceSwitched);
-    return () => window.removeEventListener("ra:workspace-switched", onWorkspaceSwitched);
+    window.addEventListener("ra:workspace-profile-changed", onProfileChanged);
+    window.addEventListener("ra:open-workspace-modal", onOpenWorkspaceModal);
+    return () => {
+      window.removeEventListener("ra:workspace-switched", onWorkspaceSwitched);
+      window.removeEventListener("ra:workspace-profile-changed", onProfileChanged);
+      window.removeEventListener("ra:open-workspace-modal", onOpenWorkspaceModal);
+    };
   }, [navigate, refreshSessions, refreshSettings, setWsInfo]);
   useChatSessionRouting(
     chat.sessionId,
@@ -388,8 +410,8 @@ export function ChatView({ active = true }: { active?: boolean }) {
     draftKey: chat.sessionId ?? NEW_DRAFT_KEY,
     pendingAttachments,
     attaching,
-    workspaceName: wsInfo?.name,
-    workspacePath: wsInfo?.root,
+    workspaceName: activeWsInfo?.name,
+    workspacePath: activeWsInfo?.root,
     onPickWorkspace: () => setWsOpen(true),
     currentModel,
     modelOptions,
@@ -465,8 +487,9 @@ export function ChatView({ active = true }: { active?: boolean }) {
                 今天想探索什么 Idea？
               </h2>
               <p className="mt-2 mb-6 max-w-md text-[13.5px] leading-6 text-ink-2">
-                先自由聊聊想法、拖入数据或文献；思路成熟后，点输入框下方「一键落地」自动执行交付。
+                先自由聊聊想法、拖入数据或文献；思路成熟后，点输入框下方「转为任务」生成任务草稿。
               </p>
+              <WorkspaceProfileEmptyHint className="-mt-3 mb-5" />
 
               <Composer {...composerProps} centered />
 
@@ -627,12 +650,13 @@ export function ChatView({ active = true }: { active?: boolean }) {
         dockRefreshKey={dockRefreshKey}
       />
 
-      {wsOpen && wsInfo && (
+      {wsOpen && activeWsInfo && (
         <WorkspaceModal
-          info={wsInfo}
+          info={activeWsInfo}
           onClose={() => setWsOpen(false)}
           onSwitched={(next) => {
             setWsInfo(next);
+            useWorkspaceStore.getState().setInfo(next);
             setWsOpen(false);
             window.dispatchEvent(new CustomEvent("ra:workspace-switched"));
             navigate("/chat");

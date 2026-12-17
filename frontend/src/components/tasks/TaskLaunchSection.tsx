@@ -7,13 +7,28 @@ import { formatRelative, sessionTitle } from "@/lib/format";
 import type { PermissionMode } from "@/lib/permissionMode";
 import { isCompleteStatus, RUN_STATUS_LABEL } from "@/lib/protocolTask";
 import { gateReason, type TaskGateCtx } from "@/lib/taskGate";
+import type { WorkspaceProfileId } from "@/lib/types";
 import type { DurableTask, RunSummary, WorkflowSummary } from "@/stores/taskStore";
+import {
+  getAllowedWorkflowIdsForProfile,
+  isWorkflowAllowedForProfile,
+  useWorkspaceStore,
+} from "@/stores/workspaceStore";
 
 interface TaskModeOption {
   id: string;
   label: string;
   hint: string;
 }
+
+/** 任务模板下拉框的标准工作流顺序（与后端 workflows/registry.py 的 5 个工作流一致）。 */
+export const STANDARD_WORKFLOW_IDS = [
+  "paper",
+  "quick_zh_paper",
+  "research_sprint",
+  "data_analysis",
+  "rebuttal",
+] as const;
 
 const TASK_MODE_META: Record<string, { label: string; hint: string }> = {
   paper: {
@@ -26,7 +41,7 @@ const TASK_MODE_META: Record<string, { label: string; hint: string }> = {
   },
   research_sprint: {
     label: "深度调研",
-    hint: "选题论证与多角度文献证据包",
+    hint: "问题界定 → 证据梳理 → 行动方案",
   },
   data_analysis: {
     label: "数据分析",
@@ -86,6 +101,7 @@ export interface TaskLaunchSectionProps {
   onDeleteRun?: (run: RunSummary) => void;
   onCollapseList?: () => void;
   renderComposer?: boolean;
+  workspaceProfile?: WorkspaceProfileId | null;
 }
 
 export interface TaskComposerModalProps {
@@ -111,6 +127,7 @@ export interface TaskComposerModalProps {
   running: boolean;
   notice: string;
   onLaunch: () => void;
+  workspaceProfile?: WorkspaceProfileId | null;
 }
 
 export function TaskComposerModal({
@@ -136,9 +153,12 @@ export function TaskComposerModal({
   running,
   notice,
   onLaunch,
+  workspaceProfile,
 }: TaskComposerModalProps) {
   const [filePathInput, setFilePathInput] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const storeProfile = useWorkspaceStore((s) => s.info?.profile);
+  const effectiveProfile = workspaceProfile !== undefined ? workspaceProfile : storeProfile;
 
   useEscapeStack(open, onClose);
 
@@ -148,30 +168,34 @@ export function TaskComposerModal({
     multiAgent &&
     (workflowId === "data_analysis" ||
       workflowId === "rebuttal" ||
-      workflowId === "quick_zh_paper");
+      workflowId === "quick_zh_paper" ||
+      (effectiveProfile === "sci_en" && workflowId === "paper"));
 
   const activeMode = multiAgent ? workflowId : "single";
-  const baseWorkflows =
-    workflows.length > 0
-      ? workflows
-      : [
-          { id: "paper", title: TASK_MODE_META.paper.label, description: "", steps: [] },
-          {
-            id: "quick_zh_paper",
-            title: TASK_MODE_META.quick_zh_paper.label,
-            description: "",
-            steps: [],
-          },
-        ];
+  // 模板下拉框按当前工作区学术体系画像过滤与排序；未设定画像时保持全部 5 个标准工作流 + 单代理快跑。
+  const allowedStandardIds = getAllowedWorkflowIdsForProfile(effectiveProfile);
+  const workflowById = new Map(workflows.map((wf) => [wf.id, wf]));
+  const templateOptions: TaskModeOption[] = allowedStandardIds.map((id) => {
+    const meta = TASK_MODE_META[id]!;
+    const wf = workflowById.get(id);
+    const hint =
+      id === "paper" && effectiveProfile === "sci_en"
+        ? "SCI / 英文期刊初稿 · 多阶段并行检索制图与严谨引文门禁"
+        : meta.hint || wf?.description || "";
+    return { id, label: meta.label, hint };
+  });
+  for (const wf of workflows) {
+    if ((STANDARD_WORKFLOW_IDS as readonly string[]).includes(wf.id)) continue;
+    if (!isWorkflowAllowedForProfile(wf.id, effectiveProfile)) continue;
+    const meta = TASK_MODE_META[wf.id];
+    templateOptions.push({
+      id: wf.id,
+      label: meta?.label ?? wf.title,
+      hint: meta?.hint ?? wf.description ?? "",
+    });
+  }
   const modeOptions: TaskModeOption[] = [
-    ...baseWorkflows.map((wf) => {
-      const meta = TASK_MODE_META[wf.id];
-      return {
-        id: wf.id,
-        label: meta?.label ?? wf.title,
-        hint: meta?.hint ?? wf.description ?? "",
-      };
-    }),
+    ...templateOptions,
     {
       id: "single",
       label: TASK_MODE_META.single.label,
@@ -179,6 +203,9 @@ export function TaskComposerModal({
     },
   ];
   const activeModeOption = modeOptions.find((m) => m.id === activeMode) ?? modeOptions[0];
+  const selectValue = modeOptions.some((m) => m.id === activeMode)
+    ? activeMode
+    : (modeOptions[0]?.id ?? "single");
 
   function submitFilePath() {
     const trimmed = filePathInput.trim();
@@ -203,7 +230,7 @@ export function TaskComposerModal({
           <div>
             <h3 className="text-[15px] font-semibold text-ink">新建研究任务</h3>
             <p className="mt-0.5 text-[12px] text-ink-3">
-              选择执行模式、输入研究主题与可选附件后立即启动。
+              选择任务模板、输入研究主题与可选附件后启动任务。
             </p>
           </div>
           <button
@@ -235,42 +262,31 @@ export function TaskComposerModal({
 
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[12px] font-medium text-ink-2">
-              <span>执行模式</span>
+              <label htmlFor="task-template-select">任务模板</label>
               {workflowsLoading && <span className="text-ink-3">加载中…</span>}
             </div>
-            <div
-              role="group"
-              aria-label="选择任务模式"
-              className="grid grid-cols-2 gap-2 sm:grid-cols-3"
+            <select
+              id="task-template-select"
+              aria-label="任务模板"
+              value={selectValue}
+              disabled={running || workflowsLoading}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (next === "single") {
+                  onMultiAgentChange(false);
+                } else {
+                  if (!multiAgent) onMultiAgentChange(true);
+                  onWorkflowIdChange(next);
+                }
+              }}
+              className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] text-ink outline-none transition-colors focus:border-accent/60 disabled:opacity-60"
             >
-              {modeOptions.map((mode) => {
-                const pressed = activeMode === mode.id;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    data-mode-id={mode.id}
-                    aria-pressed={pressed}
-                    disabled={running || (mode.id !== "single" && workflowsLoading)}
-                    onClick={() => {
-                      if (mode.id === "single") {
-                        onMultiAgentChange(false);
-                      } else {
-                        if (!multiAgent) onMultiAgentChange(true);
-                        onWorkflowIdChange(mode.id);
-                      }
-                    }}
-                    className={`rounded-xl border px-3 py-2 text-left text-[12px] font-medium transition-colors disabled:opacity-60 ${
-                      pressed
-                        ? "border-accent bg-accent-tint/60 text-accent-hover dark:text-accent"
-                        : "border-edge bg-canvas text-ink-2 hover:border-accent/40 hover:text-ink"
-                    }`}
-                  >
-                    <span className="block truncate">{mode.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+              {modeOptions.map((mode) => (
+                <option key={mode.id} value={mode.id}>
+                  {mode.label}
+                </option>
+              ))}
+            </select>
             {activeModeOption?.hint && (
               <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">{activeModeOption.hint}</p>
             )}
@@ -284,7 +300,9 @@ export function TaskComposerModal({
                     ? "原稿与审稿意见文件（可选）"
                     : workflowId === "quick_zh_paper"
                       ? "工程资料与检测数据（可选）"
-                      : "数据文件（可选）"}
+                      : workflowId === "paper"
+                        ? "实验数据与研究资料（可选）"
+                        : "数据文件（可选）"}
                 </span>
                 {onUploadDataFiles && (
                   <>
@@ -468,6 +486,7 @@ export function TaskLaunchSection({
   onDeleteRun,
   onCollapseList,
   renderComposer = true,
+  workspaceProfile,
 }: TaskLaunchSectionProps) {
 
   const runNameSet = new Set(runs.map((r) => r.name));
@@ -582,6 +601,7 @@ export function TaskLaunchSection({
           running={running}
           notice={notice}
           onLaunch={onLaunch}
+          workspaceProfile={workspaceProfile}
         />
       )}
 

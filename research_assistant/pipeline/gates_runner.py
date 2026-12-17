@@ -244,6 +244,7 @@ async def run_gates_and_revision_loop(
     agent_runner: Callable[..., AsyncGenerator[dict[str, Any], None]],
     cancelled_fn: Callable[[], bool],
     out_state: dict[str, Any],
+    work_dir: Path | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Run quality gates and bounded revision loop; updates *out_state*."""
     from ..gates import (
@@ -256,6 +257,9 @@ async def run_gates_and_revision_loop(
         render_gate_report_md,
     )
     from ..gates.claim_grounding_gate import _extract_bib_abstracts
+    from ..profiles import load_workspace_profile
+
+    profile = load_workspace_profile(work_dir)
 
     expected_sections = [s.title for s in plan.sections]
     expected_fig_names = [
@@ -269,14 +273,25 @@ async def run_gates_and_revision_loop(
 
     async def _run_gates(round_no: int) -> GateReport:
         report = GateReport(revision_round=round_no)
+        citation_gate = (
+            CitationGate(
+                bib_file,
+                report_output=output_dir / "sources" / "CITATION_VERIFICATION.md",
+                source_store=source_store,
+                max_exemption_ratio=profile.citation_max_exemption_ratio,
+                max_non_doi_carrier_ratio=profile.citation_max_non_doi_carrier_ratio,
+            )
+            if profile is not None
+            else CitationGate(
+                bib_file,
+                report_output=output_dir / "sources" / "CITATION_VERIFICATION.md",
+                source_store=source_store,
+            )
+        )
         gate_specs: list[tuple[str, Any]] = [
             (
                 "citations",
-                CitationGate(
-                    bib_file,
-                    report_output=output_dir / "sources" / "CITATION_VERIFICATION.md",
-                    source_store=source_store,
-                ).run({}),
+                citation_gate.run({}),
             ),
             (
                 "document",

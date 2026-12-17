@@ -413,15 +413,36 @@ export interface ApprovalSignal {
 
 /* ---------- 工作区（R8：界面内切换工作目录） ---------- */
 
+/** 工作区学术体系画像 ID（双体系切换：国际英文科研 sci_en vs 中文工程技术 cn_eng）。 */
+export type WorkspaceProfileId = "sci_en" | "cn_eng";
+
+/** 工作区体系画像元信息（后端 /api/workspace 与 /api/workspace/profile 返回）。 */
+export interface WorkspaceProfileMeta {
+  id: WorkspaceProfileId;
+  label: string;
+  short_label: string;
+  tagline: string;
+  default_language: "en" | "zh";
+  default_csl_style: string;
+  allowed_workflows: string[];
+  excluded_skills: string[];
+  citation_max_exemption_ratio: number;
+  citation_max_non_doi_carrier_ratio: number;
+  source_priority: "international" | "local_cn";
+}
+
 /** GET /api/workspace 名片；POST /api/workspace/root 切换后同构返回。 */
 export interface WorkspaceInfo {
   root: string;
   name: string;
   output_folder: string | null;
   has_git: boolean;
+  profile?: WorkspaceProfileId | null;
+  profile_meta?: WorkspaceProfileMeta | null;
+  available_profiles?: WorkspaceProfileMeta[];
 }
 
-/* ---------- Idea 一键落地执行（会话 → 任务闭环） ---------- */
+/* ---------- 对话转任务（会话 → 任务闭环，原「一键落地」） ---------- */
 
 export type IdeaWorkflowId =
   | "single"

@@ -112,9 +112,9 @@ export function FirstRunWizard() {
               2
             </span>
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] font-medium">在对话中聊 Idea 并一键落地</div>
+              <div className="text-[14px] font-medium">在对话中聊 Idea 并转为任务</div>
               <p className="mt-0.5 text-[12px] leading-5 text-ink-3">
-                自由讨论思路、上传数据或文献，想法成形后点击「一键落地」自动执行交付。
+                自由讨论思路、上传数据或文献，想法成形后点击「转为任务」生成任务草稿。
               </p>
             </div>
             <button

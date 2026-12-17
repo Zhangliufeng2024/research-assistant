@@ -8,6 +8,7 @@ import {
 } from "@/lib/modelHistory";
 import { recordRecentWorkspace } from "@/lib/workspaceHistory";
 import type { SettingsData, WorkspaceInfo } from "@/lib/types";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 export function useChatBootstrap(
   refreshSessions: () => Promise<void>,
@@ -43,6 +44,7 @@ export function useChatBootstrap(
       .get<WorkspaceInfo>("/api/workspace")
       .then((info) => {
         setWsInfo(info);
+        useWorkspaceStore.getState().setInfo(info);
         if (info?.root && info?.name) {
           recordRecentWorkspace({ root: info.root, name: info.name });
         }

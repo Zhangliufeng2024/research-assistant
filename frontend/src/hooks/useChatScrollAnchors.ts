@@ -1,7 +1,7 @@
 /* 会话滚动锚点持久化（从 ChatView 抽出，工程债拆分 2026-08-31）。
  * 仅非贴底（用户上翻过）时记录 scrollTop；切走/重进恢复。
  * 对 localStorage 持久化做 300ms 防抖，并限制最大条目数上限。 */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { notifyPinnedScrollRestore } from "@/hooks/usePinnedScroll";
 import type { ChatState } from "@/lib/types";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -42,6 +42,16 @@ export function useChatScrollAnchors(
   restoreRef.current = onRestorePosition;
   const pendingAnchorSidRef = useRef<string | null>(null);
 
+  // 容器可能延迟挂载（首屏空会话不渲染 MessageList）：跟踪元素出现/卸载，
+  // 驱动下方滚动监听 effect 重新绑定（与 usePinnedScroll 的 callback ref 方案同源）。
+  const [containerEl, setContainerEl] = useState<HTMLElement | null>(
+    () => containerRef.current,
+  );
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el !== containerEl) setContainerEl(el);
+  });
+
   const applyRestore = (el: HTMLElement, anchor: number) => {
     el.scrollTop = anchor;
     if (restoreRef.current) {
@@ -52,7 +62,7 @@ export function useChatScrollAnchors(
   };
 
   useEffect(() => {
-    const el = containerRef.current;
+    const el = containerEl;
     if (!el || !sidForAnchor) return;
     let raf = 0;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -95,7 +105,7 @@ export function useChatScrollAnchors(
       if (raf) cancelAnimationFrame(raf);
       flushAnchor();
     };
-  }, [sidForAnchor, containerRef]);
+  }, [sidForAnchor, containerEl]);
 
   const prevPinnedRef = useRef(pinned);
   const prevSidRef = useRef(sidForAnchor);

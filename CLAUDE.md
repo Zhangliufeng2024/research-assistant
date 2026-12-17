@@ -1,6 +1,6 @@
 # CLAUDE.md — Research Assistant v3 Project Memory
 
-Project-level engineering memory for AI coding agents working in this repository (v3.10.3, Windows-first, Python >=3.10, FastAPI + React 18).
+Project-level engineering memory for AI coding agents working in this repository (v3.10.6, Windows-first, Python >=3.10, FastAPI + React 18).
 Runtime writing & research rules live in [`.claude/WRITER.md`](.claude/WRITER.md) — **never duplicate runtime writing prompts here**.
 
 ## 1. Product & Architecture Snapshot
@@ -93,7 +93,7 @@ research_assistant/   # Core runtime: agent.py, api.py, cli.py, desktop.py, core
                       #   artifacts/, context/, docgen/, eval/, gates/, kernel/, llm/,
                       #   pipeline/, runtime/, session/, tools/, web/ (+ static/), workflows/
 frontend/             # React 18 + TS + Vite + Tailwind v4 SPA
-.claude/              # WRITER.md (runtime prompt), settings.json, skills/ (10 + _shared)
+.claude/              # WRITER.md (runtime prompt), settings.json, skills/ (13 + _shared)
 scripts/              # audit_skills_duplication.py, build_user_manual_docx.py, e2e_*.py, smoke_live.py
 tests/                # Pytest suite (unit, integration, audit regressions, governance locks)
 packaging/            # installer.iss, app_icon.ico

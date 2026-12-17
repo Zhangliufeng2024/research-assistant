@@ -28,8 +28,8 @@
 | 能力模块 | 核心功能 | 关键保障机制 |
 |---|---|---|
 | **对话工作台** | 流式多轮对话、附件分析（CSV/XLSX/PDF/DOCX/图片）、`@` 引用资料上下文、Word 批注读取、工具卡片实时追踪、运行中引导（Steer）、真·重新生成与编辑重发 | 断线 4000 帧环形缓冲补播、后台继续执行落盘、危险操作 120s 审批门 |
-| **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与修订定稿（Python `docgen` 库提供 `export_tracked_changes_docx` 原生 Track Changes 导出，Web 变更页提供 Diff 预览与审阅动作） | `CitationGate` 零造假/撤稿拦截、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
-| **多 Agent 科研协作** | 6 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅）+ 声明式 DAG 工作流（含 `quick_zh_paper` 工程/职称论文一键快写；动态工作流已归档至 `archive/dynamic-workflow-v3.10.4` 分支） | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
+| **Word 论文与审修流水线** | 规划 → 并发文献检索 → 实证分析（`ANALYSIS`）与数据/示意图生成 → Word `.docx` 组装（原生 OMML 公式 + CSL 参考文献）→ 审阅与修订定稿（Python `docgen` 库提供 `export_tracked_changes_docx` 原生 Track Changes 导出，Web 变更页提供 Diff 预览与版本恢复） | `CitationGate`（死 DOI/撤稿/网络错误/unverified 硬失败；中文无 DOI 与标准条目按比例豁免并明确列出）、`ClaimGroundingGate` 引文主张核验、`DocGate` 完整性与数据-文本数值一致性门禁（≤3 轮有界自动修订） |
+| **多 Agent 科研协作** | 6 个深度专职科研角色（规划、文献检索、数据分析、科研写作、审稿回复、审阅）+ 声明式 DAG 工作流（含 `quick_zh_paper` 工程/职称论文一键快写；动态工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支） | 科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检 |
 | **渐进式技能生态** | 内置 13 个核心科研技能（含计算机/土木/环境工程专属技能，`<available_skills>` 自动发现按需加载），覆盖科研写作、同行评审、统计分析、基金申请（NSFC/省市）、工程学科专项与 LCA 碳核算 | 冻结态 `run_script()` 统一执行契约、技能脚本环境变量安全隔离、支持用户工作区自定义扩展 |
 | **资料库、Zotero/OA、规范库与 Rebuttal** | 本地 PDF/DOCX/MD/BibTeX 导入、Zotero 只读同步、DOI/arXiv/PMID 一键抓取 OA PDF、工程规范条款查询（`lookup_standard_clause`）、持久化 Rebuttal 审稿返修矩阵；版本 Diff 与 Track Changes 审阅闭环 | 路径围栏（`safe_resolve` + `write_anchor`）、自定义模型单价核算、研究包安全导出（自动剔除 `.env`） |
 
@@ -57,6 +57,12 @@
 - 首次启动会自动初始化默认工作区（通常位于 `文档\研究助手`）。
 - 建议按课题划分独立工作区（如 `D:\Projects\Climate_LCA`、`D:\Projects\LLM_Eval`），所有会话历史、资料库、数据与报告均严格限定在当前工作区内。
 - **切换工作区**：点击左侧边栏顶部的工作区胶囊，或在「设置 → 运行状态」中切换；桌面端会将最近工作区记忆保存在 `%APPDATA%\ResearchAssistant\desktop.json`。
+- **双体系工作区隔离（`sci_en` vs `cn_eng`）**：同一平台支持两套按工作区隔离的学术体系配置，持久化于 `<工作区>\.ra\workspace_profile.json`（也可用 `RA_DEFAULT_PROFILE` 指定默认体系；未配置的工作区保持向后兼容默认模式）。可通过**侧栏体系徽标**、**空白新会话快捷选择器**或**工作区弹窗**（`PUT /api/workspace/profile`）随时切换：
+
+| 体系标识 | 适用场景 | 工作流与技能边界 | 默认版式与引文策略 | `CitationGate` 豁免上限 |
+|---|---|---|---|---|
+| **国际学术系统（`sci_en`）** | 国际英文期刊/会议论文、跨国科研协作 | 隐藏 `quick_zh_paper` 与国内基金技能（`research-grants`）；`paper` 模板支持直接挂接数据附件 | 默认英文 IMRaD 与 IEEE / APA / Nature / Springer CSL；优先 8 个国际检索源 + Zotero / OA | 总豁免上限收紧至 **15%**（非 DOI 载体 **25%**） |
+| **中文工程与学术系统（`cn_eng`）** | 中文核心期刊、工程/职称论文、国标规范与基金申报 | 置顶 `quick_zh_paper` 并保留全部 13 个内置技能 | 默认中文 A4 + GB/T 7714-2015；突出本地中文文献与工程规范库（`verified_local_source`）导入核验 | 总豁免上限 **75%**（非 DOI 载体 **25%**） |
 
 ---
 
@@ -128,6 +134,8 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 
 内置 `academic_search` 工具会并发检索 **Crossref + OpenAlex**，并配合 `verify_citations` 做 DOI 与元数据真实性核验，**零配置即可直接开箱使用**。若希望获得更高速率与更全摘要，建议按需补充以下配置：
 
+> **中文文献能力边界**：内置 `academic_search` 仅覆盖 Crossref / OpenAlex / Elsevier / Springer / Semantic Scholar / arXiv / PubMed / DBLP 等国际源，**不提供 CNKI/万方等中文在线检索源**。中文文献请先从本地资料库导入（如知网/万方导出的 BibTeX、RIS、PDF 或 DOCX），由本地资料库完成核验（`verified_local_source`），国际源作为补充。
+
 | 变量名 | 费用与门槛 | 作用说明 | 获取途径 |
 |---|---|---|---|
 | `OPENALEX_EMAIL` | **完全免费、无需注册** | 填入你的常用邮箱即可进入 Crossref / OpenAlex / Unpaywall **Polite Pool 快速通道**，大幅降低限流概率 | 填任意合法邮箱即可 |
@@ -143,7 +151,7 @@ Research Assistant 采用**「全局共享为主、工作区可选覆盖」**的
 ### 3.6 图像生成与科学示意图配置（与写作模型完全解耦）
 
 - **数据图表（默认零额外配置）**：柱状图、折线图、散点图、热力图、ROC、森林图等**全部由内置 `run_python` + `matplotlib` / `seaborn` 本地生成**，无需配置图像 Key。
-- **AI 科学示意图 / 图文摘要 / 配图（可选）**：仅在使用 `scientific-schematics`、`generate-image` 技能时生效，且与写作模型完全解耦（即使同一服务商也需单独填写）：
+- **AI 科学示意图 / 图文摘要 / 配图（可选）**：仅在使用 `scientific-schematics` 技能时生效，且与写作模型完全解耦（即使同一服务商也需单独填写）：
 
 | 变量名 | 说明 | 默认值 / 识别规则 |
 |---|---|---|
@@ -246,12 +254,14 @@ v3.10.6 采用简洁的三工作面侧栏导航与底部工具簇：
 | **主工作面 3** | **资料**（`/library`） | 统一项目与资料库：项目总览（`/library`）、参考资料与 Zotero/OA/规范库（`/sources`）、审稿返修 Rebuttal 矩阵（`/rebuttal`） |
 | **底部工具簇** | **全局搜索 / 通知 / 主题 / 设置** | `Ctrl+K` 全局命令面板与搜索、系统通知浮层、浅/深色主题切换、四标签页设置中心（`/settings`） |
 
+> **入口收敛说明**：写作/执行入口只保留「对话」与「任务」两个心智模型——在「对话」中点击输入框下方 **「转为任务」** 生成任务草稿；在「任务」页通过 **「任务模板」下拉框** 选择 5 个标准工作流（`paper` 论文流水线、`quick_zh_paper` 工程/职称论文一键快写、`research_sprint` 深度调研、`data_analysis` 数据分析、`rebuttal` 审稿返修）或 **「单代理快跑」**。旧深链 `/tasks/board`、`/tasks/history`、`/scheduler`、`/papers`、`/changes`、`/threads/*`、`/notifications` 已不再重定向，请改用 `/runs`、`/library`、`/artifacts` 等当前路由。
+
 ### 4.2 10 分钟首轮验收清单
 
 1. **测通模型**：在「设置 → 模型与分级」填入 Key，点 **「测试连接」** 提示成功并保存。
 2. **首轮数据实操**：切回「对话」，拖入任意 CSV/Excel 文件，发送：*“请先读取这个数据文件的基本统计分布，再用 Python 画一张带误差线或分布对比的 PNG 图表并给出结论。”*
 3. **验证产出预览**：观察右侧产出 Dock 自动弹出生成的 PNG 图表与分析脚本，点击即可预览或定位本地文件。
-4. **体验计划确认门**：发送 `/plan 基于上述数据趋势撰写一份 800 字实验结果与讨论`，确认助手先输出计划供你审批，再点击批准执行。
+4. **体验执行规划**：发送 `/plan 基于上述数据趋势撰写一份 800 字实验结果与讨论`，确认助手先输出可执行的执行规划步骤供你审批（只做执行规划，不做研究价值或创新性评价），再点击批准执行。
 
 ---
 
@@ -268,7 +278,7 @@ v3.10.6 采用简洁的三工作面侧栏导航与底部工具簇：
 
 | 命令 | 用法示例 | 作用说明 |
 |---|---|---|
-| `/plan` | `/plan 调研近三年图神经网络分子性质预测进展` | 启用计划确认门：助手先产出结构化研究计划，经你确认后再执行 |
+| `/plan` | `/plan 调研近三年图神经网络分子性质预测进展` | 执行规划（计划模式）：先把需求拆成可执行步骤，等你确认后再执行；不做研究价值或创新性评价 |
 | `/role` | `/role reviewer` | 为下一回合注入指定科研角色的专业协议（支持 6 个内置角色） |
 | `/skill` | `/skill scientific-writing` | 显式预加载 `.claude/skills/<name>/SKILL.md` 专业技能规范到下一回合 |
 | `/budget` | `/budget cost=5 turns=15` | 实时覆盖当前会话的预算上限（支持 `cost`、`tokens`、`turns`、`wall_seconds`） |
@@ -305,9 +315,10 @@ v3.10.6 采用简洁的三工作面侧栏导航与底部工具簇：
 
 ### 6.1 任务模式与实时 DAG 监控
 
-切换到左侧 **「任务」**（`/runs`），输入研究目标并选择工作流模板即可启动后台持久化任务（关闭或切换页面不中断）：
+切换到左侧 **「任务」**（`/runs`），输入研究目标，在 **「任务模板」下拉框** 中选择模板（5 个标准工作流：`paper` 论文流水线、`quick_zh_paper` 工程/职称论文一键快写、`research_sprint` 深度调研、`data_analysis` 数据分析、`rebuttal` 审稿返修；或 `single` 单代理快跑；`sci_en` 体系下会隐藏 `quick_zh_paper` 并支持在 `paper` 模板直接挂接数据附件，`cn_eng` 体系下会置顶 `quick_zh_paper`）即可启动后台持久化任务（关闭或切换页面不中断）：
 - **Word 论文科研流水线**：规划 → 并发分节检索 → 实证分析（`ANALYSIS`）与并发数据/示意图生成（支持多模态视觉自检）→ `PaperBuilder` 组装 Word `.docx`（原生 OMML 公式 + CSL 参考文献）→ `CitationGate` + `ClaimGroundingGate` + `DocGate`（含数据-文本数值一致性检查）质检 → 有界自动修订（≤ 3 轮）→ 同行审阅 `PEER_REVIEW.md` → 输出 `final/manuscript.docx`（Python `docgen` 库及流水线提供 `export_tracked_changes_docx` 原生 Track Changes 修订导出能力）。
-- **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（含 `quick_zh_paper` 工程/职称论文一键快写、研究问题冲刺、可复现数据分析、审稿意见返修），节点状态与检查点持久化于 `.ra/workflow/`。（注：早期实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.4` 分支，主线统一使用声明式工作流。）
+- **声明式多 Agent 工作流**：由 `WorkflowRegistry` + `AgentSupervisor` 调度多角色节点执行（含 `quick_zh_paper` 工程/职称论文一键快写、`research_sprint` 问题界定→证据梳理→行动方案、`data_analysis` 可复现数据分析、`rebuttal` 审稿意见返修），节点状态与检查点持久化于 `.ra/workflow/`。（注：早期实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支，主线统一使用声明式工作流。）
+- **引文门禁口径（CitationGate）**：`verification_rate` 为**原始** `verified / total`；`exemption_adjusted_rate` 为豁免调整后通过率（门禁阈值 `min_pass_rate` 仅比较该值）。中文无 DOI 与标准条目的总豁免比例在 `sci_en` 体系下收紧至 **15%**，在 `cn_eng` 与兼容默认模式下为 **75%**（均可通过 `max_exemption_ratio` 显式覆写），非 DOI 载体上限 **25%**（`max_non_doi_carrier_ratio`）；超过上限即失败。死 DOI、撤稿、网络错误与 `unverified` 一律硬失败；中文无 DOI 与标准条目按比例豁免，并在 `CITATION_VERIFICATION.md` 报告与前端引文工作台明确列出豁免条目清单（Bib Key / Year / Authors / Source / Title）。
 - **科研认识论红线（`<research_rigor>`）**：系统强制区分 `[已验证实证]`、`[文献转述]`、`[模型推断]`、`[待验证假设]` 四类信息来源，禁止无依据外推或编造数据/DOI。
 
 ---
@@ -320,7 +331,7 @@ v3.10.6 采用简洁的三工作面侧栏导航与底部工具簇：
   - **OA 全文一键入库**：在 **「资料」** 页展开 **「OA 全文一键入库」**，输入 DOI / arXiv ID / 开放获取 PDF 或网页 URL，点 **「一键入库 OA 全文」** 即可流式抓取解析入库。
   - **工程规范条款库**：在 **「资料」** 页顶部将「文献类型」下拉框选为 **「工程规范标准」**（`source_type="standard"`）后上传规范 PDF/DOCX/MD；写作或对话时 Agent 会自动调用内置工具 `lookup_standard_clause` 按条文号（如 `4.2.3`、`第5.1.2条`）检索原文与页码，用户也可用 `@` 直接引用；已入库规范与中文/非论文无 DOI 文献在引文核验中可认证为 `verified_local_source`。
 - **审稿返修（Rebuttal 返修矩阵）**：在「资料 → 审稿返修」（`/rebuttal`）中持久化管理审稿人编号、严重程度、原文意见、修改摘要与回复草稿，并支持一键触发 `rebuttal` 返修工作流。
-- **可复现分析运行与版本恢复**：分析脚本与持久化 Python 内核运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在 Web 变更页对比 Diff 并发起「要求修改」等审阅操作或一键回滚（Python `docgen` 库亦提供 `export_tracked_changes_docx` 导出 Word 原生 Track Changes `w:ins`/`w:del` 修订文档）。
+- **可复现分析运行与版本恢复**：分析脚本与持久化 Python 内核运行参数自动记录输入/输出快照；任意文档修改均保留版本历史，可在 Web 变更页对比 Diff 或一键回滚，并在任务文件面板导出修订版（Python `docgen` 库亦提供 `export_tracked_changes_docx` 导出 Word 原生 Track Changes `w:ins`/`w:del` 修订文档）。审阅中心端点（`/api/artifacts/reviews`）目前仅提供后端 API，前端暂无专用审阅界面。
 - **研究包导出/导入**：支持一键导出整套项目研究图谱、文献与产出为安全研究包（自动剔除 `.env`、`.ra`、缓存与密钥）。
 
 ---
@@ -371,5 +382,5 @@ v3.10.6 采用简洁的三工作面侧栏导航与底部工具簇：
 
 - **回合（Turn）**：一次完整的「用户消息 → 工具调用与思考 → 助手最终回复」闭环。
 - **帧（Frame）**：WebSocket 实时推送的事件单元（文本增量、工具卡片、审批请求、用量快照、最终结果），带递增序号支持断线按游标补播。
-- **质量门禁（CitationGate / ClaimGroundingGate / DocGate）**：论文定稿前自动执行的刚性检查——分别拦截未核验或已撤稿的虚假引用、与引用来源不符或极性矛盾的主张，以及缺失章节/图表/占位符或数据-文本数值不一致的文档。
+- **质量门禁（CitationGate / ClaimGroundingGate / DocGate）**：论文定稿前自动执行的刚性检查——`CitationGate` 对死 DOI/撤稿/网络错误/unverified 硬失败，中文无 DOI 与标准条目按比例豁免（总豁免默认上限 75%，非 DOI 载体 25%）并在报告中明确列出；`ClaimGroundingGate` 拦截与引用来源不符或极性矛盾的主张；`DocGate` 检查缺失章节/图表/占位符或数据-文本数值不一致。
 - **渐进式技能发现（`<available_skills>`）**：仅向系统提示词注入精简的技能路由清单，仅在任务匹配时按需读取完整 `SKILL.md`，兼顾低 Token 消耗与专业深度。

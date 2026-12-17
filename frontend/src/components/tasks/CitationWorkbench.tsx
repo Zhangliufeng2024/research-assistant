@@ -14,6 +14,24 @@ export interface CitationEntry {
   title: string;
   status: CitationStatus;
   detail: string;
+  year?: string;
+  authors?: string;
+  source?: string;
+}
+
+export interface CitationReportSummary {
+  verificationRate?: string;
+  passRateIncludingUncertain?: string;
+  exemptionAdjustedRate?: string;
+  exemptedCount?: string;
+}
+
+export interface ExemptedCitationEntry {
+  key: string;
+  year: string;
+  authors: string;
+  source: string;
+  title: string;
 }
 
 const STATUS_META: Record<CitationStatus, { label: string; badgeCls: string }> = {
@@ -74,7 +92,87 @@ function normalizeStatus(raw: string): CitationStatus {
 }
 
 const SUMMARY_METRIC_RE =
-  /^(total\s+citations|verified\s*\(|uncertain\s*\(|unverified\s*\(|network\s+error\s*\(|retracted|preprint\s+upgrades\s+available|verification\s+rate|pass\s+rate)/i;
+  /^(total\s+citations|verified\s*\(|uncertain\s*\(|unverified\s*\(|network\s+error\s*\(|retracted|preprint\s+upgrades\s+available|verification\s+rate|pass\s+rate|exemption[-\s]*adjusted\s+pass\s+rate|exempted\s+entries)/i;
+
+const EXEMPTED_SECTION_RE = /^##\s+(?:exempted\s+entries|豁免条目)/i;
+
+function stripMarkdownValue(raw: string): string {
+  return raw
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .trim();
+}
+
+/**
+ * Parse the summary table rows emitted by backend `_format_report()`.
+ * Keeps raw verification rate and exemption-adjusted pass rate distinct.
+ */
+export function parseCitationSummary(markdown: string | null): CitationReportSummary {
+  const summary: CitationReportSummary = {};
+  if (!markdown || !markdown.trim()) return summary;
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("|") || !line.endsWith("|")) continue;
+    const cells = line
+      .slice(1, -1)
+      .split("|")
+      .map((c) => stripMarkdownValue(c));
+    if (cells.length !== 2) continue;
+    const [rawLabel, rawValue] = cells;
+    const label = rawLabel.toLowerCase();
+    const value = rawValue;
+    if (!value) continue;
+    if (/^exemption[-\s]*adjusted\s+pass\s+rate\b/.test(label)) {
+      summary.exemptionAdjustedRate = value;
+    } else if (/^pass\s+rate\b/.test(label)) {
+      summary.passRateIncludingUncertain = value;
+    } else if (/^verification\s+rate\b/.test(label)) {
+      summary.verificationRate = value;
+    } else if (/^exempted\s+entries\b/.test(label)) {
+      summary.exemptedCount = value;
+    }
+  }
+  return summary;
+}
+
+/**
+ * Parse the `## Exempted Entries` table emitted by `_format_report()` when the
+ * citation gate reports exemption-adjusted results.
+ */
+export function parseExemptedCitationEntries(
+  markdown: string | null,
+): ExemptedCitationEntry[] {
+  if (!markdown || !markdown.trim()) return [];
+  const entries: ExemptedCitationEntry[] = [];
+  let inSection = false;
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^##(?!#)\s+/.test(line)) {
+      inSection = EXEMPTED_SECTION_RE.test(line);
+      continue;
+    }
+    if (!inSection) continue;
+    if (!line.startsWith("|") || !line.endsWith("|")) continue;
+    const cells = line
+      .slice(1, -1)
+      .split("|")
+      .map((c) => stripMarkdownValue(c));
+    if (cells.length < 5) continue;
+    if (cells.every((c) => /^[-:]+$/.test(c) || c === "")) continue;
+    const first = cells[0] || "";
+    if (/^(bib[_ ]?key|key|citation|引文|编号)$/i.test(first)) continue;
+    const key = first.replace(/^`|`$/g, "");
+    if (!key) continue;
+    entries.push({
+      key,
+      year: cells[1] || "",
+      authors: cells[2] || "",
+      source: cells[3] || "",
+      title: cells.slice(4).join(" | ") || key,
+    });
+  }
+  return entries;
+}
 
 export function parseCitationVerificationReport(markdown: string | null): CitationEntry[] {
   if (!markdown || !markdown.trim()) return [];
@@ -84,6 +182,7 @@ export function parseCitationVerificationReport(markdown: string | null): Citati
 
   let inSummarySection = false;
   let inSummaryTable = false;
+  let inExemptionsSection = false;
   let activeHeading: {
     key: string;
     status: CitationStatus;
@@ -91,11 +190,15 @@ export function parseCitationVerificationReport(markdown: string | null): Citati
     doi: string;
     note: string;
     confidence: string;
+    year: string;
+    authors: string;
+    source: string;
   } | null = null;
 
   const flushHeading = () => {
     if (!activeHeading) return;
-    const { key, status, title, doi, note, confidence } = activeHeading;
+    const { key, status, title, doi, note, confidence, year, authors, source } =
+      activeHeading;
     activeHeading = null;
     if (!key || seen.has(key)) return;
     seen.add(key);
@@ -104,12 +207,16 @@ export function parseCitationVerificationReport(markdown: string | null): Citati
       doi ? `DOI: ${doi}` : "",
       confidence ? `Confidence: ${confidence}` : "",
     ].filter(Boolean);
-    entries.push({
+    const entry: CitationEntry = {
       key,
       title: title || key,
       status,
       detail: detailParts.join(" · ") || title || key,
-    });
+    };
+    if (year) entry.year = year;
+    if (authors) entry.authors = authors;
+    if (source) entry.source = source;
+    entries.push(entry);
   };
 
   for (const rawLine of lines) {
@@ -119,13 +226,16 @@ export function parseCitationVerificationReport(markdown: string | null): Citati
       continue;
     }
 
-    // Level-2 section headings: skip ## Summary, reset on other ## headings
+    // Level-2 section headings: skip ## Summary, skip ## Exempted Entries
     if (/^##(?!#)\s+/.test(line)) {
       flushHeading();
       inSummaryTable = false;
+      inExemptionsSection = EXEMPTED_SECTION_RE.test(line);
       inSummarySection = /^##\s+(?:summary|摘要)\b/i.test(line);
       continue;
     }
+
+    if (inExemptionsSection) continue;
 
     // Level-3 citation heading from backend _format_report():
     // ### [VERIFIED] `key`  or  ### [VERIFIED] [RETRACTED] `key` (with optional trailing notes)
@@ -145,6 +255,9 @@ export function parseCitationVerificationReport(markdown: string | null): Citati
         doi: "",
         note: "",
         confidence: "",
+        year: "",
+        authors: "",
+        source: "",
       };
       continue;
     }
@@ -159,6 +272,9 @@ export function parseCitationVerificationReport(markdown: string | null): Citati
         else if (field === "doi") activeHeading.doi = val.replace(/^`|`$/g, "");
         else if (field === "note") activeHeading.note = val;
         else if (field === "confidence") activeHeading.confidence = val;
+        else if (field === "year") activeHeading.year = val;
+        else if (field === "authors") activeHeading.authors = val;
+        else if (field === "source") activeHeading.source = val.replace(/^`|`$/g, "");
         continue;
       }
       // Any non-bullet line ends the active heading block
@@ -243,6 +359,11 @@ export function CitationWorkbench({ citationReport }: CitationWorkbenchProps) {
   const [search, setSearch] = useState("");
 
   const entries = useMemo(() => parseCitationVerificationReport(citationReport), [citationReport]);
+  const summary = useMemo(() => parseCitationSummary(citationReport), [citationReport]);
+  const exemptedEntries = useMemo(
+    () => parseExemptedCitationEntries(citationReport),
+    [citationReport],
+  );
 
   const counts = useMemo(() => {
     const c: Record<CitationStatus, number> = {
@@ -271,7 +392,7 @@ export function CitationWorkbench({ citationReport }: CitationWorkbenchProps) {
     });
   }, [entries, statusFilter, search]);
 
-  if (entries.length === 0) return null;
+  if (entries.length === 0 && exemptedEntries.length === 0) return null;
 
   return (
     <div
@@ -290,6 +411,34 @@ export function CitationWorkbench({ citationReport }: CitationWorkbenchProps) {
           className="w-48 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[11px] outline-none focus:border-accent/60"
         />
       </div>
+
+      {(summary.verificationRate || summary.exemptionAdjustedRate) && (
+        <div
+          data-testid="citation-rates"
+          className="mt-2.5 flex flex-wrap gap-1.5 text-[11px]"
+        >
+          {summary.verificationRate && (
+            <span className="rounded-md bg-surface px-2 py-0.5 text-ink-2">
+              原始核验率（verified / total）：
+              <span className="font-semibold text-ink">{summary.verificationRate}</span>
+            </span>
+          )}
+          {summary.exemptionAdjustedRate && (
+            <span className="rounded-md bg-surface px-2 py-0.5 text-ink-2">
+              豁免调整后通过率：
+              <span className="font-semibold text-ink">{summary.exemptionAdjustedRate}</span>
+            </span>
+          )}
+          {summary.passRateIncludingUncertain && (
+            <span className="rounded-md bg-surface px-2 py-0.5 text-ink-3">
+              含存疑通过率（非核验率）：
+              <span className="font-semibold text-ink-2">
+                {summary.passRateIncludingUncertain}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="mt-2.5 flex flex-wrap gap-1.5">
         <button
@@ -351,6 +500,38 @@ export function CitationWorkbench({ citationReport }: CitationWorkbenchProps) {
           </tbody>
         </table>
       </div>
+
+      {exemptedEntries.length > 0 && (
+        <div data-testid="citation-exempted" className="mt-3">
+          <div className="text-[11px] font-semibold text-ink">
+            豁免条目 ({exemptedEntries.length}) — 未独立核验
+          </div>
+          <div className="mt-1 max-h-48 overflow-auto rounded-lg border border-edge bg-surface">
+            <table className="w-full border-collapse text-left text-[11px]">
+              <thead className="sticky top-0 bg-surface-2">
+                <tr className="border-b border-edge text-ink-3">
+                  <th className="px-2.5 py-1.5 font-medium">Bib Key</th>
+                  <th className="px-2.5 py-1.5 font-medium">Year</th>
+                  <th className="px-2.5 py-1.5 font-medium">Authors</th>
+                  <th className="px-2.5 py-1.5 font-medium">Source</th>
+                  <th className="px-2.5 py-1.5 font-medium">Title</th>
+                </tr>
+              </thead>
+              <tbody>
+                {exemptedEntries.map((item) => (
+                  <tr key={item.key} className="border-b border-edge/50 last:border-0">
+                    <td className="px-2.5 py-1.5 font-mono font-medium text-ink">{item.key}</td>
+                    <td className="px-2.5 py-1.5 text-ink-2">{item.year || "—"}</td>
+                    <td className="px-2.5 py-1.5 text-ink-2">{item.authors || "—"}</td>
+                    <td className="px-2.5 py-1.5 font-mono text-ink-2">{item.source}</td>
+                    <td className="px-2.5 py-1.5 text-ink-2">{item.title}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

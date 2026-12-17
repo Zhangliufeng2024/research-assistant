@@ -402,7 +402,7 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
     expect(await screen.findByText("论文流水线已完成")).toBeTruthy();
   });
 
-  it("App 路由支持 /runs、/library 与兼容重定向 /papers、/changes", async () => {
+  it("App 路由支持 /runs、/library、/sources 与保留深链 /artifacts", async () => {
     window.location.hash = "#/runs";
     render(<App />);
     expect(await screen.findByText("运行与队列", {}, { timeout: 5000 })).toBeTruthy();
@@ -410,13 +410,13 @@ describe("NavRail 3 工作面导航与 NotificationsPopover", () => {
     window.location.hash = "#/library";
     expect(await screen.findByRole("tab", { name: "项目总览" })).toBeTruthy();
 
-    window.location.hash = "#/papers";
+    window.location.hash = "#/sources";
     await waitFor(() => {
-      expect(screen.getByRole("tab", { name: "项目总览" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByRole("tab", { name: "参考资料" }).getAttribute("aria-selected")).toBe("true");
     });
 
     cleanup();
-    window.location.hash = "#/changes?id=chg-42";
+    window.location.hash = "#/artifacts?id=chg-42";
     render(<App />);
     await waitFor(() => {
       expect(useUiStore.getState().inspectorTab).toBe("changes");

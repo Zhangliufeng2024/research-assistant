@@ -67,7 +67,7 @@ export const COMMAND_CATALOG: CommandDef[] = [
   {
     name: "skill",
     kind: "skill",
-    description: "注入一个技能 SKILL.md 作为前置 context (26 个专业技能)",
+    description: "注入一个技能 SKILL.md 作为前置 context",
     usage: "/skill scientific-writing",
   },
   {

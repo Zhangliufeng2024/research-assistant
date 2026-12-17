@@ -17,6 +17,7 @@ import { useChatStore } from "@/stores/chatStore";
 import { useTaskStore } from "@/stores/taskStore";
 import { toast } from "@/stores/toastStore";
 import { useUiStore } from "@/stores/uiStore";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { NotificationsPopover } from "./NotificationsPopover";
 import { isChatEntry, isNavActive, NAV_ITEMS } from "./navModel";
 
@@ -78,13 +79,27 @@ export function NavRail({
     return s.task.phase === "running" ? 1 : 0;
   });
 
-  // 侧栏独立挂载（如在 /runs 或 /library 首屏直入）时也拉一次会话列表，保证历史记录立即可见。
+  const wsInfo = useWorkspaceStore((s) => s.info);
+
+  // 侧栏独立挂载（如在 /runs 或 /library 首屏直入）时也拉一次会话列表与工作区信息，保证历史记录与体系徽章立即可见。
   useEffect(() => {
     if (sessions.length === 0 && !sessionsLoading) {
       refreshSessions().catch(() => {});
     }
+    if (!useWorkspaceStore.getState().info) {
+      void useWorkspaceStore.getState().refresh();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const profileBadgeLabel =
+    wsInfo?.profile === "sci_en"
+      ? "国际学术 · SCI"
+      : wsInfo?.profile === "cn_eng"
+        ? "中文工程 · CN"
+        : wsInfo !== null
+          ? "未选系统"
+          : null;
 
   const itemCls = (active: boolean) =>
     `relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-all duration-150 active:scale-[0.99] ${
@@ -145,6 +160,39 @@ export function NavRail({
             </svg>
           </button>
         </div>
+
+        {profileBadgeLabel && (
+          <button
+            type="button"
+            data-testid="workspace-profile-badge"
+            onClick={() => {
+              go("/");
+              window.dispatchEvent(new CustomEvent("ra:open-workspace-modal"));
+              onNavigate?.();
+            }}
+            title={wsInfo?.root ? `当前工作区：${wsInfo.root}（点击切换系统或目录）` : "点击切换工作区系统或目录"}
+            className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors ${
+              wsInfo?.profile
+                ? "border-edge bg-surface/80 text-ink-2 hover:border-accent/40 hover:text-ink"
+                : "border-warn/40 bg-warn/10 text-warn hover:border-warn/60"
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  wsInfo?.profile === "sci_en"
+                    ? "bg-accent"
+                    : wsInfo?.profile === "cn_eng"
+                      ? "bg-ok"
+                      : "bg-warn"
+                }`}
+                aria-hidden
+              />
+              <span className="truncate">{profileBadgeLabel}</span>
+            </span>
+            <span className="shrink-0 text-[10.5px] text-ink-3">切换</span>
+          </button>
+        )}
 
         {/* 全宽主行动按钮：新建对话 */}
         <button

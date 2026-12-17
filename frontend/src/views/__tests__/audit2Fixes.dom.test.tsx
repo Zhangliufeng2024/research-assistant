@@ -688,7 +688,9 @@ describe("Audit2 前端缺陷修复回归锁", () => {
       const goalBox = screen.getByPlaceholderText(/描述要完成的具体目标/) as HTMLTextAreaElement;
       fireEvent.change(titleInput, { target: { value: "用户手写标题" } });
       fireEvent.change(goalBox, { target: { value: "用户手写方案" } });
-      fireEvent.click(screen.getByRole("button", { name: /研究冲刺/ }));
+      fireEvent.change(screen.getByRole("combobox", { name: "任务模板" }), {
+        target: { value: "research_sprint" },
+      });
 
       resolveBrief(
         jsonResp({
@@ -704,7 +706,9 @@ describe("Audit2 前端缺陷修复回归锁", () => {
       await screen.findByTestId("brief-source-badge");
       expect(titleInput.value).toBe("用户手写标题");
       expect(goalBox.value).toBe("用户手写方案");
-      expect(screen.getByRole("button", { name: /研究冲刺/ }).getAttribute("aria-pressed")).toBe("true");
+      expect((screen.getByRole("combobox", { name: "任务模板" }) as HTMLSelectElement).value).toBe(
+        "research_sprint",
+      );
     });
 
     it("onLaunch 返回 false 时不关闭弹窗且保留用户已编辑内容", async () => {
@@ -726,7 +730,7 @@ describe("Audit2 前端缺陷修复回归锁", () => {
 
       const goalBox = screen.getByPlaceholderText(/描述要完成的具体目标/) as HTMLTextAreaElement;
       fireEvent.change(goalBox, { target: { value: "千万别丢的方案" } });
-      fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+      fireEvent.click(screen.getByRole("button", { name: "转为任务" }));
 
       await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
       expect(onClose).not.toHaveBeenCalled();
@@ -753,19 +757,19 @@ describe("Audit2 前端缺陷修复回归锁", () => {
       }) as typeof globalThis.fetch;
 
       renderWithRouter(<ChatView />, "/");
-      fireEvent.click(await screen.findByRole("button", { name: /一键落地/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /转为任务/ }));
 
-      const dialog = await screen.findByRole("dialog", { name: "一键落地执行" });
+      const dialog = await screen.findByRole("dialog", { name: "转为任务" });
       const goalBox = within(dialog).getByPlaceholderText(/描述要完成的具体目标/) as HTMLTextAreaElement;
       fireEvent.change(goalBox, { target: { value: "保留我的方案" } });
-      fireEvent.click(within(dialog).getByRole("button", { name: /立即启动执行/ }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "转为任务" }));
 
       await waitFor(() => {
         expect(
           useToastStore.getState().toasts.some((t) => t.kind === "error" && t.message.includes("无法建立")),
         ).toBe(true);
       });
-      expect(screen.getByRole("dialog", { name: "一键落地执行" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "转为任务" })).toBeTruthy();
       expect(goalBox.value).toBe("保留我的方案");
     });
   });

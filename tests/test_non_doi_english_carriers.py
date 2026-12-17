@@ -708,7 +708,12 @@ async def test_citation_gate_non_doi_carrier_within_25_pct_cap_passes(tmp_path: 
     res = await gate.run({})
     assert res.passed is True
     assert res.details["non_doi_carrier_exempted"] == 1
-    assert res.details["verification_rate"] == 1.0
+    # P0-2: verification_rate is the raw verified/total ratio (3/4);
+    # the exemption-adjusted rate is reported separately.
+    assert res.details["verification_rate"] == 0.75
+    assert res.details["exemption_adjusted_rate"] == 1.0
+    assert len(res.details["exempted_entries"]) == 1
+    assert res.details["exempted_entries"][0]["key"] == "c1"
 
 
 @pytest.mark.asyncio

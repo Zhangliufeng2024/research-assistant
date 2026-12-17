@@ -1,5 +1,5 @@
-/* Idea 一键落地确认框：从当前对话自动提炼标题、可执行指令与推荐工作流，
- * 允许用户微调后直接启动后台执行并把进度/产物带回当前对话流。 */
+/* 对话转任务确认框（原「一键落地」）：从当前对话自动提炼任务草稿（标题、可执行指令与推荐模板），
+ * 允许用户微调后转为后台任务并把进度/产物带回当前对话流。 */
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
@@ -8,90 +8,77 @@ import type {
   IdeaBrief,
   IdeaHandoffMode,
   IdeaWorkflowId,
+  WorkspaceProfileId,
 } from "@/lib/types";
+import {
+  getAllowedWorkflowIdsForProfile,
+  isWorkflowAllowedForProfile,
+  useWorkspaceStore,
+} from "@/stores/workspaceStore";
 
-type IntentGroup = {
-  intentId: "quick" | "deep" | "paper" | "rebuttal";
-  title: string;
-  subtitle: string;
-  options: Array<{
-    id: IdeaWorkflowId;
-    label: string;
-    desc: string;
-  }>;
+type WorkflowTemplateOption = {
+  id: IdeaWorkflowId;
+  label: string;
+  desc: string;
 };
 
-const PRIMARY_INTENTS: IntentGroup[] = [
+/** 任务模板下拉框：与任务入口共用同一组 5 个工作流 + 单代理快跑，不删除任何工作流能力。 */
+const WORKFLOW_TEMPLATES: readonly WorkflowTemplateOption[] = [
   {
-    intentId: "quick",
-    title: "快速直出",
-    subtitle: "单 Agent 快速交付",
-    options: [
-      {
-        id: "single",
-        label: "快速直出",
-        desc: "单 Agent 动手生成代码、分析或文档，最快落地",
-      },
-    ],
+    id: "paper",
+    label: "论文流水线",
+    desc: "规划 → 并行调研与制图 → 组装 → 引用门禁定稿",
   },
   {
-    intentId: "deep",
-    title: "深度调研与分析",
-    subtitle: "多阶段证据梳理或数据算图",
-    options: [
-      {
-        id: "research_sprint",
-        label: "研究冲刺",
-        desc: "问题拆解 → 文献证据汇总 → 行动方案（3 阶段）",
-      },
-      {
-        id: "data_analysis",
-        label: "数据分析",
-        desc: "统计方法规划 → 脚本算图执行 → 结果解读",
-      },
-    ],
+    id: "quick_zh_paper",
+    label: "工程/职称论文一键快写",
+    desc: "资料与规范快搜 → 直出 A4/GB-T 7714 Word 稿 → 轻量核查",
   },
   {
-    intentId: "paper",
-    title: "完整论文成稿",
-    subtitle: "多阶段协作与引用门禁",
-    options: [
-      {
-        id: "paper",
-        label: "论文流水线",
-        desc: "规划 → 并行调研与制图 → 组装 → 引用门禁定稿",
-      },
-      {
-        id: "quick_zh_paper",
-        label: "工程/职称论文一键快写",
-        desc: "资料与规范快搜 → 直出 A4/GB-T 7714 Word 稿 → 轻量核查",
-      },
-    ],
+    id: "research_sprint",
+    label: "研究冲刺",
+    desc: "问题拆解 → 文献证据汇总 → 行动方案（3 阶段）",
   },
   {
-    intentId: "rebuttal",
-    title: "期刊返修 / 审稿回复",
-    subtitle: "逐条回应审稿意见与定稿",
-    options: [
-      {
-        id: "rebuttal",
-        label: "期刊返修 / 审稿回复",
-        desc: "拆解审稿意见 → 补实验与证据核对 → 生成 Response Letter",
-      },
-    ],
+    id: "data_analysis",
+    label: "数据分析",
+    desc: "统计方法规划 → 脚本算图执行 → 结果解读",
   },
-];
-
+  {
+    id: "rebuttal",
+    label: "期刊返修 / 审稿回复",
+    desc: "拆解审稿意见 → 补实验与证据核对 → 生成 Response Letter",
+  },
+  {
+    id: "single",
+    label: "快速直出",
+    desc: "单 Agent 动手生成代码、分析或文档，最快落地",
+  },
+] as const;
 
 interface DraftMsg {
   role: "user" | "assistant";
   content: string;
 }
 
+function getWorkflowTemplatesForProfile(
+  profile: WorkspaceProfileId | null | undefined,
+): WorkflowTemplateOption[] {
+  if (!profile) return [...WORKFLOW_TEMPLATES];
+  const byId = new Map<string, WorkflowTemplateOption>(
+    WORKFLOW_TEMPLATES.map((t) => [t.id, t]),
+  );
+  const orderedIds = [...getAllowedWorkflowIdsForProfile(profile), "single"];
+  return orderedIds
+    .map((id) => byId.get(id))
+    .filter((t): t is WorkflowTemplateOption => Boolean(t));
+}
+
 function buildLocalFallbackBrief(
   draftMessages: DraftMsg[],
   focusText: string,
   attachments: AttachmentRef[],
+  profile?: WorkspaceProfileId | null,
 ): IdeaBrief {
   const userMsgs = draftMessages.filter((m) => m.role === "user").map((m) => m.content.trim()).filter(Boolean);
   const assistantMsgs = draftMessages.filter((m) => m.role === "assistant").map((m) => m.content.trim()).filter(Boolean);
@@ -114,8 +101,13 @@ function buildLocalFallbackBrief(
     workflow_id = "rebuttal";
     reason = "适合逐条回应审稿意见、核对补充实验并生成回复信";
   } else if (/职称论文|工程论文|施工方案|工程概况|快写/.test(combined)) {
-    workflow_id = "quick_zh_paper";
-    reason = "适合快速检索工程规范与资料并一次性成稿中文 Word 论文";
+    if (profile === "sci_en") {
+      workflow_id = "paper";
+      reason = "适合需要文献核验与门禁的完整成稿流程";
+    } else {
+      workflow_id = "quick_zh_paper";
+      reason = "适合快速检索工程规范与资料并一次性成稿中文 Word 论文";
+    }
   } else if (/论文|投稿|imrad|manuscript|paper|综述|期刊/.test(combined)) {
     workflow_id = "paper";
     reason = "适合需要文献核验与门禁的完整成稿流程";
@@ -142,6 +134,7 @@ export function IdeaExecuteModal({
   draftMessages,
   pendingAttachments,
   taskBusy,
+  workspaceProfile,
   onClose,
   onLaunch,
 }: {
@@ -151,6 +144,7 @@ export function IdeaExecuteModal({
   draftMessages: DraftMsg[];
   pendingAttachments: AttachmentRef[];
   taskBusy: boolean;
+  workspaceProfile?: WorkspaceProfileId | null;
   onClose: () => void;
   onLaunch: (spec: {
     title: string;
@@ -161,6 +155,8 @@ export function IdeaExecuteModal({
     attachments: AttachmentRef[];
   }) => Promise<boolean | void>;
 }) {
+  const storeProfile = useWorkspaceStore((s) => s.info?.profile);
+  const effectiveProfile = workspaceProfile !== undefined ? workspaceProfile : storeProfile;
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [workflowId, setWorkflowId] = useState<IdeaWorkflowId>("single");
@@ -191,9 +187,25 @@ export function IdeaExecuteModal({
 
   useEffect(() => {
     if (!open) return;
+    const fallbackWf = (getAllowedWorkflowIdsForProfile(effectiveProfile)[0] ?? "paper") as IdeaWorkflowId;
+    setWorkflowId((prev) =>
+      isWorkflowAllowedForProfile(prev, effectiveProfile) ? prev : fallbackWf,
+    );
+    setRecommendedId((prev) =>
+      isWorkflowAllowedForProfile(prev, effectiveProfile) ? prev : fallbackWf,
+    );
+  }, [open, effectiveProfile]);
+
+  useEffect(() => {
+    if (!open) return;
     userEditedRef.current = false;
     if (requestedMode === "auto") {
-      const local = buildLocalFallbackBrief(draftMessages, focusText, pendingAttachments);
+      const local = buildLocalFallbackBrief(
+        draftMessages,
+        focusText,
+        pendingAttachments,
+        effectiveProfile,
+      );
       setTitle(local.title);
       setGoal(local.goal);
       setWorkflowId(local.workflow_id);
@@ -226,15 +238,20 @@ export function IdeaExecuteModal({
       )
       .then((res) => {
         if (cancelled) return;
+        const safeWorkflowId = res.workflow_id
+          ? isWorkflowAllowedForProfile(res.workflow_id, effectiveProfile)
+            ? res.workflow_id
+            : ((getAllowedWorkflowIdsForProfile(effectiveProfile)[0] ?? "paper") as IdeaWorkflowId)
+          : undefined;
         if (!userEditedRef.current) {
           if (res.title) setTitle(res.title);
           if (res.goal) setGoal(res.goal);
-          if (res.workflow_id) {
-            setWorkflowId(res.workflow_id);
+          if (safeWorkflowId) {
+            setWorkflowId(safeWorkflowId);
           }
         }
-        if (res.workflow_id) {
-          setRecommendedId(res.workflow_id);
+        if (safeWorkflowId) {
+          setRecommendedId(safeWorkflowId);
         }
         if (res.reason) setReason(res.reason);
         if (typeof res.used_llm === "boolean") setUsedLlm(res.used_llm);
@@ -268,6 +285,13 @@ export function IdeaExecuteModal({
 
   if (!open) return null;
 
+  const visibleTemplates = getWorkflowTemplatesForProfile(effectiveProfile);
+  const activeTemplate =
+    visibleTemplates.find((opt) => opt.id === workflowId) ?? visibleTemplates[0];
+  const selectWorkflowId = visibleTemplates.some((opt) => opt.id === workflowId)
+    ? workflowId
+    : (visibleTemplates[0]?.id ?? "single");
+
   const submit = async () => {
     const cleanGoal = goal.trim();
     if (!cleanGoal || launching) return;
@@ -295,7 +319,7 @@ export function IdeaExecuteModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="一键落地执行"
+        aria-label="转为任务"
         className="w-full max-w-2xl overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -303,7 +327,7 @@ export function IdeaExecuteModal({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-base" aria-hidden>⚡</span>
-              <h2 className="text-[15px] font-semibold tracking-tight">把想法变成可执行任务</h2>
+              <h2 className="text-[15px] font-semibold tracking-tight">把对话转为任务</h2>
               {extracting ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-tint px-2 py-0.5 text-[11px] text-accent-hover dark:text-accent">
                   <span className="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
@@ -327,7 +351,7 @@ export function IdeaExecuteModal({
               )}
             </div>
             <p className="mt-0.5 text-[12px] text-ink-3">
-              确认或微调方案后启动后台执行，进度与产出将直接回流到当前对话。
+              确认或微调任务草稿后转为任务，进度与产出将直接回流到当前对话。
             </p>
           </div>
           <button
@@ -389,131 +413,38 @@ export function IdeaExecuteModal({
           </div>
 
           <div>
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-[12px] font-medium text-ink-2">选择研究意图与执行方式</span>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="idea-task-template" className="text-[12px] font-medium text-ink-2">
+                任务模板
+              </label>
               {reason && (
                 <span className="truncate text-[11px] text-ink-3">推荐理由：{reason}</span>
               )}
             </div>
-            <div className="grid gap-2.5 sm:grid-cols-2" data-testid="primary-intent-groups">
-              {PRIMARY_INTENTS.map((group) => {
-                if (group.options.length === 1) {
-                  const opt = group.options[0]!;
-                  const selected = workflowId === opt.id;
-                  const isRec = recommendedId === opt.id;
-                  return (
-                    <button
-                      key={group.intentId}
-                      type="button"
-                      data-workflow-id={opt.id}
-                      onClick={() => {
-                        userEditedRef.current = true;
-                        setWorkflowId(opt.id);
-                      }}
-                      aria-pressed={selected}
-                      className={`flex flex-col justify-between rounded-2xl border p-3 text-left transition-all ${
-                        selected
-                          ? "border-accent bg-accent-tint/50 ring-1 ring-accent/30"
-                          : "border-edge bg-canvas hover:border-accent/40 hover:bg-surface-2/60"
-                      }`}
-                    >
-                      <div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`text-[13px] font-semibold ${
-                              selected ? "text-accent-hover dark:text-accent" : "text-ink"
-                            }`}
-                          >
-                            {group.title}
-                          </span>
-                          {isRec && (
-                            <span className="rounded-md bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent-hover dark:text-accent">
-                              推荐
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-ink-3">{group.subtitle}</div>
-                        <p className="mt-2 text-[12px] leading-4 text-ink-3">{opt.desc}</p>
-                      </div>
-                      {opt.label !== group.title && (
-                        <span className="mt-2 inline-block self-start rounded-md bg-surface-2 px-1.5 py-0.5 text-[10px] text-ink-2">
-                          {opt.label}
-                        </span>
-                      )}
-                    </button>
-                  );
-                }
-
-                const groupSelected = group.options.some((o) => o.id === workflowId);
-                const groupRecommended = group.options.some((o) => o.id === recommendedId);
-                return (
-                  <div
-                    key={group.intentId}
-                    data-intent-group={group.intentId}
-                    className={`flex flex-col rounded-2xl border p-3 transition-all ${
-                      groupSelected
-                        ? "border-accent bg-accent-tint/30 ring-1 ring-accent/25"
-                        : "border-edge bg-canvas"
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`text-[13px] font-semibold ${
-                          groupSelected ? "text-accent-hover dark:text-accent" : "text-ink"
-                        }`}
-                      >
-                        {group.title}
-                      </span>
-                      {groupRecommended && (
-                        <span className="rounded-md bg-accent-tint px-1.5 py-0.5 text-[11px] font-medium text-accent-hover dark:text-accent">
-                          推荐
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-ink-3">{group.subtitle}</div>
-                    <div className="mt-2 flex flex-1 flex-col gap-1.5">
-                      {group.options.map((opt) => {
-                        const selected = workflowId === opt.id;
-                        const isRec = recommendedId === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            data-workflow-id={opt.id}
-                            onClick={() => {
-                              userEditedRef.current = true;
-                              setWorkflowId(opt.id);
-                            }}
-                            aria-pressed={selected}
-                            className={`rounded-xl border px-2.5 py-2 text-left transition-all ${
-                              selected
-                                ? "border-accent bg-accent-tint/60 shadow-xs"
-                                : "border-edge/80 bg-surface hover:border-accent/40 hover:bg-surface-2/60"
-                            }`}
-                          >
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className={`text-[12px] font-semibold ${
-                                  selected ? "text-accent-hover dark:text-accent" : "text-ink"
-                                }`}
-                              >
-                                {opt.label}
-                              </span>
-                              {isRec && (
-                                <span className="rounded bg-accent-tint px-1 py-0.5 text-[10px] font-medium text-accent-hover dark:text-accent">
-                                  推荐
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 text-[11px] leading-4 text-ink-3">{opt.desc}</p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <select
+              id="idea-task-template"
+              aria-label="任务模板"
+              data-testid="task-template-select"
+              value={selectWorkflowId}
+              onChange={(e) => {
+                userEditedRef.current = true;
+                setWorkflowId(e.target.value as IdeaWorkflowId);
+              }}
+              className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] text-ink outline-none transition-colors focus:border-accent/60"
+            >
+              {visibleTemplates.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                  {opt.id === recommendedId ? "（推荐）" : ""}
+                </option>
+              ))}
+            </select>
+            {activeTemplate && (
+              <p className="mt-1.5 text-[11.5px] leading-snug text-ink-3">
+                {activeTemplate.desc}
+                {workflowId === recommendedId ? " · 已匹配对话推荐模板" : ""}
+              </p>
+            )}
           </div>
 
           <div className="space-y-2 rounded-xl bg-surface-2/60 px-3.5 py-2.5 text-[12px] text-ink-2">
@@ -578,10 +509,10 @@ export function IdeaExecuteModal({
             className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
           >
             {launching
-              ? "正在启动…"
+              ? "正在提交…"
               : taskBusy
                 ? "加入后台队列"
-                : "立即启动执行"}
+                : "转为任务"}
           </button>
         </div>
       </div>

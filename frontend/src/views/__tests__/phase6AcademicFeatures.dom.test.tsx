@@ -200,14 +200,13 @@ describe("IdeaExecuteModal · rebuttal 工作流选项", () => {
       />,
     );
 
-    const groups = await screen.findByTestId("primary-intent-groups");
-    const rebuttalBtn = within(groups).getByRole("button", { name: /期刊返修 \/ 审稿回复/ });
-    expect(rebuttalBtn.getAttribute("data-workflow-id")).toBe("rebuttal");
+    const templateSelect = (await screen.findByRole("combobox", { name: "任务模板" })) as HTMLSelectElement;
+    expect(Array.from(templateSelect.options).some((o) => o.value === "rebuttal")).toBe(true);
 
-    fireEvent.click(rebuttalBtn);
-    expect(rebuttalBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.change(templateSelect, { target: { value: "rebuttal" } });
+    expect(templateSelect.value).toBe("rebuttal");
 
-    fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+    fireEvent.click(screen.getByRole("button", { name: "转为任务" }));
     await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
     expect(onLaunch).toHaveBeenCalledWith(
       expect.objectContaining({

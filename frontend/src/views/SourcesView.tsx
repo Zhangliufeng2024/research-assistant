@@ -3,6 +3,7 @@ import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { PdfReaderDrawer } from "@/components/sources/PdfReaderDrawer";
 import { api } from "@/lib/api";
 import { toast } from "@/stores/toastStore";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
 
 interface Source {
   id: string;
@@ -168,6 +169,7 @@ export function SourcesView() {
     sourceName: string;
     page: number;
   } | null>(null);
+  const wsProfile = useWorkspaceStore((s) => s.info?.profile);
 
   const load = useCallback(() => {
     api.get<Source[]>("/api/sources").then(setSources).catch((e: Error) => setNotice(e.message));
@@ -181,6 +183,9 @@ export function SourcesView() {
   useEffect(() => {
     document.title = "研究助手 · 资料库";
     load();
+    if (!useWorkspaceStore.getState().info) {
+      void useWorkspaceStore.getState().refresh();
+    }
   }, [load]);
 
   async function upload(files: FileList | null) {
@@ -459,6 +464,43 @@ export function SourcesView() {
         <h2 className="text-[20px] font-semibold tracking-tight">资料库</h2>
         <p className="mt-1 text-[14px] text-ink-2">上传项目资料，研究代理会按页码和片段检索，并保留可追溯锚点。</p>
       </header>
+
+      <section
+        data-testid="sources-profile-guide"
+        className="mb-5 rounded-2xl border border-edge bg-surface px-4 py-3.5 shadow-card"
+      >
+        {wsProfile === "cn_eng" ? (
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-accent-tint px-2 py-0.5 text-[11px] font-medium text-accent-hover dark:text-accent">
+                中文工程体系
+              </span>
+              <h3 className="text-[13.5px] font-semibold text-ink">中文工程与学术资料库</h3>
+            </div>
+            <p className="mt-1 text-[12.5px] leading-relaxed text-ink-2">
+              建议优先导入本地中文文献 PDF、CNKI/万方导出的 BibTeX/RIS 题录与工程规范标准（上传时选择「工程规范标准」将记为可信本地标准源{" "}
+              <code className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[11px]">verified_local_source</code>
+              ）。
+            </p>
+          </div>
+        ) : wsProfile === "sci_en" ? (
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-accent-tint px-2 py-0.5 text-[11px] font-medium text-accent-hover dark:text-accent">
+                SCI / 国际体系
+              </span>
+              <h3 className="text-[13.5px] font-semibold text-ink">国际学术文献库（SCI）</h3>
+            </div>
+            <p className="mt-1 text-[12.5px] leading-relaxed text-ink-2">
+              推荐通过 DOI / arXiv / PMID 一键导入、Zotero 本地同步与 Open Access（OA）PDF 自动获取构建可追溯英文文献库。
+            </p>
+          </div>
+        ) : (
+          <p className="text-[12.5px] text-ink-2">
+            支持本地文件上传、标识符导入与文献库同步；可在工作区设置中切换学术体系画像以获取针对性资料导入引导。
+          </p>
+        )}
+      </section>
 
       <section className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3">

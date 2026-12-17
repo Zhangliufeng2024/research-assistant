@@ -34,10 +34,8 @@ pdf-images = ["pymupdf>=1.24.0"]
 
 # System Dependencies (must be installed separately):
 #
-# LibreOffice (optional, for .docx to PDF conversion):
-#   - macOS: brew install --cask libreoffice
-#   - Linux: sudo apt-get install libreoffice
-#   - Windows: https://www.libreoffice.org/download/
+# Word-only output: no .docx to PDF conversion is implemented.
+# LibreOffice is not required or invoked.
 #
 # PDF handling: core PDF text extraction uses pypdf (a declared dependency).
 # PDF-to-image conversion needs the optional pymupdf extra:

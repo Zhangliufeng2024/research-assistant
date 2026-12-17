@@ -93,7 +93,6 @@ async def generate_paper(
     cancel_event: asyncio.Event | None = None,
     budget_limits: Any | None = None,
     approver: Any | None = None,
-    use_pipeline: bool | None = None,
     steer_queue: asyncio.Queue | None = None,
     project_instructions: str | None = None,
     retrieval_block: str = "",
@@ -199,10 +198,6 @@ async def generate_paper(
 
     # Multi-agent mode
     if multi_agent:
-        # ``use_pipeline`` is kept for backward-compatible signature only;
-        # multi-agent mode always runs ``run_pipeline()``.
-        _ = use_pipeline
-
         data_context = ""
         if data_file_paths:
             processed_info = process_data_files(

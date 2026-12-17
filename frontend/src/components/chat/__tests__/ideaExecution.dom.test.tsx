@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-/* 「Chat 聊 idea → 一键落地执行」闭环组件测试：
+/* 「Chat 聊 idea → 转为任务」闭环组件测试：
  * - IdeaExecuteModal：从 /brief 自动提炼标题/目标/推荐工作流、支持编辑与离线兜底；
  * - ChatExecutionPanel：进度卡、步骤胶囊、内联审批、产物预览与带回对话；
- * - ChatView 清爽度：默认隐藏调试仪表与冗余按钮、有内容才露「一键落地」。
+ * - ChatView 清爽度：默认隐藏调试仪表与冗余按钮、有内容才露「转为任务」。
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,7 +46,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("IdeaExecuteModal（Idea 提炼与一键落地弹窗）", () => {
+describe("IdeaExecuteModal（对话转任务弹窗）", () => {
   it("从 /api/chat/sessions/:id/brief 预填提炼方案并触发启动", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -95,7 +95,7 @@ describe("IdeaExecuteModal（Idea 提炼与一键落地弹窗）", () => {
     expect(screen.getByTestId("brief-source-badge").textContent).toBe("AI 智能提炼");
     expect(screen.getByText("exp.csv")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+    fireEvent.click(screen.getByRole("button", { name: /转为任务/ }));
     await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
     expect(onLaunch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -190,7 +190,7 @@ describe("ChatExecutionPanel（对话内执行追踪与成果交付）", () => {
 });
 
 describe("ChatView 清爽度与按钮渐进披露", () => {
-  it("顶栏不渲染「一键落地」，底部输入框常驻「一键落地」（空会话也可点击并预填草稿），··· 菜单不重复显示目录与资料链接", async () => {
+  it("顶栏不渲染「转为任务」，底部输入框常驻「转为任务」（空会话也可点击并预填草稿），··· 菜单不重复显示目录与资料链接", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/settings") return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ configured: true }) } as Response;
@@ -201,17 +201,17 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
     const view = renderWithRouter(<ChatView />, "/");
     await screen.findByText("今天想探索什么 Idea？");
 
-    // 顶栏无「一键落地」按钮，入口已迁入底部输入区
+    // 顶栏无「转为任务」按钮，入口已迁入底部输入区
     const header = document.querySelector("header")!;
-    expect(within(header).queryByRole("button", { name: /一键落地/ })).toBeNull();
-    const launchBtn = screen.getByRole("button", { name: /一键落地/ });
+    expect(within(header).queryByRole("button", { name: /转为任务/ })).toBeNull();
+    const launchBtn = screen.getByRole("button", { name: /转为任务/ });
     expect(launchBtn).toBeTruthy();
 
-    // 空会话草稿也能点击一键落地并带入草稿内容
+    // 空会话草稿也能点击转为任务并带入草稿内容
     const box = screen.getByRole("textbox");
     fireEvent.change(box, { target: { value: "用有限元验证桥墩抗震滞回" } });
     fireEvent.click(launchBtn);
-    const dialog = await screen.findByRole("dialog", { name: "一键落地执行" });
+    const dialog = await screen.findByRole("dialog", { name: "转为任务" });
     expect((within(dialog).getByPlaceholderText(/描述要完成的具体目标/) as HTMLTextAreaElement).value).toContain(
       "用有限元验证桥墩抗震滞回",
     );
@@ -235,8 +235,8 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
         <ChatView />
       </MemoryRouter>,
     );
-    expect(within(document.querySelector("header")!).queryByRole("button", { name: /一键落地/ })).toBeNull();
-    expect(await screen.findByRole("button", { name: /一键落地/ })).toBeTruthy();
+    expect(within(document.querySelector("header")!).queryByRole("button", { name: /转为任务/ })).toBeNull();
+    expect(await screen.findByRole("button", { name: /转为任务/ })).toBeTruthy();
 
     // 点击「···」展开精简后的诊断项；已移除与底部/左侧重复的菜单项及冗余分屏对照
     fireEvent.click(screen.getByRole("button", { name: "更多选项" }));
@@ -247,7 +247,7 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
     expect(screen.queryByText("研究工作台与证据矩阵")).toBeNull();
   });
 
-  it("运行态移除顶栏「停止」，保留底部「停止生成」且「一键落地」置灰禁用", async () => {
+  it("运行态移除顶栏「停止」，保留底部「停止生成」且「转为任务」置灰禁用", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/api/settings") return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ configured: true }) } as Response;
@@ -267,10 +267,10 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
     renderWithRouter(<ChatView />, "/chat/s-running");
 
     const launchBtn = (await screen.findByRole("button", {
-      name: /一键落地/,
+      name: /转为任务/,
     })) as HTMLButtonElement;
     expect(launchBtn.disabled).toBe(true);
-    expect(launchBtn.title).toContain("等待当前回复完成后可一键落地");
+    expect(launchBtn.title).toContain("等待当前回复完成后可转为任务");
 
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
     expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
@@ -356,7 +356,7 @@ describe("ChatView 清爽度与按钮渐进披露", () => {
     });
     expect(calls.some((c) => c.body.includes('"mode":"summary"'))).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+    fireEvent.click(screen.getByRole("button", { name: /转为任务/ }));
     await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
     expect(onLaunch).toHaveBeenCalledWith(
       expect.objectContaining({

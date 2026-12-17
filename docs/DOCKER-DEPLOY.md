@@ -66,8 +66,8 @@ find .deploy/research_assistant .deploy/.claude -name "__pycache__" -type d -exe
 
 ```bash
 docker build --provenance=false --sbom=false \
-    --build-arg APP_VERSION=3.10.4 \
-    -f .deploy/Dockerfile.offline -t research-assistant:3.10.4 .deploy
+    --build-arg APP_VERSION=3.10.6 \
+    -f .deploy/Dockerfile.offline -t research-assistant:3.10.6 .deploy
 ```
 
 `--provenance=false --sbom=false`：新版构建器默认附加 attestation manifest，
@@ -76,11 +76,11 @@ docker build --provenance=false --sbom=false \
 ### 5. 导出镜像并本地回环验证
 
 ```bash
-docker save research-assistant:3.10.4 -o .deploy/research-assistant-3.10.4-image.tar
+docker save research-assistant:3.10.6 -o .deploy/research-assistant-3.10.6-image.tar
 
 # 启动验证容器（RA_EXTRA_ORIGINS 模拟局域网访问场景）
 docker run -d --name ra-verify -p 18000:8000 \
-    -e RA_EXTRA_ORIGINS=192.0.2.10 research-assistant:3.10.4
+    -e RA_EXTRA_ORIGINS=192.0.2.10 research-assistant:3.10.6
 
 # 5 断言（git-bash 下 curl 用 -o <文件>，不要用 -o /dev/null——后者退出码恒 23）
 # 默认启用每进程 API Token 鉴权：未带 Token 访问 /api/status 返回 401；
@@ -105,11 +105,11 @@ curl -s -o /tmp/d.json -w "%{http_code}" \
 ### 6. 打包交付物
 
 ```bash
-mkdir -p dist-deploy/research-assistant-docker-3.10.4
-cp .deploy/research-assistant-3.10.4-image.tar .deploy/deploy-tumu.sh \
-   ".deploy/README-部署说明.md" dist-deploy/research-assistant-docker-3.10.4/
-tar czf dist-deploy/research-assistant-docker-3.10.4.tar.gz \
-    -C dist-deploy research-assistant-docker-3.10.4
+mkdir -p dist-deploy/research-assistant-docker-3.10.6
+cp .deploy/research-assistant-3.10.6-image.tar .deploy/deploy-tumu.sh \
+   ".deploy/README-部署说明.md" dist-deploy/research-assistant-docker-3.10.6/
+tar czf dist-deploy/research-assistant-docker-3.10.6.tar.gz \
+    -C dist-deploy research-assistant-docker-3.10.6
 ```
 
 ## 三、目标服务器部署（3 步，全部 **user** 身份）
@@ -138,9 +138,9 @@ tar czf dist-deploy/research-assistant-docker-3.10.4.tar.gz \
   浏览器经服务器 IP 访问时 Origin 非回环，不放行则 API/WS 全部 403。
 - **HEALTHCHECK 用 curl**：python:3.11-slim 无 curl，Dockerfile 内 apt 安装。
 - **可选组件说明（LibreOffice 与 Playwright 均不预装）**：
-  - **LibreOffice（可选，用于 `.docx` → PDF 转换）**：精简离线镜像未安装 LibreOffice，核心 Word (`.docx`) 生成、OMML 公式与 Track Changes 导出均不受影响；如服务器需要自动转 PDF，可在离线构建阶段自行扩展 `Dockerfile.offline` 安装 `libreoffice-writer`（及中文字体，镜像体积将增加约 400–600 MB）。
+  - **LibreOffice（不预装、也不需要）**：当前版本为 Word-only 输出，**无 `.docx` → PDF 转换实现**，不调用 LibreOffice；核心 Word (`.docx`) 生成、OMML 公式与 Track Changes 导出均不受影响。
   - **Playwright / Chromium（可选，用于 `browser` 网页自动化工具）**：镜像注册了 `browser` 工具但未预装 Playwright 与浏览器内核，调用时会返回明确的提示（"浏览器自动化未安装"），不影响对话、学术检索、数据分析与论文写作功能；如需启用，需在构建机额外打包 `playwright` wheel 与浏览器二进制。
-- **统一声明式工作流**：主线统一使用论文流水线与声明式工作流（含 `quick_zh_paper`）；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.4` 分支。
+- **统一声明式工作流**：主线统一使用论文流水线与声明式工作流（含 `quick_zh_paper`）；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支。
 
 ## 五、构建侧故障排查
 

@@ -3,6 +3,7 @@ import { IconArrowRight, LogoMark } from "@/components/icons";
 import { AssistantBubble, ToolCardRow, UserBubble } from "@/components/chat/MessageBubbles";
 import { ThinkingBlock } from "@/components/chat/ThinkingBlock";
 import { usePrefsStore } from "@/stores/prefsStore";
+import { useWorkspaceStore } from "@/stores/workspaceStore";
 import type { MessageOpResult } from "@/lib/messageOps";
 import type { ChatItem, ChatState } from "@/lib/types";
 
@@ -11,6 +12,60 @@ export const SUGGESTIONS = [
   "看看工作区里的数据或资料，聊聊适合做什么分析与图表",
   "帮我梳理「研究主题」的文献脉络与可行的论文框架",
 ];
+
+export function WorkspaceProfileEmptyHint({ className = "" }: { className?: string }) {
+  const wsInfo = useWorkspaceStore((s) => s.info);
+  const savingProfile = useWorkspaceStore((s) => s.savingProfile);
+
+  if (!wsInfo) return null;
+
+  if (wsInfo.profile === "sci_en") {
+    return (
+      <p
+        data-testid="workspace-profile-subtitle"
+        className={`max-w-lg text-[12px] text-ink-3 ${className}`}
+      >
+        当前工作区：国际学术系统（SCI 英文成稿 · 8 源引文核验 · Rebuttal 返修）
+      </p>
+    );
+  }
+
+  if (wsInfo.profile === "cn_eng") {
+    return (
+      <p
+        data-testid="workspace-profile-subtitle"
+        className={`max-w-lg text-[12px] text-ink-3 ${className}`}
+      >
+        当前工作区：中文工程与学术系统（本地资料/规范库 · GB/T 7714 Word 成稿）
+      </p>
+    );
+  }
+
+  return (
+    <div
+      data-testid="workspace-profile-quick-select"
+      className={`flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-edge bg-surface/80 px-3.5 py-2 text-[12px] text-ink-2 shadow-2xs ${className}`}
+    >
+      <span>选择当前工作区系统：</span>
+      <button
+        type="button"
+        disabled={savingProfile}
+        onClick={() => void useWorkspaceStore.getState().setProfile("sci_en").catch(() => {})}
+        className="rounded-lg border border-edge bg-canvas px-2.5 py-1 font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+      >
+        国际学术 · SCI
+      </button>
+      <button
+        type="button"
+        disabled={savingProfile}
+        onClick={() => void useWorkspaceStore.getState().setProfile("cn_eng").catch(() => {})}
+        className="rounded-lg border border-edge bg-canvas px-2.5 py-1 font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+      >
+        中文工程 · CN
+      </button>
+    </div>
+  );
+}
 
 function EmptyHero({ onPick }: { onPick: (text: string) => void }) {
   return (
@@ -25,8 +80,9 @@ function EmptyHero({ onPick }: { onPick: (text: string) => void }) {
         今天想探索什么 Idea？
       </h2>
       <p className="mt-2 max-w-md text-[14px] leading-6 text-ink-2">
-        先自由聊聊想法、拖入数据或文献；思路成熟后，点输入框下方「一键落地」自动执行交付。
+        先自由聊聊想法、拖入数据或文献；思路成熟后，点输入框下方「转为任务」生成任务草稿。
       </p>
+      <WorkspaceProfileEmptyHint className="mt-3" />
       <div className="mt-8 flex w-full max-w-xl flex-col gap-2.5">
         {SUGGESTIONS.map((s) => (
           <button

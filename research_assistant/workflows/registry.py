@@ -346,7 +346,7 @@ def get_workflow_registry() -> WorkflowRegistry:
     registry.register_workflow(WorkflowDefinition(
         id="research_sprint",
         title="研究问题冲刺",
-        description="用轻量多 Agent 流程快速澄清问题、汇总证据并形成行动方案。",
+        description="问题界定 → 证据梳理 → 行动方案：轻量多 Agent 流程拆解研究子问题、梳理证据并给出下一步行动计划（不承诺选题或新颖性判定）。",
         steps=(
             WorkflowStep("scope", "问题界定", "planner", prompt="把用户问题拆成可验证的研究子问题和成功标准。"),
             WorkflowStep("evidence", "证据汇总", "literature_researcher", ("scope",), "整理支持或反驳各子问题的证据，并标注检索锚点。"),

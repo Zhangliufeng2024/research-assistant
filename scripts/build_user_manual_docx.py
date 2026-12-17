@@ -217,7 +217,7 @@ def _add_cover(doc: Document) -> None:
         f"本手册面向科研人员、研究生、工程技术人员与实验室管理员，以 Research Assistant {APP_VERSION} 当前实装能力为准，"
         "系统覆盖安装部署、模型与学术检索配置、Word (.docx) 主交付与审修、三工作面操作路径、声明式工作流、Zotero/OA 与工程规范库、审稿返修（Rebuttal）以及安全排障指南。",
     )
-    _p(doc, f"更新日期：2026 年 12 月 16 日    |    适用版本：{APP_VERSION}")
+    _p(doc, f"更新日期：2026 年 12 月 17 日    |    适用版本：{APP_VERSION}")
     doc.add_page_break()
 
 
@@ -229,7 +229,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         ["章节范围", "核心内容", "适用人群"],
         [
             ["第 1–2 章", f"产品定位、{APP_VERSION} 核心能力、安装包/绿色版启动与工作区切换", "所有新用户"],
-            ["第 3 章（重点）", "GUI 四标签页配置、主流模型预设、自定义模型单价、动态工作流开关、学术检索与 MCP 扩展", "首次配置与调优必读"],
+            ["第 3 章（重点）", "GUI 四标签页配置、主流模型预设、自定义模型单价、学术检索与 MCP 扩展", "首次配置与调优必读"],
             ["第 4–6 章", "三工作面界面、10 分钟验收、对话工作台、Slash 命令、Word 论文流水线与多 Agent 工作流", "日常科研与论文写作"],
             ["第 7–11 章", "浏览器自动化、Zotero/OA 与工程规范库、审稿返修（Rebuttal）、记忆系统、执行隔离与 Track Changes 审阅", "深度科研与团队协作"],
             ["第 12–14 章 & 附录", "REST/Python API、日志目录、排障清单、安全合规基线与完整 .env 模板", "开发者与排障维护"],
@@ -241,7 +241,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         doc,
         "Research Assistant 是一个以工作区为边界的本地优先 AI 科研与写作平台，以 Word (.docx) 为核心学术交付形态："
         "既能作为交互式科研协作者分析数据、检索核验文献、读取 Word 批注并绘制出版级图表，"
-        "也能调度多阶段 Word 论文流水线与声明式多 Agent 工作流（动态 Python 工作流默认关闭，可在设置开启），"
+        "也能调度多阶段 Word 论文流水线与声明式多 Agent 工作流（早期实验性动态 Python 工作流已归档至 archive/dynamic-workflow-v3.10.2 分支），"
         "并把参考资料、工程规范条款、Rebuttal 返修矩阵、分析运行与版本变更沉淀为可审计资产。",
     )
     _table(
@@ -275,11 +275,34 @@ def _add_chapters_1_to_4(doc: Document) -> None:
             ["源码 / CLI 启动", "安装依赖后执行 research-assistant-desktop 或 CLI", "开发态可直接运行系统 Python 与 pytest"],
         ],
     )
-    _h2(doc, "2.3 工作区（Workspace）规则")
+    _h2(doc, "2.3 工作区（Workspace）规则与双体系隔离（sci_en vs cn_eng）")
     _p(
         doc,
         "首次启动会自动创建默认工作区（通常在「文档\\研究助手」）。建议按科研课题建立独立工作区，互不干扰。"
         "点击左上角工作区胶囊或进入设置页可随时切换；桌面端将历史工作区记忆保存在 %APPDATA%\\ResearchAssistant\\desktop.json。",
+    )
+    _p(
+        doc,
+        "同一平台支持两套按工作区隔离的学术体系，配置保存于 <工作区>\\.ra\\workspace_profile.json（也可用环境变量 RA_DEFAULT_PROFILE 指定；"
+        "未配置的工作区保持向后兼容默认模式）。用户可通过侧栏体系徽标、空白新会话快捷选择器或工作区弹窗（PUT /api/workspace/profile）随时切换：",
+    )
+    _table(
+        doc,
+        ["体系标识", "工作流与技能边界", "默认版式与检索策略", "CitationGate 豁免上限"],
+        [
+            [
+                "国际学术系统（sci_en）",
+                "隐藏 quick_zh_paper 与国内基金技能（research-grants）；paper 模板支持直接挂接数据附件",
+                "默认英文 IMRaD / IEEE·APA·Nature·Springer CSL；优先 8 个国际源 + Zotero / OA",
+                "总豁免上限收紧至 15%（非 DOI 载体 25%）",
+            ],
+            [
+                "中文工程与学术系统（cn_eng）",
+                "置顶 quick_zh_paper 并保留全部 13 个内置技能",
+                "默认中文 A4 + GB/T 7714-2015；突出本地中文文献与工程规范库（verified_local_source）导入核验",
+                "总豁免上限 75%（非 DOI 载体 25%）",
+            ],
+        ],
     )
 
     _h1(doc, "3. 完整配置指南（从零配通到进阶调优）")
@@ -300,7 +323,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         ["设置标签页", "主要配置项", "推荐操作"],
         [
             ["模型与分级", "服务商预设、LLM Key/URL/Model、快/写模型、上下文窗口、检索 Key、图像生成", "选预设 → 填 Key → 点「测试连接」→ 填 OpenAlex 邮箱 → 底部保存"],
-            ["预算与安全", "成本/Token/轮次/时长上限、自定义模型单价、动态工作流开关（默认关闭）、请求间隔、首字节超时、审批与权限模式", "按需设置 RA_MAX_COST_USD 与 RA_CUSTOM_MODEL_PRICES；实验性动态工作流默认关闭"],
+            ["预算与安全", "成本/Token/轮次/时长上限、自定义模型单价、请求间隔、首字节超时、审批与权限模式", "按需设置 RA_MAX_COST_USD 与 RA_CUSTOM_MODEL_PRICES"],
             ["项目指令", "当前工作区持久系统补充指令（如学科规范、写作语言、目标期刊风格）", "仅作用于当前工作区，保存后下一回合生效"],
             ["运行状态", "当前工作区、生效模型、核心依赖与系统运行状态只读诊断", "出现异常或核对生效配置时查看"],
         ],
@@ -338,6 +361,11 @@ def _add_chapters_1_to_4(doc: Document) -> None:
 
     _h2(doc, "3.5 学术文献检索与联网研究配置")
     _p(doc, "内置 academic_search 默认并发检索 Crossref 与 OpenAlex，无需 Key 即可使用；补充以下配置可显著提升稳定性与覆盖率：")
+    _callout(
+        doc,
+        "中文文献能力边界",
+        "academic_search 仅覆盖 Crossref / OpenAlex / Elsevier / Springer / Semantic Scholar / arXiv / PubMed / DBLP 等国际源，不提供 CNKI/万方等中文在线检索源；中文文献请先从本地资料库导入（如知网/万方导出的 BibTeX、RIS、PDF、DOCX），由本地资料库完成核验（verified_local_source），国际源作为补充。",
+    )
     _table(
         doc,
         ["配置变量", "费用/门槛", "作用与收益"],
@@ -440,7 +468,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         doc,
         ["命令", "语法示例", "说明"],
         [
-            ["/plan", "/plan 调研图神经网络分子预测近三年进展", "启用计划确认门：先输出计划等待确认，批准后再执行"],
+            ["/plan", "/plan 调研图神经网络分子预测近三年进展", "执行规划（计划模式）：先把需求拆成可执行步骤，等你确认后再执行；不做研究价值或创新性评价"],
             ["/role", "/role reviewer", "为下一回合注入 6 个内置科研角色之一的专业协议"],
             ["/skill", "/skill scientific-writing", "显式加载指定 SKILL.md 作为前置专业规范"],
             ["/budget", "/budget cost=5 turns=15", "实时覆盖当前会话预算上限（支持 cost/tokens/turns/wall_seconds）"],
@@ -510,8 +538,8 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         [
             ["1. 规划（Planner）", "拆解章节结构、目标字数、检索词、实证分析计划与必要图表清单", "遵循最小够用原则，避免无效凑数"],
             ["2. 并发检索、实证分析与出图", "各节并发 academic_search / snowball_citations；持久化 Python 内核执行 ANALYSIS 并绘图", "原始文献记录写入 sources/，图表支持多模态视觉自检"],
-            ["3. 组装（PaperBuilder）", "生成单栏学术 Word (.docx) 文档，支持原生 OMML 数学公式与纯 Python CSL 参考文献", "输出 drafts/v1_draft.docx"],
-            ["4. 质量门禁与有界修订", "执行 CitationGate（DOI/撤稿）、ClaimGroundingGate（引文主张一致）与 DocGate（完整性与数据-文本数值一致）", "不通过触发 <= 3 轮有界自动修订"],
+            ["3. 组装（PaperBuilder）", "生成单栏学术 Word (.docx) 文档（sci_en 默认英文 IMRaD + IEEE/APA/Nature/Springer CSL，cn_eng 默认中文 A4 + GB/T 7714-2015），支持原生 OMML 数学公式；paper 模板支持直接挂接数据附件", "输出 drafts/v1_draft.docx"],
+            ["4. 质量门禁与有界修订", "执行 CitationGate（死 DOI/撤稿/网络错误/unverified 硬失败；中文无 DOI 与标准条目按比例豁免：sci_en 总上限 15%、cn_eng 与兼容默认 75%、非 DOI 载体 25%，并列出豁免清单）、ClaimGroundingGate（引文主张一致）与 DocGate（完整性与数据-文本数值一致）", "不通过触发 <= 3 轮有界自动修订"],
             ["5. 同行审阅与定稿", "输出对抗式审阅报告、定稿 Word 文档，并支持导出原生 Track Changes（w:ins / w:del）修订对比版", "生成 PEER_REVIEW.md 与 final/manuscript.docx"],
         ],
     )
@@ -605,7 +633,7 @@ def _add_chapters_11_to_appendix(doc: Document) -> None:
         ["功能", "用途说明", "关键细节"],
         [
             ["版本 Diff 与 Track Changes", "每次 Agent 修改文件均记录版本快照，支持 Word 原生修订（w:ins / w:del）导出", "可在资料/变更视图对比前后差异并一键恢复到历史版本"],
-            ["审阅闭环", "预览生成文档/图表并直接提交「要求修改」意见", "自动索引路径、SHA-256 校验与质量门摘要，意见回写线程与通知"],
+            ["审阅与版本恢复", "在 Web 变更页对比 Diff、预览生成文档/图表并一键恢复历史版本", "自动索引路径、SHA-256 校验与质量门摘要；审阅中心端点（/api/artifacts/reviews）目前仅提供后端 API，前端暂无专用审阅界面"],
             ["审批与通知中心", "集中处理待确认的高风险操作与长任务完成提醒", "审批请求带一次性 request_id，防重复消费与过期错配"],
         ],
     )
@@ -617,8 +645,8 @@ def _add_chapters_11_to_appendix(doc: Document) -> None:
         ["接口类别", "代表端点", "用途"],
         [
             ["会话与对话", "POST /api/chat/sessions · WS /ws/chat", "创建会话、实时流式对话与 Slash 命令分派"],
-            ["任务与工作流", "POST /api/tasks · GET /api/runs", "提交论文/动态编排任务、查询 DAG 节点状态与历史"],
-            ["设置与状态", "GET/PUT /api/settings · POST /api/settings/test · GET /api/status", "读写全局配置、无落盘连通性探测、查询服务健康"],
+            ["任务与工作流", "POST /api/tasks · GET /api/runs", "提交论文/声明式工作流任务、查询 DAG 节点状态与历史"],
+            ["设置与状态", "GET/PUT /api/settings · POST /api/settings/test · GET /api/status · GET/PUT /api/workspace/profile", "读写全局配置、无落盘连通性探测、查询服务健康与切换工作区体系（sci_en / cn_eng）"],
             ["科研 OS 与资料", "GET /api/project/home · POST /api/project/export", "获取证据矩阵、导出/导入安全研究包"],
         ],
     )
@@ -699,7 +727,7 @@ RA_PERMISSION_MODE=deny_dangerous
         [
             ["回合（Turn）", "一次完整的「用户消息 → 工具调用与思考 → 助手最终回复」闭环"],
             ["帧（Frame）", "WebSocket 实时推送的消息单元（文本增量、工具卡、审批、用量、结果），支持断线按游标补播"],
-            ["CitationGate / ClaimGroundingGate / DocGate", "论文定稿前质量门禁：分别校验引用真实性与撤稿状态、引文主张一致性，以及章节/图表/数据-文本数值一致性"],
+            ["CitationGate / ClaimGroundingGate / DocGate", "论文定稿前质量门禁：CitationGate 的 verification_rate 为原始 verified/total，exemption_adjusted_rate 为豁免调整后通过率（阈值仅比较该值）；死 DOI/撤稿/网络错误/unverified 硬失败，中文无 DOI 与标准条目按比例豁免（sci_en 总上限 15%，cn_eng 与兼容默认 75%，非 DOI 载体 25%）并列出豁免条目；ClaimGroundingGate 校验引文主张一致性，DocGate 校验章节/图表/数据-文本数值一致性"],
             ["<available_skills>", "渐进式技能索引：仅注入精简技能路由表，匹配任务时按需读取完整 SKILL.md"],
             ["<research_rigor>", "科研严密性协议：区分已验证实证、文献转述、模型推断与待验证假设，禁止抹平分歧"],
         ],

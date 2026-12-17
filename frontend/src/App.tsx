@@ -5,7 +5,7 @@
  * - 全局快捷键单一注册表（useHotkeys）+ 命令面板（Ctrl+K）+ 会话二级
  *   抽屉（SessionDrawer）；
  * - 审批全局感知、首次运行向导、全局 Toaster 挂载照旧；
- * - 其余 view 保持 React.lazy 代码分割与全量路由表（深链不受影响）。
+ * - 其余 view 保持 React.lazy 代码分割；路由表仅保留当前工作面与必要深链。
  */
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { MotionConfig } from "framer-motion";
@@ -35,7 +35,7 @@ const SettingsView = lazy(() =>
   import("@/views/SettingsView").then((m) => ({ default: m.SettingsView })),
 );
 
-/** 兼容 /artifacts 与 /changes 深链：直接切回对话工作台并打开右侧「变更与修订」面板。 */
+/** 兼容 /artifacts 深链：直接切回对话工作台并打开右侧「变更与修订」面板。 */
 function OpenChangesRedirect() {
   const [searchParams] = useSearchParams();
   const id = searchParams.get("id");
@@ -120,22 +120,19 @@ function MainContent({
               <Route path="/chat" element={null} />
               <Route path="/chat/*" element={null} />
               <Route path="/runs" element={<TasksView />} />
+              {/* 任务工作台别名：ChatExecutionPanel 等内部链接仍使用 /tasks */}
               <Route path="/tasks" element={<TasksView />} />
-              <Route path="/tasks/board" element={<Navigate to="/runs" replace />} />
-              <Route path="/tasks/history" element={<Navigate to="/runs" replace />} />
-              <Route path="/scheduler" element={<Navigate to="/runs" replace />} />
               <Route path="/analysis" element={<AnalysisRunsView />} />
               <Route path="/library" element={<LibraryView />} />
+              {/* 资料工作面的标签页直链（LibraryView 标签 / 全局搜索 / 快捷键均在使用） */}
               <Route path="/overview" element={<LibraryView defaultTab="overview" />} />
               <Route path="/sources" element={<LibraryView defaultTab="sources" />} />
-              <Route path="/papers" element={<Navigate to="/library" replace />} />
-              <Route path="/artifacts" element={<OpenChangesRedirect />} />
-              <Route path="/changes" element={<OpenChangesRedirect />} />
               <Route path="/research" element={<LibraryView defaultTab="evidence" />} />
               <Route path="/rebuttal" element={<LibraryView defaultTab="evidence" />} />
-              {/* /threads 已下线（后端从不创建 thread，该视图是空壳）：保留兼容重定向 */}
-              <Route path="/threads/*" element={<Navigate to="/runs" replace />} />
-              <Route path="/notifications" element={<Navigate to="/" replace />} />
+              {/* 唯一保留的兼容重定向：/artifacts（全局搜索与通知的产物深链）
+                  已移除的旧重定向：/tasks/board、/tasks/history、/scheduler、/papers、
+                  /threads/*、/notifications、/changes；未知路径统一由 "*" 回落首页。 */}
+              <Route path="/artifacts" element={<OpenChangesRedirect />} />
               <Route path="/settings" element={<SettingsView />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

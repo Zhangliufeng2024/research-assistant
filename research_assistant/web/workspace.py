@@ -20,7 +20,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -30,7 +29,14 @@ from ..artifacts import ArtifactVersionStore
 from ..artifacts.versioning import SnapshotMissingError
 from ..config import load_project_env, resolve_model
 from ..core import ensure_output_folder, safe_resolve, setup_claude_skills
+from ..profiles import (
+    get_profile,
+    list_profiles,
+    load_workspace_profile,
+    save_workspace_profile,
+)
 from .chat_state import _valid_session_id
+from .routes_papers import _content_disposition
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -49,29 +55,6 @@ DOCX_PARAGRAPH_LIMIT = 200
 _DANGEROUS_OPEN_EXTENSIONS = frozenset(
     {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".scr", ".com", ".lnk", ".sh"}
 )
-
-
-def _content_disposition(disposition: str, filename: str) -> str:
-    """Build RFC 5987 Content-Disposition header safe for Unicode filenames and header injection."""
-    clean = filename.replace("\r", "").replace("\n", "").replace("\x00", "").strip() or "download"
-    ascii_chars = [
-        ch if (32 <= ord(ch) < 127 and ch not in {'"', "\\", ";", "/"}) else "_"
-        for ch in clean
-    ]
-    ascii_fallback = "".join(ascii_chars).strip()
-    if not ascii_fallback or not ascii_fallback.strip("_."):
-        suffix = Path(clean).suffix
-        safe_suffix = (
-            suffix
-            if suffix and all(32 <= ord(c) < 127 and c not in {'"', "\\", ";", "/"} for c in suffix)
-            else ""
-        )
-        ascii_fallback = f"download{safe_suffix}"
-    if ascii_fallback == clean:
-        # 纯 ASCII 文件名无需 RFC 5987 扩展，保持与旧契约（及既有单测）一致。
-        return f'{disposition}; filename="{ascii_fallback}"'
-    encoded = quote(clean, safe="")
-    return f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def _root_of(request: Request) -> Path:
@@ -418,20 +401,48 @@ def _docx_preview(target: Path, size: int | None = None) -> dict | FileResponse:
 
 @router.get("/workspace")
 async def get_workspace(request: Request):
-    """W1 工作区名片：根目录、名称、输出目录显示路径、是否 git 仓库。"""
+    """W1 工作区名片：根目录、名称、输出目录显示路径、是否 git 仓库与双系统模式。"""
     root = _root_of(request)
     out_raw = getattr(request.app.state, "output_folder", None)
     output_folder = _rel_posix(Path(out_raw), root) if out_raw is not None else None
+    prof = load_workspace_profile(root)
     return {
         "root": str(root),
         "name": root.name,
         "output_folder": output_folder,
         "has_git": (root / ".git").exists(),
+        "profile": prof.id if prof else None,
+        "profile_meta": prof.to_dict() if prof else None,
+        "available_profiles": list_profiles(),
     }
 
 
 class SwitchRootPayload(BaseModel):
     path: str
+    profile: str | None = None
+
+
+class WorkspaceProfilePayload(BaseModel):
+    profile: str | None = None
+
+
+@router.put("/workspace/profile")
+async def put_workspace_profile(payload: WorkspaceProfilePayload, request: Request):
+    """切换或重置当前工作区的双系统模式（sci_en / cn_eng / null）。"""
+    if payload.profile is not None and payload.profile.strip():
+        if get_profile(payload.profile) is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"无效的工作区系统模式：{payload.profile}",
+            )
+    root = _root_of(request)
+    prof = save_workspace_profile(root, payload.profile)
+    return {
+        "ok": True,
+        "root": str(root),
+        "profile": prof.id if prof else None,
+        "profile_meta": prof.to_dict() if prof else None,
+    }
 
 
 def _bootstrap_workspace_sync(target: Path) -> dict[str, Any]:
@@ -493,9 +504,28 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
     if not target.is_dir():
         raise HTTPException(status_code=404, detail=f"目录不存在：{target}")
 
+    requested_profile: str | None = None
+    if payload.profile is not None and payload.profile.strip():
+        if get_profile(payload.profile) is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"无效的工作区系统模式：{payload.profile}",
+            )
+        requested_profile = payload.profile.strip()
+
     async with _SWITCH_LOCK:
         if _root_of(request) == target:
-            return {"ok": True, "root": str(target), "unchanged": True}
+            prof = (
+                save_workspace_profile(target, requested_profile)
+                if requested_profile is not None
+                else load_workspace_profile(target)
+            )
+            return {
+                "ok": True,
+                "root": str(target),
+                "unchanged": True,
+                "profile": prof.id if prof else None,
+            }
 
         tasks_reg = getattr(request.app.state, "active_tasks", None)
         busy = [
@@ -552,7 +582,17 @@ async def switch_workspace_root(payload: SwitchRootPayload, request: Request):
         request.app.state.janitor_task = start_janitor_loop(target, platform_store)
         from ..desktop import reconfigure_logging
         await asyncio.to_thread(reconfigure_logging, target)
-        return {"ok": True, "root": str(target), "output_folder": str(output_folder)}
+        prof = (
+            save_workspace_profile(target, requested_profile)
+            if requested_profile is not None
+            else load_workspace_profile(target)
+        )
+        return {
+            "ok": True,
+            "root": str(target),
+            "output_folder": str(output_folder),
+            "profile": prof.id if prof else None,
+        }
 
 
 @router.get("/workspace/tree")

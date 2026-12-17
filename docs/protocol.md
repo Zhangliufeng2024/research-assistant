@@ -549,12 +549,6 @@ pipeline `_run_stage_agent`（覆盖全部阶段与 resume 重放）、chat `_ch
   前端通过 Ctrl/Cmd+K 打开命令式搜索入口，结果只导航到真实对象页面。
 - `GET /api/project/home` 返回项目摘要、活跃任务、研究质量风险、通知与资源消耗，供工作台首页展示。
 
-### 12.5 外部核验连接复用
-
-Citation Verify 按 asyncio 事件循环复用 `httpx.AsyncClient` connection pool，避免多 Agent
-或多批次引用核验反复建立 TCP/TLS 连接；Web 宿主 lifespan 退出时显式关闭池。跨事件循环
-调用仍会自动创建独立池，避免桌面测试和后台宿主互相污染。
-
 ### 12.2 质量与来源变更
 
 `artifact_reviews.metadata` 中 `quality_gate_status=failed` 或任一 `quality_gates[].passed=false`
@@ -584,3 +578,9 @@ Citation Verify 按 asyncio 事件循环复用 `httpx.AsyncClient` connection po
 100 个任务，并测量事件读取、证据矩阵、任务列表和项目摘要。脚本输出
 `[PERF-RESEARCH-OS] PASS` 后才算完成计划中的合成性能验收；数据库连接在每次事务后显式
 提交并关闭，避免 Windows 文件句柄泄漏拖慢后台任务和阻止项目删除。
+
+### 12.6 外部核验连接复用
+
+Citation Verify 按 asyncio 事件循环复用 `httpx.AsyncClient` connection pool，避免多 Agent
+或多批次引用核验反复建立 TCP/TLS 连接；Web 宿主 lifespan 退出时显式关闭池。跨事件循环
+调用仍会自动创建独立池，避免桌面测试和后台宿主互相污染。

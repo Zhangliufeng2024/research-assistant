@@ -32,6 +32,7 @@ from ..api import generate_paper
 from ..config import resolve_model
 from ..core import atomic_write_text, get_api_key, safe_resolve
 from ..llm.factory import detect_provider
+from ..profiles import filter_workflows_for_profile, load_workspace_profile
 from ..runtime.analysis import profile_dataset  # noqa: F401
 from ..runtime.stage_rerun import parse_rerun_options, start_paper_stage_rerun
 from ..runtime.task_hub import BackgroundTaskHub, UnsafeOutputPathError
@@ -256,6 +257,14 @@ def _package_version() -> str:
         return "dev"
 
 
+def _profile_root(request: Request) -> Path:
+    """Resolve workspace root safely even on lightweight test apps without project state."""
+    project = getattr(request.app.state, "project", None) or {}
+    root_val = project.get("root") if isinstance(project, dict) else None
+    raw = root_val or getattr(request.app.state, "cwd", None) or Path.cwd()
+    return Path(str(raw)).resolve()
+
+
 @router.get("/status")
 async def get_status(request: Request):
     from ..tools.permissions import effective_ui_permission_mode
@@ -265,6 +274,7 @@ async def get_status(request: Request):
         1 for handle in getattr(live, "handles", {}).values()
         if handle.status in {"queued", "running", "stopping"}
     )
+    prof = load_workspace_profile(_profile_root(request))
     return {
         "model": resolve_model(None),
         "model_profiles": {
@@ -292,6 +302,8 @@ async def get_status(request: Request):
         "auto_continue": _bool_env("RA_AUTO_CONTINUE", True),
         "version": _package_version(),
         "python": platform.python_version(),
+        "workspace_profile": prof.id if prof else None,
+        "workspace_profile_label": prof.short_label if prof else None,
     }
 
 
@@ -341,9 +353,13 @@ async def resolve_project_approval(approval_id: str, request: Request):
 
 
 @router.get("/workflows")
-async def list_workflows():
+async def list_workflows(request: Request, all: bool = False):
     """List safe, declarative multi-agent workflows available to the UI."""
-    return get_workflow_registry().list_workflows()
+    workflows = get_workflow_registry().list_workflows()
+    if all:
+        return workflows
+    prof = load_workspace_profile(_profile_root(request))
+    return filter_workflows_for_profile(workflows, prof)
 
 
 @router.post("/tasks/{task_id}/stop")

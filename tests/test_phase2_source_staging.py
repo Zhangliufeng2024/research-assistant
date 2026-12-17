@@ -72,7 +72,6 @@ def test_generate_paper_forwards_source_store_to_run_pipeline(
                 cwd=str(tmp_path),
                 output_dir=str(tmp_path / "writing_outputs" / "run_1"),
                 multi_agent=True,
-                use_pipeline=True,
                 source_store=sentinel_store,
             )
         ]

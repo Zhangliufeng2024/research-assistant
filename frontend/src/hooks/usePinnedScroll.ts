@@ -22,7 +22,7 @@
  * 会话切换由调用方传 sessionKey，hook 内检测变化即 reset：恢复跟随、
  * 清零未读、跳底（历史恢复后应从最新一条看起）。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 
 /** 贴底判定阈值（px）：视口底边距内容底边小于该值视为「在底部附近」。 */
@@ -52,6 +52,8 @@ export interface PinnedScrollCore {
   restorePosition(top: number): void;
   /** 重置为跟随态并瞬时跳底（会话切换 / 历史恢复）。 */
   reset(el: ScrollSurface): void;
+  /** 无容器时重置为跟随态（清零未读、清除方向基准），容器随后挂载再跳底。 */
+  resetState(): void;
   /** 状态变化订阅（pinned / missedCount 变化才通知）；返回注销函数。 */
   subscribe(listener: Listener): () => void;
 }
@@ -118,8 +120,10 @@ export function createPinnedScrollCore(opts?: {
 
     handleContentGrew: (el, grewMessages) => {
       if (pinned) {
-        prevTop = el.scrollTop;
         jumpToBottom(el, "auto");
+        // 跳底后方向基准归零：下一次滚动事件按距离/方向重新判定，
+        // 避免基准停留在跳底前的位置导致首次上翻被误判为向下。
+        prevTop = Number.NaN;
       } else if (grewMessages > 0) {
         setMissed(missedCount + grewMessages);
       }
@@ -149,6 +153,12 @@ export function createPinnedScrollCore(opts?: {
       jumpToBottom(el, "auto");
     },
 
+    resetState: () => {
+      setPinned(true);
+      setMissed(0);
+      prevTop = Number.NaN;
+    },
+
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -167,8 +177,16 @@ export interface PinnedScrollOptions {
   sessionKey: string | null;
 }
 
+/**
+ * 既可当 callback ref 传给元素（延迟挂载时能感知容器出现/卸载），
+ * 又保留 `.current` 供既有读取方（useChatScrollAnchors 等）使用。
+ * 运行时 typeof === "function"，React 按 callback ref 调用。
+ */
+export type PinnedContainerRef = RefObject<HTMLDivElement> &
+  ((el: HTMLDivElement | null) => void);
+
 export interface PinnedScrollBinding {
-  containerRef: RefObject<HTMLDivElement>;
+  containerRef: PinnedContainerRef;
   /** 是否处于贴底跟随态（false 时视图显示「回到底部」pill）。 */
   pinned: boolean;
   /** 解除跟随期间新到的消息条数。 */
@@ -191,7 +209,25 @@ export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding 
   if (coreRef.current === null) coreRef.current = createPinnedScrollCore();
   const core = coreRef.current;
 
-  const containerRef = useRef<HTMLDivElement>(null);
+  // 容器延迟挂载（ChatView 首屏空会话不渲染 MessageList）：
+  // callback ref 在元素出现/卸载时更新 state，驱动滚动监听 effect 重新绑定。
+  const containerElRef = useRef<HTMLDivElement | null>(null);
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
+  const setContainer = useCallback((el: HTMLDivElement | null) => {
+    if (containerElRef.current === el) return;
+    containerElRef.current = el;
+    setContainerEl(el);
+  }, []);
+  const containerRef = useMemo(() => {
+    const ref = ((el: HTMLDivElement | null) => {
+      setContainer(el);
+    }) as PinnedContainerRef;
+    Object.defineProperty(ref, "current", {
+      configurable: true,
+      get: () => containerElRef.current,
+    });
+    return ref;
+  }, [setContainer]);
   const [snapshot, setSnapshot] = useState({ pinned: true, missedCount: 0 });
 
   // 状态机 → 渲染态镜像（仅在 pinned/missed 实际变化时收到通知）
@@ -210,9 +246,10 @@ export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding 
     [core],
   );
 
-  // passive 滚动监听 + rAF 节流：onscroll 只排帧，量测与推进都在 rAF 内
+  // passive 滚动监听 + rAF 节流：onscroll 只排帧，量测与推进都在 rAF 内。
+  // 依赖 containerEl：容器延迟挂载后 effect 会重新执行并绑定监听。
   useEffect(() => {
-    const el = containerRef.current;
+    const el = containerEl;
     if (!el) return;
     restoreRegistry.set(el, restorePosition);
     let raf = 0;
@@ -232,14 +269,14 @@ export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding 
       el.removeEventListener("scroll", onScroll);
       if (raf !== 0) cancelAnimationFrame(raf);
     };
-  }, [core, restorePosition]);
+  }, [core, restorePosition, containerEl]);
 
   // 内容更新：贴底→跟随跳底；未贴底→按消息增量累计未读
   const prevMessageCount = useRef(opts.messageCount);
   useEffect(() => {
     const grew = Math.max(0, opts.messageCount - prevMessageCount.current);
     prevMessageCount.current = opts.messageCount;
-    const el = containerRef.current;
+    const el = containerElRef.current;
     if (!el) return;
     core.handleContentGrew(el, grew);
   }, [core, opts.contentToken, opts.messageCount]);
@@ -249,12 +286,13 @@ export function usePinnedScroll(opts: PinnedScrollOptions): PinnedScrollBinding 
   useEffect(() => {
     if (prevSessionKey.current === opts.sessionKey) return;
     prevSessionKey.current = opts.sessionKey;
-    const el = containerRef.current;
+    const el = containerElRef.current;
     if (el) core.reset(el);
+    else core.resetState();
   }, [core, opts.sessionKey]);
 
   const scrollToBottom = useCallback(() => {
-    const el = containerRef.current;
+    const el = containerElRef.current;
     if (el) core.pinToBottom(el, "smooth");
   }, [core]);
 

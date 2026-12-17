@@ -427,8 +427,8 @@ describe("ChatView / Composer / MessageList 健壮性与状态隔离", () => {
       ).toBe(true),
     );
 
-    // 2) 一键落地中 promoteSession reject -> 应由 handleLaunchExecution try/catch 转为 toast.error
-    fireEvent.click(screen.getByRole("button", { name: /一键落地/ }));
+    // 2) 转为任务中 promoteSession reject -> 应由 handleLaunchExecution try/catch 转为 toast.error
+    fireEvent.click(screen.getByRole("button", { name: /转为任务/ }));
     const launchBtn = await screen.findByRole("button", { name: "加入后台队列" });
     fireEvent.click(launchBtn);
 

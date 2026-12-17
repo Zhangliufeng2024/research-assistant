@@ -117,12 +117,6 @@ def _get_embedder() -> EmbeddingProvider | None:
     return _EMBEDDER_CACHE[0]
 
 
-def _reset_embedder_cache() -> None:
-    """Clear the cached provider (tests / 运行期切换 embedding 配置时使用)."""
-    with _EMBEDDER_LOCK:
-        _EMBEDDER_CACHE.clear()
-
-
 def _embed_texts(texts: list[str]) -> list[list[float]]:
     """批量生成真实 chunk 向量；未配置或调用失败时返回空列表（不写伪向量）。"""
     items = list(texts)

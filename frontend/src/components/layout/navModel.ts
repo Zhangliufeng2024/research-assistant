@@ -1,11 +1,11 @@
 /* 侧栏导航模型（Phase 5 · 3 工作面信息架构）：
  *
- * 左侧主导航收敛为 3 个核心工作面：
- * - 对话（/）：Idea 讨论、实时协作与一键落地；
- * - 任务（/runs）：Master-Detail 运行工作台（兼容 /tasks、/scheduler 等旧深链）；
- * - 资料（/library）：统一资料与项目库（兼容 /papers、/sources、/overview、/changes、/artifacts、/research 等旧深链）。
+ * 左侧主导航收敛为 3 个工作面（写作/执行入口对外只保留「对话」与「任务」两个概念）：
+ * - 对话（/）：Idea 讨论、实时协作与转为任务（模板在任务弹窗中选择）；
+ * - 任务（/runs）：Master-Detail 运行工作台（兼容 /tasks 别名）；
+ * - 资料（/library）：统一资料与项目库（含 /sources、/overview、/research、/rebuttal 标签直链）。
  *
- * 底部工具簇：全局搜索（Ctrl+K）、通知浮层（Bell + /notifications 兜底）、主题切换、设置（/settings）。
+ * 底部工具簇：全局搜索（Ctrl+K）、通知浮层（Bell）、主题切换、设置（/settings）。
  */
 import type { ComponentType, SVGProps } from "react";
 import {
@@ -90,7 +90,7 @@ interface GroupLayoutRule {
 }
 
 /**
- * 任务工作面与分析运行之间的辅助导航条（兼容 /tasks、/scheduler、/notifications 等成员路径）；
+ * 任务工作面与分析运行之间的辅助导航条（覆盖 /runs、/tasks、/analysis 等成员路径）；
  * 其余主工作面（/、/library 等）不叠双层导航条。
  */
 const RUN_TABS: readonly GroupTabDef[] = [

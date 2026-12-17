@@ -231,7 +231,6 @@ class TestApiAndRegistryContracts:
             async for frame in api_mod.generate_paper(
                 "test query",
                 cwd=str(tmp_path),
-                use_pipeline=False,
                 source_store=fake_store,
             ):
                 frames.append(frame)

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatExecutionPanel } from "@/components/chat/ChatExecutionPanel";
@@ -54,12 +54,11 @@ describe("Wave 4.2 quick_zh_paper 前端工作流同步测试", () => {
       />,
     );
 
-    const groups = await screen.findByTestId("primary-intent-groups");
-    const quickZhBtn = within(groups).getByRole("button", { name: /工程\/职称论文一键快写/ });
-    expect(quickZhBtn.getAttribute("data-workflow-id")).toBe("quick_zh_paper");
-    await waitFor(() => expect(quickZhBtn.getAttribute("aria-pressed")).toBe("true"));
+    const templateSelect = (await screen.findByRole("combobox", { name: "任务模板" })) as HTMLSelectElement;
+    expect(Array.from(templateSelect.options).some((o) => o.value === "quick_zh_paper")).toBe(true);
+    await waitFor(() => expect(templateSelect.value).toBe("quick_zh_paper"));
 
-    fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+    fireEvent.click(screen.getByRole("button", { name: "转为任务" }));
     await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
     expect(onLaunch).toHaveBeenCalledWith(
       expect.objectContaining({ workflowId: "quick_zh_paper" }),
@@ -189,7 +188,7 @@ describe("Wave 4.2 quick_zh_paper 前端工作流同步测试", () => {
     expect(screen.getByText("轻量质量核查")).toBeTruthy();
   });
 
-  it("TaskLaunchSection 直接展示任务模式按钮组并一键切换至工程/职称论文一键快写", () => {
+  it("TaskLaunchSection 通过任务模板下拉框切换至工程/职称论文一键快写", () => {
     const onMultiAgentChange = vi.fn();
     const onWorkflowIdChange = vi.fn();
 
@@ -233,9 +232,18 @@ describe("Wave 4.2 quick_zh_paper 前端工作流同步测试", () => {
       />,
     );
 
-    const group = screen.getByRole("group", { name: "选择任务模式" });
-    const zhBtn = within(group).getByRole("button", { name: "工程/职称论文一键快写" });
-    fireEvent.click(zhBtn);
+    const templateSelect = screen.getByRole("combobox", { name: "任务模板" }) as HTMLSelectElement;
+    expect(Array.from(templateSelect.options).map((o) => o.value)).toEqual(
+      expect.arrayContaining([
+        "paper",
+        "quick_zh_paper",
+        "research_sprint",
+        "data_analysis",
+        "rebuttal",
+        "single",
+      ]),
+    );
+    fireEvent.change(templateSelect, { target: { value: "quick_zh_paper" } });
 
     expect(onMultiAgentChange).toHaveBeenCalledWith(true);
     expect(onWorkflowIdChange).toHaveBeenCalledWith("quick_zh_paper");

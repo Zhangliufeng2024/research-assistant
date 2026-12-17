@@ -273,9 +273,4 @@ class _DynamicPriceTable(dict[str, dict[str, float]]):
         return dict(self._merged())
 
 
-def get_model_prices() -> dict[str, dict[str, float]]:
-    """Return a fresh snapshot of built-in prices overlaid with ``RA_CUSTOM_MODEL_PRICES``."""
-    return PRICES_USD_PER_MTOK.copy()
-
-
 PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = _DynamicPriceTable(_BUILTIN_PRICES_USD_PER_MTOK)

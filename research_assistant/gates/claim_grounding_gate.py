@@ -96,7 +96,7 @@ _DOI_IN_TEXT_RE = re.compile(r"10\.\d{4,9}/[^\s,;\]\"'>]+", re.IGNORECASE)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+|\n+")
 _WORD_RE = re.compile(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]{2,}")
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?%?(?![A-Za-z0-9_])")
+_ALNUM_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
 _P_VALUE_RE = re.compile(r"\bp\s*([<>≤≥=]=?)\s*(\d+(?:\.\d+)?)\b", re.IGNORECASE)
 _PERCENT_NUM_RE = re.compile(
     r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*(?:\\?%|percent(?![A-Za-z0-9_]))",
@@ -244,11 +244,6 @@ def _read_document_sections(doc_path: Path) -> tuple[str, str]:
         else:
             body_lines.append(line)
     return "\n".join(body_lines), "\n".join(refs_lines)
-
-
-def _read_document_text(doc_path: Path) -> str:
-    body, refs = _read_document_sections(doc_path)
-    return f"{body}\n{refs}".strip() if refs else body
 
 
 def _extract_bib_abstracts(bib_path: Path) -> dict[str, str]:
@@ -610,19 +605,6 @@ def _extract_claim_citations(
     return pairs
 
 
-def _has_author_year_marker(text: str) -> bool:
-    for pm in _PAREN_GROUP_RE.finditer(text):
-        for item in re.split(r"[;；]", pm.group(1)):
-            part = item.strip()
-            em = _EN_PAREN_AUTHOR_YEAR_RE.match(part) or _ZH_PAREN_AUTHOR_YEAR_RE.match(part)
-            if em and re.split(r"\s+", em.group(1).strip())[0].lower() not in _NON_AUTHOR_WORDS:
-                return True
-    for nm in list(_EN_NARRATIVE_CITE_RE.finditer(text)) + list(_ZH_NARRATIVE_CITE_RE.finditer(text)):
-        if re.split(r"\s+", nm.group(1).strip())[0].lower() not in _NON_AUTHOR_WORDS:
-            return True
-    return False
-
-
 def _document_has_citation_markers(
     body_text: str,
     refs_text: str,
@@ -680,16 +662,6 @@ def _strip_citations_for_numbers(text: str) -> str:
         return m.group(0)
 
     return _PAREN_GROUP_RE.sub(_strip_paren_ay, cleaned)
-
-
-def _numeric_tokens(text: str, *, exclude_year: int = 0) -> set[str]:
-    cleaned = _strip_citations_for_numbers(text)
-    nums: set[str] = set()
-    for n in _NUMBER_RE.findall(cleaned):
-        if exclude_year and n == str(exclude_year):
-            continue
-        nums.add(n)
-    return nums
 
 
 def _normalize_unit_name(raw_unit: str) -> str:
@@ -876,18 +848,72 @@ def _detect_polarity_conflict(sentence: str, evidence_text: str) -> str:
     return ""
 
 
+_HEURISTIC_SUFFIX = " [heuristic/启发式]"
+
+
+def _proper_noun_tokens(text: str) -> set[str]:
+    """Return lowercase proper-noun-like tokens (acronyms, identifiers, mid-sentence capitals).
+
+    Used only on the claim side: Title-Case bibliography titles would otherwise make every
+    capitalized title word look like a named entity.
+    """
+    cleaned = _LATEX_CITE_RE.sub(" ", text or "")
+    cleaned = _BRACKET_CITE_RE.sub(" ", cleaned)
+    out: set[str] = set()
+    for m in _ALNUM_TOKEN_RE.finditer(cleaned):
+        raw = m.group(0)
+        if not any(ch.isalpha() for ch in raw):
+            continue
+        low = raw.lower()
+        if low in _STOPWORDS or low in _NON_AUTHOR_WORDS:
+            continue
+        has_digit = any(ch.isdigit() for ch in raw)
+        has_internal_upper = any(ch.isupper() for ch in raw[1:])
+        is_acronym = len(raw) >= 2 and raw.isalpha() and raw.isupper()
+        prev = cleaned[: m.start()].rstrip()
+        at_sentence_start = (not prev) or prev[-1] in ".!?;:。！？；：([{（【\"'“”‘’"
+        is_mid_capitalized = raw[0].isupper() and not at_sentence_start
+        if is_acronym or has_internal_upper or has_digit or is_mid_capitalized:
+            out.add(low)
+            for part in re.split(r"[-_]", low):
+                if len(part) >= 2 and part not in _STOPWORDS and part not in _NON_AUTHOR_WORDS:
+                    out.add(part)
+    return out
+
+
+def _title_abstract_keyword_hit(claim_tokens: set[str], title: str, abstract: str) -> bool:
+    """True when the claim covers most (>= 75%) of the reference title/abstract keywords."""
+    source = f"{title or ''} {abstract or ''}".strip()
+    if not source or not claim_tokens:
+        return False
+    source_tokens = _content_tokens(source)
+    if not source_tokens:
+        return False
+    overlap = claim_tokens & source_tokens
+    if len(overlap) < 2:
+        return False
+    return (len(overlap) / len(source_tokens)) >= 0.75
+
+
 def _heuristic_classify(
     sentence: str,
     evidence_text: str,
     *,
     ref_year: int = 0,
     allow_int_mismatch: bool = True,
+    title: str = "",
+    abstract: str = "",
 ) -> tuple[str, float, str]:
-    """Classify claim-evidence grounding using lexical, polarity, and numeric checks."""
+    """Classify claim-evidence grounding using heuristic lexical, polarity, and numeric checks.
+
+    Pure lexical overlap at low recall (< 0.5) is never ``supported`` unless anchored by a
+    numeric match, a claim-side proper noun / acronym, or title/abstract keyword coverage.
+    Every returned reason is explicitly marked as heuristic.
+    """
     claim_tokens = _content_tokens(sentence)
     ev_tokens = _content_tokens(evidence_text)
     if not claim_tokens or not ev_tokens:
-        return "weak", 0.0, "Insufficient lexical content for grounding check"
+        return "weak", 0.0, "Insufficient lexical content for grounding check" + _HEURISTIC_SUFFIX
 
     shared = claim_tokens & ev_tokens
     lexical_recall = len(shared) / len(claim_tokens)
@@ -908,37 +934,50 @@ def _heuristic_classify(
             return (
                 "mismatched",
                 round(max(0.0, score - 0.35), 3),
-                polarity_conflict,
+                polarity_conflict + _HEURISTIC_SUFFIX,
             )
 
     if num_mismatch:
         return (
             "mismatched",
             round(max(0.0, score - 0.10), 3),
-            f"Numeric contradiction ({claim_nums_disp} vs {ev_nums_disp})",
+            f"Numeric contradiction ({claim_nums_disp} vs {ev_nums_disp})" + _HEURISTIC_SUFFIX,
         )
     if score >= 0.30 or (len(shared) >= 2 and score >= 0.20):
+        if score < 0.5:
+            proper_hit = bool(_proper_noun_tokens(sentence) & ev_tokens)
+            keyword_hit = _title_abstract_keyword_hit(claim_tokens, title, abstract)
+            if not (num_match or proper_hit or keyword_hit):
+                return (
+                    "weak",
+                    round(score, 3),
+                    f"Low lexical recall ({score:.3f} < 0.5) without numeric, proper-noun, "
+                    f"or title/abstract keyword anchor; shared terms: "
+                    f"{', '.join(sorted(shared)[:6])}" + _HEURISTIC_SUFFIX,
+                )
         return (
             "supported",
             round(score, 3),
-            f"Shared terms: {', '.join(sorted(shared)[:6])}",
+            f"Shared terms: {', '.join(sorted(shared)[:6])}" + _HEURISTIC_SUFFIX,
         )
     if score >= 0.10 or len(shared) >= 1:
         return (
             "weak",
             round(score, 3),
-            f"Weak overlap ({len(shared)} shared term(s))",
+            f"Weak overlap ({len(shared)} shared term(s))" + _HEURISTIC_SUFFIX,
         )
     if _is_cross_lingual_cjk_latin(sentence, evidence_text):
         return (
             "weak",
             round(score, 3),
-            "Cross-lingual claim/evidence (lexical overlap skipped; no numeric conflict)",
+            "Cross-lingual claim/evidence (lexical overlap skipped; no numeric conflict)"
+            + _HEURISTIC_SUFFIX,
         )
     return (
         "mismatched",
         round(score, 3),
-        "No lexical or numeric overlap between claim and cited source evidence",
+        "No lexical or numeric overlap between claim and cited source evidence"
+        + _HEURISTIC_SUFFIX,
     )
 
 
@@ -1246,6 +1285,8 @@ class ClaimGroundingGate(Gate):
                         evidence_text,
                         ref_year=getattr(ref, "year", 0) or 0,
                         allow_int_mismatch=has_full_or_abstract,
+                        title=title_for_ev,
+                        abstract=extra_abs,
                     )
 
                 if status == "mismatched":

@@ -24,6 +24,11 @@ from ..core import (
     safe_resolve,
 )
 from ..kernel.budget import BudgetGuard
+from ..profiles import (
+    WorkspaceProfile,
+    load_workspace_profile,
+    render_workspace_profile_block,
+)
 from ..prompts import (
     RESEARCH_RIGOR_BLOCK,
     TOOL_DECISION_TREE_BLOCK,
@@ -58,7 +63,7 @@ COMMAND_HELP_TEXT = """可用命令：
     用法：/role <角色名>
   /skill   为下一回合注入一个技能指南作为上下文
     用法：/skill <技能名>
-  /plan    先出计划，等你确认后再执行
+  /plan    执行规划：先把需求拆成可执行步骤，等你确认后再执行
     用法：/plan <请求内容>
   /rerun   从指定阶段重跑本会话最新派生的论文任务
     用法：/rerun <阶段> [修改指令]
@@ -243,13 +248,13 @@ def _budget_limits_summary(budget: BudgetGuard) -> str:
 
 
 def _planner_instructions(base: str) -> str:
-    """Plan 门 planner 回合的系统提示：只出计划，不执行、不用工具。"""
+    """Plan 门 planner 回合的系统提示：只做执行规划，不执行、不用工具。"""
     return base + """
 
-## 计划模式（Plan Gate——只读规划阶段）
+## 执行规划（计划模式——Plan Gate，只读规划阶段）
 
-用户要求先看到计划、确认后再执行。当前你处于只读规划阶段：
-- 不能调用任何工具，也不会真正执行任务；不要假装已经执行。
+用户要求先看到执行规划、确认后再执行。当前你处于只读规划阶段：
+- 本阶段只做执行规划：把需求拆成可执行步骤并等待确认，不做研究价值或创新性评价；不能调用任何工具，也不会真正执行任务，不要假装已经执行。
 - 输出一份简明、可执行的中文计划：
   1. 目标一句话确认（如有歧义，列出你的理解与假设）；
   2. 步骤清单：每步一句话，说明做什么、产出什么文件或结论；
@@ -515,6 +520,7 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
     一切经 run_python / run_script」。
     """
     base = load_system_instructions(work_dir)
+    profile = load_workspace_profile(work_dir)
     if sys.platform == "win32":
         env_shell_bullet = (
             "- 运行环境为 Windows（`bash` 工具使用 `cmd.exe`，不是 Linux bash，不支持 "
@@ -567,9 +573,13 @@ def _chat_system_instructions(work_dir: Path, outputs_dir: Path | None = None) -
     if "<tool_decision_tree>" not in base:
         sections.append(TOOL_DECISION_TREE_BLOCK)
     if "<available_skills>" not in base:
-        skills_block = render_available_skills_block(work_dir)
+        skills_block = render_available_skills_block(work_dir, profile=profile)
         if skills_block:
             sections.append(skills_block)
+    if "<workspace_profile" not in base:
+        profile_block = render_workspace_profile_block(work_dir, profile=profile)
+        if profile_block:
+            sections.append(profile_block)
 
     return "\n\n".join(sections) + execution_contract_addendum()
 
@@ -643,54 +653,116 @@ def _content_for_llm(entry: dict, fence_root: Path | None = None) -> dict:
 
 OUTBOX_MAXSIZE = _outbox_maxsize()
 
-ALLOWED_IDEA_WORKFLOWS = ("single", "research_sprint", "data_analysis", "paper", "rebuttal")
+ALLOWED_IDEA_WORKFLOWS = (
+    "single",
+    "research_sprint",
+    "data_analysis",
+    "paper",
+    "quick_zh_paper",
+    "rebuttal",
+)
+
+_CN_ENG_PAPER_KEYWORDS: tuple[str, ...] = (
+    "职称论文",
+    "工程论文",
+    "工程技术论文",
+    "中文工程",
+    "施工方案",
+    "施工工艺",
+    "工法",
+    "工程概况",
+    "工程应用",
+    "工程检测",
+    "职称评审",
+    "评职称",
+    "gb/t 7714",
+    "gb/t7714",
+    "gbt7714",
+    "gb-t 7714",
+    "一键快写",
+    "quick_zh_paper",
+)
 
 
-def allowed_idea_workflows() -> tuple[str, ...]:
-    """Return allowed workflow IDs for Idea handoff."""
-    return ALLOWED_IDEA_WORKFLOWS
+def allowed_idea_workflows(profile: WorkspaceProfile | None = None) -> tuple[str, ...]:
+    """Return allowed workflow IDs for Idea handoff, optionally filtered by *profile*."""
+    if profile is None:
+        return ALLOWED_IDEA_WORKFLOWS
+    allowed = set(profile.allowed_workflows) | {"single"}
+    return tuple(wid for wid in ALLOWED_IDEA_WORKFLOWS if wid in allowed)
 
 
-def idea_brief_system_prompt() -> str:
-    """Return IDEA_BRIEF_SYSTEM_PROMPT."""
-    return IDEA_BRIEF_SYSTEM_PROMPT
-
-
-def idea_plan_supplement_system_prompt() -> str:
-    """Return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT."""
-    return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT
-
-IDEA_BRIEF_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
+def _build_idea_brief_prompt(*, include_quick_zh: bool) -> str:
+    """Build the Idea brief distillation system prompt with profile-aware workflows."""
+    if include_quick_zh:
+        wf_options = "single | research_sprint | data_analysis | paper | quick_zh_paper | rebuttal"
+        quick_zh_line = (
+            "\n- quick_zh_paper：结合工程资料与现行规范一键生成中文 A4 / GB/T 7714 "
+            "工程或职称论文（免审批直出 Word 稿）；"
+        )
+    else:
+        wf_options = "paper | research_sprint | data_analysis | rebuttal | single"
+        quick_zh_line = ""
+    return f"""你是一位科研与工程落地架构师。用户刚刚与助手在对话中讨论了一个想法（Idea），
 现在准备将其交给自动化执行引擎去落地。请根据完整对话内容提炼一份结构化的可执行交接方案（400-2000字），
 严格只输出一个 JSON 对象，不要附加任何解释或 Markdown 围栏：
-{
+{{
   "title": "不超过24字的简洁任务标题",
   "goal": "可直接交给执行引擎的完整结构化 Markdown 方案（包含：## 目标与交付物、## 已确认方法与硬约束、## 已有数据与中间结论、## 验收要点）",
-  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal",
+  "workflow_id": "{wf_options}",
   "reason": "不超过25字的推荐执行引擎理由"
-}
+}}
 提炼要求：
 - 忠实保留对话开头与中间定下的全部硬约束、排除路线（不要做什么）、关键参数、目标期刊/格式与交付物清单；
 - 若对话中已上传数据/文献或生成了中间文件，在「已有数据与中间结论」中明确写出文件名与用途；
 - 不要泛泛而谈或遗漏关键细节。
 工作流选择原则：
 - single：快速生成一段分析脚本、方案文档、报告或图表，一步直出；
-- research_sprint：需要多角度调研、澄清研究问题、汇总文献证据并给行动计划；
+- research_sprint：需要问题界定、证据梳理并形成行动方案（多角度调研、澄清研究子问题、汇总文献证据，不做选题或新颖性判定）；
 - data_analysis：涉及数据文件统计、建模、显著性检验或图表绘制与解读；
-- paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）；
+- paper：明确要撰写完整学术论文或长篇综述（含引用核验与质量门禁）；{quick_zh_line}
 - rebuttal：针对审稿意见逐条拆解、修订稿件并撰写返修回复信。"""
 
-IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT = """你是一位科研与工程落地架构师。用户在对话中已经制定了一份明确的执行计划，
+
+def _build_plan_supplement_prompt(*, include_quick_zh: bool) -> str:
+    """Build the plan-supplement system prompt with profile-aware workflow options."""
+    wf_options = (
+        "single | research_sprint | data_analysis | paper | quick_zh_paper | rebuttal"
+        if include_quick_zh
+        else "paper | research_sprint | data_analysis | rebuttal | single"
+    )
+    return f"""你是一位科研与工程落地架构师。用户在对话中已经制定了一份明确的执行计划，
 我们将**原样保留该计划正文**。请你结合其余对话上下文，只做两件事：
 1. 生成简洁的任务标题、推荐最合适的工作流及一句话理由；
 2. 检查对话的其他轮次，提取“计划正文里未明确写出、但用户明确提出过的补充约束/参数/排除项/数据说明”（若没有则输出空字符串）。
 严格只输出一个 JSON 对象，不要附加任何解释或 Markdown 围栏：
-{
+{{
   "title": "不超过24字的简洁任务标题",
-  "workflow_id": "single | research_sprint | data_analysis | paper | rebuttal",
+  "workflow_id": "{wf_options}",
   "reason": "不超过25字的推荐执行引擎理由",
   "extra_constraints": "无补充则为空字符串；如有则用简洁的 Markdown 无序列表列出（每条不超过60字）"
-}"""
+}}"""
+
+
+IDEA_BRIEF_SYSTEM_PROMPT = _build_idea_brief_prompt(include_quick_zh=True)
+_IDEA_BRIEF_SYSTEM_PROMPT_SCI_EN = _build_idea_brief_prompt(include_quick_zh=False)
+
+IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT = _build_plan_supplement_prompt(include_quick_zh=True)
+_IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT_SCI_EN = _build_plan_supplement_prompt(include_quick_zh=False)
+
+
+def idea_brief_system_prompt(profile: WorkspaceProfile | None = None) -> str:
+    """Return the Idea brief system prompt tailored to *profile*."""
+    if profile is not None and profile.id == "sci_en":
+        return _IDEA_BRIEF_SYSTEM_PROMPT_SCI_EN
+    return IDEA_BRIEF_SYSTEM_PROMPT
+
+
+def idea_plan_supplement_system_prompt(profile: WorkspaceProfile | None = None) -> str:
+    """Return the plan-supplement system prompt tailored to *profile*."""
+    if profile is not None and profile.id == "sci_en":
+        return _IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT_SCI_EN
+    return IDEA_PLAN_SUPPLEMENT_SYSTEM_PROMPT
 
 EARLY_CONTEXT_COMPRESS_SYSTEM_PROMPT = """你是科研对话记忆整理助手。请把以下较早轮次的科研讨论压缩为高密度要点摘要（不超过1500字），
 必须完整保留：
@@ -896,21 +968,30 @@ def build_chat_context_excerpt(
 
 def suggest_workflow_from_text(
     text: str,
+    attachments: list[dict[str, Any]] | None = None,
     *,
     has_attachments: bool = False,
+    profile: WorkspaceProfile | None = None,
 ) -> tuple[str, str]:
     """根据对话语义启发式推荐最合适的工作流及一句话理由。"""
     low = text.lower()
+    any_attachments = bool(has_attachments or attachments)
     if any(k in low for k in ("审稿", "返修", "rebuttal", "reviewer", "revision")):
         return "rebuttal", "适合逐条拆解审稿意见、修订稿件并撰写逐条回复信"
+    if any(k in low for k in _CN_ENG_PAPER_KEYWORDS) or (
+        "职称" in low and ("论文" in low or "申报" in low or "评审" in low)
+    ):
+        if profile is not None and profile.id == "sci_en":
+            return "paper", "适合需要文献核验与质量门禁的完整成稿流程"
+        return "quick_zh_paper", "适合结合工程资料与现行规范一键生成中文 A4 / GB/T 7714 论文"
     if any(k in low for k in ("论文", "投稿", "imrad", "manuscript", "paper", "综述", "期刊", "arxiv")):
         return "paper", "适合需要文献核验与质量门禁的完整成稿流程"
-    if has_attachments or any(
+    if any_attachments or any(
         k in low for k in (".csv", ".xlsx", "数据", "统计", "图表", "画图", "回归", "plot", "chart", "dataset")
     ):
         return "data_analysis", "适合先规划统计与制图、再执行脚本并解读结果"
     if any(k in low for k in ("调研", "研究问题", "假设", "文献", "对比", "可行性", "sprint", "literature")):
-        return "research_sprint", "适合拆解子问题、汇总多方证据并形成行动方案"
+        return "research_sprint", "适合问题界定、证据梳理并形成行动方案"
     return "single", "适合直接整合想法并快速产出一份可交付结果"
 
 
@@ -921,6 +1002,7 @@ def fallback_idea_brief(
     *,
     detected_plan: dict[str, Any] | None = None,
     mode: str = "auto",
+    profile: WorkspaceProfile | None = None,
 ) -> dict[str, Any]:
     """不依赖外部 LLM 的确定性兜底简报（离线/未配置 Key 时立即可用）。"""
     attachments = collect_session_attachments(messages)
@@ -943,7 +1025,7 @@ def fallback_idea_brief(
         goal_text = str(detected_plan["text"]).strip()
         combined = "\n".join([title, goal_text[:1500], *user_msgs[-4:], focus_text])
         workflow_id, reason = suggest_workflow_from_text(
-            combined, has_attachments=bool(attachments),
+            combined, has_attachments=bool(attachments), profile=profile,
         )
         return {
             "title": title or "对话想法落地",
@@ -970,7 +1052,7 @@ def fallback_idea_brief(
 
     combined = "\n".join([title, *user_msgs[-4:], focus_text])
     workflow_id, reason = suggest_workflow_from_text(
-        combined, has_attachments=bool(attachments),
+        combined, has_attachments=bool(attachments), profile=profile,
     )
     return {
         "title": title or "对话想法落地",

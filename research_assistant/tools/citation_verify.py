@@ -226,8 +226,14 @@ class VerificationReport:
         return self.verified / self.total if self.total else 0.0
 
     @property
-    def pass_rate(self) -> float:
+    def pass_rate_including_uncertain(self) -> float:
+        """(verified + uncertain) / total — NOT a verification rate."""
         return (self.verified + self.uncertain) / self.total if self.total else 0.0
+
+    @property
+    def pass_rate(self) -> float:
+        """Deprecated alias for :attr:`pass_rate_including_uncertain`."""
+        return self.pass_rate_including_uncertain
 
     @property
     def retracted_keys(self) -> list[str]:
@@ -257,7 +263,7 @@ class VerificationReport:
             "network_errors": self.network_errors,
             "retracted": self.retracted,
             "verification_rate": round(self.verification_rate, 4),
-            "pass_rate": round(self.pass_rate, 4),
+            "pass_rate_including_uncertain": round(self.pass_rate_including_uncertain, 4),
             "retracted_keys": self.retracted_keys,
             "preprint_upgrades": self.preprint_upgrades,
             "results": [asdict(r) for r in self.results],
@@ -2885,8 +2891,29 @@ async def _verify_batch(
 # Report formatting
 # ---------------------------------------------------------------------------
 
-def _format_report(report: VerificationReport) -> str:
-    """Render a Markdown verification report."""
+def _md_table_cell(value: Any) -> str:
+    """Render *value* safely inside a Markdown table cell."""
+    text = str(value if value is not None else "")
+    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _format_report(
+    report: VerificationReport,
+    gate_summary: dict[str, Any] | None = None,
+) -> str:
+    """Render a Markdown verification report.
+
+    ``gate_summary`` is the optional ``CitationGate`` details dict; when given,
+    the raw verification rate, the exemption-adjusted pass rate and the list of
+    exempted entries are included as well.
+    """
+    summary = gate_summary or {}
+    raw_rate = summary.get("verification_rate")
+    if not isinstance(raw_rate, (int, float)):
+        raw_rate = report.verification_rate
+    adjusted_rate = summary.get("exemption_adjusted_rate")
+    exempted_entries = summary.get("exempted_entries") or []
+
     lines = [
         "# Citation Verification Report", "",
         f"**BibTeX file:** `{report.bib_path}`", "",
@@ -2900,10 +2927,18 @@ def _format_report(report: VerificationReport) -> str:
         f"| Network error (unavailable) | **{getattr(report, 'network_errors', 0)}** |",
         f"| Retracted | **{report.retracted}** |",
         f"| Preprint upgrades available | **{len(report.preprint_upgrades)}** |",
-        f"| Verification rate | **{report.verification_rate:.0%}** |",
-        f"| Pass rate (verified + uncertain) | **{report.pass_rate:.0%}** |",
-        "",
+        f"| Verification rate (verified / total) | **{float(raw_rate):.0%}** |",
+        f"| Pass rate (verified + uncertain; not a verification rate) | **{report.pass_rate_including_uncertain:.0%}** |",
     ]
+    if isinstance(adjusted_rate, (int, float)):
+        lines.append(
+            f"| Exemption-adjusted pass rate | **{float(adjusted_rate):.0%}** |"
+        )
+    if summary:
+        lines.append(
+            f"| Exempted entries (not independently verified) | **{len(exempted_entries)}** |"
+        )
+    lines.append("")
     if report.retracted > 0:
         keys_str = ", ".join(f"`{k}`" for k in report.retracted_keys)
         lines += [
@@ -2943,6 +2978,29 @@ def _format_report(report: VerificationReport) -> str:
             ]
         else:
             lines += ["> [!NOTE]", "> All citations verified successfully.", ""]
+
+    if exempted_entries:
+        lines += [
+            "## Exempted Entries (Not Independently Verified)", "",
+            "> The following entries were exempted from the verification-rate "
+            "denominator (Chinese / standard-pattern / non-DOI carrier entries). "
+            "They are NOT independently verified.",
+            "",
+            "| Bib Key | Year | Authors | Source | Title |",
+            "|---------|------|---------|--------|-------|",
+        ]
+        for entry in exempted_entries:
+            key = str(entry.get("key", "") or "")
+            lines.append(
+                "| `{}` | {} | {} | {} | {} |".format(
+                    _md_table_cell(key),
+                    _md_table_cell(entry.get("year", "")),
+                    _md_table_cell(entry.get("authors", "")),
+                    _md_table_cell(entry.get("source", "")),
+                    _md_table_cell(entry.get("title", "")),
+                )
+            )
+        lines.append("")
 
     lines += ["## Detailed Results", ""]
     status_tag_map = {
@@ -3266,8 +3324,9 @@ async def verify_citations(
         f"  Total: {report.total} | Verified: {report.verified} | "
         f"Uncertain: {report.uncertain} | Unverified: {report.unverified}"
         + (f" | Network errors: {net_err_count}" if net_err_count else ""),
-        f"  Verification rate: {report.verification_rate:.0%} | "
-        f"Pass rate: {report.pass_rate:.0%}",
+        f"  Verification rate (verified / total): {report.verification_rate:.0%} | "
+        f"Pass rate including uncertain (not a verification rate): "
+        f"{report.pass_rate_including_uncertain:.0%}",
     ]
     if report.unverified > 0:
         summary_lines.append(

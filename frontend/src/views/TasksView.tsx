@@ -16,7 +16,11 @@ import {
   TaskFilesPanel,
   WorkflowStepsStepper,
 } from "@/components/tasks/TaskFilesPanel";
-import { TaskComposerModal, TaskLaunchSection } from "@/components/tasks/TaskLaunchSection";
+import {
+  STANDARD_WORKFLOW_IDS,
+  TaskComposerModal,
+  TaskLaunchSection,
+} from "@/components/tasks/TaskLaunchSection";
 import { SourceSessionLink } from "@/components/tasks/taskPieces";
 import {
   RUN_BADGE,
@@ -35,6 +39,11 @@ import { useChatStore } from "@/stores/chatStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { toast } from "@/stores/toastStore";
 import { useUiStore } from "@/stores/uiStore";
+import {
+  getAllowedWorkflowIdsForProfile,
+  isWorkflowAllowedForProfile,
+  useWorkspaceStore,
+} from "@/stores/workspaceStore";
 
 export { extractCitationBlameTargets } from "@/components/tasks/tasksViewModel";
 
@@ -118,6 +127,7 @@ export function TasksView() {
 
   const [searchParams] = useSearchParams();
   const deepId = searchParams.get("id");
+  const wsProfile = useWorkspaceStore((s) => s.info?.profile);
 
   const [rerunModal, setRerunModal] = useState<{
     open: boolean;
@@ -180,10 +190,56 @@ export function TasksView() {
   const running = task.phase === "running";
 
   useEffect(() => {
-    if (workflows.length > 0 && !workflows.some((item) => item.id === workflowId)) {
-      setWorkflowId(workflows[0].id);
+    if (!useWorkspaceStore.getState().info) {
+      void useWorkspaceStore.getState().refresh();
     }
-  }, [workflows, workflowId]);
+  }, []);
+
+  const prevWsProfileRef = useRef(wsProfile);
+  useEffect(() => {
+    if (prevWsProfileRef.current !== wsProfile) {
+      prevWsProfileRef.current = wsProfile;
+      void refreshWorkflows().catch(() => {});
+    }
+    if (multiAgent && !isWorkflowAllowedForProfile(workflowId, wsProfile)) {
+      setWorkflowId(getAllowedWorkflowIdsForProfile(wsProfile)[0] ?? "paper");
+    }
+  }, [wsProfile, multiAgent, workflowId, refreshWorkflows]);
+
+  useEffect(() => {
+    const onProfileChanged = () => {
+      void refreshWorkflows().catch(() => {});
+      const latestProfile = useWorkspaceStore.getState().info?.profile;
+      setWorkflowId((prev) => {
+        if (multiAgent && !isWorkflowAllowedForProfile(prev, latestProfile)) {
+          return getAllowedWorkflowIdsForProfile(latestProfile)[0] ?? "paper";
+        }
+        return prev;
+      });
+    };
+    window.addEventListener("ra:workspace-profile-changed", onProfileChanged);
+    return () => {
+      window.removeEventListener("ra:workspace-profile-changed", onProfileChanged);
+    };
+  }, [multiAgent, refreshWorkflows]);
+
+  useEffect(() => {
+    // 模板下拉框按当前体系提供允许的标准工作流，
+    // 仅当当前选择是已消失的非标准工作流时才回退到列表首项。
+    const isStandard = (STANDARD_WORKFLOW_IDS as readonly string[]).includes(workflowId);
+    if (
+      workflows.length > 0 &&
+      !isStandard &&
+      !workflows.some((item) => item.id === workflowId)
+    ) {
+      const allowed = getAllowedWorkflowIdsForProfile(wsProfile);
+      setWorkflowId(
+        workflows.find((w) => isWorkflowAllowedForProfile(w.id, wsProfile))?.id ??
+          allowed[0] ??
+          "paper",
+      );
+    }
+  }, [workflows, workflowId, wsProfile]);
 
   const closeMobileList = useCallback(() => setMobileListOpen(false), []);
   const {
@@ -446,6 +502,7 @@ export function TasksView() {
       onDeleteRun={(r) => setDeleteRunTarget(r)}
       onCollapseList={() => setListCollapsed(true)}
       renderComposer={false}
+      workspaceProfile={wsProfile}
     />
   );
 
@@ -865,6 +922,7 @@ export function TasksView() {
         running={running}
         notice={notice}
         onLaunch={() => void launch()}
+        workspaceProfile={wsProfile}
       />
     </div>
   );

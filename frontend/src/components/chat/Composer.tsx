@@ -93,7 +93,7 @@ export function Composer({
   onRemoveAttachment: (path: string) => void;
   /** 提示词增强（可选）：未传则不渲染 ✨ 按钮，其它宿主零影响。 */
   onEnhance?: (text: string) => Promise<EnhanceOutcome>;
-  /** 一键落地执行（可选）：传入当前草稿文本并打开执行配置弹窗。 */
+  /** 转为任务（可选）：传入当前草稿文本并打开任务草稿确认弹窗。 */
   onLaunchIdea?: (draftText: string) => void;
   /** 运行中停止回调（P0）：传入时在底部输入区提供一键停止（■）按钮。 */
   onStop?: () => void;
@@ -546,17 +546,17 @@ export function Composer({
                     type="button"
                     disabled={running || disabled}
                     onClick={() => onLaunchIdea(value.trim())}
-                    aria-label="一键落地"
+                    aria-label="转为任务"
                     title={
                       running
-                        ? "等待当前回复完成后可一键落地"
-                        : "从当前对话或草稿提炼执行方案并一键启动落地"
+                        ? "等待当前回复完成后可转为任务"
+                        : "从当前对话或草稿生成任务草稿并转为任务"
                     }
                     className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-accent/30 bg-accent-tint/75 px-2 py-1 text-[12px] font-medium text-accent transition-all hover:border-accent/55 hover:bg-accent-tint active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-accent/30 disabled:hover:bg-accent-tint/75 disabled:active:scale-100"
                   >
                     <IconBolt className="h-3.5 w-3.5 shrink-0" />
-                    <span className="sm:hidden">落地</span>
-                    <span className="hidden sm:inline">一键落地</span>
+                    <span className="sm:hidden">转任务</span>
+                    <span className="hidden sm:inline">转为任务</span>
                   </button>
                 </>
               )}

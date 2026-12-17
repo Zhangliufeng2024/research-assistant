@@ -980,7 +980,7 @@ class _ChatSessionConn:
                 if not rest:
                     await self.send({
                         "type": "error",
-                        "message": "用法：/plan <请求内容>——助手先给出计划，确认后再执行",
+                        "message": "用法：/plan <请求内容>——执行规划：先给出可执行步骤规划，确认后再执行",
                         "reset_phase": True,
                     })
                 else:

@@ -479,4 +479,9 @@ class TestChinesePaperGateFalsePositiveFixes:
         res = await CitationGate(bib, min_pass_rate=0.90, verify_fn=lambda _p: report).run({})
         assert res.passed, res.failures
         assert res.details["standard_pattern_exempted"] == 2
-        assert res.details["verification_rate"] == 1.0
+        # P0-2: raw verification_rate stays verified/total (9/11); the
+        # exemption-adjusted rate is reported separately.
+        assert res.details["verification_rate"] == round(9 / 11, 4)
+        assert res.details["exemption_adjusted_rate"] == 1.0
+        assert len(res.details["exempted_entries"]) == 2
+        assert {e["key"] for e in res.details["exempted_entries"]} == {"gb51129", "jgj1"}

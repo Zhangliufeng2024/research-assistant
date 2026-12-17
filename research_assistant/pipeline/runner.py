@@ -221,6 +221,7 @@ async def _run_stage_agent(
         # 只在 research 阶段有实际价值：先搜资料库再补外网检索。
         if source_store is not None and _is_research_stage(stage_name):
             system_prompt = system_prompt + _SOURCE_SEARCH_PROMPT_NOTE
+        from ..profiles import render_workspace_profile_block
         from ..prompts import RESEARCH_RIGOR_BLOCK, render_available_skills_block
 
         if "<research_rigor>" not in system_prompt and RESEARCH_RIGOR_BLOCK:
@@ -229,6 +230,10 @@ async def _run_stage_agent(
             skills_block = render_available_skills_block(work_dir)
             if skills_block:
                 system_prompt = system_prompt + "\n\n" + skills_block
+        if "<workspace_profile" not in system_prompt:
+            profile_block = render_workspace_profile_block(work_dir)
+            if profile_block:
+                system_prompt = system_prompt + "\n\n" + profile_block
         retry_notify = _RETRY_NOTIFY.get()
         stage_on_retry = (
             (lambda attempt, exc, was_pub: retry_notify(stage_name, attempt, exc, was_pub))
@@ -788,6 +793,7 @@ async def _run_pipeline_impl(
         gates_state: dict[str, Any] = {}
         async for frame in run_gates_and_revision_loop(
             plan=plan,
+            work_dir=work_dir,
             output_dir=output_dir,
             sources_dir=sources_dir,
             figures_dir=figures_dir,

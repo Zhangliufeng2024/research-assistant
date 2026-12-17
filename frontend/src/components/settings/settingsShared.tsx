@@ -29,7 +29,10 @@ export const SETTINGS_TABS: ReadonlyArray<{ key: SettingsTab; label: string }> =
   { key: "status", label: "运行状态" },
 ];
 
-export type StatusInfo = Record<string, any>;
+export type StatusInfo = Record<string, any> & {
+  workspace_profile?: string | null;
+  workspace_profile_label?: string | null;
+};
 
 export const SECRET_CLEAR_SENTINEL = "__CLEAR__";
 

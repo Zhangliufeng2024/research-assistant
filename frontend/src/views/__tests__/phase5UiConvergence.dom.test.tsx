@@ -3,7 +3,7 @@
  * - IdeaExecuteModal：研究意图分组（快速直出 / 深度调研与分析 / 完整论文成稿 / 期刊返修）；
  * - LibraryView：顶部 header 在所有标签页均展示工作区信息与 `.research.zip` 快速导出按钮。
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
@@ -88,20 +88,19 @@ describe("IdeaExecuteModal 研究意图分组", () => {
       />,
     );
 
-    const groups = await screen.findByTestId("primary-intent-groups");
-    expect(within(groups).getByText("快速直出")).toBeTruthy();
-    expect(within(groups).getByText("深度调研与分析")).toBeTruthy();
-    expect(within(groups).getByText("完整论文成稿")).toBeTruthy();
-
-    expect(within(groups).getByRole("button", { name: /研究冲刺/ })).toBeTruthy();
-    expect(within(groups).getByRole("button", { name: /数据分析/ })).toBeTruthy();
+    const templateSelect = (await screen.findByRole("combobox", { name: "任务模板" })) as HTMLSelectElement;
+    const optionLabels = Array.from(templateSelect.options).map((o) => o.textContent ?? "");
+    expect(optionLabels.some((t) => t.includes("论文流水线"))).toBeTruthy();
+    expect(optionLabels.some((t) => t.includes("工程/职称论文一键快写"))).toBeTruthy();
+    expect(optionLabels.some((t) => t.includes("研究冲刺"))).toBeTruthy();
+    expect(optionLabels.some((t) => t.includes("数据分析"))).toBeTruthy();
+    expect(optionLabels.some((t) => t.includes("期刊返修 / 审稿回复"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: /动态编排/ })).toBeNull();
 
-    const sprintBtn = within(groups).getByRole("button", { name: /研究冲刺/ });
-    fireEvent.click(sprintBtn);
-    expect(sprintBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.change(templateSelect, { target: { value: "research_sprint" } });
+    expect(templateSelect.value).toBe("research_sprint");
 
-    fireEvent.click(screen.getByRole("button", { name: /立即启动执行/ }));
+    fireEvent.click(screen.getByRole("button", { name: "转为任务" }));
     await waitFor(() => expect(onLaunch).toHaveBeenCalledOnce());
     expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({ workflowId: "research_sprint" }));
   });

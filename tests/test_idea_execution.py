@@ -359,7 +359,6 @@ class TestIdeaSpecAndPipelineWiring:
                 data_files=[str(csv_file)],
                 cwd=str(tmp_path),
                 multi_agent=True,
-                use_pipeline=True,
                 retrieval_block="## Prior Retrieval\nKey note from library",
                 idea_spec=spec,
             )

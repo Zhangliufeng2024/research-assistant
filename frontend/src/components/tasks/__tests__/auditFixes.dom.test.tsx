@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactsPanel } from "@/components/chat/ArtifactsPanel";
@@ -10,7 +10,9 @@ import { REBUTTAL_STORAGE_KEY, type RebuttalComment } from "@/components/researc
 import { PdfReaderDrawer } from "@/components/sources/PdfReaderDrawer";
 import {
   CitationWorkbench,
+  parseCitationSummary,
   parseCitationVerificationReport,
+  parseExemptedCitationEntries,
 } from "@/components/tasks/CitationWorkbench";
 import { LogDrawer } from "@/components/tasks/TaskDrawers";
 import { useTaskWorkspace } from "@/components/tasks/useTaskWorkspace";
@@ -133,6 +135,102 @@ describe("P0 CitationWorkbench 解析与状态归类", () => {
       { key: "k_ok", title: "Confirmed", status: "verified", detail: "Confirmed" },
       { key: "k_broken", title: "Weird status", status: "unknown", detail: "Weird status" },
     ]);
+  });
+
+  it("展示原始核验率、豁免调整后通过率与豁免条目（Year/Authors/Source），且不把豁免表混入主条目", () => {
+    const report = [
+      "# Citation Verification Report",
+      "",
+      "## Summary",
+      "",
+      "| Metric | Value |",
+      "|--------|-------|",
+      "| Total citations | **10** |",
+      "| Verified (high confidence) | **1** |",
+      "| Verification rate (verified / total) | **10%** |",
+      "| Pass rate (verified + uncertain; not a verification rate) | **100%** |",
+      "| Exemption-adjusted pass rate | **100%** |",
+      "| Exempted entries (not independently verified) | **2** |",
+      "",
+      "## Exempted Entries (Not Independently Verified)",
+      "",
+      "| Bib Key | Year | Authors | Source | Title |",
+      "|---------|------|---------|--------|-------|",
+      "| `zh1` | 2023 | 张三 | cjk_no_doi_unindexed | 中文论文一 |",
+      "| `zh2` | 2024 | 李四 | cjk_no_doi_unindexed | 中文论文二 |",
+      "",
+      "## Detailed Results",
+      "",
+      "### [VERIFIED] `v1`",
+      "- **Title**: Verified Paper",
+      "- **DOI**: `10.1000/v1`",
+      "- **Year**: 2024",
+      "- **Authors**: Alice Smith",
+      "- **Source**: crossref_doi",
+      "- **Confidence**: 98%",
+      "- **Note**: Exact match",
+      "",
+      "### [UNCERTAIN] `zh1`",
+      "- **Title**: 中文论文一",
+      "- **Year**: 2023",
+      "- **Authors**: 张三",
+      "- **Source**: cjk_no_doi_unindexed",
+      "- **Confidence**: 58%",
+      "- **Note**: Chinese journal without DOI",
+    ].join("\n");
+
+    const summary = parseCitationSummary(report);
+    expect(summary.verificationRate).toBe("10%");
+    expect(summary.passRateIncludingUncertain).toBe("100%");
+    expect(summary.exemptionAdjustedRate).toBe("100%");
+    expect(summary.exemptedCount).toBe("2");
+
+    const exempted = parseExemptedCitationEntries(report);
+    expect(exempted).toEqual([
+      {
+        key: "zh1",
+        year: "2023",
+        authors: "张三",
+        source: "cjk_no_doi_unindexed",
+        title: "中文论文一",
+      },
+      {
+        key: "zh2",
+        year: "2024",
+        authors: "李四",
+        source: "cjk_no_doi_unindexed",
+        title: "中文论文二",
+      },
+    ]);
+
+    const parsed = parseCitationVerificationReport(report);
+    expect(parsed.map((e) => [e.key, e.status])).toEqual([
+      ["v1", "verified"],
+      ["zh1", "uncertain"],
+    ]);
+    expect(parsed.find((e) => e.key === "zh1")).toMatchObject({
+      year: "2023",
+      authors: "张三",
+      source: "cjk_no_doi_unindexed",
+    });
+
+    render(<CitationWorkbench citationReport={report} />);
+    expect(screen.getByText(/原始核验率/)).toBeTruthy();
+    expect(screen.getByText("10%")).toBeTruthy();
+    expect(screen.getByText(/豁免调整后通过率/)).toBeTruthy();
+    expect(screen.getByText(/含存疑通过率/)).toBeTruthy();
+    expect(screen.getAllByText("100%").length).toBeGreaterThanOrEqual(2);
+    const exemptedBlock = within(screen.getByTestId("citation-exempted"));
+    expect(exemptedBlock.getByText("zh1")).toBeTruthy();
+    expect(exemptedBlock.getByText("zh2")).toBeTruthy();
+    expect(exemptedBlock.getByText("2023")).toBeTruthy();
+    expect(exemptedBlock.getByText("张三")).toBeTruthy();
+    expect(exemptedBlock.getByText("李四")).toBeTruthy();
+    expect(exemptedBlock.getAllByText("cjk_no_doi_unindexed")).toHaveLength(2);
+    expect(exemptedBlock.getByText("中文论文一")).toBeTruthy();
+    // 主条目表仍包含 zh1，但豁免表不污染主条目解析。
+    const mainEntries = parseCitationVerificationReport(report);
+    expect(mainEntries.filter((e) => e.key === "zh1")).toHaveLength(1);
   });
 });
 

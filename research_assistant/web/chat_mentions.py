@@ -18,6 +18,7 @@ from ..api import generate_paper
 from ..config import resolve_model
 from ..core import get_api_key, safe_resolve
 from ..pipeline.artifacts import normalize_pipeline_stage
+from ..profiles import WorkspaceProfile, load_workspace_profile
 from ..runtime.stage_rerun import (
     find_latest_session_paper_task,
     parse_rerun_options,
@@ -374,6 +375,23 @@ def _scan_task_artifacts(cwd: Path, output_dir: str | None, limit: int = 25) -> 
     return entries[:limit]
 
 
+def _normalize_brief_workflow_id(
+    workflow_id: str,
+    *,
+    fallback_id: str,
+    profile: WorkspaceProfile | None,
+) -> str:
+    """Validate *workflow_id* against *profile* allowed workflows, falling back safely."""
+    if profile is None:
+        return workflow_id
+    allowed = set(profile.allowed_workflows) | {"single"}
+    if workflow_id in allowed:
+        return workflow_id
+    if fallback_id in allowed:
+        return fallback_id
+    return "paper" if "paper" in allowed else "single"
+
+
 @router.post("/chat/sessions/{session_id}/brief")
 async def build_idea_brief(session_id: str, request: Request):
     """从当前会话对话提炼「可执行落地简报」：支持「继承已有计划」与「全量上下文提炼」双分支。
@@ -402,6 +420,7 @@ async def build_idea_brief(session_id: str, request: Request):
     state = _load_run_state(run_dir) or {}
     session_title = str(state.get("query") or "").strip()
     messages = _read_history(run_dir)
+    profile = load_workspace_profile(cwd)
     detected_plan = detect_session_plan(cwd, session_id, messages, focus_text=focus_text)
     session_artifacts = collect_session_artifacts_preview(cwd, session_id)
     base = fallback_idea_brief(
@@ -410,6 +429,10 @@ async def build_idea_brief(session_id: str, request: Request):
         focus_text=focus_text,
         detected_plan=detected_plan,
         mode=mode,
+        profile=profile,
+    )
+    base["workflow_id"] = _normalize_brief_workflow_id(
+        base["workflow_id"], fallback_id="paper", profile=profile,
     )
     meta_fields: dict[str, Any] = {
         "handoff_mode": base["handoff_mode"],
@@ -455,7 +478,7 @@ async def build_idea_brief(session_id: str, request: Request):
             resp = await asyncio.wait_for(
                 client.chat(
                     [{"role": "user", "content": "\n\n".join(prompt_lines)}],
-                    system=idea_plan_supplement_system_prompt(),
+                    system=idea_plan_supplement_system_prompt(profile=profile),
                     max_tokens=700,
                     on_chunk=lambda d: chunks.append(d) if d else None,
                 ),
@@ -474,7 +497,11 @@ async def build_idea_brief(session_id: str, request: Request):
                     "ok": True,
                     "title": parsed_sup["title"] or base["title"],
                     "goal": final_goal,
-                    "workflow_id": parsed_sup["workflow_id"],
+                    "workflow_id": _normalize_brief_workflow_id(
+                        parsed_sup["workflow_id"],
+                        fallback_id=base["workflow_id"],
+                        profile=profile,
+                    ),
                     "reason": parsed_sup["reason"] or base["reason"],
                     "attachments": base["attachments"],
                     **meta_fields,
@@ -486,7 +513,11 @@ async def build_idea_brief(session_id: str, request: Request):
                     "ok": True,
                     "title": parsed_fallback["title"] or base["title"],
                     "goal": plan_text,
-                    "workflow_id": parsed_fallback["workflow_id"],
+                    "workflow_id": _normalize_brief_workflow_id(
+                        parsed_fallback["workflow_id"],
+                        fallback_id=base["workflow_id"],
+                        profile=profile,
+                    ),
                     "reason": parsed_fallback["reason"] or base["reason"],
                     "attachments": base["attachments"],
                     **meta_fields,
@@ -550,7 +581,7 @@ async def build_idea_brief(session_id: str, request: Request):
         resp = await asyncio.wait_for(
             client.chat(
                 [{"role": "user", "content": "\n\n".join(prompt_lines)}],
-                system=idea_brief_system_prompt(),
+                system=idea_brief_system_prompt(profile=profile),
                 max_tokens=2000,
                 on_chunk=lambda d: chunks.append(d) if d else None,
             ),
@@ -563,7 +594,11 @@ async def build_idea_brief(session_id: str, request: Request):
                 "ok": True,
                 "title": parsed["title"] or base["title"],
                 "goal": parsed["goal"],
-                "workflow_id": parsed["workflow_id"],
+                "workflow_id": _normalize_brief_workflow_id(
+                    parsed["workflow_id"],
+                    fallback_id=base["workflow_id"],
+                    profile=profile,
+                ),
                 "reason": parsed["reason"] or base["reason"],
                 "attachments": base["attachments"],
                 **meta_fields,

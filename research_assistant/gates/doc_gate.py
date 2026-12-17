@@ -126,18 +126,6 @@ def _read_docx_details(
     )
 
 
-def _read_docx_stats(docx_path: str | Path) -> tuple[str, int]:
-    """Return concatenated paragraph/table text and number of Word tables."""
-    full_text, _, _, _, _, table_count = _read_docx_details(docx_path)
-    return full_text, table_count
-
-
-def extract_docx_text(docx_path: str | Path) -> str:
-    """Concatenated paragraph text of a .docx file."""
-    text, _ = _read_docx_stats(docx_path)
-    return text
-
-
 def count_words(text: str) -> int:
     cjk_count = len(_CJK_CHAR_RE.findall(text))
     non_cjk = _CJK_CHAR_RE.sub(" ", text)

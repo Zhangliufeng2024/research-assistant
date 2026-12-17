@@ -716,43 +716,85 @@ async def save_settings(payload: SettingsPayload, request: Request):
     }
 
 
-@router.post("/settings/test")
-async def test_settings(payload: SettingsPayload, request: Request):
-    """用表单当前值试连一次，不落盘（D4）；Key 留空则用已配置的（本地 Magpie 自动兜底）。"""
-    provider = (payload.llm_provider or "").strip().lower()
+def _resolve_llm_credentials(
+    payload: SettingsPayload,
+    current: dict[str, str],
+) -> tuple[str, str]:
+    """解析 /settings/test 与 /settings/models 共用的 ``(api_key, base_url)``。
+
+    安全不变量：持久化的 ``LLM_API_KEY`` 只允许发往保存它时的同一端点。
+
+    - 表单 ``base_url`` 为空、provider 未变更且持久化 ``LLM_BASE_URL`` 非空时，
+      以持久化 Base URL 作为有效地址，绝不回落到官方默认端点；
+    - provider 变更或持久化 Base URL 为空时，必须显式提供 API Key；
+    - 显式 Base URL 与持久化地址不同且未显式提供 Key 时，拒绝沿用旧 Key；
+    - 本地 Magpie / 回环网关保持免密默认 Key 的既有兜底。
+    """
+    requested_provider = (payload.llm_provider or "").strip().lower()
+    persisted_provider = current["LLM_PROVIDER"].strip().lower()
+    persisted_base_url = current["LLM_BASE_URL"].strip()
     base_url = (payload.llm_base_url or "").strip()
-    if provider == "magpie" and not base_url:
+    if requested_provider == "magpie" and not base_url:
         base_url = MAGPIE_DEFAULT_BASE_URL
-    if base_url:
+
+    # 未携带 provider 视为“未变更”；显式提供且与持久化不同才算更换。
+    provider_unchanged = (
+        not requested_provider or requested_provider == persisted_provider
+    )
+    effective_base_url = base_url
+    if not effective_base_url and persisted_base_url and provider_unchanged:
+        effective_base_url = persisted_base_url
+
+    if effective_base_url:
         try:
-            _validate_test_base_url(base_url)
+            _validate_test_base_url(effective_base_url)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
 
-    current = _read_managed(_env_path(request))
     explicit_api_key = (payload.llm_api_key or "").strip()
-    persisted_base_url = current["LLM_BASE_URL"].strip()
+    persisted_api_key = current["LLM_API_KEY"]
     if explicit_api_key:
         api_key = explicit_api_key
-    elif provider == "magpie" or is_loopback_base_url(base_url):
+    elif requested_provider == "magpie" or is_loopback_base_url(effective_base_url):
         api_key = (
-            current["LLM_API_KEY"]
-            if (current["LLM_API_KEY"] and base_url.rstrip("/") == persisted_base_url.rstrip("/"))
+            persisted_api_key
+            if (
+                provider_unchanged
+                and persisted_api_key
+                and effective_base_url.rstrip("/") == persisted_base_url.rstrip("/")
+            )
             else MAGPIE_DEFAULT_API_KEY
         )
-    elif not current["LLM_API_KEY"]:
+    elif not persisted_api_key:
         api_key = ""
     else:
-        if base_url and base_url.rstrip("/") != persisted_base_url.rstrip("/"):
+        if not provider_unchanged:
+            raise HTTPException(
+                status_code=400,
+                detail="更换 Provider 时必须显式提供 API Key，不能沿用已保存的密钥",
+            )
+        if not persisted_base_url:
+            raise HTTPException(status_code=422, detail="请先填写 API Key")
+        if effective_base_url.rstrip("/") != persisted_base_url.rstrip("/"):
             raise HTTPException(
                 status_code=400,
                 detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
             )
-        api_key = current["LLM_API_KEY"]
+        api_key = persisted_api_key
 
-    model = (payload.llm_model or "").strip()
     if not api_key:
         raise HTTPException(status_code=422, detail="请先填写 API Key")
+    return api_key, effective_base_url
+
+
+@router.post("/settings/test")
+async def test_settings(payload: SettingsPayload, request: Request):
+    """用表单当前值试连一次，不落盘（D4）；Key 留空则用已配置的（本地 Magpie 自动兜底）。"""
+    current = _read_managed(_env_path(request))
+    api_key, base_url = _resolve_llm_credentials(payload, current)
+    provider = (payload.llm_provider or "").strip().lower()
+
+    model = (payload.llm_model or "").strip()
     if not model:
         raise HTTPException(status_code=422, detail="请先填写模型名称")
 
@@ -861,12 +903,6 @@ def _extract_models_with_meta(
     ids.sort()
     image_tagged.sort()
     return ids[:500], image_tagged[:500], video_tagged
-
-
-def _extract_model_ids(data: object) -> list[str]:
-    """从 /models 响应体中提取去重并排序后的模型 ID 列表。"""
-    ids, _, _ = _extract_models_with_meta(data)
-    return ids
 
 
 _MODELS_VERSIONED_PATH_RE = re.compile(r"/(?:v\d+(?:alpha|beta\d*)?|beta)(?:/|$)")
@@ -1019,37 +1055,7 @@ async def list_provider_models(payload: SettingsPayload, request: Request):
         provider = "openai"
     else:
         raw_provider = (payload.llm_provider or "").strip().lower()
-        base_url = (payload.llm_base_url or "").strip()
-        if raw_provider == "magpie" and not base_url:
-            base_url = MAGPIE_DEFAULT_BASE_URL
-        if base_url:
-            try:
-                _validate_test_base_url(base_url)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from None
-
-        explicit_api_key = (payload.llm_api_key or "").strip()
-        persisted_base_url = current["LLM_BASE_URL"].strip()
-        if explicit_api_key:
-            api_key = explicit_api_key
-        elif raw_provider == "magpie" or is_loopback_base_url(base_url):
-            api_key = (
-                current["LLM_API_KEY"]
-                if (current["LLM_API_KEY"] and base_url.rstrip("/") == persisted_base_url.rstrip("/"))
-                else MAGPIE_DEFAULT_API_KEY
-            )
-        elif not current["LLM_API_KEY"]:
-            api_key = ""
-        else:
-            if base_url and base_url.rstrip("/") != persisted_base_url.rstrip("/"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="更换 Base URL 时必须显式提供 API Key，不能沿用已保存的密钥",
-                )
-            api_key = current["LLM_API_KEY"]
-
-        if not api_key:
-            raise HTTPException(status_code=422, detail="请先填写 API Key")
+        api_key, base_url = _resolve_llm_credentials(payload, current)
 
         if raw_provider == "anthropic":
             provider = "anthropic"
