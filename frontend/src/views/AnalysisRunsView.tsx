@@ -396,7 +396,7 @@ export function AnalysisRunsView() {
         <div className="mb-3 flex items-start justify-between gap-2 px-1">
           <div>
             <h1 className="text-sm font-semibold">分析运行</h1>
-            <p className="text-[11px] text-ink-3">脚本、输入、参数和输出的复现记录</p>
+            <p className="text-[11px] text-ink-3">Python 脚本快照、环境与指标复现记录</p>
           </div>
           <button
             type="button"
@@ -441,6 +441,13 @@ export function AnalysisRunsView() {
       </aside>
 
       <section aria-label="分析运行详情" className="min-w-0 flex-1 overflow-y-auto p-6">
+        <div
+          data-testid="analysis-runs-guide"
+          className="mx-auto mb-4 max-w-4xl rounded-xl border border-edge bg-surface px-4 py-2.5 text-[12px] leading-relaxed text-ink-2"
+        >
+          <span className="font-semibold text-ink">与「运行工作台」的区别：</span>
+          运行工作台用于管理论文、综述、调研与返修等完整任务（查看阶段进度、图表画廊与 Word 预览）；「分析运行」自动记录 Agent 或手动执行的每次 Python 脚本快照、运行环境与输出指标，用于实证研究对比指标与一键复现（常规综述/写作无需操作；若某次脚本仅组装文档或绘图，参数与输出为空 {"{}"} 属正常现象）。
+        </div>
         {selected ? (
           <div className="mx-auto max-w-4xl">
             <div className="mb-5">
