@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
+import { useAuthedBlobUrl } from "@/hooks/useAuthedBlobUrl";
 import { copyText } from "@/lib/clipboard";
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
@@ -46,8 +47,56 @@ function CodePre({ children, ...rest }: ComponentPropsWithoutRef<"pre">) {
   );
 }
 
+const IMG_CLS =
+  "my-3 mx-auto block max-h-[560px] max-w-full rounded-xl border border-edge bg-white object-contain shadow-xs";
+
+function MarkdownImage({
+  src,
+  alt,
+  className,
+  ...rest
+}: ComponentPropsWithoutRef<"img">) {
+  const isAuthedApi = Boolean(src && src.startsWith("/api/"));
+  const blobState = useAuthedBlobUrl(isAuthedApi ? src ?? null : null);
+
+  if (!src) return null;
+  if (!isAuthedApi) {
+    return (
+      <img
+        src={src}
+        alt={alt ?? ""}
+        className={className ? `${IMG_CLS} ${className}` : IMG_CLS}
+        {...rest}
+      />
+    );
+  }
+  if (blobState.error) {
+    return (
+      <span className="my-2 inline-block rounded-lg border border-edge bg-surface-2 px-2.5 py-1 text-[12px] text-ink-3">
+        图片加载失败{alt ? `：${alt}` : ""}
+      </span>
+    );
+  }
+  if (!blobState.resolvedUrl) {
+    return (
+      <span className="my-2 inline-block rounded-lg bg-surface-2 px-2.5 py-1 text-[12px] text-ink-3">
+        图片加载中…
+      </span>
+    );
+  }
+  return (
+    <img
+      src={blobState.resolvedUrl}
+      alt={alt ?? ""}
+      className={className ? `${IMG_CLS} ${className}` : IMG_CLS}
+      {...rest}
+    />
+  );
+}
+
 const MARKDOWN_COMPONENTS: Components = {
   pre: CodePre,
+  img: MarkdownImage,
   table: ({ children, ...rest }) => (
     <div className="my-3 overflow-x-auto">
       <table {...rest}>{children}</table>

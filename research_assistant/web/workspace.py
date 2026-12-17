@@ -18,8 +18,10 @@ import platform
 import re
 import subprocess
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -317,6 +319,20 @@ def _read_text_head(path: Path, size: int) -> tuple[str, bool]:
 
 
 _DOCX_HEADING_RE = re.compile(r"^(?:Heading|标题)\s*([1-6])$", re.IGNORECASE)
+_DOCX_REL_ID_RE = re.compile(r"^rId\d{1,6}$")
+_DOCX_SAFE_IMAGE_TYPES = frozenset({
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+})
+_DOCX_MEDIA_MAX_BYTES = 20 * 1024 * 1024
+_NS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_NS_WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_NS_V = "urn:schemas-microsoft-com:vml"
 
 
 def _docx_cell_text(cell: Any) -> str:
@@ -342,28 +358,105 @@ def _docx_table_to_markdown(table: Any) -> str:
     return "\n".join(lines)
 
 
-def _docx_paragraph_to_markdown(para: Any) -> str:
-    """Render a python-docx Paragraph as a Markdown heading or plain paragraph."""
+def _sanitize_docx_alt(raw: str) -> str:
+    cleaned = raw.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
+    cleaned = cleaned.replace("[", "(").replace("]", ")")
+    return cleaned or "Word 图片"
+
+
+def _extract_docx_para_images(
+    para: Any,
+    related_parts: Mapping[str, Any] | None,
+    rel_path: str,
+    mtime_tag: str,
+) -> list[str]:
+    """Extract safe embedded images from a docx paragraph as authenticated Markdown image links."""
+    if not related_parts or not rel_path:
+        return []
+    p_elem = getattr(para, "_p", None)
+    if p_elem is None:
+        return []
+
+    encoded_path = quote(rel_path, safe="")
+    blip_tag = f"{{{_NS_A}}}blip"
+    docpr_tag = f"{{{_NS_WP}}}docPr"
+    imagedata_tag = f"{{{_NS_V}}}imagedata"
+    r_embed_attr = f"{{{_NS_REL}}}embed"
+    r_id_attr = f"{{{_NS_REL}}}id"
+
+    images: list[str] = []
+    seen_ids: set[str] = set()
+    last_alt = ""
+
+    for elem in p_elem.iter():
+        if elem.tag == docpr_tag:
+            last_alt = str(elem.get("descr") or elem.get("name") or "").strip()
+            continue
+        rel_id = ""
+        if elem.tag == blip_tag:
+            rel_id = str(elem.get(r_embed_attr) or "").strip()
+        elif elem.tag == imagedata_tag:
+            rel_id = str(elem.get(r_id_attr) or "").strip()
+        if not rel_id or rel_id in seen_ids or not _DOCX_REL_ID_RE.match(rel_id):
+            continue
+        part = related_parts.get(rel_id)
+        if part is None:
+            continue
+        ctype = str(getattr(part, "content_type", "") or "").lower().split(";")[0].strip()
+        if ctype not in _DOCX_SAFE_IMAGE_TYPES:
+            continue
+        seen_ids.add(rel_id)
+        alt = _sanitize_docx_alt(last_alt)
+        last_alt = ""
+        v_qs = f"&v={quote(mtime_tag, safe='')}" if mtime_tag else ""
+        images.append(
+            f"![{alt}](/api/workspace/docx-media?path={encoded_path}&rel_id={rel_id}{v_qs})"
+        )
+    return images
+
+
+def _docx_paragraph_to_markdown(
+    para: Any,
+    *,
+    related_parts: Mapping[str, Any] | None = None,
+    rel_path: str = "",
+    mtime_tag: str = "",
+) -> str:
+    """Render a python-docx Paragraph as Markdown (embedded images + heading/body text)."""
+    img_lines = _extract_docx_para_images(para, related_parts, rel_path, mtime_tag)
     text = str(getattr(para, "text", "") or "").strip()
-    if not text:
-        return ""
-    style = getattr(para, "style", None)
-    style_name = str(getattr(style, "name", "") or "").strip()
-    match = _DOCX_HEADING_RE.match(style_name)
-    if match:
-        level = int(match.group(1))
-        single_line = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
-        return f"{'#' * level} {single_line}"
-    return text
+    text_md = ""
+    if text:
+        style = getattr(para, "style", None)
+        style_name = str(getattr(style, "name", "") or "").strip()
+        match = _DOCX_HEADING_RE.match(style_name)
+        if match:
+            level = int(match.group(1))
+            single_line = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
+            text_md = f"{'#' * level} {single_line}"
+        else:
+            text_md = text
+    parts = [*img_lines]
+    if text_md:
+        parts.append(text_md)
+    return "\n\n".join(parts)
 
 
-def _docx_preview(target: Path, size: int | None = None) -> dict | FileResponse:
-    """按文档原始顺序抽取 docx 前 DOCX_PARAGRAPH_LIMIT 个段落（含标题转 Markdown）与表格为 Markdown 预览。
+def _docx_preview(
+    target: Path,
+    size: int | None = None,
+    *,
+    rel_path: str | None = None,
+) -> dict | FileResponse:
+    """按文档原始顺序抽取 docx 前 DOCX_PARAGRAPH_LIMIT 个段落（含内嵌图片与标题）与表格为 Markdown 预览。
 
     解析失败时降级为附件下载，避免单个损坏文档让预览端点报错。
     """
+    stat = target.stat()
     if size is None:
-        size = target.stat().st_size
+        size = stat.st_size
+    effective_rel_path = rel_path if rel_path is not None else target.name
+    mtime_tag = str(stat.st_mtime_ns)
     try:
         from docx import Document  # 延迟导入：python-docx 导入开销较大
         from docx.oxml.ns import qn
@@ -371,6 +464,7 @@ def _docx_preview(target: Path, size: int | None = None) -> dict | FileResponse:
         from docx.text.paragraph import Paragraph
 
         document = Document(str(target))
+        related_parts = getattr(document.part, "related_parts", None)
         blocks: list[str] = []
         para_count = 0
         p_tag = qn("w:p")
@@ -380,7 +474,12 @@ def _docx_preview(target: Path, size: int | None = None) -> dict | FileResponse:
                 if para_count >= DOCX_PARAGRAPH_LIMIT:
                     continue
                 para_count += 1
-                block = _docx_paragraph_to_markdown(Paragraph(child, document))
+                block = _docx_paragraph_to_markdown(
+                    Paragraph(child, document),
+                    related_parts=related_parts,
+                    rel_path=effective_rel_path,
+                    mtime_tag=mtime_tag,
+                )
                 if block:
                     blocks.append(block)
             elif child.tag == tbl_tag:
@@ -680,7 +779,7 @@ async def get_workspace_file(request: Request, path: str, download: bool = False
         return {"kind": "text", "content": content, "truncated": truncated, "size": size}
 
     if suffix == ".docx":
-        return _docx_preview(target, size)
+        return _docx_preview(target, size, rel_path=_rel_posix(target, root))
 
     mime, _ = mimetypes.guess_type(str(target))
     inline_ok = mime is not None and (mime.startswith("image/") or mime == "application/pdf")
@@ -692,6 +791,53 @@ async def get_workspace_file(request: Request, path: str, download: bool = False
         path=str(target),
         media_type=mime or "application/octet-stream",
         headers={"Content-Disposition": _content_disposition(disposition, target.name)},
+    )
+
+
+def _read_docx_media_part(target: Path, rel_id: str) -> tuple[bytes, str]:
+    """Read an embedded image part from a .docx file; raises HTTPException on invalid/missing media."""
+    from docx import Document
+
+    document = Document(str(target))
+    related_parts = getattr(document.part, "related_parts", None) or {}
+    part = related_parts.get(rel_id)
+    if part is None:
+        raise HTTPException(status_code=404, detail="文档内嵌图片不存在")
+    ctype = str(getattr(part, "content_type", "") or "").lower().split(";")[0].strip()
+    if ctype not in _DOCX_SAFE_IMAGE_TYPES:
+        raise HTTPException(status_code=415, detail="不支持的图片类型")
+    blob = bytes(getattr(part, "blob", b"") or b"")
+    if len(blob) > _DOCX_MEDIA_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="文档内嵌图片过大")
+    return blob, ctype
+
+
+@router.get("/workspace/docx-media")
+async def get_docx_media(request: Request, path: str, rel_id: str):
+    """Serve an embedded image from a workspace .docx file for live Markdown preview."""
+    root = _root_of(request)
+    target = _fence(path, root)
+    if _is_protected_target(target, root):
+        raise HTTPException(status_code=403, detail="受保护文件，不允许访问")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if target.suffix.lower() != ".docx":
+        raise HTTPException(status_code=400, detail="仅支持读取 .docx 文件内的图片")
+    clean_rel = (rel_id or "").strip()
+    if not _DOCX_REL_ID_RE.match(clean_rel):
+        raise HTTPException(status_code=400, detail="非法的文档图片引用 ID")
+
+    try:
+        blob, ctype = await asyncio.to_thread(_read_docx_media_part, target, clean_rel)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=f"读取文档内嵌图片失败：{exc}") from exc
+
+    return Response(
+        content=blob,
+        media_type=ctype,
+        headers={"Cache-Control": "private, max-age=60"},
     )
 
 
