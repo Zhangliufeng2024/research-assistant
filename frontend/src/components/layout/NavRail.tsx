@@ -167,7 +167,9 @@ export function NavRail({
             data-testid="workspace-profile-badge"
             onClick={() => {
               go("/");
-              window.dispatchEvent(new CustomEvent("ra:open-workspace-modal"));
+              window.dispatchEvent(
+                new CustomEvent("ra:open-workspace-modal", { detail: { tab: "profile" } }),
+              );
               onNavigate?.();
             }}
             title={wsInfo?.root ? `当前工作区：${wsInfo.root}（点击切换系统或目录）` : "点击切换工作区系统或目录"}

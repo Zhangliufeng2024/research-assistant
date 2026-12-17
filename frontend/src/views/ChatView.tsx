@@ -35,7 +35,7 @@ import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
 import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
 import { MessageList, SUGGESTIONS, WorkspaceProfileEmptyHint } from "@/components/chat/MessageList";
 import { PlanCard } from "@/components/chat/PlanCard";
-import { WorkspaceModal } from "@/components/chat/WorkspaceModal";
+import { WorkspaceModal, type WorkspaceModalTab } from "@/components/chat/WorkspaceModal";
 
 /** 极简主对话工作台（默认首页）：
  * 聚焦「聊 Idea → 转为任务 → 对话内跟进与迭代」主干道；
@@ -128,6 +128,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
 
   const [previewPaths, setPreviewPaths] = useState<string[] | null>(null);
   const [wsOpen, setWsOpen] = useState(false);
+  const [wsModalTab, setWsModalTab] = useState<WorkspaceModalTab>("profile");
   const [executeOpen, setExecuteOpen] = useState(false);
   const [briefFocusText, setBriefFocusText] = useState("");
   const [draftSyncTick, setDraftSyncTick] = useState(0);
@@ -212,10 +213,12 @@ export function ChatView({ active = true }: { active?: boolean }) {
     const onProfileChanged = () => {
       void useTaskStore.getState().refreshWorkflows().catch(() => {});
     };
-    const onOpenWorkspaceModal = () => {
+    const onOpenWorkspaceModal = (ev: Event) => {
       if (!useWorkspaceStore.getState().info) {
         void useWorkspaceStore.getState().refresh();
       }
+      const tab = (ev as CustomEvent<{ tab?: WorkspaceModalTab } | undefined>).detail?.tab;
+      setWsModalTab(tab === "directory" ? "directory" : "profile");
       setWsOpen(true);
     };
     window.addEventListener("ra:workspace-switched", onWorkspaceSwitched);
@@ -412,7 +415,10 @@ export function ChatView({ active = true }: { active?: boolean }) {
     attaching,
     workspaceName: activeWsInfo?.name,
     workspacePath: activeWsInfo?.root,
-    onPickWorkspace: () => setWsOpen(true),
+    onPickWorkspace: () => {
+      setWsModalTab("directory");
+      setWsOpen(true);
+    },
     currentModel,
     modelOptions,
     modelSwitching,
@@ -653,6 +659,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
       {wsOpen && activeWsInfo && (
         <WorkspaceModal
           info={activeWsInfo}
+          initialTab={wsModalTab}
           onClose={() => setWsOpen(false)}
           onSwitched={(next) => {
             setWsInfo(next);

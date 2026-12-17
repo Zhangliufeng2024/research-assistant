@@ -38,8 +38,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("WorkspaceModal 双体系切换", () => {
-  it("点击「国际学术系统 · SCI」调用 PUT /api/workspace/profile 并更新 store", async () => {
+describe("WorkspaceModal 双体系切换与双 Tab", () => {
+  it("工作区系统 Tab 未改动时仅显示关闭按钮；选中新系统后点击「应用切换」才调用 PUT 并关闭", async () => {
     const calls: Array<{ url: string; method?: string; body?: string }> = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -53,6 +53,7 @@ describe("WorkspaceModal 双体系切换", () => {
       return jsonResp({});
     }) as typeof globalThis.fetch;
 
+    const onClose = vi.fn();
     render(
       <WorkspaceModal
         info={{
@@ -60,26 +61,35 @@ describe("WorkspaceModal 双体系切换", () => {
           name: "demo",
           output_folder: null,
           has_git: false,
-          profile: null,
+          profile: "cn_eng",
         }}
-        onClose={vi.fn()}
+        initialTab="profile"
+        onClose={onClose}
         onSwitched={vi.fn()}
       />,
     );
 
-    const sciBtn = screen.getByRole("button", { name: /国际学术系统 · SCI/ });
-    fireEvent.click(sciBtn);
+    expect(screen.getByRole("button", { name: "关闭" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "切换" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "应用切换" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /国际学术系统 · SCI/ }));
+    expect(calls.filter((c) => c.url === "/api/workspace/profile")).toHaveLength(0);
+
+    const applyBtn = screen.getByRole("button", { name: "应用切换" });
+    fireEvent.click(applyBtn);
 
     await waitFor(() => {
       expect(useWorkspaceStore.getState().info?.profile).toBe("sci_en");
     });
+    expect(onClose).toHaveBeenCalledTimes(1);
 
     const putCall = calls.find((c) => c.url === "/api/workspace/profile" && c.method === "PUT");
     expect(putCall).toBeTruthy();
     expect(JSON.parse(putCall!.body!)).toEqual({ profile: "sci_en" });
   });
 
-  it("切换目录时若选择了目标系统，会在 POST /api/workspace/root 中携带 profile", async () => {
+  it("切换到「更换工作目录」Tab 后可输入路径并点击「切换目录」", async () => {
     const calls: Array<{ url: string; method?: string; body?: string }> = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -114,13 +124,12 @@ describe("WorkspaceModal 双体系切换", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("tab", { name: "更换工作目录" }));
+
     const pathInput = screen.getByPlaceholderText("D:\\\\papers\\\\我的研究");
     fireEvent.change(pathInput, { target: { value: "D:/projects/next-cn" } });
 
-    const select = screen.getByLabelText("切换目录时绑定系统（可选）");
-    fireEvent.change(select, { target: { value: "cn_eng" } });
-
-    fireEvent.click(screen.getByRole("button", { name: "切换" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换目录" }));
 
     await waitFor(() => {
       expect(onSwitched).toHaveBeenCalledTimes(1);
@@ -129,7 +138,6 @@ describe("WorkspaceModal 双体系切换", () => {
     expect(switchCall).toBeTruthy();
     expect(JSON.parse(switchCall!.body!)).toEqual({
       path: "D:/projects/next-cn",
-      profile: "cn_eng",
     });
   });
 });
@@ -152,6 +160,7 @@ describe("NavRail 工作区系统徽章", () => {
     window.addEventListener("ra:open-workspace-modal", openSpy);
     fireEvent.click(badge);
     expect(openSpy).toHaveBeenCalledTimes(1);
+    expect((openSpy.mock.calls[0]?.[0] as CustomEvent)?.detail).toEqual({ tab: "profile" });
     window.removeEventListener("ra:open-workspace-modal", openSpy);
 
     act(() => {
