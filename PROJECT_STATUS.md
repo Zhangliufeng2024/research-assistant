@@ -1,8 +1,8 @@
 # PROJECT_STATUS — 研究助手 (research-assistant-v3)
 
-> 当前版本 **v3.10.6**（2026-12-17）。历史版本的发布说明与过程流水已归档至 [`docs/archive/PROJECT_STATUS_HISTORY.md`](docs/archive/PROJECT_STATUS_HISTORY.md)。
+> 当前版本 **v3.11.0**（2026-12-18）。历史版本的发布说明与过程流水已归档至 [`docs/archive/PROJECT_STATUS_HISTORY.md`](docs/archive/PROJECT_STATUS_HISTORY.md)。
 
-## 当前版本能力摘要（v3.10.6）
+## 当前版本能力摘要（v3.11.0）
 
 - **主交付形态**：单栏 Word（`.docx`）学术成稿，经 `PaperBuilder`（`research_assistant/docgen/`）生成，支持原生 OMML 数学公式、纯 Python CSL 参考文献格式化（IEEE / APA 7 / GB/T 7714 / Nature / Springer）、Word 批注锚点读取（`read_document`）与原生 OOXML Track Changes（`w:ins` / `w:del`）修订导出（`docx_diff`，已接入 Web 变更页 `WorkspaceChangesPane` 与任务文件面板 `TaskFilesPanel`）。**Word-only：无 `.docx` → PDF 转换实现，也无期刊模板选择器。**
 - **论文流水线**：`PLAN → ANALYSIS → RESEARCH ∥ FIGURES → ASSEMBLE → GATES → REVISION（≤3 轮）→ FINALIZE`，可断点续跑；`analysis` 阶段已作为独立步骤进入任务 DAG（`task_steps`/步骤帧/阶段重置均包含 `analysis`），任务详情页展示分析快照（输入数据 SHA-256、核心统计指标、Python 脚本快照与阶段耗时/tokens；旧运行缺少快照时静默隐藏）；`paper` 任务弹窗可挂接 `.csv/.xlsx/.docx/.pdf` 等附件并经 `data_files` 复制到任务目录供 `analysis` 阶段发现。`CitationGate` / `ClaimGroundingGate` / `DocGate` / `FigureGate` 四重门禁失败时阻止发布 `final/manuscript.docx`。
@@ -16,7 +16,7 @@
 - **技能与前端**：`.claude/skills/` 内置 13 个领域技能 + `_shared/` 公共运行时；React 18 三工作面（对话 `/`、任务 `/runs`、资料 `/library`）与 pywebview 桌面壳；写作/执行入口收敛为「对话」中转任务 →「任务模板」下拉框（**6 个工作流** + 单代理快跑），对话页空白新会话首屏与任务页顶部三张快捷卡片按 `sci_en` / `cn_eng` 体系切换（`sci_en`：生成科研初稿 / 投稿前体检 / 审稿返修；`cn_eng`：职称论文快写 / 工程稿件体检 / 数据分析与制图；未设画像默认 `sci_en`），仅打开对应任务模板表单并预填默认配置、不新增平行入口；对话转任务弹窗模板下拉与任务入口共用当前体系可见标准工作流（含 `pre_submission_check`）与「快速直出」（`single`）；旧深链 `/tasks/board`、`/tasks/history`、`/scheduler`、`/papers`、`/changes`、`/threads/*`、`/notifications` 已不再重定向（改用 `/runs`、`/library`、`/artifacts` 等）。
 - **工具**：14 个核心注册工具 + 5 个资料/规范与记忆扩展工具（共 19 个）。
 
-## 已知问题 / 边界（v3.10.6）
+## 已知问题 / 边界（v3.11.0）
 
 - 中文文献在线检索与核验断链：无 CNKI/万方等中文在线源，中文文献需从本地资料库导入后本地核验，国际源仅作补充。
 - 悬空/冻结 API（V2 阶段 4-2 非破坏性冻结）：以下端点前端暂无消费者，未删除以免破坏既有测试与兼容性，按内部/实验接口标记保留——OpenAPI `summary` 带 `[internal]` / `[experimental]` 前缀，成功响应附带 `X-RA-API-Status: internal|experimental` 响应头，后续需决定接线或删除：

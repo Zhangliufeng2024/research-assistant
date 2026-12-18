@@ -1,6 +1,6 @@
 # CLAUDE.md — Research Assistant v3 Project Memory
 
-Project-level engineering memory for AI coding agents working in this repository (v3.10.6, Windows-first, Python >=3.10, FastAPI + React 18).
+Project-level engineering memory for AI coding agents working in this repository (v3.11.0, Windows-first, Python >=3.10, FastAPI + React 18).
 Runtime writing & research rules live in [`.claude/WRITER.md`](.claude/WRITER.md) — **never duplicate runtime writing prompts here**.
 
 ## 1. Product & Architecture Snapshot
