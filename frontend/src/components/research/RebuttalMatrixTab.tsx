@@ -1,5 +1,5 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { api } from "@/lib/api";
+import { api, authedFetch } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { toast } from "@/stores/toastStore";
 import {
@@ -9,6 +9,43 @@ import {
   type RawRebuttalRow,
   type RebuttalComment,
 } from "@/components/research/researchTypes";
+
+type ImportedRebuttalResponse = {
+  ok?: boolean;
+  imported?: number;
+  entries?: RawRebuttalRow[];
+  warnings?: string[];
+};
+
+function parseDispositionFilename(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const utf8 = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1].trim());
+    } catch {
+      /* 畸形编码回退普通文件名 */
+    }
+  }
+  const plain = header.match(/filename="([^"]+)"/i) || header.match(/filename=([^;]+)/i);
+  return plain?.[1]?.trim() || fallback;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    setTimeout(() => {
+      if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+    }, 1000);
+  }
+}
 
 export function RebuttalMatrixTab({
   rebuttals,
@@ -26,6 +63,11 @@ export function RebuttalMatrixTab({
   const [rebComment, setRebComment] = useState("");
   const [rebChange, setRebChange] = useState("");
   const [rebResponse, setRebResponse] = useState("");
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [importNotice, setImportNotice] = useState("");
+  const [originalDocx, setOriginalDocx] = useState<File | null>(null);
+  const [revisedDocx, setRevisedDocx] = useState<File | null>(null);
   const fieldSeqRef = useRef<
     Record<string, Partial<Record<"status" | "response" | "changeSummary", number>>>
   >({});
@@ -150,18 +192,89 @@ export function RebuttalMatrixTab({
     const md = buildRebuttalMarkdown(rebuttals);
     await copyText(md);
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "rebuttal-response.md";
-    document.body.appendChild(a);
-    try {
-      a.click();
-    } finally {
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
+    triggerBlobDownload(blob, "rebuttal-response.md");
     toast.success("已导出回复信 Markdown 并复制到剪贴板");
+  }
+
+  async function importReviewFile() {
+    if (!importFile) return;
+    setBusy("rebuttal:import");
+    try {
+      const form = new FormData();
+      form.append("file", importFile);
+      const res = await api.upload<ImportedRebuttalResponse>(
+        "/api/research/rebuttal/import",
+        form,
+      );
+      const created = Array.isArray(res.entries)
+        ? res.entries.map(normalizeRebuttalRow)
+        : [];
+      if (created.length > 0) {
+        setRebuttals((prev) => [...created, ...prev]);
+      }
+      const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+      setImportWarnings(warnings);
+      setImportNotice(
+        `已从 ${importFile.name} 导入 ${created.length} 条审稿意见` +
+          (warnings.length > 0 ? `（另有 ${warnings.length} 条内容未能识别，见下方提示）` : ""),
+      );
+      if (warnings.length > 0) {
+        toast.info(`已导入 ${created.length} 条；${warnings.length} 条内容未能识别`);
+      } else {
+        toast.success(`已导入 ${created.length} 条审稿意见`);
+      }
+      setImportFile(null);
+    } catch (e) {
+      toast.error(`导入审稿意见失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function exportResponseLetterDocx() {
+    if (rebuttals.length === 0) return;
+    setBusy("rebuttal:export-docx");
+    try {
+      await api.download(
+        "/api/research/rebuttal/response-letter.docx",
+        "Response_Letter.docx",
+      );
+      toast.success("已导出 Response_Letter.docx");
+    } catch (e) {
+      toast.error(`导出 Response_Letter.docx 失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function exportRedlineDocx() {
+    if (!originalDocx || !revisedDocx) {
+      toast.error("必须同时选择原稿与修订稿两个 .docx 文件（不支持单文件自动修订）");
+      return;
+    }
+    setBusy("rebuttal:redline");
+    try {
+      const form = new FormData();
+      form.append("original", originalDocx);
+      form.append("revised", revisedDocx);
+      const res = await authedFetch(
+        "/api/research/rebuttal/redline",
+        { method: "POST", body: form },
+        120_000,
+      );
+      const blob = await res.blob();
+      const fallback = `${originalDocx.name.replace(/\.docx$/i, "") || "document"}_修订版.docx`;
+      const filename = parseDispositionFilename(
+        res.headers.get("content-disposition"),
+        fallback,
+      );
+      triggerBlobDownload(blob, filename);
+      toast.success("已导出 Word 修订版 (.docx)");
+    } catch (e) {
+      toast.error(`导出 Word 修订版失败：${errText(e)}`);
+    } finally {
+      setBusy(null);
+    }
   }
 
   return (
@@ -185,11 +298,96 @@ export function RebuttalMatrixTab({
             </button>
             <button
               type="button"
+              disabled={rebuttals.length === 0 || busy !== null}
+              onClick={() => void exportResponseLetterDocx()}
+              className="rounded-lg border border-edge bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+            >
+              导出 Response_Letter.docx
+            </button>
+            <button
+              type="button"
               disabled={rebuttals.length === 0}
               onClick={() => void exportRebuttalMarkdown()}
               className="rounded-lg bg-accent-solid px-3 py-1.5 text-xs font-medium text-on-accent disabled:opacity-50"
             >
               导出点对点回复信 (.md)
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3 rounded-lg border border-dashed border-edge bg-canvas/60 p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="rebuttal-import-file" className="text-[11px] font-medium text-ink-2">
+              审稿意见文件（.docx / .pdf / .txt / .md）
+            </label>
+            <input
+              id="rebuttal-import-file"
+              aria-label="审稿意见文件"
+              type="file"
+              accept=".docx,.pdf,.txt,.md"
+              onChange={(e) => {
+                setImportFile(e.target.files?.[0] ?? null);
+                setImportWarnings([]);
+                setImportNotice("");
+              }}
+              className="text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={!importFile || busy !== null}
+              onClick={() => void importReviewFile()}
+              className="rounded-lg border border-accent/50 bg-accent-tint px-3 py-1.5 text-xs font-medium text-accent-hover dark:text-accent disabled:opacity-50"
+            >
+              导入审稿意见文件
+            </button>
+          </div>
+          {importNotice && <p className="mt-1.5 text-[11px] text-accent">{importNotice}</p>}
+          {importWarnings.length > 0 && (
+            <div className="mt-2 rounded-lg border border-edge bg-surface-2 p-2 text-[11px] text-ink-2">
+              <p className="font-medium">以下内容未能识别（未静默丢弃）：</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                {importWarnings.map((warning, index) => (
+                  <li key={`${index}-${warning}`}>{warning}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-3 rounded-lg border border-edge bg-surface-2/60 p-3">
+          <p className="text-[11px] font-medium text-ink-2">
+            Word 修订版对比导出（需同时提供原稿与修订稿两个 .docx 文件，不做单文件自动修订）
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <label htmlFor="rebuttal-original-docx" className="text-[11px] text-ink-3">
+              原稿 .docx
+            </label>
+            <input
+              id="rebuttal-original-docx"
+              aria-label="原稿 .docx"
+              type="file"
+              accept=".docx"
+              onChange={(e) => setOriginalDocx(e.target.files?.[0] ?? null)}
+              className="text-[11px]"
+            />
+            <label htmlFor="rebuttal-revised-docx" className="text-[11px] text-ink-3">
+              修订稿 .docx
+            </label>
+            <input
+              id="rebuttal-revised-docx"
+              aria-label="修订稿 .docx"
+              type="file"
+              accept=".docx"
+              onChange={(e) => setRevisedDocx(e.target.files?.[0] ?? null)}
+              className="text-[11px]"
+            />
+            <button
+              type="button"
+              disabled={!originalDocx || !revisedDocx || busy !== null}
+              onClick={() => void exportRedlineDocx()}
+              className="rounded-lg border border-edge bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent/50 hover:text-accent disabled:opacity-50"
+            >
+              导出 Word 修订版 (.docx)
             </button>
           </div>
         </div>

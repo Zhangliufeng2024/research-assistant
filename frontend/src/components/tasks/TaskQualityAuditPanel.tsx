@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { CitationWorkbench } from "@/components/tasks/CitationWorkbench";
 import {
+  PreSubmissionReportPanel,
+  type PrecheckReportLike,
+} from "@/components/tasks/PreSubmissionReportPanel";
+import {
   extractCitationBlameTargets,
   normalizeGatesReport,
   summarizeCitationVerification,
@@ -14,6 +18,7 @@ export interface TaskQualityAuditPanelProps {
   isPaperWorkflow: boolean;
   dockRoot: string | null;
   dockRefreshKey: number;
+  runName?: string | null;
   canRerun: boolean;
   rfSubTargets: StageSubTarget[];
   runEvents: RunEventRecord[];
@@ -25,6 +30,7 @@ export function TaskQualityAuditPanel({
   isPaperWorkflow,
   dockRoot,
   dockRefreshKey,
+  runName,
   canRerun,
   rfSubTargets,
   runEvents,
@@ -33,12 +39,55 @@ export function TaskQualityAuditPanel({
 }: TaskQualityAuditPanelProps) {
   const [gatesReport, setGatesReport] = useState<NormalizedGatesReport | null>(null);
   const [citationReport, setCitationReport] = useState<string | null>(null);
+  const [factoryCard, setFactoryCard] = useState<PrecheckReportLike | null>(null);
+  const [factoryLoading, setFactoryLoading] = useState(false);
+  const [factoryError, setFactoryError] = useState<string | null>(null);
 
   // 切换选中运行/dockRoot 时立即清空旧的门控与引文报告，防止跨运行残留
   useEffect(() => {
     setGatesReport(null);
     setCitationReport(null);
+    setFactoryCard(null);
+    setFactoryError(null);
   }, [dockRoot]);
+
+  // 论文流水线完成后加载同口径「论文出厂体检卡」（来自 gates_report.json）
+  useEffect(() => {
+    let alive = true;
+    if (!isPaperWorkflow || !runName) {
+      setFactoryCard(null);
+      setFactoryLoading(false);
+      setFactoryError(null);
+      return;
+    }
+    setFactoryLoading(true);
+    setFactoryError(null);
+    api
+      .get<PrecheckReportLike>(`/api/precheck/factory-card/${encodeURIComponent(runName)}`)
+      .then((res) => {
+        if (!alive) return;
+        if (res && typeof res === "object" && "categories" in res) {
+          setFactoryCard(res);
+        } else {
+          setFactoryCard(null);
+        }
+        setFactoryLoading(false);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setFactoryCard(null);
+        setFactoryLoading(false);
+        const status =
+          e && typeof e === "object" && "status" in e
+            ? (e as { status?: number }).status
+            : undefined;
+        // 旧运行或尚未跑门禁时没有 gates_report.json：静默隐藏，不打扰用户
+        setFactoryError(status === 404 ? null : e instanceof Error ? e.message : "加载失败");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [isPaperWorkflow, runName, dockRoot, dockRefreshKey]);
 
   // 论文运行选中时拉取 gates_report.json 与 sources/CITATION_VERIFICATION.md
   useEffect(() => {
@@ -267,6 +316,17 @@ export function TaskQualityAuditPanel({
               <div className="mt-1 text-[11px] text-ink-2">{g.detail}</div>
             </div>
           ))}
+        </div>
+      )}
+
+      {isPaperWorkflow && runName && (factoryLoading || factoryCard || factoryError) && (
+        <div className="mt-4">
+          <PreSubmissionReportPanel
+            report={factoryCard}
+            title="论文出厂体检卡"
+            loading={factoryLoading}
+            error={factoryError}
+          />
         </div>
       )}
     </section>

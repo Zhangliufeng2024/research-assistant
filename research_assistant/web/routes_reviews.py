@@ -1,6 +1,12 @@
 """REST API sub-router for artifact reviews, preview/diff, and revision dispatch.
 
 从 ``research_assistant/web/routes.py`` 拆分（Phase 5 模块化）。
+
+API 冻结标记（V2 阶段 4-2）：
+本模块全部 7 个端点（审阅列表/详情/来源/provenance/预览/差异、``request-changes``
+与创建审阅）当前前端无消费者，按非破坏性冻结方案保留为内部接口：OpenAPI summary
+标注 ``[internal]``，成功响应统一附带 ``X-RA-API-Status: internal`` 头。
+后续决策（接线或删除）见 ``PROJECT_STATUS.md``「已知问题 / 边界」。
 """
 
 from __future__ import annotations
@@ -14,7 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.routing import APIRoute
 
 from ..config import resolve_model
 from ..core import safe_resolve
@@ -25,7 +32,25 @@ from .workspace import _docx_preview
 if TYPE_CHECKING:
     from ..runtime.platform_store import PlatformStore
 
-router = APIRouter()
+API_STATUS_HEADER = "X-RA-API-Status"
+API_STATUS_INTERNAL = "internal"
+
+
+class _InternalAPIRoute(APIRoute):
+    """为冻结的内部接口成功响应附加 ``X-RA-API-Status: internal``（不改变行为）。"""
+
+    def get_route_handler(self):
+        original_handler = super().get_route_handler()
+
+        async def _handler(request: Request) -> Response:
+            response = await original_handler(request)
+            response.headers[API_STATUS_HEADER] = API_STATUS_INTERNAL
+            return response
+
+        return _handler
+
+
+router = APIRouter(route_class=_InternalAPIRoute)
 LOG = logging.getLogger(__name__)
 
 _ORIG_SAFE_RESOLVE = safe_resolve
@@ -78,8 +103,9 @@ def _research_store(request: Request) -> tuple[Any, str]:
     return store, request.app.state.project["id"]
 
 
-@router.get("/artifacts/reviews")
+@router.get("/artifacts/reviews", summary="[internal] 列出产物审阅记录")
 async def list_artifact_reviews(request: Request, status: str | None = None, limit: int = 200):
+    """[internal] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: internal``。"""
     store, project_id = _research_store(request)
     return await asyncio.to_thread(store.list_artifact_reviews, project_id, status=status, limit=limit)
 
@@ -98,8 +124,9 @@ async def _artifact_review_or_404(review_id: str, request: Request) -> tuple[Pla
     return store, review, target
 
 
-@router.get("/artifacts/reviews/{review_id}")
+@router.get("/artifacts/reviews/{review_id}", summary="[internal] 获取产物审阅详情")
 async def get_artifact_review(review_id: str, request: Request):
+    """[internal] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: internal``。"""
     store, review, _ = await _artifact_review_or_404(review_id, request)
     project_id = request.app.state.project["id"]
     return {
@@ -109,14 +136,16 @@ async def get_artifact_review(review_id: str, request: Request):
     }
 
 
-@router.get("/artifacts/reviews/{review_id}/provenance")
+@router.get("/artifacts/reviews/{review_id}/provenance", summary="[internal] 获取审阅来源记录")
 async def get_artifact_review_provenance(review_id: str, request: Request):
+    """[internal] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: internal``。"""
     await _artifact_review_or_404(review_id, request)
     return []
 
 
-@router.get("/artifacts/reviews/{review_id}/preview")
+@router.get("/artifacts/reviews/{review_id}/preview", summary="[internal] 预览审阅产物文件")
 async def preview_artifact_review(review_id: str, request: Request):
+    """[internal] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: internal``。"""
     _, review, target = await _artifact_review_or_404(review_id, request)
 
     def _read_preview() -> dict:
@@ -164,8 +193,9 @@ async def preview_artifact_review(review_id: str, request: Request):
     return await asyncio.to_thread(_read_preview)
 
 
-@router.get("/artifacts/reviews/{review_id}/diff")
+@router.get("/artifacts/reviews/{review_id}/diff", summary="[internal] 获取审阅产物版本差异")
 async def diff_artifact_review(review_id: str, request: Request):
+    """[internal] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: internal``。"""
     _, review, _ = await _artifact_review_or_404(review_id, request)
     root = _project_root(request)
     artifact_path = review.get("artifact_path")
@@ -376,8 +406,9 @@ def _dispatch_artifact_revision(
         return False, None, f"修订任务派发失败：{exc}"
 
 
-@router.post("/artifacts/reviews/{review_id}/request-changes")
+@router.post("/artifacts/reviews/{review_id}/request-changes", summary="[internal] 请求修改审阅产物")
 async def request_artifact_changes(review_id: str, request: Request):
+    """[internal] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: internal``。"""
     body = await _json_dict(request)
     store, review, _ = await _artifact_review_or_404(review_id, request)
     project_id = request.app.state.project["id"]
@@ -407,8 +438,9 @@ async def request_artifact_changes(review_id: str, request: Request):
     }
 
 
-@router.post("/artifacts/reviews")
+@router.post("/artifacts/reviews", summary="[internal] 创建产物审阅记录")
 async def review_artifact(request: Request):
+    """[internal] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: internal``。"""
     body = await _json_dict(request)
     path = str((body or {}).get("artifact_path") or "").strip()
     if not path:

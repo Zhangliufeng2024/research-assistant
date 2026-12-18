@@ -209,15 +209,22 @@ def test_workflow_registry_roles_prompts_and_domain_requirements() -> None:
         "scientific_writer",
         "rebuttal_writer",
         "reviewer",
+        "precheck_auditor",
     }
     assert set(registry.roles.keys()) == expected_roles
 
     for role_id, role in registry.roles.items():
         prompt = role.system_prompt
+        assert "run_script" not in prompt, f"Role {role_id!r} mentions run_script"
+        if role_id == "precheck_auditor":
+            # 确定性执行器角色：仅声明节点归属，不承载 LLM 写作提示词。
+            assert role.tool_allowlist == ()
+            assert role.max_turns == 1
+            assert "<role_identity>" in prompt
+            continue
         assert len(prompt) >= 400, f"Role {role_id!r} prompt too short"
         for tag in ("<role_identity>", "<methodology>", "<verification>"):
             assert tag in prompt, f"Role {role_id!r} missing {tag}"
-        assert "run_script" not in prompt, f"Role {role_id!r} mentions run_script"
 
     analyst_prompt = registry.get_role("data_analyst").system_prompt
     assert "effect size" in analyst_prompt or "效应量" in analyst_prompt

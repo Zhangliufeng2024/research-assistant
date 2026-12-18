@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 PIPELINE_STAGE_ORDER: tuple[str, ...] = (
     "plan",
+    "analysis",
     "research_figures",
     "assemble",
     "gates",
@@ -31,6 +32,7 @@ PIPELINE_STAGE_ORDER: tuple[str, ...] = (
 _STAGE_ALIASES: dict[str, str] = {
     "plan": "plan",
     "planning": "plan",
+    "analysis": "analysis",
     "research_figures": "research_figures",
     "research": "research_figures",
     "figures": "research_figures",
@@ -244,6 +246,10 @@ class ArtifactStore:
 
     def _remove_stage_files(self, invalidated_stages: set[str]) -> None:
         """Delete stale stage files that may not be tracked directly in manifest.json."""
+        if "analysis" in invalidated_stages:
+            (self.output_dir / "sources" / "metrics.json").unlink(missing_ok=True)
+            (self.output_dir / "sources" / "analysis_summary.md").unlink(missing_ok=True)
+            (self.output_dir / "sources" / "analysis_snapshot.json").unlink(missing_ok=True)
         if "assemble" in invalidated_stages:
             (self.output_dir / "references" / "references.bib").unlink(missing_ok=True)
             drafts_dir = self.output_dir / "drafts"

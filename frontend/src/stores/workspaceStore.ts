@@ -20,6 +20,7 @@ export const SCI_EN_WORKFLOW_IDS = [
   "research_sprint",
   "data_analysis",
   "rebuttal",
+  "pre_submission_check",
 ] as const;
 
 export const CN_ENG_WORKFLOW_IDS = [
@@ -28,6 +29,7 @@ export const CN_ENG_WORKFLOW_IDS = [
   "data_analysis",
   "rebuttal",
   "research_sprint",
+  "pre_submission_check",
 ] as const;
 
 export const ALL_STANDARD_WORKFLOW_IDS = [
@@ -36,6 +38,7 @@ export const ALL_STANDARD_WORKFLOW_IDS = [
   "research_sprint",
   "data_analysis",
   "rebuttal",
+  "pre_submission_check",
 ] as const;
 
 /** 返回指定工作区体系允许的标准工作流 ID 列表；未设定或未知时回退全量标准工作流。 */

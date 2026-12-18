@@ -94,6 +94,14 @@ describe("workspaceStore", () => {
 
       expect(getAllowedWorkflowIdsForProfile(null)).toEqual(ALL_STANDARD_WORKFLOW_IDS);
       expect(getAllowedWorkflowIdsForProfile(undefined)).toEqual(ALL_STANDARD_WORKFLOW_IDS);
+
+      // pre_submission_check 已与后端 profiles.py 同步：两个画像与全量标准工作流均包含
+      expect(SCI_EN_WORKFLOW_IDS).toContain("pre_submission_check");
+      expect(CN_ENG_WORKFLOW_IDS).toContain("pre_submission_check");
+      expect(ALL_STANDARD_WORKFLOW_IDS).toContain("pre_submission_check");
+      expect(isWorkflowAllowedForProfile("pre_submission_check", "sci_en")).toBe(true);
+      expect(isWorkflowAllowedForProfile("pre_submission_check", "cn_eng")).toBe(true);
+      expect(isWorkflowAllowedForProfile("pre_submission_check", null)).toBe(true);
     });
 
     it("isWorkflowAllowedForProfile filters standard workflows by profile and preserves custom workflows", () => {

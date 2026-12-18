@@ -175,8 +175,15 @@ class WorkflowRegistry:
 def _paper_steps() -> tuple[WorkflowStep, ...]:
     return (
         WorkflowStep("plan", "规划研究", "planner", prompt="规划论文研究问题、章节和证据需求。"),
+        WorkflowStep(
+            "analysis",
+            "实证数据分析",
+            "data_analyst",
+            ("plan",),
+            "基于用户提供的数据文件执行可复现统计分析，输出 metrics.json 与 analysis_summary.md。",
+        ),
         WorkflowStep("research", "并行证据研究", "literature_researcher", ("plan",), "围绕研究问题检索并整理可核验证据。"),
-        WorkflowStep("figures", "图表与分析", "data_analyst", ("plan",), "设计可复现的数据分析和图表方案。"),
+        WorkflowStep("figures", "图表与分析", "data_analyst", ("plan", "analysis"), "设计可复现的数据分析和图表方案。"),
         WorkflowStep("assemble", "组装论文", "scientific_writer", ("research", "figures"), "整合证据和分析，形成完整科研文本。"),
         WorkflowStep("gates", "科研质量门禁", "reviewer", ("assemble",), "检查引用、结构、数据和可复现性问题。"),
         WorkflowStep("finalize", "审阅与定稿", "scientific_writer", ("gates",), "根据门禁结果完成最终审阅和交付。"),
@@ -336,10 +343,21 @@ def get_workflow_registry() -> WorkflowRegistry:
         ),
         approval_tools=(),
     ))
+    registry.register_role(AgentRole(
+        "precheck_auditor", "投稿前体检执行器", """<role_identity>
+你是确定性的投稿前体检执行器（Pre-submission Check Auditor）。本角色不承担 LLM 写作或改写任务，仅用于声明式工作流节点归属；实际执行由专用执行器 `pre_submission_check` 走本地质量门禁编排完成（引文核验、文档结构与数值检查、启发式弱提示）。
+</role_identity>
+<output_contract>
+输出结构化《投稿前体检报告》（precheck_report.json / precheck_report.md 与可选问题清单版 .docx），严格区分 verified / exempted / unverified / weak，不把豁免表述为通过。
+</output_contract>""", model_tier="default",
+        max_total_tokens=0, max_turns=1,
+        tool_allowlist=(),
+        approval_tools=(),
+    ))
     registry.register_workflow(WorkflowDefinition(
         id="paper",
         title="论文科研流水线",
-        description="规划 → 并行证据与图表 → 组装 → 质量门禁 → 定稿。",
+        description="规划 → 实证数据分析 → 并行证据与图表 → 组装 → 质量门禁 → 定稿。",
         steps=_paper_steps(),
         specialized_executor="paper_pipeline",
     ))
@@ -441,6 +459,52 @@ def get_workflow_registry() -> WorkflowRegistry:
                 ),
             ),
         ),
+    ))
+    registry.register_workflow(WorkflowDefinition(
+        id="pre_submission_check",
+        title="投稿前体检",
+        description=(
+            "解析外部 .docx 稿件（可选 .bib/数据文件）→ 引文核验（严格区分原始核验率/豁免调整后通过率/豁免清单）"
+            "→ 结构与数值检查 → 主张-证据启发式弱提示 → 输出结构化投稿前体检报告与可选问题清单版 Word；"
+            "不调用 LLM 写作角色，由专用门禁编排执行器驱动。"
+        ),
+        steps=(
+            WorkflowStep(
+                "parse_manuscript",
+                "解析外部 Word 稿件",
+                "precheck_auditor",
+                prompt="确定性执行：调用 manuscript_adapter.parse_manuscript 解析外部 .docx（可选 .bib）。",
+            ),
+            WorkflowStep(
+                "verify_citations",
+                "引文核验（CitationGate 口径）",
+                "precheck_auditor",
+                ("parse_manuscript",),
+                prompt="确定性执行：CitationGate 口径核验，区分原始核验率、豁免调整后通过率与豁免清单。",
+            ),
+            WorkflowStep(
+                "check_document",
+                "结构与数值检查（DocGate 口径）",
+                "precheck_auditor",
+                ("parse_manuscript",),
+                prompt="确定性执行：占位符、章节完整性、图表编号连续性与数值一致性检查。",
+            ),
+            WorkflowStep(
+                "weak_claim_hints",
+                "主张-证据启发式弱提示",
+                "precheck_auditor",
+                ("parse_manuscript",),
+                prompt="确定性执行：ClaimGroundingGate 启发式弱提示，不承诺语义级核验。",
+            ),
+            WorkflowStep(
+                "report",
+                "生成投稿前体检报告",
+                "precheck_auditor",
+                ("verify_citations", "check_document", "weak_claim_hints"),
+                prompt="确定性执行：输出 precheck_report.json / precheck_report.md 与可选问题清单版 .docx。",
+            ),
+        ),
+        specialized_executor="pre_submission_check",
     ))
     return registry
 

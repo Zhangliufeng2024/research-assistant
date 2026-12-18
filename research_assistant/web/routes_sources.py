@@ -22,11 +22,13 @@ from ..runtime.analysis import format_dataset_profile_markdown, profile_dataset
 from ..tools.academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
 from ..tools.citation_import import (
     _BIB_WRITE_LOCK,
+    _coerce_year,
+    _norm_title,
     download_oa_pdf,
     fetch_and_ingest_oa_pdf,
     format_entries_as_ris,
-    parse_bibtex_text,
-    parse_ris_text,
+    normalize_citation_entry,
+    parse_citation_text,
     resolve_identifier,
     resolve_oa_pdf_url,
     sync_entries_to_bib,
@@ -44,6 +46,7 @@ LOG = logging.getLogger(__name__)
 _ORIG_PROFILE_DATASET = profile_dataset
 
 _TABULAR_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx", ".xls", ".parquet"})
+_CITATION_EXTENSIONS = frozenset({".bib", ".ris"})
 _BIB_SYNC_LOCK = _BIB_WRITE_LOCK
 _UPLOAD_MAX_BYTES = 50 * 1024 * 1024
 _UPLOAD_CHUNK_BYTES = 64 * 1024
@@ -181,6 +184,202 @@ def _is_truthy(val: Any) -> bool:
     return str(val or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _source_store_index(store: Any) -> list[tuple[str, str]]:
+    """Snapshot existing SourceStore names for citation duplicate detection."""
+    try:
+        if hasattr(store, "list_all_sources"):
+            rows = store.list_all_sources()
+        else:
+            rows = store.list_sources(limit=500)
+    except Exception:
+        rows = []
+    index: list[tuple[str, str]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        suffix = Path(name).suffix.lower()
+        stem = (
+            Path(name).stem
+            if suffix in {".pdf", ".docx", ".doc", ".md", ".txt", ".bib", ".ris"}
+            else name
+        )
+        index.append((name.lower(), _norm_title(stem)))
+    return index
+
+
+def _entry_matches_source_index(index: list[tuple[str, str]], entry: dict[str, Any]) -> bool:
+    doi = normalize_doi(str(entry.get("doi") or "")).lower()
+    title = str(entry.get("title") or "")
+    norm_title = _norm_title(title)
+    cjk_len = len("".join(re.findall(r"[\u4e00-\u9fff]", title)))
+    min_len = 4 if cjk_len >= 4 else 6
+    for name_lower, stem_norm in index:
+        if doi and doi in name_lower:
+            return True
+        if norm_title and stem_norm:
+            if norm_title == stem_norm:
+                return True
+            if (
+                len(norm_title) >= min_len
+                and len(stem_norm) >= min_len
+                and (norm_title in stem_norm or stem_norm in norm_title)
+            ):
+                return True
+    return False
+
+
+def _citation_note_name(entry: dict[str, Any], final_key: str) -> str:
+    raw_title = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", str(entry.get("title") or "").strip())
+    raw_title = re.sub(r"\s+", " ", raw_title).strip().strip(".")
+    if len(raw_title) > 120:
+        raw_title = raw_title[:120].rstrip()
+    return f"{raw_title or final_key or 'citation'}.md"
+
+
+def _citation_note_text(entry: dict[str, Any], final_key: str, *, origin: str) -> str:
+    title = str(entry.get("title") or final_key).strip()
+    authors = _coerce_authors(entry.get("authors"))
+    meta_rows = [
+        ("Authors", ", ".join(authors)),
+        ("Year", "" if entry.get("year") in (None, "", 0, "0") else str(entry.get("year"))),
+        ("Venue", str(entry.get("venue") or "")),
+        ("Volume", str(entry.get("volume") or "")),
+        ("Issue", str(entry.get("number") or "")),
+        ("Pages", str(entry.get("pages") or "")),
+        ("DOI", str(entry.get("doi") or "")),
+        ("URL", str(entry.get("url") or "")),
+        ("ISSN", str(entry.get("issn") or "")),
+        ("ISBN", str(entry.get("isbn") or "")),
+        ("Keywords", str(entry.get("keywords") or "")),
+        ("BibTeX Key", f"`{final_key}`"),
+        ("Import Source", origin),
+    ]
+    note_lines = [f"# {title}", "", *[f"- **{k}**: {v}" for k, v in meta_rows if v]]
+    abstract = str(entry.get("abstract") or "").strip()
+    if abstract:
+        note_lines.extend(["", "## Abstract", "", abstract])
+    return "\n".join(note_lines).strip() + "\n"
+
+
+def _import_citation_payload(
+    *,
+    store: Any,
+    root: Path,
+    entries: list[dict[str, Any]],
+    origin: str,
+    source_type: str = "paper",
+) -> dict[str, Any]:
+    """Clean, validate, dedupe, sync to project bib, and ingest metadata notes."""
+    valid: list[tuple[int, dict[str, Any], list[str]]] = []
+    failed_entries: list[dict[str, Any]] = []
+    for idx, raw in enumerate(entries, start=1):
+        cleaned, warnings, errors = normalize_citation_entry(raw)
+        if errors:
+            label = str(cleaned.get("title") or raw.get("title") or "").strip() or f"第 {idx} 条"
+            failed_entries.append({
+                "index": idx,
+                "title": label,
+                "reason": "；".join(errors),
+                "warnings": warnings,
+            })
+            continue
+        valid.append((idx, cleaned, warnings))
+
+    bib_path = root / "references" / "project_library.bib"
+    sync_results = (
+        sync_entries_to_bib(bib_path, [entry for _idx, entry, _w in valid])
+        if valid
+        else []
+    )
+
+    source_index = _source_store_index(store)
+    batch_keys: set[str] = set()
+    entry_results: list[dict[str, Any]] = []
+    imported_count = 0
+    duplicate_count = 0
+    created_sources: list[dict[str, Any]] = []
+    tmp_dir = root / ".ra" / "uploads"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    for (idx, entry, warnings), (final_key, added_to_bib) in zip(
+        valid, sync_results, strict=True,
+    ):
+        norm_doi = normalize_doi(str(entry.get("doi") or "")).lower()
+        norm_title = _norm_title(str(entry.get("title") or ""))
+        dedupe_key = (
+            f"doi:{norm_doi}"
+            if norm_doi
+            else f"title:{norm_title}|{_coerce_year(entry.get('year'))}"
+        )
+        in_batch_duplicate = dedupe_key in batch_keys
+        batch_keys.add(dedupe_key)
+        in_store = _entry_matches_source_index(source_index, entry)
+
+        if in_batch_duplicate or (in_store and not added_to_bib):
+            duplicate_count += 1
+            entry_results.append({
+                "index": idx,
+                "title": str(entry.get("title") or ""),
+                "status": "duplicate",
+                "bib_key": final_key,
+                "added_to_bib": added_to_bib,
+                "source_id": None,
+                "warnings": warnings,
+            })
+            continue
+
+        source_row: dict[str, Any] | None = None
+        if not in_store:
+            tmp_note = tmp_dir / f"{uuid.uuid4().hex}.md"
+            tmp_note.write_text(
+                _citation_note_text(entry, final_key, origin=origin), encoding="utf-8",
+            )
+            try:
+                source_row = store.ingest_file(
+                    tmp_note,
+                    name=_citation_note_name(entry, final_key),
+                    source_type=source_type,
+                )
+            finally:
+                tmp_note.unlink(missing_ok=True)
+            created_sources.append(source_row)
+            source_index.append((str(source_row.get("name") or "").lower(), norm_title))
+
+        imported_count += 1
+        entry_results.append({
+            "index": idx,
+            "title": str(entry.get("title") or ""),
+            "status": "imported",
+            "bib_key": final_key,
+            "added_to_bib": added_to_bib,
+            "source_id": str(source_row.get("id")) if source_row else None,
+            "warnings": warnings,
+        })
+
+    return {
+        "total": len(entries),
+        "imported": imported_count,
+        "duplicates": duplicate_count,
+        "failed": len(failed_entries),
+        "entries": entry_results,
+        "failed_entries": failed_entries,
+        "warnings": [
+            w
+            for item in [*entry_results, *failed_entries]
+            for w in item.get("warnings", [])
+        ],
+        "bib_path": str(bib_path),
+        "bib_keys": [key for key, _ in sync_results],
+        "source_ids": [
+            str(row.get("id") or "") for row in created_sources if row.get("id")
+        ],
+        "_created_sources": created_sources,
+    }
+
+
 @router.post("/sources/upload")
 async def upload_source(request: Request):
     """Ingest PDF/DOCX/MD/TXT/BIB or tabular datasets into the project source library."""
@@ -194,12 +393,44 @@ async def upload_source(request: Request):
     replaced_source_ids: list[str] = []
     root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
 
-    allowed = {".pdf", ".docx", ".md", ".txt", ".bib", *_TABULAR_EXTENSIONS}
+    allowed = {".pdf", ".docx", ".md", ".txt", ".bib", ".ris", *_TABULAR_EXTENSIONS}
     last_tabular_path: str | None = None
     last_tabular_profile: dict[str, Any] | None = None
     tabular_paths: dict[str, str] = {}
     query_replace = _is_truthy(request.query_params.get("replace"))
     query_source_type = str(request.query_params.get("source_type") or "").strip()
+    citation_summary: dict[str, Any] = {
+        "total": 0,
+        "imported": 0,
+        "duplicates": 0,
+        "failed": 0,
+        "files": [],
+        "entries": [],
+        "failed_entries": [],
+        "warnings": [],
+        "bib_path": "",
+    }
+
+    def _merge_citation_result(
+        file_label: str, fmt: str, result: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        created = result.pop("_created_sources", []) or []
+        citation_summary["files"].append({
+            "name": file_label,
+            "format": fmt,
+            "total": result.get("total", 0),
+            "imported": result.get("imported", 0),
+            "duplicates": result.get("duplicates", 0),
+            "failed": result.get("failed", 0),
+        })
+        for key in ("total", "imported", "duplicates", "failed"):
+            citation_summary[key] += int(result.get(key, 0) or 0)
+        citation_summary["entries"].extend(result.get("entries") or [])
+        citation_summary["failed_entries"].extend(result.get("failed_entries") or [])
+        citation_summary["warnings"].extend(result.get("warnings") or [])
+        if result.get("bib_path"):
+            citation_summary["bib_path"] = str(result["bib_path"])
+        return created
 
     async def ingest_with_change_tracking(
         path: Path,
@@ -272,7 +503,7 @@ async def upload_source(request: Request):
             if suffix not in allowed:
                 raise HTTPException(
                     status_code=415,
-                    detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib/csv/tsv/xlsx/xls/parquet）",
+                    detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib/ris/csv/tsv/xlsx/xls/parquet）",
                 )
             if suffix in _TABULAR_EXTENSIONS:
                 safe_name = _safe_upload_name(raw_filename or f"dataset{suffix}")
@@ -299,6 +530,32 @@ async def upload_source(request: Request):
                 await _stream_upload_to_file(up, target)
                 rel_path = target.relative_to(root).as_posix()
                 try:
+                    citation_fmt = ""
+                    citation_entries: list[dict[str, Any]] = []
+                    if suffix in _CITATION_EXTENSIONS:
+                        try:
+                            citation_text, _encoding, _raw = await asyncio.to_thread(
+                                _read_text_preserving, target,
+                            )
+                        except ValueError as exc:
+                            raise HTTPException(
+                                status_code=422,
+                                detail=(
+                                    f"无法识别文件编码（支持 UTF-8 / GB18030 / UTF-16）: "
+                                    f"{raw_filename}"
+                                ),
+                            ) from exc
+                        citation_fmt, citation_entries = parse_citation_text(
+                            citation_text, filename=safe_name,
+                        )
+                        if not citation_entries:
+                            raise HTTPException(
+                                status_code=422,
+                                detail=(
+                                    f"无法从 {raw_filename} 解析出文献题录；请从知网/万方/NoteExpress "
+                                    "导出为 RIS 或 BibTeX（.ris/.bib）格式后重试"
+                                ),
+                            )
                     source_row = await ingest_with_change_tracking(
                         target,
                         name=raw_filename or safe_name,
@@ -308,6 +565,21 @@ async def upload_source(request: Request):
                         source_type=source_type,
                     )
                     saved.append({**source_row, "path": rel_path})
+                    if citation_fmt:
+                        note_type = "standard" if source_type == "standard" else "paper"
+                        result = await asyncio.to_thread(
+                            _import_citation_payload,
+                            store=store,
+                            root=root,
+                            entries=citation_entries,
+                            origin=f"{raw_filename or safe_name} ({citation_fmt.upper()})",
+                            source_type=note_type,
+                        )
+                        created = _merge_citation_result(
+                            raw_filename or safe_name, citation_fmt, result,
+                        )
+                        for row in created:
+                            saved.append({**row, "citation_entry": True})
                 except Exception:
                     target.unlink(missing_ok=True)
                     raise
@@ -331,7 +603,7 @@ async def upload_source(request: Request):
         if suffix not in allowed:
             raise HTTPException(
                 status_code=415,
-                detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib/csv/tsv/xlsx/xls/parquet）",
+                detail=f"不支持的类型 {suffix}（支持 pdf/docx/md/txt/bib/ris/csv/tsv/xlsx/xls/parquet）",
             )
         if suffix in _TABULAR_EXTENSIONS:
             safe_name = _safe_upload_name(resolved.name)
@@ -349,6 +621,34 @@ async def upload_source(request: Request):
             saved.append(enriched)
         else:
             rel_path = resolved.relative_to(root).as_posix()
+            path_citation_fmt = ""
+            path_citation_entries: list[dict[str, Any]] = []
+            if suffix in _CITATION_EXTENSIONS:
+                if resolved.stat().st_size > _UPLOAD_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="文件过大（>50MB）")
+                try:
+                    path_citation_text, _encoding, _raw = await asyncio.to_thread(
+                        _read_text_preserving, resolved,
+                    )
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            f"无法识别文件编码（支持 UTF-8 / GB18030 / UTF-16）: "
+                            f"{resolved.name}"
+                        ),
+                    ) from exc
+                path_citation_fmt, path_citation_entries = parse_citation_text(
+                    path_citation_text, filename=resolved.name,
+                )
+                if not path_citation_entries:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            f"无法从 {resolved.name} 解析出文献题录；请从知网/万方/NoteExpress "
+                            "导出为 RIS 或 BibTeX（.ris/.bib）格式后重试"
+                        ),
+                    )
             source_row = await ingest_with_change_tracking(
                 resolved,
                 name=resolved.name,
@@ -357,6 +657,21 @@ async def upload_source(request: Request):
                 source_type=source_type,
             )
             saved.append({**source_row, "path": rel_path})
+            if path_citation_fmt:
+                note_type = "standard" if source_type == "standard" else "paper"
+                path_result = await asyncio.to_thread(
+                    _import_citation_payload,
+                    store=store,
+                    root=root,
+                    entries=path_citation_entries,
+                    origin=f"{resolved.name} ({path_citation_fmt.upper()})",
+                    source_type=note_type,
+                )
+                path_created = _merge_citation_result(
+                    resolved.name, path_citation_fmt, path_result,
+                )
+                for row in path_created:
+                    saved.append({**row, "citation_entry": True})
     response: dict[str, Any] = {
         "ok": True,
         "sources": saved,
@@ -367,6 +682,8 @@ async def upload_source(request: Request):
         response["path"] = last_tabular_path
         response["profile"] = last_tabular_profile
         response["tabular_paths"] = tabular_paths
+    if citation_summary["files"]:
+        response["citation_import"] = citation_summary
     return response
 
 
@@ -519,16 +836,41 @@ async def import_identifier_source(request: Request):
             raise HTTPException(status_code=502, detail=f"文献元数据解析失败: {exc}") from exc
 
     if ris_text:
-        ris_entries = parse_ris_text(ris_text)
+        _, ris_entries = parse_citation_text(ris_text, fmt="ris")
         if not ris_entries:
             raise HTTPException(status_code=422, detail="无法解析 RIS 内容")
         entries.extend(ris_entries)
 
     if bib_text:
-        bib_entries = parse_bibtex_text(bib_text)
+        _, bib_entries = parse_citation_text(bib_text, fmt="bib")
         if not bib_entries:
             raise HTTPException(status_code=422, detail="无法解析 BibTeX 内容")
         entries.extend(bib_entries)
+
+    valid_entries: list[dict[str, Any]] = []
+    failed_entries: list[dict[str, Any]] = []
+    entry_warnings: list[str] = []
+    for idx, raw_entry in enumerate(entries, start=1):
+        cleaned_entry, warnings, errors = normalize_citation_entry(raw_entry)
+        if errors:
+            label = str(cleaned_entry.get("title") or raw_entry.get("title") or "").strip()
+            failed_entries.append({
+                "index": idx,
+                "title": label or f"第 {idx} 条",
+                "reason": "；".join(errors),
+                "warnings": warnings,
+            })
+            continue
+        entry_warnings.extend(warnings)
+        valid_entries.append(cleaned_entry)
+    if not valid_entries:
+        detail = "没有可导入的有效文献"
+        if failed_entries:
+            detail += "：" + "；".join(
+                f"{item['title']}：{item['reason']}" for item in failed_entries[:5]
+            )
+        raise HTTPException(status_code=422, detail=detail)
+    entries = valid_entries
 
     root = Path(str(getattr(request.app.state, "cwd", None) or _routes._project_root(request))).resolve()
     bib_path = root / "references" / "project_library.bib"
@@ -568,30 +910,19 @@ async def import_identifier_source(request: Request):
                 LOG.warning("OA PDF 下载或入库失败 (%s): %s", final_key, exc)
 
         if source_row is None:
-            authors = _coerce_authors(entry.get("authors"))
-            year = entry.get("year")
-            venue = str(entry.get("venue") or entry.get("journal") or "").strip()
-            doi = normalize_doi(str(entry.get("doi") or ""))
-            abstract = str(entry.get("abstract") or "").strip()
-            oa_pdf_url = str(entry.get("oa_pdf_url") or "").strip()
-            title = str(entry.get("title") or final_key).strip()
-            meta_rows = [
-                ("Authors", ", ".join(authors)),
-                ("Year", "" if year in (None, "", 0, "0") else str(year)),
-                ("Venue", venue),
-                ("DOI", doi),
-                ("OA PDF", oa_pdf_url),
-                ("BibTeX Key", f"`{final_key}`"),
-            ]
-            note_lines = [f"# {title}", "", *[f"- **{k}**: {v}" for k, v in meta_rows if v]]
-            if abstract:
-                note_lines.extend(["", "## Abstract", "", abstract])
             tmp_dir = root / ".ra" / "uploads"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             tmp_note = tmp_dir / f"{uuid.uuid4().hex}.md"
-            tmp_note.write_text("\n".join(note_lines).strip() + "\n", encoding="utf-8")
+            tmp_note.write_text(
+                _citation_note_text(entry, final_key, origin="标识符/题录文本导入"),
+                encoding="utf-8",
+            )
             try:
-                source_row = await asyncio.to_thread(store.ingest_file, tmp_note, name=f"{final_key}.md")
+                source_row = await asyncio.to_thread(
+                    store.ingest_file,
+                    tmp_note,
+                    name=_citation_note_name(entry, final_key),
+                )
             finally:
                 tmp_note.unlink(missing_ok=True)
 
@@ -611,6 +942,9 @@ async def import_identifier_source(request: Request):
         "imported_count": len(imported),
         "bib_keys": [key for key, _ in sync_results],
         "pdf_downloaded": any_pdf_downloaded,
+        "failed_count": len(failed_entries),
+        "failed_entries": failed_entries,
+        "warnings": entry_warnings,
     }
 
 

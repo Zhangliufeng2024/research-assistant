@@ -183,7 +183,7 @@ class TestStageRerunSteps:
         task_id = "t" + "1" * 11
         store.create_task(task_id=task_id, project_id=project["id"], query="q", mode="pipeline")
         store.create_steps(task_id, list(task_hub_module.PAPER_WORKFLOW))
-        for sid in ("plan", "research", "figures", "assemble", "finalize"):
+        for sid in ("plan", "analysis", "research", "figures", "assemble", "finalize"):
             store.update_step(task_id, sid, status="done")
         store.update_step(task_id, "gates", status="failed", error="gate fail")
 
@@ -192,6 +192,7 @@ class TestStageRerunSteps:
         statuses = {s["id"]: s["status"] for s in store.list_steps(task_id)}
         assert statuses == {
             "plan": "done",
+            "analysis": "done",
             "research": "done",
             "figures": "done",
             "assemble": "pending",
@@ -206,7 +207,7 @@ class TestStageRerunSteps:
         task_id = "t" + "2" * 11
         store.create_task(task_id=task_id, project_id=project["id"], query="q", mode="pipeline")
         store.create_steps(task_id, list(task_hub_module.PAPER_WORKFLOW))
-        for sid in ("plan", "research", "figures", "assemble", "finalize"):
+        for sid in ("plan", "analysis", "research", "figures", "assemble", "finalize"):
             store.update_step(task_id, sid, status="done")
         store.update_step(task_id, "gates", status="failed", error="gate fail")
 
@@ -214,6 +215,7 @@ class TestStageRerunSteps:
         statuses = {s["id"]: s["status"] for s in store.list_steps(task_id)}
         assert statuses == {
             "plan": "done",
+            "analysis": "done",
             "research": "done",
             "figures": "done",
             "assemble": "running",

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..api import generate_paper
 from ..config import resolve_model
@@ -121,6 +121,10 @@ from .routes_sources import (
 from .routes_sources import router as _sources_router
 
 router = APIRouter()
+
+#: 冻结的实验性端点响应标记头（V2 阶段 4-2）：前端暂无消费者的端点按非破坏性方案保留。
+API_STATUS_HEADER = "X-RA-API-Status"
+API_STATUS_EXPERIMENTAL = "experimental"
 
 LOG = logging.getLogger(__name__)
 
@@ -586,13 +590,17 @@ async def _control_task_step(task_id: str, step_id: str, request: Request, *, st
     return {"ok": True, "task_id": task_id, "step_id": step_id, "status": status, "agent_item": None}
 
 
-@router.post("/tasks/{task_id}/steps/{step_id}/skip")
-async def skip_task_step(task_id: str, step_id: str, request: Request):
+@router.post("/tasks/{task_id}/steps/{step_id}/skip", summary="[experimental] 人工跳过 Agent 节点")
+async def skip_task_step(task_id: str, step_id: str, request: Request, response: Response):
+    """[experimental] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: experimental``。"""
+    response.headers[API_STATUS_HEADER] = API_STATUS_EXPERIMENTAL
     return await _control_task_step(task_id, step_id, request, status="skipped", title="人工跳过 Agent 节点")
 
 
-@router.post("/tasks/{task_id}/steps/{step_id}/takeover")
-async def takeover_task_step(task_id: str, step_id: str, request: Request):
+@router.post("/tasks/{task_id}/steps/{step_id}/takeover", summary="[experimental] 人工接管 Agent 节点")
+async def takeover_task_step(task_id: str, step_id: str, request: Request, response: Response):
+    """[experimental] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: experimental``。"""
+    response.headers[API_STATUS_HEADER] = API_STATUS_EXPERIMENTAL
     return await _control_task_step(task_id, step_id, request, status="done", title="人工接管 Agent 节点")
 
 
@@ -606,9 +614,10 @@ async def get_task_metrics(task_id: str, request: Request):
     return await asyncio.to_thread(store.task_metrics, task_id)
 
 
-@router.get("/tasks/{task_id}/agents")
-async def get_task_agents(task_id: str, request: Request):
-    """Return a compact, inspectable Agent roster for the task detail panel."""
+@router.get("/tasks/{task_id}/agents", summary="[experimental] 任务 Agent roster")
+async def get_task_agents(task_id: str, request: Request, response: Response):
+    """[experimental] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: experimental``。"""
+    response.headers[API_STATUS_HEADER] = API_STATUS_EXPERIMENTAL
     store = request.app.state.platform_store
     project_id = request.app.state.project["id"]
     task = await asyncio.to_thread(store.get_task, task_id)

@@ -187,6 +187,8 @@ async def _run_stage_agent(
     source_store: Any | None = None,
     pinned_context: str | list[str] = "",
     permission_policy: Any | None = None,
+    artifact_store: Any | None = None,
+    analysis_project_id: str | None = None,
 ) -> LoopResult:
     """One sub-agent run inside the pipeline, sharing budget/hooks/cancel."""
     owns_client = False
@@ -211,6 +213,8 @@ async def _run_stage_agent(
         source_store=source_store,
         stage_name=stage_name,
         model=model,
+        artifact_store=artifact_store,
+        analysis_project_id=analysis_project_id,
     )
     from ..mcp_client import attach_configured_mcp
 
@@ -523,11 +527,18 @@ async def _run_pipeline_impl(
                 if _cancelled():
                     raise asyncio.CancelledError
                 try:
+                    stage_kwargs = _stage_kwargs(stage, **kw)
+                    if stage == "analysis":
+                        stage_kwargs.setdefault("artifact_store", store)
+                        stage_kwargs.setdefault(
+                            "analysis_project_id",
+                            str(task_id or output_dir.name or "pipeline"),
+                        )
                     coro = _run_stage_agent(
                         stage,
                         prompt,
                         system_prompt + project_context,
-                        **_stage_kwargs(stage, **kw),
+                        **stage_kwargs,
                     )
                     if timeout_s > 0:
                         result = await asyncio.wait_for(coro, timeout=timeout_s)

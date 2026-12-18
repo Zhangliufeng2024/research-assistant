@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
 import { PermissionModePicker } from "@/components/PermissionModePicker";
+import { PreSubmissionCheckPanel } from "@/components/tasks/PreSubmissionCheckPanel";
+import { QuickZhPaperWizard } from "@/components/tasks/QuickZhPaperWizard";
 import { SourceSessionLink } from "@/components/tasks/taskPieces";
 import { RUN_BADGE, runNameFromOutputDir, type StatusFilter } from "@/components/tasks/tasksViewModel";
 import { useEscapeStack } from "@/hooks/useEscapeStack";
@@ -21,13 +23,14 @@ interface TaskModeOption {
   hint: string;
 }
 
-/** 任务模板下拉框的标准工作流顺序（与后端 workflows/registry.py 的 5 个工作流一致）。 */
+/** 任务模板下拉框的标准工作流顺序（与后端 workflows/registry.py 的标准工作流一致）。 */
 export const STANDARD_WORKFLOW_IDS = [
   "paper",
   "quick_zh_paper",
   "research_sprint",
   "data_analysis",
   "rebuttal",
+  "pre_submission_check",
 ] as const;
 
 const TASK_MODE_META: Record<string, { label: string; hint: string }> = {
@@ -50,6 +53,10 @@ const TASK_MODE_META: Record<string, { label: string; hint: string }> = {
   rebuttal: {
     label: "审稿返修",
     hint: "逐条回应审稿意见与回复信",
+  },
+  pre_submission_check: {
+    label: "投稿前体检",
+    hint: "对已有 Word 稿件做引文/结构/数值体检",
   },
   single: {
     label: "单代理快跑",
@@ -164,18 +171,29 @@ export function TaskComposerModal({
 
   if (!open) return null;
 
+  // pre_submission_check 使用专用体检表单（POST /api/precheck/run），不走通用任务 dispatcher 与通用附件区。
+  const precheckActive = multiAgent && workflowId === "pre_submission_check";
+
   const showAttachments =
     multiAgent &&
+    !precheckActive &&
     (workflowId === "data_analysis" ||
       workflowId === "rebuttal" ||
       workflowId === "quick_zh_paper" ||
-      (effectiveProfile === "sci_en" && workflowId === "paper"));
+      workflowId === "paper");
 
   const activeMode = multiAgent ? workflowId : "single";
-  // 模板下拉框按当前工作区学术体系画像过滤与排序；未设定画像时保持全部 5 个标准工作流 + 单代理快跑。
-  const allowedStandardIds = getAllowedWorkflowIdsForProfile(effectiveProfile);
+  // 模板下拉框按当前工作区学术体系画像过滤与排序；pre_submission_check 已纳入画像工作流列表
+  // （sci_en / cn_eng / null 下均可见）。未设定画像时保持全部标准工作流 + 单代理快跑。
+  const profileIds = getAllowedWorkflowIdsForProfile(effectiveProfile);
+  const orderedStandardIds = [
+    ...profileIds.filter((id) => (STANDARD_WORKFLOW_IDS as readonly string[]).includes(id)),
+    ...STANDARD_WORKFLOW_IDS.filter(
+      (id) => id === "pre_submission_check" && !profileIds.includes(id),
+    ),
+  ];
   const workflowById = new Map(workflows.map((wf) => [wf.id, wf]));
-  const templateOptions: TaskModeOption[] = allowedStandardIds.map((id) => {
+  const templateOptions: TaskModeOption[] = orderedStandardIds.map((id) => {
     const meta = TASK_MODE_META[id]!;
     const wf = workflowById.get(id);
     const hint =
@@ -224,13 +242,15 @@ export function TaskComposerModal({
         aria-modal="true"
         aria-label="新建任务"
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl"
+        className={`flex max-h-[88vh] w-full ${precheckActive ? "max-w-2xl" : "max-w-xl"} flex-col overflow-hidden rounded-2xl border border-edge bg-surface shadow-2xl`}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-edge px-5 py-3.5">
           <div>
             <h3 className="text-[15px] font-semibold text-ink">新建研究任务</h3>
             <p className="mt-0.5 text-[12px] text-ink-3">
-              选择任务模板、输入研究主题与可选附件后启动任务。
+              {precheckActive
+                ? "投稿前体检使用专用表单：上传或选择 .docx 稿件后运行确定性体检。"
+                : "选择任务模板、输入研究主题与可选附件后启动任务。"}
             </p>
           </div>
           <button
@@ -246,19 +266,21 @@ export function TaskComposerModal({
         </div>
 
         <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-          <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
-              研究主题 / 执行目标
-            </label>
-            <textarea
-              value={query}
-              onChange={(e) => onQueryChange(e.target.value)}
-              placeholder="研究主题 / 执行目标…"
-              rows={4}
-              disabled={running}
-              className="w-full resize-y rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] leading-6 outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
-            />
-          </div>
+          {!precheckActive && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
+                研究主题 / 执行目标
+              </label>
+              <textarea
+                value={query}
+                onChange={(e) => onQueryChange(e.target.value)}
+                placeholder="研究主题 / 执行目标…"
+                rows={4}
+                disabled={running}
+                className="w-full resize-y rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] leading-6 outline-none transition-colors placeholder:text-ink-3 focus:border-accent/60 disabled:opacity-60"
+              />
+            </div>
+          )}
 
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[12px] font-medium text-ink-2">
@@ -292,6 +314,20 @@ export function TaskComposerModal({
             )}
           </div>
 
+          {precheckActive && <PreSubmissionCheckPanel disabled={running} />}
+
+          {multiAgent && workflowId === "quick_zh_paper" && (
+            <QuickZhPaperWizard
+              disabled={running}
+              dataFiles={dataFiles}
+              onAddDataFile={onAddDataFile}
+              onRemoveDataFile={onRemoveDataFile}
+              onUploadDataFiles={onUploadDataFiles}
+              uploadingFiles={uploadingFiles}
+              onQueryChange={onQueryChange}
+            />
+          )}
+
           {showAttachments && (onAddDataFile || onUploadDataFiles) && (
             <div className="space-y-2 rounded-xl border border-edge/80 bg-canvas/60 p-3">
               <div className="flex items-center justify-between gap-2">
@@ -310,6 +346,7 @@ export function TaskComposerModal({
                       ref={fileInputRef}
                       type="file"
                       multiple
+                      accept=".csv,.tsv,.xlsx,.xls,.parquet,.docx,.pdf,.md,.txt,.bib"
                       aria-label="上传任务附件"
                       className="hidden"
                       onChange={(e) => {
@@ -345,7 +382,9 @@ export function TaskComposerModal({
                         ? "工作区路径，如 manuscript.pdf、reviews.md"
                         : workflowId === "quick_zh_paper"
                           ? "工作区路径，如 施工方案.pdf、检测数据.xlsx"
-                          : "工作区路径，如 data/results.csv"
+                          : workflowId === "paper"
+                            ? "工作区路径，如 data/results.csv、experiment.xlsx、manuscript.docx、reference.pdf"
+                            : "工作区路径，如 data/results.csv"
                     }
                     aria-label="附件文件路径"
                     disabled={running}
@@ -388,7 +427,7 @@ export function TaskComposerModal({
             </div>
           )}
 
-          {permissionMode && onPermissionModeChange && (
+          {!precheckActive && permissionMode && onPermissionModeChange && (
             <div>
               <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
                 执行权限模式
@@ -403,19 +442,21 @@ export function TaskComposerModal({
             </div>
           )}
 
-          <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
-              费用上限 USD（可选）
-            </label>
-            <input
-              value={maxCost}
-              onChange={(e) => onMaxCostChange(e.target.value)}
-              placeholder="费用上限 USD（可选）"
-              inputMode="decimal"
-              disabled={running}
-              className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 font-mono text-[12.5px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60"
-            />
-          </div>
+          {!precheckActive && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium text-ink-2">
+                费用上限 USD（可选）
+              </label>
+              <input
+                value={maxCost}
+                onChange={(e) => onMaxCostChange(e.target.value)}
+                placeholder="费用上限 USD（可选）"
+                inputMode="decimal"
+                disabled={running}
+                className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 font-mono text-[12.5px] outline-none placeholder:font-sans placeholder:text-ink-3 focus:border-accent/60"
+              />
+            </div>
+          )}
 
           {notice && <p className="text-[12px] text-danger">{notice}</p>}
         </div>
@@ -428,14 +469,16 @@ export function TaskComposerModal({
           >
             取消
           </button>
-          <button
-            type="button"
-            onClick={onLaunch}
-            disabled={running || !query.trim()}
-            className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
-          >
-            开始执行
-          </button>
+          {!precheckActive && (
+            <button
+              type="button"
+              onClick={onLaunch}
+              disabled={running || !query.trim()}
+              className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
+            >
+              开始执行
+            </button>
+          )}
         </div>
       </div>
     </div>

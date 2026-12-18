@@ -26,7 +26,12 @@ from ..docgen.bibtex import (
     _scan_braced_value,
     parse_bibtex,
 )
-from .academic_search import _coerce_authors, _suggest_bib_key, format_result_as_bibtex
+from .academic_search import (
+    _coerce_authors,
+    _escape_bibtex_value,
+    _suggest_bib_key,
+    format_result_as_bibtex,
+)
 from .citation_verify import normalize_doi
 from .file_ops import _read_text_preserving
 from .ssrf import build_pinned_request_target, validate_public_url
@@ -53,6 +58,46 @@ _PMID_URL_RE = re.compile(
 _DOI_PATTERN_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _JATS_TAG_RE = re.compile(r"<[^>]+>")
 _RIS_LINE_RE = re.compile(r"^([A-Z0-9]{2})\s{1,2}-\s?(.*)$")
+_GB_T_DOC_TYPE_RE = re.compile(
+    r"\s*\[\s*(?:J|D|M|C|N|P|R|S|G|Z|A|EB|DB|CP)\s*(?:/OL)?\s*\]\s*$",
+    re.IGNORECASE,
+)
+_LATEX_WRAPPER_RE = re.compile(
+    r"\\(?:textit|textbf|emph|textrm|texttt|textsc|mathrm|mathbf|mathit|url)\s*\{([^{}]*)\}"
+)
+_LATEX_SYMBOLS: tuple[tuple[str, str], ...] = (
+    ("\\&", "&"),
+    ("\\%", "%"),
+    ("\\_", "_"),
+    ("\\#", "#"),
+    ("\\$", "$"),
+    ("\\{", "{"),
+    ("\\}", "}"),
+)
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_ENTRY_TYPE_ALIASES: dict[str, str] = {
+    "journal": "article",
+    "article": "article",
+    "magazine": "article",
+    "newspaper": "article",
+    "conference": "inproceedings",
+    "conferencepaper": "inproceedings",
+    "proceedings": "inproceedings",
+    "inproceedings": "inproceedings",
+    "dissertation": "phdthesis",
+    "thesis": "phdthesis",
+    "phdthesis": "phdthesis",
+    "mastersthesis": "mastersthesis",
+    "book": "book",
+    "incollection": "incollection",
+    "inbook": "inbook",
+    "techreport": "techreport",
+    "report": "techreport",
+    "misc": "misc",
+    "online": "misc",
+    "webpage": "misc",
+    "electronic": "misc",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -460,13 +505,21 @@ def resolve_identifier(identifier: str, *, client: httpx.Client | None = None) -
 _RIS_TYPE_TO_BIB: dict[str, str] = {
     "JOUR": "article",
     "EJOUR": "article",
+    "MGZN": "article",
+    "NEWS": "article",
     "CONF": "inproceedings",
     "CPAPER": "inproceedings",
     "BOOK": "book",
+    "EDBOOK": "book",
     "CHAP": "incollection",
     "THES": "phdthesis",
     "RPRT": "techreport",
     "ELEC": "misc",
+    "GEN": "misc",
+    "UNPB": "misc",
+    "PAT": "misc",
+    "COMP": "misc",
+    "DATA": "misc",
 }
 
 _BIB_TYPE_TO_RIS: dict[str, str] = {
@@ -484,8 +537,173 @@ _BIB_TYPE_TO_RIS: dict[str, str] = {
 }
 
 
+def _clean_citation_text(value: Any, *, keep_braces: bool = False) -> str:
+    """Normalize whitespace and strip common BibTeX/LaTeX protection markup."""
+    text = str(value or "")
+    text = text.replace("\ufeff", "").replace("\u3000", " ").replace("\xa0", " ")
+    for _ in range(3):
+        stripped = _LATEX_WRAPPER_RE.sub(r"\1", text)
+        if stripped == text:
+            break
+        text = stripped
+    for raw, repl in _LATEX_SYMBOLS:
+        text = text.replace(raw, repl)
+    text = text.replace("~", " ")
+    if not keep_braces:
+        text = text.replace("{", "").replace("}", "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _clean_citation_title(value: Any) -> str:
+    title = _clean_citation_text(value)
+    title = _GB_T_DOC_TYPE_RE.sub("", title).strip()
+    return title.rstrip(" .;；。")
+
+
+def _extract_year_value(value: Any) -> int | None:
+    match = re.search(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)", str(value or ""))
+    return int(match.group(1)) if match else None
+
+
+def _split_author_chunk(text: str) -> list[str]:
+    out: list[str] = []
+    for piece in re.split(r"[;；\r\n]+", str(text or "")):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if re.search(r"\s+and\s+", piece, flags=re.IGNORECASE):
+            out.extend(
+                p.strip()
+                for p in re.split(r"\s+and\s+", piece, flags=re.IGNORECASE)
+                if p.strip()
+            )
+            continue
+        if "," in piece:
+            comma_parts = [p.strip() for p in piece.split(",") if p.strip()]
+            if len(comma_parts) >= 2 and all(
+                _CJK_RUN_RE.search(p) and len(p) <= 6 and " " not in p for p in comma_parts
+            ):
+                out.extend(comma_parts)
+                continue
+        out.append(piece)
+    return out
+
+
+def _clean_author_list(raw: Any) -> list[str]:
+    chunks: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            chunks.extend(_split_author_chunk(str(item or "")))
+    else:
+        chunks = _split_author_chunk(str(raw or ""))
+    authors: list[str] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        name = _clean_citation_text(chunk).strip(" ,;，；、")
+        if not name:
+            continue
+        if name.lower() in {"et al", "et al.", "etc", "等"}:
+            continue
+        if name not in seen:
+            seen.add(name)
+            authors.append(name)
+    return authors
+
+
+def _clean_pages_value(value: Any) -> str:
+    text = _clean_citation_text(value)
+    text = re.sub(r"\s*[-–—−~]+\s*", "-", text)
+    text = re.sub(r"-{2,}", "-", text)
+    return text.strip(" ,;；")
+
+
+def _clean_volume_issue(value: Any) -> str:
+    text = _clean_citation_text(value)
+    text = re.sub(r"^第\s*", "", text)
+    text = re.sub(r"\s*(?:卷|期)\s*$", "", text)
+    return text.strip("()（）[]【】 ")
+
+
+def _classify_serial_number(value: str, record: dict[str, Any]) -> None:
+    clean = _clean_citation_text(value)
+    if not clean:
+        return
+    compact = re.sub(r"[^0-9Xx]", "", clean)
+    is_isbn = len(compact) == 13 and compact.isdigit() and compact.startswith(("978", "979"))
+    if is_isbn and not record.get("isbn"):
+        record["isbn"] = clean
+    elif not record.get("issn"):
+        record["issn"] = clean
+    elif not record.get("isbn"):
+        record["isbn"] = clean
+
+
+def normalize_citation_entry(entry: dict[str, Any]) -> tuple[dict[str, Any], list[str], list[str]]:
+    """Clean one parsed entry and report ``(cleaned, warnings, errors)``."""
+    warnings: list[str] = []
+    errors: list[str] = []
+    cleaned = dict(entry)
+
+    cleaned["title"] = _clean_citation_title(entry.get("title"))
+    cleaned["authors"] = _clean_author_list(entry.get("authors"))
+
+    raw_year = entry.get("year")
+    year = _extract_year_value(raw_year)
+    if raw_year not in (None, "", 0, "0") and year is None:
+        warnings.append(f"年份无法识别，已清空: {raw_year}")
+    cleaned["year"] = year
+
+    venue = _clean_citation_text(entry.get("venue") or entry.get("journal") or "")
+    cleaned["venue"] = _GB_T_DOC_TYPE_RE.sub("", venue).strip()
+
+    entry_type = str(entry.get("entry_type") or "article").strip().lower() or "article"
+    cleaned["entry_type"] = _ENTRY_TYPE_ALIASES.get(entry_type, entry_type)
+
+    raw_doi = str(entry.get("doi") or "").strip()
+    doi = normalize_doi(raw_doi)
+    if doi and not _DOI_PATTERN_RE.match(doi):
+        warnings.append(f"DOI 格式无效，已清空: {raw_doi[:80]}")
+        doi = ""
+    cleaned["doi"] = doi
+
+    url = _clean_citation_text(entry.get("url"), keep_braces=True)
+    if url and not re.match(r"^https?://", url, flags=re.IGNORECASE):
+        warnings.append(f"URL 非 http/https，已清空: {url[:80]}")
+        url = ""
+    cleaned["url"] = url
+
+    cleaned["volume"] = _clean_volume_issue(entry.get("volume"))
+    cleaned["number"] = _clean_volume_issue(entry.get("number") or entry.get("issue"))
+    pages = _clean_pages_value(entry.get("pages"))
+    if not pages:
+        start_page = _clean_pages_value(entry.get("start_page"))
+        end_page = _clean_pages_value(entry.get("end_page"))
+        if start_page and end_page and "-" not in start_page:
+            pages = f"{start_page}-{end_page}"
+        else:
+            pages = start_page or end_page
+    cleaned["pages"] = pages
+
+    cleaned["publisher"] = _clean_citation_text(entry.get("publisher"))
+    cleaned["abstract"] = re.sub(r"\s+", " ", str(entry.get("abstract") or "")).strip()
+    cleaned["issn"] = _clean_citation_text(entry.get("issn"))
+    cleaned["isbn"] = _clean_citation_text(entry.get("isbn"))
+    cleaned["keywords"] = _clean_citation_text(entry.get("keywords"))
+    cleaned["bib_key"] = re.sub(r"\s+", "", str(entry.get("bib_key") or ""))
+
+    if not cleaned["title"]:
+        errors.append("缺少标题（title）")
+    if not cleaned["authors"]:
+        warnings.append("缺少作者")
+    if cleaned["year"] is None:
+        warnings.append("缺少年份")
+    if cleaned["entry_type"] in {"article", "inproceedings"} and not cleaned["venue"]:
+        warnings.append("缺少期刊/会议名称")
+    return cleaned, warnings, errors
+
+
 def parse_ris_text(ris_text: str) -> list[dict[str, Any]]:
-    """Parse Zotero/EndNote-compatible RIS text into normalized metadata dicts."""
+    """Parse Zotero/EndNote/CNKI/Wanfang/NoteExpress RIS text into normalized dicts."""
     entries: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     last_tag = ""
@@ -508,21 +726,30 @@ def parse_ris_text(ris_text: str) -> list[dict[str, Any]]:
             "abstract": "",
             "oa_pdf_url": "",
             "bib_key": "",
+            "issn": "",
+            "isbn": "",
+            "keywords": "",
+            "language": "",
         }
 
     def _finalize(rec: dict[str, Any]) -> None:
-        sp = rec.pop("start_page", "")
-        ep = rec.pop("end_page", "")
-        if sp and ep:
+        sp = _clean_pages_value(rec.pop("start_page", ""))
+        ep = _clean_pages_value(rec.pop("end_page", ""))
+        if sp and ep and "-" not in sp:
             rec["pages"] = f"{sp}-{ep}"
         elif sp:
             rec["pages"] = sp
+        elif ep:
+            rec["pages"] = ep
+        rec["title"] = _clean_citation_title(rec.get("title"))
+        rec["venue"] = _clean_citation_text(rec.get("venue"))
+        rec["authors"] = _clean_author_list(rec.get("authors"))
+        rec["keywords"] = _clean_citation_text(rec.get("keywords"))
         if rec.get("title") or rec.get("doi") or rec.get("authors"):
-            if not rec.get("title"):
-                rec["title"] = f"DOI {rec['doi']}" if rec.get("doi") else "Untitled"
             entries.append(rec)
 
-    for raw_line in str(ris_text or "").splitlines():
+    text = str(ris_text or "").lstrip("\ufeff")
+    for raw_line in text.splitlines():
         line = raw_line.rstrip("\r\n")
         match = _RIS_LINE_RE.match(line)
         if match:
@@ -545,12 +772,10 @@ def parse_ris_text(ris_text: str) -> list[dict[str, Any]]:
             if tag in {"TI", "T1"} and not current["title"]:
                 current["title"] = val
             elif tag in {"AU", "A1"} and val:
-                current["authors"].append(val)
-            elif tag in {"PY", "Y1", "DA"} and current["year"] is None:
-                ym = re.search(r"\b(19\d{2}|20\d{2})\b", val)
-                if ym:
-                    current["year"] = int(ym.group(1))
-            elif tag in {"JO", "JF", "T2", "JA"} and not current["venue"]:
+                current["authors"].extend(_split_author_chunk(val))
+            elif tag in {"PY", "Y1", "DA", "Y2"} and current["year"] is None:
+                current["year"] = _extract_year_value(val)
+            elif tag in {"JO", "JF", "T2", "JA", "J2"} and not current["venue"]:
                 current["venue"] = val
             elif tag == "VL" and not current["volume"]:
                 current["volume"] = val
@@ -563,7 +788,9 @@ def parse_ris_text(ris_text: str) -> list[dict[str, Any]]:
             elif tag in {"DO", "DI"} and not current["doi"]:
                 current["doi"] = normalize_doi(val)
             elif tag in {"AB", "N2"}:
-                current["abstract"] = f"{current['abstract']} {val}".strip() if current["abstract"] else val
+                current["abstract"] = (
+                    f"{current['abstract']} {val}".strip() if current["abstract"] else val
+                )
             elif tag == "UR" and not current["url"]:
                 current["url"] = val
             elif tag in {"L1", "L2"} and not current["oa_pdf_url"]:
@@ -573,11 +800,23 @@ def parse_ris_text(ris_text: str) -> list[dict[str, Any]]:
                 current["publisher"] = val
             elif tag == "ID" and not current["bib_key"]:
                 current["bib_key"] = val
-        elif current is not None and line.strip() and last_tag in {"AB", "N2", "TI", "T1"}:
+            elif tag == "SN" and val:
+                _classify_serial_number(val, current)
+            elif tag == "KW" and val:
+                current["keywords"] = (
+                    f"{current['keywords']}; {val}".strip("; ")
+                    if current["keywords"]
+                    else val
+                )
+            elif tag == "LA" and val and not current["language"]:
+                current["language"] = val
+        elif current is not None and line.strip() and last_tag in {"AB", "N2", "TI", "T1", "KW"}:
             if last_tag in {"AB", "N2"}:
                 current["abstract"] = f"{current['abstract']} {line.strip()}".strip()
             elif last_tag in {"TI", "T1"}:
                 current["title"] = f"{current['title']} {line.strip()}".strip()
+            else:
+                current["keywords"] = f"{current['keywords']}; {line.strip()}".strip("; ")
 
     if current is not None:
         _finalize(current)
@@ -585,9 +824,10 @@ def parse_ris_text(ris_text: str) -> list[dict[str, Any]]:
 
 
 def parse_bibtex_text(bib_text: str) -> list[dict[str, Any]]:
-    """Parse BibTeX text in-memory into normalized metadata dicts."""
-    text = str(bib_text or "")
+    """Parse BibTeX text (Zotero/CNKI/Wanfang/NoteExpress) in-memory into normalized dicts."""
+    text = str(bib_text or "").lstrip("\ufeff")
     entries: list[dict[str, Any]] = []
+    macros: dict[str, str] = {}
     pos = 0
     n = len(text)
     while pos < n:
@@ -611,36 +851,78 @@ def parse_bibtex_text(bib_text: str) -> list[dict[str, Any]]:
         else:
             inner, next_pos = scanned
         pos = next_pos
-        if ref_type in {"comment", "preamble", "string"}:
+        if ref_type == "string":
+            macros.update({k.lower(): v for k, v in _parse_fields(inner, macros=macros).items()})
+            continue
+        if ref_type in {"comment", "preamble"}:
             continue
         comma_idx = inner.find(",")
         body = inner[comma_idx + 1 :] if comma_idx != -1 else ""
-        fields = _parse_fields(body)
+        fields = _parse_fields(body, macros=macros)
 
-        year: int | None = None
-        if fields.get("year"):
-            ym = re.search(r"\b(\d{4})\b", fields["year"])
-            if ym:
-                year = int(ym.group(1))
-
-        authors = _coerce_authors(fields.get("author", ""))
+        venue = (
+            _clean_citation_text(fields.get("journal", ""))
+            or _clean_citation_text(fields.get("booktitle", ""))
+            or _clean_citation_text(fields.get("school", ""))
+            or _clean_citation_text(fields.get("institution", ""))
+        )
         entries.append({
-            "entry_type": ref_type,
+            "entry_type": _ENTRY_TYPE_ALIASES.get(ref_type, ref_type),
             "bib_key": key,
-            "title": fields.get("title", "") or "Untitled",
-            "authors": authors,
-            "year": year,
-            "venue": fields.get("journal", "") or fields.get("booktitle", ""),
-            "doi": normalize_doi(fields.get("doi", "")),
-            "volume": fields.get("volume", ""),
-            "number": fields.get("number", "") or fields.get("issue", ""),
-            "pages": fields.get("pages", ""),
-            "publisher": fields.get("publisher", ""),
-            "url": fields.get("url", ""),
-            "abstract": fields.get("abstract", ""),
+            "title": _clean_citation_title(fields.get("title", "")),
+            "authors": _clean_author_list(fields.get("author", "")),
+            "year": _extract_year_value(fields.get("year") or fields.get("date")),
+            "venue": venue,
+            "doi": normalize_doi(_clean_citation_text(fields.get("doi", ""))),
+            "volume": _clean_volume_issue(fields.get("volume", "")),
+            "number": _clean_volume_issue(fields.get("number", "") or fields.get("issue", "")),
+            "pages": _clean_pages_value(fields.get("pages", "")),
+            "publisher": _clean_citation_text(fields.get("publisher", "")),
+            "url": _clean_citation_text(fields.get("url", ""), keep_braces=True),
+            "abstract": _clean_citation_text(fields.get("abstract", ""), keep_braces=True),
             "oa_pdf_url": "",
+            "issn": _clean_citation_text(fields.get("issn", "")),
+            "isbn": _clean_citation_text(fields.get("isbn", "")),
+            "keywords": _clean_citation_text(fields.get("keywords", "")),
+            "language": _clean_citation_text(fields.get("language", "")),
         })
     return entries
+
+
+def detect_citation_format(text: str, filename: str = "") -> str:
+    """Return ``"ris"``, ``"bib"``, or ``""`` for unrecognized citation text."""
+    suffix = Path(filename).suffix.lower() if filename else ""
+    if suffix == ".ris":
+        return "ris"
+    if suffix == ".bib":
+        return "bib"
+    stripped = str(text or "").lstrip("\ufeff \t\r\n")
+    if not stripped:
+        return ""
+    if _ENTRY_HEAD_RE.search(stripped):
+        return "bib"
+    ris_lines = 0
+    for line in stripped.splitlines()[:200]:
+        if re.match(r"^TY\s{0,2}-\s*\S", line.strip(), flags=re.IGNORECASE):
+            return "ris"
+        if _RIS_LINE_RE.match(line.rstrip()):
+            ris_lines += 1
+    return "ris" if ris_lines >= 3 else ""
+
+
+def parse_citation_text(
+    text: str,
+    *,
+    filename: str = "",
+    fmt: str = "auto",
+) -> tuple[str, list[dict[str, Any]]]:
+    """Auto-detect RIS/BibTeX text and parse it into normalized metadata dicts."""
+    resolved = fmt if fmt in {"ris", "bib"} else detect_citation_format(text, filename)
+    if resolved == "ris":
+        return "ris", parse_ris_text(text)
+    if resolved == "bib":
+        return "bib", parse_bibtex_text(text)
+    return "", []
 
 
 # ---------------------------------------------------------------------------
@@ -882,6 +1164,16 @@ def _format_entry_bibtex(entry: dict[str, Any]) -> tuple[str, str]:
             base_bib,
             count=1,
         )
+    extra_lines: list[str] = []
+    for field_name in ("issn", "isbn", "keywords", "school", "language"):
+        raw_val = _clean_citation_text(entry.get(field_name))
+        if not raw_val or f"\n  {field_name} =" in base_bib:
+            continue
+        extra_lines.append(f"  {field_name} = {{{_escape_bibtex_value(raw_val)}}}")
+    if extra_lines:
+        stripped = base_bib.rstrip()
+        if stripped.endswith("}"):
+            base_bib = stripped[:-1].rstrip() + ",\n" + ",\n".join(extra_lines) + "\n}"
     return suggested, base_bib
 
 

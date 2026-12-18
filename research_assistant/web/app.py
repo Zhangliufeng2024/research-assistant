@@ -527,11 +527,13 @@ def create_app() -> FastAPI:
     from .chat import ws_router as chat_ws_router
     from .prompt import router as prompt_router
     from .routes import router as api_router
+    from .routes_precheck import router as precheck_router
     from .settings import router as settings_router
     from .workspace import router as workspace_router
     from .ws import router as ws_router
 
     app.include_router(api_router, prefix="/api")
+    app.include_router(precheck_router, prefix="/api")
     app.include_router(workspace_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
     app.include_router(prompt_router, prefix="/api")

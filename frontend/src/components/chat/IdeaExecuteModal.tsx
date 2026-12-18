@@ -16,13 +16,16 @@ import {
   useWorkspaceStore,
 } from "@/stores/workspaceStore";
 
+/** 对话转任务模板 ID：与 workspaceStore 标准工作流同步（含 pre_submission_check）。 */
+type TemplateWorkflowId = IdeaWorkflowId | "pre_submission_check";
+
 type WorkflowTemplateOption = {
-  id: IdeaWorkflowId;
+  id: TemplateWorkflowId;
   label: string;
   desc: string;
 };
 
-/** 任务模板下拉框：与任务入口共用同一组 5 个工作流 + 单代理快跑，不删除任何工作流能力。 */
+/** 任务模板下拉框：与任务入口共用同一组标准工作流（6 个）+ 单代理快跑，不删除任何工作流能力。 */
 const WORKFLOW_TEMPLATES: readonly WorkflowTemplateOption[] = [
   {
     id: "paper",
@@ -48,6 +51,11 @@ const WORKFLOW_TEMPLATES: readonly WorkflowTemplateOption[] = [
     id: "rebuttal",
     label: "期刊返修 / 审稿回复",
     desc: "拆解审稿意见 → 补实验与证据核对 → 生成 Response Letter",
+  },
+  {
+    id: "pre_submission_check",
+    label: "投稿前体检",
+    desc: "对已有 Word 稿件做引文/结构/数值体检（请使用任务页专用体检表单）",
   },
   {
     id: "single",
@@ -135,6 +143,7 @@ export function IdeaExecuteModal({
   pendingAttachments,
   taskBusy,
   workspaceProfile,
+  preset = null,
   onClose,
   onLaunch,
 }: {
@@ -145,6 +154,8 @@ export function IdeaExecuteModal({
   pendingAttachments: AttachmentRef[];
   taskBusy: boolean;
   workspaceProfile?: WorkspaceProfileId | null;
+  /** 首屏快捷卡片预填：打开时预选模板并填入默认标题/目标（不覆盖用户后续编辑）。 */
+  preset?: { workflowId: string; title: string; goal: string } | null;
   onClose: () => void;
   onLaunch: (spec: {
     title: string;
@@ -159,8 +170,8 @@ export function IdeaExecuteModal({
   const effectiveProfile = workspaceProfile !== undefined ? workspaceProfile : storeProfile;
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [workflowId, setWorkflowId] = useState<IdeaWorkflowId>("single");
-  const [recommendedId, setRecommendedId] = useState<IdeaWorkflowId>("single");
+  const [workflowId, setWorkflowId] = useState<TemplateWorkflowId>("single");
+  const [recommendedId, setRecommendedId] = useState<TemplateWorkflowId>("single");
   const [reason, setReason] = useState("");
   const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
   const [sessionArtifacts, setSessionArtifacts] = useState<AttachmentRef[]>([]);
@@ -187,7 +198,7 @@ export function IdeaExecuteModal({
 
   useEffect(() => {
     if (!open) return;
-    const fallbackWf = (getAllowedWorkflowIdsForProfile(effectiveProfile)[0] ?? "paper") as IdeaWorkflowId;
+    const fallbackWf = (getAllowedWorkflowIdsForProfile(effectiveProfile)[0] ?? "paper") as TemplateWorkflowId;
     setWorkflowId((prev) =>
       isWorkflowAllowedForProfile(prev, effectiveProfile) ? prev : fallbackWf,
     );
@@ -199,7 +210,23 @@ export function IdeaExecuteModal({
   useEffect(() => {
     if (!open) return;
     userEditedRef.current = false;
-    if (requestedMode === "auto") {
+    if (preset) {
+      const presetWf = preset.workflowId as TemplateWorkflowId;
+      userEditedRef.current = true;
+      setTitle(preset.title);
+      setGoal(preset.goal);
+      setWorkflowId(presetWf);
+      setRecommendedId(presetWf);
+      setReason("已按快捷卡片预选任务模板");
+      setAttachments(pendingAttachments);
+      setSessionArtifacts([]);
+      setUsedLlm(null);
+      setHandoffMode("summary");
+      setPlanDetected(false);
+      setMessageCount(draftMessages.length);
+      setIncludeContext(true);
+    }
+    if (requestedMode === "auto" && !preset) {
       const local = buildLocalFallbackBrief(
         draftMessages,
         focusText,
@@ -292,15 +319,17 @@ export function IdeaExecuteModal({
     ? workflowId
     : (visibleTemplates[0]?.id ?? "single");
 
+  const precheckSelected = workflowId === "pre_submission_check";
+
   const submit = async () => {
     const cleanGoal = goal.trim();
-    if (!cleanGoal || launching) return;
+    if (!cleanGoal || launching || precheckSelected) return;
     setLaunching(true);
     try {
       const ok = await onLaunch({
         title: title.trim() || "对话想法落地",
         goal: cleanGoal,
-        workflowId,
+        workflowId: workflowId as IdeaWorkflowId,
         includeContext,
         handoffMode,
         attachments,
@@ -428,7 +457,7 @@ export function IdeaExecuteModal({
               value={selectWorkflowId}
               onChange={(e) => {
                 userEditedRef.current = true;
-                setWorkflowId(e.target.value as IdeaWorkflowId);
+                setWorkflowId(e.target.value as TemplateWorkflowId);
               }}
               className="w-full rounded-xl border border-edge bg-canvas px-3 py-2 text-[13px] text-ink outline-none transition-colors focus:border-accent/60"
             >
@@ -444,6 +473,29 @@ export function IdeaExecuteModal({
                 {activeTemplate.desc}
                 {workflowId === recommendedId ? " · 已匹配对话推荐模板" : ""}
               </p>
+            )}
+            {precheckSelected && (
+              <div
+                data-testid="precheck-dedicated-hint"
+                className="mt-2 rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-[12px] text-ink"
+              >
+                <p>
+                  投稿前体检使用专用确定性入口（POST /api/precheck/run），不经过对话转任务的通用执行器；请上传/选择 .docx
+                  稿件并查看体检报告。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    if (typeof window !== "undefined") {
+                      window.location.hash = "#/runs?compose=pre_submission_check";
+                    }
+                  }}
+                  className="mt-1.5 rounded-lg border border-edge bg-surface px-2.5 py-1 text-[12px] font-medium text-accent transition-colors hover:border-accent/50"
+                >
+                  打开投稿前体检表单
+                </button>
+              </div>
             )}
           </div>
 
@@ -505,14 +557,16 @@ export function IdeaExecuteModal({
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={!goal.trim() || launching}
+            disabled={!goal.trim() || launching || precheckSelected}
             className="rounded-xl bg-accent-solid px-5 py-2 text-[13px] font-semibold text-on-accent transition-colors hover:bg-accent-solid-hover disabled:opacity-50"
           >
             {launching
               ? "正在提交…"
-              : taskBusy
-                ? "加入后台队列"
-                : "转为任务"}
+              : precheckSelected
+                ? "请使用专用体检入口"
+                : taskBusy
+                  ? "加入后台队列"
+                  : "转为任务"}
           </button>
         </div>
       </div>

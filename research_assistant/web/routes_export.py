@@ -2,6 +2,10 @@
 
 从 ``research_assistant/web/routes.py`` 拆分（Phase 5 模块化）。
 所有上限常量及可被测试 monkeypatch 的辅助符号均经 ``_routes_override`` 向后兼容解析。
+
+API 冻结标记（V2 阶段 4-2）：``POST /api/project/import`` 前端暂无消费者，按非破坏性
+冻结方案保留为实验性接口（OpenAPI summary ``[experimental]``，响应头
+``X-RA-API-Status: experimental``）；后续决策（接线或删除）见 ``PROJECT_STATUS.md``。
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
@@ -419,9 +423,18 @@ def _execute_project_import(
     }
 
 
-@router.post("/project/import")
-async def import_project(request: Request, overwrite: bool | None = None, conflict: str = "skip"):
-    """Merge a package with explicit skip/overwrite/rename conflict semantics."""
+@router.post("/project/import", summary="[experimental] 导入研究包（ZIP）")
+async def import_project(
+    request: Request,
+    response: Response,
+    overwrite: bool | None = None,
+    conflict: str = "skip",
+):
+    """Merge a package with explicit skip/overwrite/rename conflict semantics.
+
+    [experimental] 冻结接口：前端暂无消费者；响应头 ``X-RA-API-Status: experimental``。
+    """
+    response.headers["X-RA-API-Status"] = "experimental"
     max_archive = int(_routes_override(
         "MAX_IMPORT_ARCHIVE_BYTES", MAX_IMPORT_ARCHIVE_BYTES, MAX_IMPORT_ARCHIVE_BYTES,
     ))

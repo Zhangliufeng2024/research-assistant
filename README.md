@@ -12,18 +12,19 @@ AI-powered research and writing assistant that combines deep research with publi
 - **Custom agentic loop** — no SDK dependencies; lightweight `httpx`-based implementation with tool use, auto-continuation, retry, and heartbeat timeout
 - **Real citation lookup & verification** — queries Crossref, OpenAlex, Elsevier, Springer, Semantic Scholar, arXiv, PubMed, and DBLP (8 international sources); supports forward/backward citation snowballing (`snowball_citations`), retraction checks, and explicit citation gate semantics: dead DOI / retracted / network-error / `unverified` entries hard-fail; Chinese no-DOI and standard-pattern entries are exempted only within ratio caps (default total exemption cap 75%, configurable via `max_exemption_ratio`; non-DOI carriers capped at 25%) and every exempted entry is listed in the report and UI. **Chinese-literature boundary:** no CNKI/Wanfang online source — import Chinese literature into the local library (and verify locally), supplemented by international sources
 - **Figure generation** — publication-ready matplotlib/seaborn data plots with multimodal visual self-check, plus optional AI schematics/images via NVIDIA NIM or any OpenAI-compatible image API
-- **Document & claim quality gates** — `CitationGate`, `ClaimGroundingGate` (verifies cited claims against cited abstracts/sources, flagging contradictions and retractions), `DocGate` (section/figure/table completeness plus data-text numeric consistency verification), and `FigureGate`; final output is Word-only (`.docx`) — no PDF conversion is implemented
-- **Multi-agent mode** — resumable pipeline state machine: PLAN → RESEARCH∥ → ANALYSIS / FIGURES∥ → ASSEMBLE → GATES → REVISION → FINALIZE
-- **科研工作平台运行时** — SQLite WAL durable tasks、断线事件回放、DAG 节点指标、持久化 Rebuttal 审稿返修矩阵、进程重启后的精确续跑与项目隔离
-- **通用声明式 Agent 工作流** — `AgentRole` / `WorkflowRegistry` 统一提供论文流水线与声明式多 Agent 工作流（含 `quick_zh_paper` 工程/职称论文一键快写、`research_sprint`、`data_analysis`、`rebuttal`；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支）
-- **项目资料库、Zotero / OA 与工程规范库** — 支持 PDF/DOCX/Markdown/TXT/BibTeX 导入、本地 Zotero 只读同步（`zotero.py`）、DOI/arXiv/PMID 一键抓取开放获取（OA）PDF、以及工程标准规范条款检索（`lookup_standard_clause`）；支持 keyword / semantic / hybrid 检索与页码/条款哈希锚点溯源
+- **Document & claim quality gates** — `CitationGate`, `ClaimGroundingGate` (verifies cited claims against cited abstracts/sources, flagging contradictions and retractions), `DocGate` (section/figure/table completeness plus data-text numeric consistency verification), and `FigureGate`; final output is Word-only (`.docx`) — no `.docx` → PDF conversion is implemented (optional local-conversion export is evaluated in [`docs/spikes/optional-pdf-export-evaluation.md`](docs/spikes/optional-pdf-export-evaluation.md), recommendation: defer)
+- **Pre-submission check (`pre_submission_check`)** — deterministic gate orchestration (no LLM writing role) for an existing external Word `.docx` manuscript plus optional `.bib` and `.json`/`.csv`/`.tsv` data; outputs a structured report (`precheck_report.json` + Markdown summary) and an optional annotated issue-list `.docx` (original file untouched). Citation exemptions are labelled "not independently verified" and never counted as pass (status becomes `needs_review`); `ClaimGroundingGate` findings are heuristic weak hints only. Two-version Track Changes export is only available when a revised `.docx` is supplied later (no single-file auto-revision). In the Web UI, selecting `pre_submission_check` in the task-template dropdown renders a dedicated check form (upload or workspace-path `.docx`, optional `.bib`/data files, expected sections, annotated `.docx` export, advanced thresholds) that calls `POST /api/precheck/run` and hides the generic 「开始执行」 button; the generic task dispatcher is not used.
+- **Multi-agent mode** — resumable pipeline state machine: PLAN → ANALYSIS → RESEARCH∥ FIGURES∥ → ASSEMBLE → GATES → REVISION → FINALIZE; the `analysis` stage is a first-class task DAG step whose task detail panel shows input-data SHA-256, core metrics, and Python script snapshots
+- **科研工作平台运行时** — SQLite WAL durable tasks、断线事件回放、DAG 节点指标、持久化 Rebuttal 审稿返修矩阵（审稿意见文件导入 `.docx/.pdf/.txt/.md`、`Response_Letter.docx` 导出、原稿 vs 修订稿 Word Track Changes 修订版导出）、进程重启后的精确续跑与项目隔离
+- **通用声明式 Agent 工作流** — `AgentRole` / `WorkflowRegistry` 统一提供论文流水线与 **6 个**声明式多 Agent 工作流（`paper`、`quick_zh_paper` 工程/职称论文一键快写（含工程师向导表单）、`research_sprint`、`data_analysis`、`rebuttal`、`pre_submission_check` 投稿前体检）；内置 7 个角色注册（6 个深度科研角色 + 仅用于体检节点归属、不承担 LLM 写作的 `precheck_auditor`）；实验性动态 Python 工作流已归档至 `archive/dynamic-workflow-v3.10.2` 分支
+- **项目资料库、Zotero / OA 与工程规范库** — 支持 PDF/DOCX/Markdown/TXT/BibTeX/RIS 导入、中文文献批量导入（知网/万方/NoteExpress 导出的 `.ris`/`.bib` 拖入后自动清洗、去重、写入 `project_library.bib` 与本地资料库并可核验为 `verified_local_source`）、资料库一键导出 `.bib`/`.ris`（前端「导出 .bib / .ris」）、本地 Zotero 只读同步（`zotero.py`）、DOI/arXiv/PMID 一键抓取开放获取（OA）PDF、以及工程标准规范条款检索（`lookup_standard_clause`）；支持 keyword / semantic / hybrid 检索与页码/条款哈希锚点溯源。**中文在线通道边界：** 不提供 CNKI/万方在线检索 API（可行性结论见 [`docs/spikes/cnki-online-channel-feasibility.md`](docs/spikes/cnki-online-channel-feasibility.md)，不承诺抓取/模拟登录）
 - **产物审计与恢复** — Agent、脚本和 Python 间接写入均有版本 diff，可在产物审阅视图对比并恢复（`research_assistant/docgen/docx_diff.py` 为文档层原生 OOXML Track Changes 导出模块，已接入 Web 变更页 `WorkspaceChangesPane` 与任务文件面板 `TaskFilesPanel` 的“导出修订版”）；通用工作流节点保存检查点
 - **Workspace dual-system isolation (`sci_en` vs `cn_eng`)** — single platform supporting two workspace-isolated systems stored in `<workspace>/.ra/workspace_profile.json` (or `RA_DEFAULT_PROFILE`, with unconfigured workspaces remaining in backward-compatible mode), switchable from the sidebar badge, empty chat quick-selector, or Workspace modal (`PUT /api/workspace/profile`):
   - **国际学术系统 (`sci_en`)**: hides `quick_zh_paper` and `research-grants`, defaults to English IMRaD / IEEE·APA·Nature·Springer CSL, prioritizes the 8 international sources + Zotero/OA, tightens `CitationGate` total exemption cap to **15%** (non-DOI carriers 25%), and supports direct data-file attachments in the `paper` template.
   - **中文工程与学术系统 (`cn_eng`)**: pins `quick_zh_paper` and retains all 13 skills, defaults to Chinese A4 + GB/T 7714-2015, highlights local Chinese literature & engineering standard (`verified_local_source`) import/verification, and sets `CitationGate` total exemption cap to **75%** (non-DOI carriers 25%).
 - **Web console（Claude 式现代界面，浅/深双主题）** — React 18 + TypeScript + Vite +
   Tailwind v4 构建的前端（源码 `frontend/`，产物直出 `research_assistant/web/static/`）：
-  三工作面导航（对话 `/`、任务 `/runs`、资料 `/library`）；写作/执行入口对外只保留「对话」「任务」两个心智模型：对话中「转为任务」生成任务草稿，任务入口通过「任务模板」下拉框选择 5 个工作流（`paper`、`quick_zh_paper`、`research_sprint`、`data_analysis`、`rebuttal`）或「单代理快跑」；旧深链 `/tasks/board`、`/tasks/history`、`/scheduler`、`/papers`、`/changes`、`/threads/*`、`/notifications` 已不再重定向，请改用 `/runs`、`/library`、`/artifacts` 等当前路由；stage timeline、live activity & LLM output stream、real-time budget gauges（支持自定义模型单价）、mid-run steer injection、tool approval cards、Rebuttal 返修矩阵与 Zotero/OA/规范库管理、run history with one-click resume、events.jsonl audit timeline、research bundle zip export；GFM 表格 + KaTeX 公式 + 代码高亮；归约器等纯函数层由 vitest 覆盖
+  三工作面导航（对话 `/`、任务 `/runs`、资料 `/library`）；写作/执行入口对外只保留「对话」「任务」两个心智模型：对话中「转为任务」生成任务草稿，任务入口通过「任务模板」下拉框选择 6 个工作流（`paper`、`quick_zh_paper`、`research_sprint`、`data_analysis`、`rebuttal`、`pre_submission_check`）或「单代理快跑」（`quick_zh_paper` 模板内置工程师向导表单：工程信息、核心工艺、检测数据拖拽上传、规范勾选/手填、目标字数与版式）；空白新会话首屏与任务页顶部提供三张快捷卡片（按 `sci_en` / `cn_eng` 体系切换：`sci_en` 为生成科研初稿 / 投稿前体检 / 审稿返修，`cn_eng` 为职称论文快写 / 工程稿件体检 / 数据分析与制图，未设画像默认 `sci_en` 组），点击仅打开对应任务模板表单并预填默认配置，不新增平行入口（「投稿前体检」卡片打开任务页专用体检表单）；旧深链 `/tasks/board`、`/tasks/history`、`/scheduler`、`/papers`、`/changes`、`/threads/*`、`/notifications` 已不再重定向，请改用 `/runs`、`/library`、`/artifacts` 等当前路由；stage timeline、live activity & LLM output stream、real-time budget gauges（支持自定义模型单价）、mid-run steer injection、tool approval cards、Rebuttal 返修矩阵（含审稿意见文件导入、`Response_Letter.docx` 导出与 Track Changes 修订版导出）与 Zotero/OA/规范库管理、run history with one-click resume、events.jsonl audit timeline、research bundle zip export；GFM 表格 + KaTeX 公式 + 代码高亮；归约器等纯函数层由 vitest 覆盖
 - **会话工作台 + 桌面壳** — chat-first「会话」视图（`/ws/chat` 直连 agent 循环：流式
   文本、内联工具/文件卡片、`@` 资料引用注入、审批卡与 steer 注入），采用主流 Agent 桌面布局
   （统一单列侧栏整合导航与历史会话、左下角统一「设置」菜单、双行卡片式输入框
@@ -91,7 +92,7 @@ their bundled Python executor necessarily runs in-process.
 ### Prerequisites
 
 - Python 3.10+
-- Word-only output: no `.docx` → PDF conversion is implemented (LibreOffice is not required or invoked)
+- Word-only output: no `.docx` → PDF conversion is implemented (LibreOffice is not required or invoked); optional local `.docx` → PDF export is evaluated in [`docs/spikes/optional-pdf-export-evaluation.md`](docs/spikes/optional-pdf-export-evaluation.md) and deferred
 
 ### Installation
 
@@ -283,7 +284,7 @@ research_assistant/
 工作区级平台状态位于 `.ra/platform.sqlite3` 和 `.ra/sources.sqlite3`；论文产物仍位于
 `writing_outputs/`，通用工作流节点检查点位于各任务目录的 `.ra/workflow/`。浏览器关闭或
 切换页面不会取消后台任务，任务页可重新观察或精确续跑。在「资料」工作面可管理项目总览、
-参考资料（含 Zotero 同步、OA 全文抓取、工程规范条款库）与持久化审稿返修（Rebuttal）矩阵；
+参考资料（含中文文献 `.ris`/`.bib` 批量导入与 `.bib`/`.ris` 一键导出、Zotero 同步、OA 全文抓取、工程规范条款库）与持久化审稿返修（Rebuttal）矩阵（支持审稿意见文件导入、`Response_Letter.docx` 导出、原稿与修订稿 Track Changes 修订版导出）；
 `/api/scheduler/jobs` 提供可恢复的后台队列，适合定时/批量实验。Web 宿主会自动执行内置和已校验的项目工作流，默认最多
 并行 2 个队列任务（可用 `RA_SCHEDULER_CONCURRENCY` 调整）；任务产物会写入平台库并保留 SHA-256、版本与质量门禁关联
 （`/api/artifacts/reviews` 等审阅中心端点目前仅提供后端 API，前端尚未接入专用审阅中心界面）。
@@ -298,6 +299,9 @@ Citation/ClaimGrounding/Doc/Figure 门禁失败的产物不能被接受为 final
 
 - `GET /api/project/home`：项目摘要、活跃任务、风险、通知、资源消耗；
 - `GET/PUT /api/workspace/profile`：读取或切换当前工作区的学术体系（`sci_en` 国际学术系统 / `cn_eng` 中文工程与学术系统）；
+- `GET /api/sources/library.bib|ris`：资料库一键导出 BibTeX / RIS（前端「导出 .bib / 导出 .ris」已接入）；
+- `POST /api/research/rebuttal/import` / `GET /api/research/rebuttal/response-letter.docx` / `POST /api/research/rebuttal/redline`：审稿意见文件导入（`.docx/.pdf/.txt/.md`）、`Response_Letter.docx` 导出、原稿 vs 修订稿 Track Changes 修订版导出（前端「审稿返修」页签已接入）；
+- `POST /api/precheck/run` / `GET /api/precheck/runs/{run_id}` / `.../annotated.docx` / `GET /api/precheck/factory-card/{paper_name}`：投稿前体检专用确定性执行器与 paper 任务「论文出厂体检卡」；
 - `GET /api/artifacts/reviews/{id}/preview|diff`：产物 Inspector（后端 API，前端暂无入口）；
 - `POST /api/analysis/runs/{id}/rerun`：按脚本/输入/参数创建复现运行；
 - `POST /api/tasks/{task_id}/steps/{step_id}/skip|takeover`：人工控制工作流节点（后端 API，前端暂无入口）；
@@ -306,7 +310,7 @@ Citation/ClaimGrounding/Doc/Figure 门禁失败的产物不能被接受为 final
 - `GET /api/search?q=...`：跨会话、任务和产物的统一检索（Ctrl/Cmd+K 命令面板已接入）；
 - `GET /api/notifications`：通知中心（后端 API）。
 
-以上标注“后端 API，前端暂无入口”的端点当前只能通过接口调用，界面中不提供对应按钮或面板。
+以上标注“后端 API，前端暂无入口”的端点当前只能通过接口调用，界面中不提供对应按钮或面板。无前端消费者的内部/实验端点已做非破坏性冻结：OpenAPI `summary` 带 `[internal]` / `[experimental]` 前缀，成功响应附带 `X-RA-API-Status: internal|experimental` 响应头（完整清单见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)）。
 
 **No SDK dependencies.** The agentic loop is implemented directly with `httpx` HTTP calls. The `llm/` layer normalizes Anthropic and OpenAI wire protocols into a unified interface. Tools are executed locally in-process.
 
@@ -343,9 +347,10 @@ writing_outputs/YYYYMMDD_HHMMSS_<description>/
 When enabled, the resumable pipeline (`research_assistant/pipeline/runner.py`) runs staged execution with SHA-256 artifact checkpoints:
 
 1. **Plan** — decomposes the request into sections, research queries, empirical analyses, and figures
-2. **Research + Analysis + Figures** — concurrent literature synthesis, optional empirical `ANALYSIS` stage (via persistent Python kernel), and figure generation with multimodal visual inspection
-3. **Assemble** — writes the complete Word `.docx` paper via `PaperBuilder` (with OMML equations and CSL bibliography) from gathered materials
-4. **Gates + Revision + Finalize** — runs `CitationGate`, `ClaimGroundingGate`, `DocGate` (including data-text numeric consistency), and `FigureGate` with bounded revision rounds (≤3), then produces `PEER_REVIEW.md` and `final/manuscript.docx`
+2. **Analysis** — optional empirical `ANALYSIS` stage (via persistent Python kernel); first-class task DAG step `analysis` whose detail panel shows input-data SHA-256, core metrics, and Python script snapshots; paper task attachments (`.csv/.xlsx/.docx/.pdf` etc.) are copied into the task directory and discovered here
+3. **Research + Figures** — concurrent literature synthesis and figure generation with multimodal visual inspection
+4. **Assemble** — writes the complete Word `.docx` paper via `PaperBuilder` (with OMML equations and CSL bibliography) from gathered materials
+5. **Gates + Revision + Finalize** — runs `CitationGate`, `ClaimGroundingGate`, `DocGate` (including data-text numeric consistency), and `FigureGate` with bounded revision rounds (≤3), then produces `PEER_REVIEW.md` and `final/manuscript.docx`
 
 Enable via CLI (`multi-agent on`), API (`multi_agent=True`), Web UI Tasks view (select a workflow such as `paper` from the 「任务模板」 dropdown, or choose 「单代理快跑」), or environment (`RA_MULTI_AGENT=true`).
 

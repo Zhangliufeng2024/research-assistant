@@ -102,7 +102,14 @@ describe("TaskLaunchSection · 双体系工作流隔离", () => {
     const select = screen.getByRole("combobox", { name: "任务模板" }) as HTMLSelectElement;
     const values = Array.from(select.options).map((o) => o.value);
 
-    expect(values).toEqual(["paper", "research_sprint", "data_analysis", "rebuttal", "single"]);
+    expect(values).toEqual([
+      "paper",
+      "research_sprint",
+      "data_analysis",
+      "rebuttal",
+      "pre_submission_check",
+      "single",
+    ]);
     expect(values).not.toContain("quick_zh_paper");
     expect(
       screen.getByText("SCI / 英文期刊初稿 · 多阶段并行检索制图与严谨引文门禁"),
@@ -122,11 +129,12 @@ describe("TaskLaunchSection · 双体系工作流隔离", () => {
       "data_analysis",
       "rebuttal",
       "research_sprint",
+      "pre_submission_check",
       "single",
     ]);
   });
 
-  it("profile 为 null 时保持向后兼容的全部 5 个标准工作流 + single", () => {
+  it("profile 为 null 时保持向后兼容的全部标准工作流 + single", () => {
     renderLaunch({ workspaceProfile: null, workflowId: "paper" });
     const select = screen.getByRole("combobox", { name: "任务模板" }) as HTMLSelectElement;
     const values = Array.from(select.options).map((o) => o.value);
@@ -137,9 +145,17 @@ describe("TaskLaunchSection · 双体系工作流隔离", () => {
       "research_sprint",
       "data_analysis",
       "rebuttal",
+      "pre_submission_check",
       "single",
     ]);
-    expect(screen.queryByLabelText("附件文件路径")).toBeNull();
+    // paper 模板在所有画像下都支持挂载附件（csv/xlsx/docx/pdf 等经 data_files 透传）
+    expect(screen.getByLabelText("附件文件路径")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "上传文件" })).toBeTruthy();
+    const uploadInput = screen.getByLabelText("上传任务附件") as HTMLInputElement;
+    expect(uploadInput.accept).toContain(".csv");
+    expect(uploadInput.accept).toContain(".xlsx");
+    expect(uploadInput.accept).toContain(".docx");
+    expect(uploadInput.accept).toContain(".pdf");
   });
 });
 
@@ -219,7 +235,14 @@ describe("IdeaExecuteModal · 双体系模板过滤与简报回落", () => {
 
     const select = screen.getByRole("combobox", { name: "任务模板" }) as HTMLSelectElement;
     const values = Array.from(select.options).map((o) => o.value);
-    expect(values).toEqual(["paper", "research_sprint", "data_analysis", "rebuttal", "single"]);
+    expect(values).toEqual([
+      "paper",
+      "research_sprint",
+      "data_analysis",
+      "rebuttal",
+      "pre_submission_check",
+      "single",
+    ]);
     expect(values).not.toContain("quick_zh_paper");
     // 初始本地兜底 + /brief 返回 quick_zh_paper 清洗后均应落在 paper
     await waitFor(() => {
@@ -271,6 +294,7 @@ describe("IdeaExecuteModal · 双体系模板过滤与简报回落", () => {
       "data_analysis",
       "rebuttal",
       "research_sprint",
+      "pre_submission_check",
       "single",
     ]);
     expect(select.value).toBe("quick_zh_paper");

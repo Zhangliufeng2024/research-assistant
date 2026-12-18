@@ -36,6 +36,32 @@ interface DatasetProfile {
   columns: ProfileColumnSummary[];
 }
 
+interface CitationImportEntry {
+  index?: number;
+  title?: string;
+  status?: string;
+  reason?: string;
+  warnings?: string[];
+}
+
+interface CitationImportSummary {
+  total?: number;
+  imported?: number;
+  duplicates?: number;
+  failed?: number;
+  files?: Array<{
+    name?: string;
+    format?: string;
+    total?: number;
+    imported?: number;
+    duplicates?: number;
+    failed?: number;
+  }>;
+  entries?: CitationImportEntry[];
+  failed_entries?: CitationImportEntry[];
+  warnings?: string[];
+}
+
 const TABULAR_EXT_RE = /\.(csv|tsv|xlsx|xls|parquet)$/i;
 
 function toFiniteNum(val: unknown): number | null {
@@ -153,6 +179,8 @@ export function SourcesView() {
   const [importingIdentifier, setImportingIdentifier] = useState(false);
   const [exporting, setExporting] = useState<"" | "bib" | "ris">("");
   const [uploadSourceType, setUploadSourceType] = useState<"paper" | "standard">("paper");
+  const [citationImport, setCitationImport] = useState<CitationImportSummary | null>(null);
+  const [dragActive, setDragActive] = useState(false);
 
   const [oaOpen, setOaOpen] = useState(false);
   const [oaIdentifier, setOaIdentifier] = useState("");
@@ -188,7 +216,7 @@ export function SourcesView() {
     }
   }, [load]);
 
-  async function upload(files: FileList | null) {
+  async function upload(files: FileList | File[] | null) {
     if (!files?.length) return;
     setBusy(true);
     setNotice("");
@@ -203,8 +231,22 @@ export function SourcesView() {
         tabular_paths?: Record<string, string>;
         profile?: unknown;
         sources?: Source[];
+        citation_import?: CitationImportSummary;
       }>("/api/sources/upload", body);
-      setNotice(`已导入 ${result.sources?.length ?? fileList.length} 份资料，可立即被研究任务检索。`);
+      const citation = result.citation_import;
+      if (citation) {
+        setCitationImport(citation);
+        const importedCount = Number(citation.imported ?? 0);
+        const duplicateCount = Number(citation.duplicates ?? 0);
+        const failedCount = Number(citation.failed ?? 0);
+        const msg = `中文文献批量导入：成功 ${importedCount} 条，重复 ${duplicateCount} 条，失败 ${failedCount} 条`;
+        setNotice(msg);
+        if (importedCount > 0) toast.success(msg);
+        else if (failedCount > 0) toast.error(msg);
+      } else {
+        setCitationImport(null);
+        setNotice(`已导入 ${result.sources?.length ?? fileList.length} 份资料，可立即被研究任务检索。`);
+      }
       notifySourcesUpdated();
 
       const tabularFiles = fileList.filter((file) => TABULAR_EXT_RE.test(file.name));
@@ -502,11 +544,96 @@ export function SourcesView() {
         )}
       </section>
 
+      <section
+        data-testid="cn-lit-import-guide"
+        className="mb-5 rounded-2xl border border-edge bg-surface p-5 shadow-card"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-[14px] font-semibold">中文文献批量导入（知网 / 万方 / NoteExpress）</h2>
+          <span className="rounded-md bg-accent-tint px-2 py-0.5 font-mono text-[11px] font-medium text-accent-hover dark:text-accent">
+            .ris / .bib
+          </span>
+        </div>
+        <p className="mt-1 text-[12.5px] leading-relaxed text-ink-2">
+          支持将知网（CNKI）、万方、NoteExpress 导出的 RIS / BibTeX 题录文件批量拖入：自动清洗中文字段与作者、去重、同步写入 project_library.bib 与本地资料库，并可被引文核验识别为{" "}
+          <code className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[11px]">verified_local_source</code>。
+        </p>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-[12.5px] leading-relaxed text-ink-2">
+          <li>
+            <strong>知网（CNKI）</strong>：在检索结果页勾选文献 →「导出与分析 / 导出文献」→ 选择「EndNote / RIS」或「BibTeX」→ 下载 .ris / .bib 文件。
+          </li>
+          <li>
+            <strong>万方</strong>：选中文献 →「导出」→ 选择「RIS」或「BibTeX」格式 → 下载 .ris / .bib 文件。
+          </li>
+          <li>
+            <strong>NoteExpress</strong>：在题录导出时选择 RIS 或 BibTeX 格式（UTF-8 / GB18030 编码均可）后拖入下方区域。
+          </li>
+        </ul>
+        <div
+          data-testid="cn-lit-dropzone"
+          role="region"
+          aria-label="中文文献拖入区域"
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragActive(false);
+            const dropped = event.dataTransfer?.files;
+            if (dropped?.length) void upload(dropped);
+          }}
+          className={`mt-3 flex min-h-[76px] flex-col items-center justify-center rounded-xl border border-dashed px-4 py-4 text-center text-[13px] transition-colors ${
+            dragActive
+              ? "border-accent bg-accent-tint text-accent-hover"
+              : "border-edge bg-canvas text-ink-2"
+          }`}
+        >
+          <span className="font-medium">将知网 / 万方导出的 .ris / .bib 文件拖到此处</span>
+          <span className="mt-1 text-[12px] text-ink-3">
+            也可点击上方「选择文件」按钮批量选择；支持 UTF-8 / GB18030 编码，单文件 ≤ 50 MB。
+          </span>
+        </div>
+        {citationImport && (
+          <div
+            data-testid="cn-lit-import-result"
+            className="mt-3 rounded-xl border border-edge/70 bg-canvas px-3.5 py-3 text-[12.5px] text-ink-2"
+          >
+            <p className="font-medium text-ink">
+              中文文献批量导入结果：成功 {Number(citationImport.imported ?? 0)} 条，重复{" "}
+              {Number(citationImport.duplicates ?? 0)} 条，失败 {Number(citationImport.failed ?? 0)} 条
+            </p>
+            {(citationImport.failed_entries?.length ?? 0) > 0 && (
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-danger">
+                {citationImport.failed_entries!.map((item, idx) => (
+                  <li key={`${item.index ?? idx}-${item.title ?? ""}`}>
+                    {item.title || `第 ${item.index ?? idx + 1} 条`}：{item.reason || "解析失败"}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(citationImport.warnings?.length ?? 0) > 0 && (
+              <details className="mt-1.5">
+                <summary className="cursor-pointer text-ink-3">
+                  字段清洗提示（{citationImport.warnings!.length} 条）
+                </summary>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 text-ink-3">
+                  {citationImport.warnings!.map((warning, idx) => (
+                    <li key={idx}>{warning}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
+      </section>
+
       <section className="rounded-2xl border border-edge bg-surface p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-[14px] font-semibold">导入资料</h2>
-            <p className="mt-1 text-[13px] text-ink-3">支持 PDF、DOCX、Markdown、TXT、BibTeX 及表格数据（CSV、TSV、Excel、Parquet）；单个文件最大 50 MB。</p>
+            <p className="mt-1 text-[13px] text-ink-3">支持 PDF、DOCX、Markdown、TXT、BibTeX、RIS 及表格数据（CSV、TSV、Excel、Parquet）；单个文件最大 50 MB。</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -518,7 +645,7 @@ export function SourcesView() {
               <option value="paper">常规文献</option>
               <option value="standard">工程规范标准</option>
             </select>
-            <input ref={input} type="file" multiple accept=".pdf,.docx,.md,.txt,.bib,.csv,.tsv,.xlsx,.xls,.parquet" className="hidden" onChange={(event) => void upload(event.target.files)} />
+            <input ref={input} type="file" multiple accept=".pdf,.docx,.md,.txt,.bib,.ris,.csv,.tsv,.xlsx,.xls,.parquet" className="hidden" onChange={(event) => void upload(event.target.files)} />
             <button type="button" onClick={() => input.current?.click()} disabled={busy} className="rounded-xl bg-accent-solid px-4 py-2 text-[13px] font-medium text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50">
               {busy ? "处理中…" : "选择文件"}
             </button>

@@ -41,10 +41,11 @@ PAPER_WORKFLOW = [
 ]
 
 _PIPELINE_STEP_ORDER: tuple[str, ...] = (
-    "plan", "research", "figures", "assemble", "gates", "finalize",
+    "plan", "analysis", "research", "figures", "assemble", "gates", "finalize",
 )
 _DOWNSTREAM_STEPS: dict[str, tuple[str, ...]] = {
-    "plan": ("research", "figures", "assemble", "gates", "finalize"),
+    "plan": ("analysis", "research", "figures", "assemble", "gates", "finalize"),
+    "analysis": ("research", "figures", "assemble", "gates", "finalize"),
     "research": ("assemble", "gates", "finalize"),
     "figures": ("assemble", "gates", "finalize"),
     "assemble": ("gates", "finalize"),
@@ -52,7 +53,8 @@ _DOWNSTREAM_STEPS: dict[str, tuple[str, ...]] = {
     "finalize": (),
 }
 _STAGE_TO_RESET_STEPS: dict[str, tuple[str, ...]] = {
-    "plan": ("plan", "research", "figures", "assemble", "gates", "finalize"),
+    "plan": ("plan", "analysis", "research", "figures", "assemble", "gates", "finalize"),
+    "analysis": ("analysis", "research", "figures", "assemble", "gates", "finalize"),
     "research_figures": ("research", "figures", "assemble", "gates", "finalize"),
     "assemble": ("assemble", "gates", "finalize"),
     "gates": ("gates", "finalize"),
@@ -68,6 +70,8 @@ def _step_for_frame(frame: dict[str, Any]) -> str | None:
     stage = str(frame.get("stage") or "").lower()
     if stage in {"planning", "plan"}:
         return "plan"
+    if stage == "analysis":
+        return "analysis"
     if stage in {"research_figures", "research"}:
         return "research"
     if stage in {"writing", "assemble"}:
@@ -87,9 +91,11 @@ def _advance_steps(store: PlatformStore, conn: Any, task_id: str, current: str) 
         return
     current_index = _PIPELINE_STEP_ORDER.index(current)
     steps = {s["id"]: s for s in store._list_steps_conn(conn, task_id)}
-    # Research and figures are parallel branches and both close at assemble.
+    # Research and figures are parallel branches; analysis precedes both.
     close_before = {
-        "assemble": {"research", "figures"},
+        "research": {"plan", "analysis"},
+        "figures": {"plan", "analysis"},
+        "assemble": {"analysis", "research", "figures"},
         "gates": {"assemble"},
         "finalize": {"gates"},
     }.get(current)

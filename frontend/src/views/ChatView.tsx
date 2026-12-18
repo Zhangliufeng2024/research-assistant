@@ -36,6 +36,10 @@ import { IdeaExecuteModal } from "@/components/chat/IdeaExecuteModal";
 import { MessageList, SUGGESTIONS, WorkspaceProfileEmptyHint } from "@/components/chat/MessageList";
 import { PlanCard } from "@/components/chat/PlanCard";
 import { WorkspaceModal, type WorkspaceModalTab } from "@/components/chat/WorkspaceModal";
+import {
+  QuickTemplateCards,
+  type QuickTemplateCardDef,
+} from "@/components/tasks/QuickTemplateCards";
 
 /** 极简主对话工作台（默认首页）：
  * 聚焦「聊 Idea → 转为任务 → 对话内跟进与迭代」主干道；
@@ -131,6 +135,7 @@ export function ChatView({ active = true }: { active?: boolean }) {
   const [wsModalTab, setWsModalTab] = useState<WorkspaceModalTab>("profile");
   const [executeOpen, setExecuteOpen] = useState(false);
   const [briefFocusText, setBriefFocusText] = useState("");
+  const [quickPreset, setQuickPreset] = useState<QuickTemplateCardDef | null>(null);
   const [draftSyncTick, setDraftSyncTick] = useState(0);
   const [modelSwitching, setModelSwitching] = useState(false);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto");
@@ -305,9 +310,25 @@ export function ChatView({ active = true }: { active?: boolean }) {
   );
   const handleOpenDirectPath = useCallback((p: string) => setPreviewPaths([p]), []);
   const handleLaunchIdeaFromText = useCallback((text: string) => {
+    setQuickPreset(null);
     setBriefFocusText(text);
     setExecuteOpen(true);
   }, []);
+
+  // 首屏快捷卡片：只打开对应任务模板表单并预填默认配置。
+  // 投稿前体检使用专用确定性入口，直接归口任务页的「投稿前体检」表单。
+  const handleQuickCardPick = useCallback(
+    (card: QuickTemplateCardDef) => {
+      if (card.workflowId === "pre_submission_check") {
+        navigate("/runs?compose=pre_submission_check");
+        return;
+      }
+      setBriefFocusText("");
+      setQuickPreset(card);
+      setExecuteOpen(true);
+    },
+    [navigate],
+  );
 
   const handleSend = useCallback(
     async (text: string) => {
@@ -497,6 +518,12 @@ export function ChatView({ active = true }: { active?: boolean }) {
               </p>
               <WorkspaceProfileEmptyHint className="-mt-3 mb-5" />
 
+              <QuickTemplateCards
+                profile={activeWsInfo?.profile ?? null}
+                onPick={handleQuickCardPick}
+                className="mb-4 w-full"
+              />
+
               <Composer {...composerProps} centered />
 
               <div className="mt-5 flex w-full flex-col gap-2">
@@ -679,7 +706,19 @@ export function ChatView({ active = true }: { active?: boolean }) {
         draftMessages={draftMessages}
         pendingAttachments={pendingAttachments}
         taskBusy={liveTask.phase === "running"}
-        onClose={() => setExecuteOpen(false)}
+        preset={
+          quickPreset
+            ? {
+                workflowId: quickPreset.workflowId,
+                title: quickPreset.defaultTitle,
+                goal: quickPreset.defaultGoal,
+              }
+            : null
+        }
+        onClose={() => {
+          setExecuteOpen(false);
+          setQuickPreset(null);
+        }}
         onLaunch={handleLaunchExecution}
       />
 

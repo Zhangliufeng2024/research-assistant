@@ -65,6 +65,71 @@ class ResearchRebuttalMixin(StoreMixinBase):
             ).fetchone()
         return self._decode_research_row(row) or {}
 
+    def create_rebuttal_comments_batch(
+        self,
+        *,
+        project_id: str,
+        comments: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Batch-insert rebuttal comments in one transaction (used by review-file import).
+
+        All entries are validated before any write so an invalid row cannot leave a
+        partially imported matrix. Returned rows preserve the input order.
+        """
+        if not comments:
+            return []
+        now = time.time()
+        prepared: list[tuple[Any, ...]] = []
+        for raw in comments:
+            if not isinstance(raw, dict):
+                raise ValueError("comment 不能为空")
+            cleaned_comment = str(raw.get("comment") or "").strip()
+            if not cleaned_comment:
+                raise ValueError("comment 不能为空")
+            severity = str(raw.get("severity") or "Major")
+            if severity not in {"Major", "Minor"}:
+                raise ValueError("severity 必须是 Major 或 Minor")
+            status = str(raw.get("status") or "open")
+            if status not in {"open", "addressed", "verified"}:
+                raise ValueError("status 必须是 open、addressed 或 verified")
+            metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+            prepared.append(
+                (
+                    str(raw.get("id") or uuid.uuid4().hex),
+                    project_id,
+                    str(raw.get("reviewer") or "R1").strip() or "R1",
+                    severity,
+                    status,
+                    cleaned_comment,
+                    str(raw.get("linked_claim_id") or "").strip(),
+                    str(raw.get("change_summary") or ""),
+                    str(raw.get("response") or ""),
+                    json.dumps(metadata, ensure_ascii=False),
+                    now,
+                    now,
+                )
+            )
+        with self._lock, self._connect() as conn:
+            conn.executemany(
+                "INSERT INTO rebuttal_comments("
+                "id, project_id, reviewer, severity, status, comment, linked_claim_id, "
+                "change_summary, response, metadata_json, created_at, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                prepared,
+            )
+            placeholders = ",".join("?" for _ in prepared)
+            ids = [row[0] for row in prepared]
+            rows = conn.execute(
+                f"SELECT * FROM rebuttal_comments WHERE id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        decoded: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            item = self._decode_research_row(row) or {}
+            if item.get("id"):
+                decoded[str(item["id"])] = item
+        return [decoded[comment_id] for comment_id in ids if comment_id in decoded]
+
     def list_rebuttal_comments(self, project_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
         """List rebuttal comments for a project ordered by most recently updated."""
         limit = max(1, min(int(limit), 1000))

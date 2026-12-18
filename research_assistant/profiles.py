@@ -21,7 +21,14 @@ from .core import atomic_write_text
 VALID_PROFILE_IDS: tuple[str, ...] = ("sci_en", "cn_eng")
 
 _STANDARD_WORKFLOW_IDS: frozenset[str] = frozenset(
-    {"paper", "quick_zh_paper", "research_sprint", "data_analysis", "rebuttal"}
+    {
+        "paper",
+        "quick_zh_paper",
+        "research_sprint",
+        "data_analysis",
+        "rebuttal",
+        "pre_submission_check",
+    }
 )
 
 _PROFILE_REL_PATH = Path(".ra") / "workspace_profile.json"
@@ -68,7 +75,7 @@ _SCI_EN_PROFILE = WorkspaceProfile(
     tagline="英文 SCI / 国际期刊成稿、8 源引文核验与 Rebuttal 返修",
     default_language="en",
     default_csl_style="ieee",
-    allowed_workflows=("paper", "research_sprint", "data_analysis", "rebuttal"),
+    allowed_workflows=("paper", "research_sprint", "data_analysis", "rebuttal", "pre_submission_check"),
     excluded_skills=frozenset({"research-grants"}),
     citation_max_exemption_ratio=0.15,
     citation_max_non_doi_carrier_ratio=0.25,
@@ -90,7 +97,7 @@ _CN_ENG_PROFILE = WorkspaceProfile(
     tagline="中文工程/职称与学术论文、本地资料/规范库与 GB/T 7714 成稿",
     default_language="zh",
     default_csl_style="gbt7714",
-    allowed_workflows=("quick_zh_paper", "paper", "data_analysis", "rebuttal", "research_sprint"),
+    allowed_workflows=("quick_zh_paper", "paper", "data_analysis", "rebuttal", "research_sprint", "pre_submission_check"),
     excluded_skills=frozenset(),
     citation_max_exemption_ratio=0.75,
     citation_max_non_doi_carrier_ratio=0.25,

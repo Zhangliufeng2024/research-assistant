@@ -152,6 +152,7 @@ class TestProfileUnitContracts:
             "research_sprint",
             "data_analysis",
             "rebuttal",
+            "pre_submission_check",
             "lab_custom_pipeline",
         ]
 
@@ -164,6 +165,7 @@ class TestProfileUnitContracts:
             "data_analysis",
             "rebuttal",
             "research_sprint",
+            "pre_submission_check",
             "lab_custom_pipeline",
         ]
 
@@ -226,6 +228,7 @@ class TestWorkspaceProfileWebContracts:
             "research_sprint",
             "data_analysis",
             "rebuttal",
+            "pre_submission_check",
         ]
 
         # ?all=true bypasses profile filtering
@@ -246,6 +249,7 @@ class TestWorkspaceProfileWebContracts:
             "data_analysis",
             "rebuttal",
             "research_sprint",
+            "pre_submission_check",
         ]
         status_cn = client.get("/api/status", headers=headers).json()
         assert status_cn["workspace_profile"] == "cn_eng"

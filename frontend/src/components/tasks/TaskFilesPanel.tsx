@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { FigureCard } from "@/components/tasks/TaskDrawers";
+import { TaskAnalysisPanel } from "@/components/tasks/TaskAnalysisPanel";
 import { TaskQualityAuditPanel } from "@/components/tasks/TaskQualityAuditPanel";
 import type {
   PrimaryFileItem,
@@ -293,11 +294,21 @@ export function TaskFilesPanel({
         </section>
       )}
 
-      {/* 3. 质量门控与引文核验结果 */}
+      {/* 3. 实证分析快照（脚本 / 输入哈希 / 核心指标） */}
+      {isPaperWorkflow && (
+        <TaskAnalysisPanel
+          dockRoot={dockRoot}
+          dockRefreshKey={dockRefreshKey}
+          runEvents={runEvents}
+        />
+      )}
+
+      {/* 4. 质量门控与引文核验结果 */}
       <TaskQualityAuditPanel
         isPaperWorkflow={isPaperWorkflow}
         dockRoot={dockRoot}
         dockRefreshKey={dockRefreshKey}
+        runName={effectiveRunName}
         canRerun={canRerun}
         rfSubTargets={rfSubTargets}
         runEvents={runEvents}

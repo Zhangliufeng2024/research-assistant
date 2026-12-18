@@ -215,9 +215,9 @@ def _add_cover(doc: Document) -> None:
     _p(
         doc,
         f"本手册面向科研人员、研究生、工程技术人员与实验室管理员，以 Research Assistant {APP_VERSION} 当前实装能力为准，"
-        "系统覆盖安装部署、模型与学术检索配置、Word (.docx) 主交付与审修、三工作面操作路径、声明式工作流、Zotero/OA 与工程规范库、审稿返修（Rebuttal）以及安全排障指南。",
+        "系统覆盖安装部署、模型与学术检索配置、Word (.docx) 主交付与审修、三工作面操作路径、声明式工作流、投稿前体检、Zotero/OA 与工程规范库、审稿返修（Rebuttal）以及安全排障指南。",
     )
-    _p(doc, f"更新日期：2026 年 12 月 17 日    |    适用版本：{APP_VERSION}")
+    _p(doc, f"更新日期：2026 年 12 月 18 日    |    适用版本：{APP_VERSION}")
     doc.add_page_break()
 
 
@@ -248,10 +248,10 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         doc,
         ["能力模块", "核心特性", "刚性保障机制"],
         [
-            ["对话工作台", "流式回复、附件与 Word 批注分析、@ 资料引用、工具卡片、运行中引导（Steer）、真·重发", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
-            ["Word 论文流水线", "规划 → 并发文献检索 → 实证 ANALYSIS 与图表 → Word (.docx)+OMML+CSL 组装 → Track Changes 审修定稿", "CitationGate + ClaimGroundingGate + DocGate（含数据-文本数值一致性检查）"],
-            ["多 Agent 与技能", "6 个深度科研角色协议 + 13 项渐进式技能（含计算机/土木/环境工程专属技能，<available_skills> 自动发现）；支持自定义 Skill 与 stdio MCP", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
-            ["资料库、Zotero/OA 与 Rebuttal", "Zotero 只读同步、OA PDF 抓取、工程规范条款库（lookup_standard_clause）、持久化 Rebuttal 审稿返修矩阵", "safe_resolve 路径围栏 + 自定义模型单价核算 + 研究包安全导出（剔除密钥）"],
+            ["对话工作台", "流式回复、附件与 Word 批注分析、@ 资料引用、工具卡片、运行中引导（Steer）、真·重发；对话页空白首屏与任务页顶部三张快捷卡片随 sci_en / cn_eng 切换（sci_en：生成科研初稿/投稿前体检/审稿返修；cn_eng：职称论文快写/工程稿件体检/数据分析与制图；未设画像默认 sci_en），仅打开对应任务模板并预填默认配置", "4000 帧环形缓冲断线补播、120s 危险操作审批门"],
+            ["Word 论文流水线", "规划 → 实证分析（analysis 入任务 DAG，任务详情展示脚本快照/输入哈希/核心指标）→ 并发文献检索与图表 → Word (.docx)+OMML+CSL 组装 → Track Changes 审修定稿；paper 模板可挂接数据/文档附件", "CitationGate + ClaimGroundingGate + DocGate（含数据-文本数值一致性检查）"],
+            ["多 Agent 与技能", "6 个深度科研角色 + 1 个确定性体检角色 precheck_auditor（不承担 LLM 写作）；6 个声明式工作流（含 quick_zh_paper 工程师向导、pre_submission_check 投稿前体检）；13 项渐进式技能（含计算机/土木/环境工程专属技能，<available_skills> 自动发现）；支持自定义 Skill 与 stdio MCP", "四级科研认识论标注、保留文献分歧、持久化 Python 内核与图表视觉自检"],
+            ["资料库、Zotero/OA 与 Rebuttal", "中文文献 .ris/.bib 批量导入与资料库 .bib/.ris 一键导出、Zotero 只读同步、OA PDF 抓取、工程规范条款库（lookup_standard_clause）、持久化 Rebuttal 审稿返修矩阵（审稿意见文件导入、Response_Letter.docx 导出、原稿 vs 修订稿 Track Changes 导出）", "safe_resolve 路径围栏 + 自定义模型单价核算 + 研究包安全导出（剔除密钥）"],
         ],
     )
 
@@ -303,6 +303,10 @@ def _add_chapters_1_to_4(doc: Document) -> None:
                 "总豁免上限 75%（非 DOI 载体 25%）",
             ],
         ],
+    )
+    _p(
+        doc,
+        "两个体系下任务模板下拉框均可见 pre_submission_check（投稿前体检）；对话页空白新会话首屏与任务页主内容区顶部均提供三张快捷卡片，随 sci_en / cn_eng 体系切换（sci_en：生成科研初稿 / 投稿前体检 / 审稿返修；cn_eng：职称论文快写 / 工程稿件体检 / 数据分析与制图；未设画像默认 sci_en），点击仅打开对应任务模板表单并预填默认配置，不新增平行入口。",
     )
 
     _h1(doc, "3. 完整配置指南（从零配通到进阶调优）")
@@ -364,7 +368,7 @@ def _add_chapters_1_to_4(doc: Document) -> None:
     _callout(
         doc,
         "中文文献能力边界",
-        "academic_search 仅覆盖 Crossref / OpenAlex / Elsevier / Springer / Semantic Scholar / arXiv / PubMed / DBLP 等国际源，不提供 CNKI/万方等中文在线检索源；中文文献请先从本地资料库导入（如知网/万方导出的 BibTeX、RIS、PDF、DOCX），由本地资料库完成核验（verified_local_source），国际源作为补充。",
+        "academic_search 仅覆盖 Crossref / OpenAlex / Elsevier / Springer / Semantic Scholar / arXiv / PubMed / DBLP 等国际源，不提供 CNKI/万方等中文在线检索源或在线 API（公开渠道未见可自助申请的官方第三方题录检索 API；不实现网页抓取/模拟登录/复用机构 Cookie，详见 docs/spikes/cnki-online-channel-feasibility.md）。中文文献请在「资料」页批量导入知网/万方/NoteExpress 导出的 .ris/.bib 文件（自动清洗中文字段、去重并写入 project_library.bib 与本地资料库），由本地资料库完成核验（verified_local_source），国际源作为补充。",
     )
     _table(
         doc,
@@ -431,8 +435,8 @@ def _add_chapters_1_to_4(doc: Document) -> None:
         doc,
         ["导航区域", "主工作面与路由", "覆盖功能"],
         [
-            ["主入口 1", "对话（/）", "流式研究对话、附件上传、工具实时卡、Slash 命令、右侧产物 Dock"],
-            ["主入口 2", "任务（/runs）", "「运行工作台」管理论文/工作流 DAG 进度与 Word 实时预览；二级页「分析运行」记录 Python 脚本快照与指标复现"],
+            ["主入口 1", "对话（/）", "流式研究对话、附件上传、工具实时卡、Slash 命令、右侧产物 Dock；空白首屏与任务页顶部三张快捷卡片按 sci_en / cn_eng 切换并仅打开对应任务模板表单"],
+            ["主入口 2", "任务（/runs）", "「运行工作台」管理论文/工作流 DAG 进度与 Word 实时预览；主内容区顶部三张快捷卡片按画像切换；二级页「分析运行」记录 Python 脚本快照与指标复现"],
             ["主入口 3", "资料（/library）", "项目总览（/library）、参考资料与 Zotero/OA/规范库（/sources）、审稿返修 Rebuttal 矩阵（/rebuttal）"],
             ["底部工具簇", "搜索 / 通知 / 主题 / 设置", "Ctrl+K 全局搜索面板、系统通知中心、浅/深色主题切换、四标签页设置"],
         ],
@@ -478,7 +482,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         ],
     )
 
-    _h2(doc, "5.3 内置 6 个深度科研角色与 13 项渐进式技能")
+    _h2(doc, "5.3 内置 6 个深度科研角色 + 1 个确定性体检角色与 13 项渐进式技能")
     _table(
         doc,
         ["角色 ID", "角色名称", "专职协议核心约束"],
@@ -489,6 +493,7 @@ def _add_chapters_5_to_10(doc: Document) -> None:
             ["scientific_writer", "科研写作 Agent", "以 Word (.docx) 与 IMRaD 结构为核心、定量结论溯源、未提供作者保持 authors=None、DocGate 自检"],
             ["rebuttal_writer", "审稿回复写作 Agent", "构建持久化逐条回应矩阵（审稿人/严重度/关切/修改方案/精确修改位置）"],
             ["reviewer", "质量审阅 Agent", "对抗式评审：从创新性、统计有效性、论据匹配、引用真实性与图表数值一致性五维出具意见"],
+            ["precheck_auditor", "投稿前体检执行器", "仅用于 pre_submission_check 节点归属（tool_allowlist=()、max_turns=1），不承担 LLM 写作或改写；实际由专用确定性执行器编排本地质量门禁"],
         ],
     )
     _p(
@@ -532,15 +537,45 @@ def _add_chapters_5_to_10(doc: Document) -> None:
     )
 
     _h1(doc, "6. 任务工作台与 Word 论文生成流水线")
+    _p(
+        doc,
+        "任务页（/runs）的「任务模板」下拉框提供 6 个标准工作流（paper 论文流水线、quick_zh_paper 工程/职称论文一键快写、research_sprint 深度调研、data_analysis 数据分析、rebuttal 审稿返修、pre_submission_check 投稿前体检）与「单代理快跑」；"
+        "sci_en 体系隐藏 quick_zh_paper 并支持 paper 模板挂接数据附件，cn_eng 体系置顶 quick_zh_paper，pre_submission_check 在两个体系下均可见。"
+        "任务页主内容区顶部与对话页空白首屏均提供三张快捷卡片（sci_en：生成科研初稿 / 投稿前体检 / 审稿返修；cn_eng：职称论文快写 / 工程稿件体检 / 数据分析与制图；未设画像默认 sci_en），点击仅打开对应任务模板并预填默认配置；"
+        "对话页「转为任务」弹窗模板下拉与任务入口共用当前体系可见标准工作流（含 pre_submission_check）与「快速直出」（single）。"
+        "选择 pre_submission_check 模板时新建任务弹窗改为渲染专用体检表单（上传或工作区路径 .docx、可选 .bib/数据、期望章节、导出问题清单版与高级阈值），提交 POST /api/precheck/run，不显示通用「开始执行」；"
+        "对话页「投稿前体检」快捷卡片跳转 /runs?compose=pre_submission_check 打开同一表单，对话转任务弹窗选中该模板会提示并禁用通用「转为任务」、提供「打开投稿前体检表单」跳转。",
+    )
     _table(
         doc,
         ["阶段", "执行内容", "核心门禁与输出"],
         [
             ["1. 规划（Planner）", "拆解章节结构、目标字数、检索词、实证分析计划与必要图表清单", "遵循最小够用原则，避免无效凑数"],
-            ["2. 并发检索、实证分析与出图", "各节并发 academic_search / snowball_citations；持久化 Python 内核执行 ANALYSIS 并绘图", "原始文献记录写入 sources/，图表支持多模态视觉自检"],
-            ["3. 组装（PaperBuilder）", "生成单栏学术 Word (.docx) 文档（sci_en 默认英文 IMRaD + IEEE/APA/Nature/Springer CSL，cn_eng 默认中文 A4 + GB/T 7714-2015），支持原生 OMML 数学公式；paper 模板支持直接挂接数据附件", "输出 drafts/v1_draft.docx"],
-            ["4. 质量门禁与有界修订", "执行 CitationGate（死 DOI/撤稿/网络错误/unverified 硬失败；中文无 DOI 与标准条目按比例豁免：sci_en 总上限 15%、cn_eng 与兼容默认 75%、非 DOI 载体 25%，并列出豁免清单）、ClaimGroundingGate（引文主张一致）与 DocGate（完整性与数据-文本数值一致）", "不通过触发 <= 3 轮有界自动修订"],
-            ["5. 同行审阅与定稿", "输出对抗式审阅报告、定稿 Word 文档，并支持导出原生 Track Changes（w:ins / w:del）修订对比版", "生成 PEER_REVIEW.md 与 final/manuscript.docx"],
+            ["2. 实证分析（analysis）", "已作为独立步骤进入任务 DAG；持久化 Python 内核执行可复现分析，paper 任务弹窗挂接的 .csv/.xlsx/.docx/.pdf 等附件复制到任务目录后在此发现；任务详情页展示分析快照（输入数据 SHA-256、核心统计指标、Python 脚本快照与耗时/tokens）", "输出 metrics.json、analysis_summary.md 与 sources/analysis_snapshot.json"],
+            ["3. 并发检索与出图", "各节并发 academic_search / snowball_citations 与图表生成（含多模态视觉自检）", "原始文献记录写入 sources/"],
+            ["4. 组装（PaperBuilder）", "生成单栏学术 Word (.docx) 文档（sci_en 默认英文 IMRaD + IEEE/APA/Nature/Springer CSL，cn_eng 默认中文 A4 + GB/T 7714-2015），支持原生 OMML 数学公式", "输出 drafts/v1_draft.docx"],
+            ["5. 质量门禁与有界修订", "执行 CitationGate（死 DOI/撤稿/网络错误/unverified 硬失败；中文无 DOI 与标准条目按比例豁免：sci_en 总上限 15%、cn_eng 与兼容默认 75%、非 DOI 载体 25%，并列出豁免清单；豁免不等于通过或已独立核验）、ClaimGroundingGate（引文主张一致）与 DocGate（完整性与数据-文本数值一致）", "不通过触发 <= 3 轮有界自动修订"],
+            ["6. 同行审阅与定稿", "输出对抗式审阅报告、定稿 Word 文档，并支持导出原生 Track Changes（w:ins / w:del）修订对比版", "生成 PEER_REVIEW.md 与 final/manuscript.docx"],
+        ],
+    )
+    _h2(doc, "6.1 quick_zh_paper 工程师向导表单")
+    _p(
+        doc,
+        "选择 quick_zh_paper 模板后，新建任务弹窗提供结构化工程师向导（保留原「研究主题 / 执行目标」自由输入与附件区）："
+        "填写工程名称、项目概况、核心工艺/技术要点；拖拽或选择监测/检测数据（仅接受 .xlsx/.csv/.tsv，经现有上传与 data_files 链路透传）；"
+        "从资料库按规范名（GB/GB/T/JGJ/JTG/CJJ/CECS/DB 等）过滤勾选现行国标/行标，资料库请求失败或无可选条目时降级为手动填写，始终可「添加规范」；"
+        "设置目标字数（默认 5000）与版式（默认中文 A4 + GB/T 7714-2015，可选作者-年份制）。点击「生成结构化任务描述」写入任务主题后再「开始执行」。",
+    )
+    _h2(doc, "6.2 投稿前体检（pre_submission_check）")
+    _table(
+        doc,
+        ["项目", "说明"],
+        [
+            ["定位", "对已有外部 Word 稿件做确定性投稿前体检（无 LLM 写作/改写角色）；工作流声明 5 个确定性节点：parse_manuscript → verify_citations / check_document / weak_claim_hints → report"],
+            ["输入", "必选外部 .docx 稿件（工作区内 docx_path 或上传）；可选 .bib 文献库、.json/.csv/.tsv 数据文件、期望章节列表、引文门禁阈值等"],
+            ["输出", "结构化体检报告（precheck_report.json + 中文 Markdown 摘要）与可选问题清单版 .docx（复制原稿后追加附录/批注，不修改原稿）；双版本 Track Changes 仅在后续提供修订版 .docx 时可用（不做单文件自动修订）"],
+            ["能力边界", "引文核验复用 CitationGate 口径；豁免条目一律标注「未独立核验」，豁免不等于通过或已核验——即使门禁 passed=True 且存在豁免，整体状态也降为 needs_review（需人工复核）；ClaimGroundingGate 仅作启发式弱提示，不承诺语义级核验，supported 不计为已核验；正文-表格数值与 CSV/TSV 比对仅输出弱提示，JSON 指标不一致列为风险"],
+            ["当前入口", "任务模板下拉框选择 pre_submission_check 时弹窗渲染专用体检表单并调用 POST /api/precheck/run（回读 GET /api/precheck/runs/{run_id}，下载问题清单版 GET /api/precheck/runs/{run_id}/annotated.docx），不显示通用「开始执行」；对话页快捷卡片跳转 /runs?compose=pre_submission_check，对话转任务弹窗选中该模板提示并禁用通用「转为任务」；paper 任务详情页通过 GET /api/precheck/factory-card/{paper_name} 展示同口径「论文出厂体检卡」；普通任务提交的通用多 Agent 调度不适用于该工作流"],
         ],
     )
 
@@ -566,10 +601,23 @@ def _add_chapters_5_to_10(doc: Document) -> None:
         doc,
         ["模块", "支持能力", "审计与可复现保障"],
         [
-            ["审稿返修（Rebuttal 矩阵）", "持久化管理审稿人编号、严重度、原文意见、修改摘要与回复草稿，一键触发返修工作流", "路径与工作区隔离存储于 .ra/platform.sqlite3"],
-            ["本地资料库、Zotero 与规范库", "导入 PDF/DOCX（含 Word 批注锚点）/MD/BibTeX，支持本地 Zotero 只读同步、OA PDF 一键抓取与工程规范条款检索", "支持关键词 / 语义 / 混合检索，定位页码、规范条款（lookup_standard_clause）与哈希锚点"],
+            ["审稿返修（Rebuttal 矩阵）", "持久化管理审稿人编号、严重度、原文意见、修改摘要与回复草稿，一键触发返修工作流；支持审稿意见文件导入（.docx/.pdf/.txt/.md，无法识别片段以 warnings 提示）、Response_Letter.docx 导出（逐条对照表 + 按审稿人分组详细回复）与原稿 vs 修订稿 Word Track Changes 修订版导出（必须同时提供两份 .docx，不支持单文件自动修订）", "路径与工作区隔离存储于 .ra/platform.sqlite3；上传经安全文件名消毒、大小上限与 docx ZIP 炸弹校验"],
+            ["本地资料库、Zotero 与规范库", "导入 PDF/DOCX（含 Word 批注锚点）/MD/BibTeX/RIS；中文文献批量导入（知网/万方/NoteExpress 导出的 .ris/.bib 自动清洗中文字段、去重并写入 project_library.bib 与本地资料库）；资料库一键导出 .bib/.ris；本地 Zotero 只读同步、OA PDF 一键抓取与工程规范条款检索", "支持关键词 / 语义 / 混合检索，定位页码、规范条款（lookup_standard_clause）与哈希锚点；中文无 DOI 条目可由本地资料库核验为 verified_local_source"],
             ["可复现分析", "记录脚本、输入数据、环境版本与输出指标的运行快照（区别于管理写作任务的「运行工作台」，仅组装文档/绘图时参数与输出为 {} 属正常）", "支持对比两次分析运行差异与一键复现重跑"],
             ["研究包导出/导入", "打包导出整套研究图谱、任务、审阅与质量记录", "自动剔除 .env、.ra、VCS 与缓存目录，防止密钥外泄"],
+        ],
+    )
+    _callout(
+        doc,
+        "中文文献在线通道边界",
+        "不提供 CNKI/万方在线检索 API（公开渠道未见可自助申请的官方第三方题录检索 API；不实现网页抓取/模拟登录/复用机构 Cookie，详见 docs/spikes/cnki-online-channel-feasibility.md）；请使用本地 .ris/.bib 批量导入 + 本地资料库核验。",
+    )
+    _h2(doc, "8.0 中文文献批量导入与资料库导出操作")
+    _bullets(
+        doc,
+        [
+            ("批量导入：", "进入「资料」页 →「中文文献批量导入（知网 / 万方 / NoteExpress）」引导区，将知网/万方/NoteExpress 导出的 .ris/.bib 文件拖入或点击选择（支持 GB18030 / UTF-8 BOM 等编码）；系统返回成功/重复/失败条数、失败原因与字段清洗提示。"),
+            ("资料库导出：", "在「已导入资料」区点击「导出 .bib」或「导出 .ris」，经带鉴权下载获取 project_library.bib / project_library.ris，失败时给出错误提示。"),
         ],
     )
 
@@ -633,7 +681,7 @@ def _add_chapters_11_to_appendix(doc: Document) -> None:
         ["功能", "用途说明", "关键细节"],
         [
             ["版本 Diff 与 Track Changes", "每次 Agent 修改文件均记录版本快照，支持 Word 原生修订（w:ins / w:del）导出", "可在资料/变更视图对比前后差异并一键恢复到历史版本"],
-            ["审阅与版本恢复", "在 Web 变更页对比 Diff、预览生成文档/图表并一键恢复历史版本", "自动索引路径、SHA-256 校验与质量门摘要；审阅中心端点（/api/artifacts/reviews）目前仅提供后端 API，前端暂无专用审阅界面"],
+            ["审阅与版本恢复", "在 Web 变更页对比 Diff、预览生成文档/图表并一键恢复历史版本", "自动索引路径、SHA-256 校验与质量门摘要；审阅中心端点（/api/artifacts/reviews）目前仅提供后端 API，前端暂无专用审阅界面；无前端消费者的内部/实验端点已非破坏性冻结（OpenAPI summary 带 [internal]/[experimental] 前缀，成功响应带 X-RA-API-Status: internal|experimental 响应头）"],
             ["审批与通知中心", "集中处理待确认的高风险操作与长任务完成提醒", "审批请求带一次性 request_id，防重复消费与过期错配"],
         ],
     )
@@ -646,8 +694,10 @@ def _add_chapters_11_to_appendix(doc: Document) -> None:
         [
             ["会话与对话", "POST /api/chat/sessions · WS /ws/chat", "创建会话、实时流式对话与 Slash 命令分派"],
             ["任务与工作流", "POST /api/tasks · GET /api/runs", "提交论文/声明式工作流任务、查询 DAG 节点状态与历史"],
+            ["投稿前体检", "POST /api/precheck/run · GET /api/precheck/runs/{run_id} · .../annotated.docx · GET /api/precheck/factory-card/{paper_name}", "专用确定性体检执行器与 paper 任务同口径「论文出厂体检卡」"],
+            ["资料库与返修", "GET /api/sources/library.bib|ris · POST /api/research/rebuttal/import · GET /api/research/rebuttal/response-letter.docx · POST /api/research/rebuttal/redline", "资料库一键导出、审稿意见文件导入、Response_Letter.docx 导出与原稿 vs 修订稿 Track Changes 导出"],
             ["设置与状态", "GET/PUT /api/settings · POST /api/settings/test · GET /api/status · GET/PUT /api/workspace/profile", "读写全局配置、无落盘连通性探测、查询服务健康与切换工作区体系（sci_en / cn_eng）"],
-            ["科研 OS 与资料", "GET /api/project/home · POST /api/project/export", "获取证据矩阵、导出/导入安全研究包"],
+            ["科研 OS 与资料", "GET /api/project/home · POST /api/project/export", "获取证据矩阵、导出/导入安全研究包（POST /api/project/import 为 experimental 冻结端点，前端暂无入口）"],
         ],
     )
 
@@ -727,7 +777,8 @@ RA_PERMISSION_MODE=deny_dangerous
         [
             ["回合（Turn）", "一次完整的「用户消息 → 工具调用与思考 → 助手最终回复」闭环"],
             ["帧（Frame）", "WebSocket 实时推送的消息单元（文本增量、工具卡、审批、用量、结果），支持断线按游标补播"],
-            ["CitationGate / ClaimGroundingGate / DocGate", "论文定稿前质量门禁：CitationGate 的 verification_rate 为原始 verified/total，exemption_adjusted_rate 为豁免调整后通过率（阈值仅比较该值）；死 DOI/撤稿/网络错误/unverified 硬失败，中文无 DOI 与标准条目按比例豁免（sci_en 总上限 15%，cn_eng 与兼容默认 75%，非 DOI 载体 25%）并列出豁免条目；ClaimGroundingGate 校验引文主张一致性，DocGate 校验章节/图表/数据-文本数值一致性"],
+            ["CitationGate / ClaimGroundingGate / DocGate", "论文定稿前质量门禁：CitationGate 的 verification_rate 为原始 verified/total，exemption_adjusted_rate 为豁免调整后通过率（阈值仅比较该值）；死 DOI/撤稿/网络错误/unverified 硬失败，中文无 DOI 与标准条目按比例豁免（sci_en 总上限 15%，cn_eng 与兼容默认 75%，非 DOI 载体 25%）并列出豁免条目，豁免不等于通过或已独立核验；ClaimGroundingGate 校验引文主张一致性（投稿前体检中仅作启发式弱提示），DocGate 校验章节/图表/数据-文本数值一致性"],
+            ["投稿前体检（pre_submission_check）", "对已有外部 Word .docx 稿件做确定性引文/结构/数值体检（可选 .bib 与 .json/.csv/.tsv 数据），输出结构化报告与可选问题清单版 .docx；双版本 Track Changes 仅在提供修订版 .docx 后可用；存在豁免时状态为需人工复核"],
             ["<available_skills>", "渐进式技能索引：仅注入精简技能路由表，匹配任务时按需读取完整 SKILL.md"],
             ["<research_rigor>", "科研严密性协议：区分已验证实证、文献转述、模型推断与待验证假设，禁止抹平分歧"],
         ],

@@ -17,6 +17,7 @@ from typing import Any
 
 from ..agent import AgentResult as LoopResult
 from ..config import get_fast_model, get_writing_model
+from ..core import atomic_write_text
 from ..kernel.budget import BudgetExceededError
 from ..llm.errors import AuthError, ContextLimitError, ModelConfigError
 from ..models import ProgressStage, ProgressUpdate, TextUpdate
@@ -335,6 +336,8 @@ def _tools_for(
     stage_name: str | None = None,
     *,
     model: str | None = None,
+    artifact_store: Any | None = None,
+    analysis_project_id: str | None = None,
 ) -> Any:
     """阶段工具集：sandbox 恒为工作区根；write_anchor 与 exec_cwd 均归巢论文目录."""
     from ..tools.factory import build_tool_registry
@@ -345,6 +348,8 @@ def _tools_for(
         source_store=source_store,
         enable_mcp=False,
         model=model,
+        artifact_store=artifact_store,
+        analysis_project_id=analysis_project_id,
     )
     _sync_allowed_tools(registry, stage_name=stage_name)
     return registry
@@ -369,26 +374,49 @@ def _append_context_blocks(prompt: str, *blocks: str) -> str:
 def _discover_data_files(
     work_dir: Path,
     data_files: Sequence[str | Path] | None = None,
+    output_dir: Path | None = None,
 ) -> list[Path]:
-    """Discover empirical data files from *data_files* and ``work_dir / 'data'``."""
+    """Discover empirical data files from *data_files*, task ``output_dir/data`` and ``work_dir/data``.
+
+    Paper tasks copy user attachments into the task output directory via
+    ``process_data_files`` (``data/``); scanning it here keeps pipeline analysis
+    aligned with paper attachments even when ``generate_paper`` does not
+    forward ``data_files`` into ``run_pipeline``.
+    """
     found: list[Path] = []
     seen: set[Path] = set()
+    seen_names: set[str] = set()
 
-    def _add(cand: Path) -> None:
+    def _add(cand: Path, *, track_name: bool = False) -> None:
         try:
             resolved = cand.resolve()
         except OSError:
             return
         if resolved in seen or not resolved.is_file():
             return
+        if track_name and resolved.name in seen_names:
+            return
         seen.add(resolved)
         found.append(resolved)
+        if track_name:
+            seen_names.add(resolved.name)
 
     for raw in data_files or ():
         p = Path(raw)
         if not p.is_absolute():
             p = work_dir / p
-        _add(p)
+        _add(p, track_name=True)
+
+    if output_dir is not None:
+        task_data_dir = Path(output_dir) / "data"
+        if task_data_dir.is_dir():
+            for p in sorted(task_data_dir.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel_parts = p.relative_to(task_data_dir).parts
+                if any(part.startswith(".") for part in rel_parts):
+                    continue
+                _add(p, track_name=True)
 
     data_dir = work_dir / "data"
     if data_dir.is_dir():
@@ -398,9 +426,165 @@ def _discover_data_files(
             rel_parts = p.relative_to(data_dir).parts
             if any(part.startswith(".") for part in rel_parts):
                 continue
-            _add(p)
+            _add(p, track_name=True)
 
     return found
+
+
+_ANALYSIS_SNAPSHOT_FILE = "analysis_snapshot.json"
+_ANALYSIS_SCRIPT_MAX_FILES = 6
+_ANALYSIS_SCRIPT_MAX_CHARS = 20000
+_ANALYSIS_SUMMARY_MAX_CHARS = 4000
+_ANALYSIS_METRICS_MAX_CHARS = 120000
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _snapshot_path_label(path: Path, roots: Sequence[Path]) -> str:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    for root in roots:
+        try:
+            return resolved.relative_to(root.resolve()).as_posix()
+        except (ValueError, OSError):
+            continue
+    return str(resolved)
+
+
+def _script_dir_state(scripts_dir: Path) -> dict[str, tuple[int, int]]:
+    state: dict[str, tuple[int, int]] = {}
+    if not scripts_dir.is_dir():
+        return state
+    for item in scripts_dir.glob("*.py"):
+        try:
+            if item.is_file():
+                st = item.stat()
+                state[item.name] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            continue
+    return state
+
+
+def _collect_analysis_scripts(
+    scripts_dir: Path,
+    *,
+    output_dir: Path,
+    before: dict[str, tuple[int, int]] | None = None,
+) -> list[dict[str, Any]]:
+    if not scripts_dir.is_dir():
+        return []
+    scripts: list[dict[str, Any]] = []
+    for item in sorted(scripts_dir.glob("*.py")):
+        try:
+            if not item.is_file():
+                continue
+            st = item.stat()
+            if before is not None and before.get(item.name) == (st.st_size, st.st_mtime_ns):
+                continue
+            content = item.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        scripts.append({
+            "path": _snapshot_path_label(item, [output_dir]),
+            "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "size": st.st_size,
+            "content": content[:_ANALYSIS_SCRIPT_MAX_CHARS],
+            "truncated": len(content) > _ANALYSIS_SCRIPT_MAX_CHARS,
+        })
+        if len(scripts) >= _ANALYSIS_SCRIPT_MAX_FILES:
+            break
+    return scripts
+
+
+def _snapshot_analysis_inputs(
+    data_paths: Sequence[Path],
+    *,
+    work_dir: Path,
+    output_dir: Path,
+) -> tuple[list[dict[str, Any]], str]:
+    inputs: list[dict[str, Any]] = []
+    for path in data_paths:
+        try:
+            if not path.is_file():
+                continue
+            inputs.append({
+                "path": _snapshot_path_label(path, [output_dir, work_dir]),
+                "sha256": _sha256_file(path),
+                "size": path.stat().st_size,
+            })
+        except OSError:
+            continue
+    inputs.sort(key=lambda item: item["path"])
+    digest = hashlib.sha256()
+    for item in inputs:
+        digest.update(f"{item['path']}:{item['sha256']}\n".encode())
+    return inputs, digest.hexdigest()
+
+
+def _read_analysis_metrics(metrics_file: Path) -> Any:
+    try:
+        raw = metrics_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return {"raw": raw[:_ANALYSIS_METRICS_MAX_CHARS]}
+    if isinstance(parsed, dict):
+        return parsed
+    return {"value": parsed}
+
+
+def _write_analysis_snapshot(
+    *,
+    metrics_file: Path,
+    summary_file: Path,
+    snapshot_file: Path,
+    scripts_dir: Path,
+    output_dir: Path,
+    work_dir: Path,
+    data_paths: Sequence[Path],
+    scripts_before: dict[str, tuple[int, int]] | None,
+    status: str,
+) -> tuple[dict[str, Any], str]:
+    inputs, inputs_hash = _snapshot_analysis_inputs(
+        data_paths, work_dir=work_dir, output_dir=output_dir,
+    )
+    scripts = _collect_analysis_scripts(
+        scripts_dir, output_dir=output_dir, before=scripts_before,
+    )
+    summary_excerpt = ""
+    if summary_file.is_file():
+        try:
+            summary_excerpt = summary_file.read_text(
+                encoding="utf-8", errors="replace",
+            ).strip()[:_ANALYSIS_SUMMARY_MAX_CHARS]
+        except OSError:
+            summary_excerpt = ""
+    payload: dict[str, Any] = {
+        "version": 1,
+        "status": status,
+        "inputs": inputs,
+        "inputs_hash": inputs_hash,
+        "scripts": scripts,
+        "metrics": _read_analysis_metrics(metrics_file),
+        "metrics_file": _snapshot_path_label(metrics_file, [output_dir, work_dir]),
+        "summary_file": _snapshot_path_label(summary_file, [output_dir, work_dir]),
+        "summary_excerpt": summary_excerpt,
+    }
+    atomic_write_text(
+        snapshot_file,
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+    )
+    return payload, inputs_hash
 
 
 def _build_analysis_context_block(metrics_file: Path, summary_file: Path) -> str:
@@ -569,13 +753,28 @@ async def run_analysis_stage(
     out_state: dict[str, Any],
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Execute optional Phase 2a empirical data analysis stage."""
-    discovered_data = _discover_data_files(work_dir, data_files)
+    output_dir = sources_dir.parent
+    discovered_data = _discover_data_files(work_dir, data_files, output_dir=output_dir)
     analysis_block = ""
     analysis_dep_keys: list[str] = []
-    if discovered_data:
+    if not discovered_data:
+        yield ProgressUpdate(
+            message="[Phase 2a] 未检测到数据文件，跳过实证分析。",
+            stage="research",
+            details={"step_id": "analysis", "status": "skipped"},
+        ).to_dict()
+    else:
         metrics_file = sources_dir / "metrics.json"
         analysis_summary_file = sources_dir / "analysis_summary.md"
-        if store.all_valid("analysis_metrics", "analysis_summary") and metrics_file.exists():
+        snapshot_file = sources_dir / _ANALYSIS_SNAPSHOT_FILE
+        scripts_dir = output_dir / "scripts"
+        resumed = store.all_valid("analysis_metrics", "analysis_summary") and metrics_file.exists()
+        scripts_before: dict[str, tuple[int, int]] | None = None
+        snapshot_status = "resumed" if resumed else "complete"
+        if resumed:
+            store.register("analysis_metrics", metrics_file, stage="analysis")
+            if analysis_summary_file.is_file():
+                store.register("analysis_summary", analysis_summary_file, stage="analysis")
             analysis_block = _build_analysis_context_block(metrics_file, analysis_summary_file)
             yield ProgressUpdate(
                 message="[resume] Empirical analysis metrics loaded from artifacts.",
@@ -588,6 +787,7 @@ async def run_analysis_stage(
                 stage="research",
                 details={"step_id": "analysis"},
             ).to_dict()
+            scripts_before = _script_dir_state(scripts_dir)
             analysis_box: list[LoopResult] = []
             analysis_prompt = _append_context_blocks(
                 _ANALYSIS_PROMPT.format(
@@ -617,8 +817,13 @@ async def run_analysis_stage(
                 ):
                     yield frame
             except Exception as exc:
-                store.invalidate("analysis_metrics", "analysis_summary")
+                store.invalidate("analysis_metrics", "analysis_summary", "analysis_snapshot")
                 yield _t(f"  [analysis] FAILED: {exc}")
+                yield ProgressUpdate(
+                    message="[analysis] 实证分析失败，继续后续阶段。",
+                    stage="research",
+                    details={"step_id": "analysis", "status": "failed"},
+                ).to_dict()
             else:
                 if cancelled_fn():
                     session.finish("cancelled", budget.snapshot())
@@ -627,15 +832,62 @@ async def run_analysis_stage(
                     return
                 analysis_res = analysis_box[0]
                 if _can_accept_deliverable(analysis_res) and metrics_file.is_file() and metrics_file.stat().st_size > 0:
-                    store.register("analysis_metrics", metrics_file, stage="research_figures")
+                    store.register("analysis_metrics", metrics_file, stage="analysis")
                     if analysis_summary_file.exists():
-                        store.register("analysis_summary", analysis_summary_file, stage="research_figures")
+                        store.register("analysis_summary", analysis_summary_file, stage="analysis")
                     analysis_block = _build_analysis_context_block(metrics_file, analysis_summary_file)
                     yield _t(f"  [analysis] OK: {metrics_file.name} ({analysis_res.duration_seconds:.1f}s)")
+                    yield ProgressUpdate(
+                        message="[analysis] 实证分析完成。",
+                        stage="research",
+                        details={"step_id": "analysis", "status": "done"},
+                    ).to_dict()
                 else:
-                    store.invalidate("analysis_metrics", "analysis_summary")
+                    store.invalidate("analysis_metrics", "analysis_summary", "analysis_snapshot")
                     yield _t(f"  [analysis] FAILED: {_format_stage_error(analysis_res, 'metrics.json missing')}")
+                    yield ProgressUpdate(
+                        message="[analysis] 实证分析未产出有效 metrics.json，继续后续阶段。",
+                        stage="research",
+                        details={"step_id": "analysis", "status": "failed"},
+                    ).to_dict()
 
+        if store.is_valid("analysis_metrics") and metrics_file.is_file():
+            _, inputs_hash = _snapshot_analysis_inputs(
+                discovered_data, work_dir=work_dir, output_dir=output_dir,
+            )
+            reuse_snapshot = False
+            if resumed and snapshot_file.is_file():
+                try:
+                    existing_snapshot = json.loads(snapshot_file.read_text(encoding="utf-8"))
+                    reuse_snapshot = (
+                        isinstance(existing_snapshot, dict)
+                        and existing_snapshot.get("inputs_hash") == inputs_hash
+                        and isinstance(existing_snapshot.get("scripts"), list)
+                    )
+                except (OSError, json.JSONDecodeError, ValueError):
+                    reuse_snapshot = False
+            if not reuse_snapshot:
+                _, inputs_hash = _write_analysis_snapshot(
+                    metrics_file=metrics_file,
+                    summary_file=analysis_summary_file,
+                    snapshot_file=snapshot_file,
+                    scripts_dir=scripts_dir,
+                    output_dir=output_dir,
+                    work_dir=work_dir,
+                    data_paths=discovered_data,
+                    scripts_before=scripts_before,
+                    status=snapshot_status,
+                )
+            dep_keys = ["analysis_metrics"]
+            if store.is_valid("analysis_summary"):
+                dep_keys.append("analysis_summary")
+            store.register(
+                "analysis_snapshot",
+                snapshot_file,
+                stage="analysis",
+                inputs_hash=inputs_hash,
+                depends_on=dep_keys,
+            )
         if store.is_valid("analysis_metrics"):
             analysis_dep_keys.append("analysis_metrics")
         if store.is_valid("analysis_summary"):

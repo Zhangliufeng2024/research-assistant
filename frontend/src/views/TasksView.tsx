@@ -9,6 +9,10 @@ import { FilePreviewModal } from "@/components/chat/FilePreviewModal";
 import { StageRerunModal } from "@/components/tasks/StageRerunModal";
 import { StageStepper } from "@/components/tasks/StageStepper";
 import {
+  QuickTemplateCards,
+  type QuickTemplateCardDef,
+} from "@/components/tasks/QuickTemplateCards";
+import {
   LogDrawer,
   TaskArtifactsDock,
 } from "@/components/tasks/TaskDrawers";
@@ -125,9 +129,29 @@ export function TasksView() {
   const [deleteOutput, setDeleteOutput] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const deepId = searchParams.get("id");
+  const composeParam = searchParams.get("compose");
+  const composeHandledRef = useRef<string | null>(null);
   const wsProfile = useWorkspaceStore((s) => s.info?.profile);
+
+  // 首屏快捷卡片 / 对话页跳转：?compose=<workflowId> 打开对应任务模板表单并预选模板。
+  useEffect(() => {
+    if (!composeParam) {
+      composeHandledRef.current = null;
+      return;
+    }
+    if (composeHandledRef.current === composeParam) return;
+    if (!(STANDARD_WORKFLOW_IDS as readonly string[]).includes(composeParam)) return;
+    composeHandledRef.current = composeParam;
+    setMultiAgent(true);
+    setWorkflowId(composeParam);
+    setNotice("");
+    setComposerOpen(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete("compose");
+    setSearchParams(next, { replace: true });
+  }, [composeParam, searchParams, setSearchParams]);
 
   const [rerunModal, setRerunModal] = useState<{
     open: boolean;
@@ -388,6 +412,16 @@ export function TasksView() {
     },
     [dockRoot, navigate],
   );
+
+  function handleQuickCardPick(card: QuickTemplateCardDef) {
+    setMultiAgent(true);
+    setWorkflowId(card.workflowId);
+    setNotice("");
+    setComposerOpen(true);
+    if (card.workflowId !== "pre_submission_check") {
+      setQuery((prev) => (prev.trim() ? prev : card.defaultGoal));
+    }
+  }
 
   function addDataFile(path: string) {
     const clean = path.trim();
@@ -751,6 +785,11 @@ export function TasksView() {
 
         {/* 交付物优先的中心画布 */}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+          <QuickTemplateCards
+            profile={wsProfile}
+            onPick={handleQuickCardPick}
+            className="mb-4"
+          />
           <TaskFilesPanel
             effectiveRunName={effectiveRunName}
             effectiveTaskId={effectiveTaskId}
